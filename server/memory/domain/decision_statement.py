@@ -94,6 +94,19 @@ def memory_value(payload: dict[str, Any], *, proposed: bool = False) -> str:
     return " ".join(parts)
 
 
+# The realized-outcome clause `memory_value` writes last: after a sentence end, or leading.
+_REALIZED = re.compile(r"(?:^|(?<=[" + re.escape(_SENTENCE_ENDS) + r"]) )Realized: ")
+
+
+def premise_text(text: str) -> str:
+    """`text` without the realized-outcome clause `memory_value` writes last: what the
+    decision rested on when it was made. Cut at the last `Realized: ` that opens the text
+    or follows a sentence end, so recording an outcome changes nothing here. An outcome
+    whose own text holds `. Realized: ` is cut inside it."""
+    cuts = [m.start() for m in _REALIZED.finditer(text)]
+    return text[: cuts[-1]] if cuts else text
+
+
 # The verb `memory_value(..., proposed=True)` writes: at the start, or after the scenario
 # sentence.
 _PROPOSED_VERB = re.compile(r"(?:^|(?<=[.!?] ))Proposed (\S)")

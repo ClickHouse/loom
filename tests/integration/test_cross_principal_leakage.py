@@ -10486,3 +10486,75 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         assert canary not in r.text
         if r.status_code == 200:
             assert r.json()["steps"] == [] and r.json()["unattributed"] == []
+
+
+def test_upstream_scope(control_plane_url) -> None:
+    """A token narrowed to one user's rows is told of no upstream change outside its read
+    scope: memory.get names no change to an upstream row of another user, serves the
+    successor another user wrote as null, and counts no other user's row at the same key
+    in `also_settles_other_writers`. A whole-namespace token sees all three, so the
+    narrowed answer cannot pass for an empty one."""
+    from server.auth.jwt import mint_token
+    from server.memory.store.lifecycle import supersede_duplicates
+
+    org, ns = unique_org("leak-upstream"), "upstream"
+    nonce = _canary()
+
+    def token(**scope: str) -> str:
+        return mint_token(
+            subject=f"sa:upstream-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            **scope,
+        )
+
+    writer = token()
+
+    def call(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, tok, op, {"org": org, "namespace": ns, **body})
+        assert r.status_code == 200, r.text
+        return dict(r.json())
+
+    def put(key: str, value: str, *, user: str = "u-1", agent: str = "a") -> dict[str, Any]:
+        row = {"agent": agent, "user_id": user, "session_id": "s-1", "memory_key": key}
+        return call(writer, "memory.set", **row, value=value)
+
+    decision = "decisions/ledger"
+    hidden, retired, shared = "assumption/hidden", "assumption/retired", "assumption/shared"
+    successor = f"assumption/{nonce}"
+    put(hidden, f"{nonce} ledger writes use advisory locks", user="u-2")
+    old = put(retired, "Ledger writes take row locks.")
+    put(shared, "Ledger writes run in one transaction.")
+    claim = "Ledger writers lock the row first."
+    put(decision, claim)
+    put(decision, claim, agent="b")  # another writer's row inside the narrowed scope
+    put(decision, claim, user="u-2")  # and one outside it
+    for up in (hidden, retired, shared):
+        call(writer, "memory.link", from_key=decision, to_key=up, relation="depends_on")
+    time.sleep(1.1)  # past the second the edges were written
+    put(hidden, f"{nonce} ledger writes use row locks again", user="u-2")
+    put(shared, "Ledger writes run in two transactions.")
+    new = put(successor, f"{nonce} ledger writes take advisory locks", user="u-2")
+    victim = {"agent": "a", "user_id": "u-1", "session_id": "s-1", "memory_key": retired}
+    victim |= {"memory_id": old["memory_id"], "superseded_by": new["memory_id"]}
+    _in_process.run(lambda: supersede_duplicates(org, [victim], namespace=ns, strong=True))
+
+    def changes(tok: str) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        row = {"agent": "a", "user_id": "u-1", "session_id": "s-1", "memory_key": decision}
+        got = call(tok, "memory.get", **row)
+        return {c["key"]: c for c in got.get("upstream_changes", [])}, got
+
+    whole, _ = changes(token())
+    assert set(whole) == {hidden, retired, shared}, whole
+    assert whole[retired]["successor"]["key"] == successor
+    assert whole[shared]["also_settles_other_writers"] == 2
+
+    narrowed, answer = changes(token(read_scope="own_user", read_user_id="u-1"))
+    assert set(narrowed) == {retired, shared}, narrowed
+    assert narrowed[retired]["change"] == "superseded"
+    assert narrowed[retired]["successor"] is None
+    assert narrowed[shared]["also_settles_other_writers"] == 1
+    assert nonce not in json.dumps(answer)

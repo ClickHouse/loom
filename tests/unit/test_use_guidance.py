@@ -116,3 +116,22 @@ def test_stage_undecided_appended() -> None:
     assert "stage_undecided" not in guidance_for_row(ROW, stage="decided", **opts).reasons
     assert "stage_undecided" in at_code_state(undecided, "changed").reasons
     assert "stage_undecided" in with_dispute(undecided, "unresolved", None).reasons
+
+
+def test_a_changed_upstream_asks_for_a_recheck_and_survives_a_rebuild() -> None:
+    from server.memory.domain.use_guidance import at_code_state, with_dispute
+
+    changed = guidance_for_row(ROW, code_state="fresh", upstream_state="changed")
+    assert changed.next_step == "recheck_source"
+    assert "upstream_recheck_needed" in changed.reasons
+    assert changed.freshness.upstream == "changed"
+    assert changed.model_dump()["freshness"]["upstream"] == "changed"
+    assert at_code_state(changed, "changed").freshness.upstream == "changed"
+    assert with_dispute(changed, "none", None).freshness.upstream == "changed"
+    # an unread upstream asks nothing; with no watched edge the state is off the wire
+    for state in ("unknown", "unchanged", "not_applicable"):
+        guidance = guidance_for_row(ROW, code_state="fresh", upstream_state=state)
+        assert "upstream_recheck_needed" not in guidance.reasons
+        assert guidance.next_step == guidance_for_row(ROW, code_state="fresh").next_step
+    plain = guidance_for_row(ROW, code_state="fresh").model_dump()
+    assert "upstream" not in plain["freshness"]

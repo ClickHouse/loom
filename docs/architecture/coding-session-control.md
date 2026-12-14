@@ -85,8 +85,8 @@ changes a word.
 
 - `sdk/python/loom/instruction_sync.py`: `render`, `parse_sync`, `placed`, `digest`,
   `double_load`, `target_drift`, `targets`, `parse_config` and `config_text`.
-- `sdk/python/loom/cli_instructions.py`: `run`, `plan_files`, `read_target` and
-  `write_atomic`.
+- `sdk/python/loom/cli_instructions.py`: `run`, `plan_files` and `read_target`.
+- `sdk/python/loom/_files.py`: `write_atomic`.
 - `server/code/domain/index/instruction_sync.py`, the server copy, and
   `server/code/app/index/instructions_lint.py` (`lint_repo`, `_sync_drift`).
 

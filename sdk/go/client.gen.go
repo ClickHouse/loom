@@ -4424,6 +4424,9 @@ type StoredFindingCode = wire.StoredFindingCode
 // StoredFindingDay is a model used by Loom operations.
 type StoredFindingDay = wire.StoredFindingDay
 
+// SuccessorRef is a model used by Loom operations.
+type SuccessorRef = wire.SuccessorRef
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
 
@@ -4774,6 +4777,12 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UpstreamChange is a model used by Loom operations.
+type UpstreamChange = wire.UpstreamChange
+
+// UpstreamFlag is a model used by Loom operations.
+type UpstreamFlag = wire.UpstreamFlag
 
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung

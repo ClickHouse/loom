@@ -209,24 +209,20 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
 
 
 # ----------------------------------------------------------------------
-# Schema-mode (point-extraction) valid_at default
+# Schema-mode (point-extraction) entries: valid_at default, declared class
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_blacklisted_values")
-async def test_schema_mode_entry_defaults_valid_at_from_observation_date(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _schema_mode_entries(monkeypatch: pytest.MonkeyPatch) -> list[_BulkSetEntry]:
+    """Stub schema mode's model call and writes; the entries it hands memory.bulk_set."""
     import server.memory.app.extract.handler as mx
     from server.llm.client import LLMResult
-    from server.memory.api.models_bulk import MemorySetFromMessagesInput
     from server.memory.app.extract import ExtractedRecord
 
-    captured: dict[str, Any] = {}
+    entries: list[_BulkSetEntry] = []
 
     async def _fake_bulk(bulk_input):
-        captured["input"] = bulk_input
+        entries.extend(bulk_input.entries)
 
         class _Out:
             written: list = []
@@ -258,7 +254,46 @@ async def test_schema_mode_entry_defaults_valid_at_from_observation_date(
         "server.memory.app.extract.extract_typed_record_iterative",
         _fake_typed,
     )
+    return entries
 
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("declared", ["imported", None])
+async def test_schema_mode_entry_carries_the_declared_source_class(
+    monkeypatch: pytest.MonkeyPatch, declared: str | None
+) -> None:
+    """Fails when a record extracted from an imported transcript is not written with the
+    class its request declared, as the pipeline's facts are."""
+    import server.memory.app.extract.handler as mx
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    entries = _schema_mode_entries(monkeypatch)
+    await mx.handle_memory_set_from_messages(
+        MemorySetFromMessagesInput(
+            org="dev",
+            namespace="ns",
+            agent="a",
+            messages=[{"role": "user", "content": "name is x"}],
+            memory_key="rec1",
+            record_schema={"name": "string"},
+            source_class=declared,
+        )
+    )
+    assert [e.source_class for e in entries] == [declared]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_schema_mode_entry_defaults_valid_at_from_observation_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.extract.handler as mx
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+
+    entries = _schema_mode_entries(monkeypatch)
     await mx.handle_memory_set_from_messages(
         MemorySetFromMessagesInput(
             org="dev",
@@ -271,5 +306,4 @@ async def test_schema_mode_entry_defaults_valid_at_from_observation_date(
         )
     )
 
-    entry = captured["input"].entries[0]
-    assert entry.valid_at == datetime(2023, 5, 7)
+    assert [e.valid_at for e in entries] == [datetime(2023, 5, 7)]

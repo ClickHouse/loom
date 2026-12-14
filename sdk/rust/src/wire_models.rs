@@ -2649,6 +2649,8 @@ pub enum UseGuidanceReasonsItem {
     CodeRecheckNeeded,
     #[serde(rename = "event_recheck_needed")]
     EventRecheckNeeded,
+    #[serde(rename = "upstream_recheck_needed")]
+    UpstreamRecheckNeeded,
     #[serde(rename = "review_pending")]
     ReviewPending,
     #[serde(rename = "review_hash_mismatch")]
@@ -2677,6 +2679,8 @@ pub enum UseGuidanceReasonsItem {
     DisputeUnknown,
     #[serde(rename = "stage_undecided")]
     StageUndecided,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2796,6 +2800,19 @@ pub enum GuidanceFreshnessEvent {
     NotApplicable,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GuidanceFreshnessUpstream {
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "not_applicable")]
+    NotApplicable,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GuidanceFreshness {
@@ -2803,6 +2820,8 @@ pub struct GuidanceFreshness {
     pub code: GuidanceFreshnessCode,
     #[serde(default = "default_guidance_freshness_event")]
     pub event: GuidanceFreshnessEvent,
+    #[serde(default = "default_guidance_freshness_upstream")]
+    pub upstream: GuidanceFreshnessUpstream,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2874,6 +2893,8 @@ pub struct ContextUseGuidance {
     pub citation: String,
     pub item_index: Integer,
     pub use_guidance: UseGuidance,
+    #[serde(default = "default_context_use_guidance_upstream_changed")]
+    pub upstream_changed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5498,6 +5519,66 @@ pub struct InstructionRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum UpstreamChangeRelation {
+    #[serde(rename = "depends_on")]
+    DependsOn,
+    #[serde(rename = "derived_from")]
+    DerivedFrom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum UpstreamChangeChange {
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "expired")]
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuccessorRef {
+    pub key: String,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UpstreamChange {
+    pub key: String,
+    pub memory_id: String,
+    pub agent: String,
+    pub user_id: String,
+    pub session_id: String,
+    pub relation: UpstreamChangeRelation,
+    pub change: UpstreamChangeChange,
+    pub changed_at: String,
+    #[serde(default = "default_upstream_change_changed_by")]
+    pub changed_by: Option<String>,
+    #[serde(default = "default_upstream_change_successor")]
+    pub successor: Option<SuccessorRef>,
+    pub since: String,
+    #[serde(default = "default_upstream_change_version_then")]
+    pub version_then: Option<String>,
+    #[serde(default = "default_upstream_change_version_then_at")]
+    pub version_then_at: Option<String>,
+    #[serde(default = "default_upstream_change_version_then_by")]
+    pub version_then_by: Option<String>,
+    #[serde(default = "default_upstream_change_version_now")]
+    pub version_now: Option<String>,
+    #[serde(default = "default_upstream_change_also_settles_other_writers")]
+    pub also_settles_other_writers: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetOutputSaidBy {
     #[serde(rename = "")]
     Empty,
@@ -5785,6 +5866,18 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub instruction_refs: Option<Vec<InstructionRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upstream_changes: Option<Vec<UpstreamChange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upstream_changes_more: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6206,6 +6299,29 @@ pub enum MemorySearchHitWithheld {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum UpstreamFlagChange {
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "expired")]
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UpstreamFlag {
+    pub key: String,
+    pub change: UpstreamFlagChange,
+    pub changed_at: String,
+    #[serde(default = "default_upstream_flag_more")]
+    pub more: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemorySearchHitSaidBy {
     #[serde(rename = "")]
     Empty,
@@ -6345,6 +6461,10 @@ pub struct MemorySearchHit {
     pub use_guidance: Option<UseGuidance>,
     #[serde(default = "default_memory_search_hit_event")]
     pub event: Option<EventFlag>,
+    #[serde(default = "default_memory_search_hit_upstream_changed")]
+    pub upstream_changed: Option<bool>,
+    #[serde(default = "default_memory_search_hit_upstream_change")]
+    pub upstream_change: Option<UpstreamFlag>,
     #[serde(default = "default_memory_search_hit_explanation")]
     pub explanation: String,
     #[serde(default = "default_memory_search_hit_session_id")]
@@ -46552,6 +46672,8 @@ pub struct MemoryAskOutput {
     pub memory_keys: Vec<String>,
     #[serde(default = "default_memory_ask_output_memory_key_versions")]
     pub memory_key_versions: Vec<String>,
+    #[serde(default = "default_memory_ask_output_upstream_changed_keys")]
+    pub upstream_changed_keys: Vec<String>,
     #[serde(default = "default_memory_ask_output_results")]
     pub results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_ask_output_cited_sessions")]
@@ -48432,6 +48554,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub instruction_refs: Option<Vec<InstructionRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upstream_changes: Option<Vec<UpstreamChange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upstream_changes_more: Option<Integer>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -53023,6 +53157,10 @@ pub struct MemoryGetByIdOutput {
     pub expire_reason: String,
     #[serde(default = "default_memory_get_by_id_output_instruction_refs")]
     pub instruction_refs: Vec<InstructionRef>,
+    #[serde(default = "default_memory_get_by_id_output_upstream_changes")]
+    pub upstream_changes: Vec<UpstreamChange>,
+    #[serde(default = "default_memory_get_by_id_output_upstream_changes_more")]
+    pub upstream_changes_more: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61886,6 +62024,17 @@ impl Message {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetFromMessagesInputSourceClass {
+    #[serde(rename = "derived")]
+    Derived,
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "imported")]
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangedFile {
@@ -61979,6 +62128,12 @@ pub struct MemorySetFromMessagesInput {
         deserialize_with = "present_value"
     )]
     pub extra_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_class: Option<Option<MemorySetFromMessagesInputSourceClass>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -62113,6 +62268,7 @@ impl MemorySetFromMessagesInput {
             run_id: None,
             messages,
             extra_tags: None,
+            source_class: None,
             session_values: None,
             changed_files: None,
             count_user_corrections: None,
@@ -62161,6 +62317,14 @@ impl MemorySetFromMessagesInput {
     }
     pub fn extra_tags(mut self, extra_tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extra_tags = Some(extra_tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn source_class(mut self, source_class: MemorySetFromMessagesInputSourceClass) -> Self {
+        self.source_class = Some(Some(source_class));
+        self
+    }
+    pub fn source_class_null(mut self) -> Self {
+        self.source_class = Some(None);
         self
     }
     pub fn session_values(
@@ -86436,7 +86600,13 @@ fn default_context_pack_output_blocks() -> Vec<ContextBlock> {
 fn default_guidance_freshness_event() -> GuidanceFreshnessEvent {
     serde_json::from_str("\"not_applicable\"").expect("schema default")
 }
+fn default_guidance_freshness_upstream() -> GuidanceFreshnessUpstream {
+    serde_json::from_str("\"not_applicable\"").expect("schema default")
+}
 fn default_use_guidance_definition_dispute() -> Option<DefinitionDisputeDetail> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_upstream_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_context_pack_output_use_guidance() -> Vec<ContextUseGuidance> {
@@ -87076,6 +87246,27 @@ fn default_instruction_ref_commit() -> String {
 fn default_instruction_ref_rewrite_declined() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_upstream_change_changed_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_change_successor() -> Option<SuccessorRef> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_change_version_then() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_change_version_then_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_change_version_then_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_change_version_now() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_change_also_settles_other_writers() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_recall_by_agent_last_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -87218,6 +87409,15 @@ fn default_memory_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_event() -> Option<EventFlag> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_upstream_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_upstream_flag_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_search_hit_upstream_change() -> Option<UpstreamFlag> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_explanation() -> String {
@@ -93715,6 +93915,9 @@ fn default_memory_ask_output_memory_keys() -> Vec<String> {
 fn default_memory_ask_output_memory_key_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_ask_output_upstream_changed_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_ask_output_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -94823,6 +95026,12 @@ fn default_memory_get_by_id_output_expire_reason() -> String {
 }
 fn default_memory_get_by_id_output_instruction_refs() -> Vec<InstructionRef> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_get_by_id_output_upstream_changes() -> Vec<UpstreamChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_get_by_id_output_upstream_changes_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_health_output_harmed_ever() -> Integer {
     serde_json::from_str("0").expect("schema default")

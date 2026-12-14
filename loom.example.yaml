@@ -2959,6 +2959,11 @@ settings:
   # loom.learnings_supporters. [live]
   # memory_extract_agent_learnings: false
 
+  # Whether memory.set_from_messages takes a declared `source_class` downgrade
+  # (`imported`); false refuses it. Turn on once every replica and worker runs a build
+  # that takes it. [live]
+  # memory_extract_declared_source_class: false
+
   # Whether a model reads a coding plugin's session capture (a `source:` tag). false:
   # such a capture makes no model call, so no model extracts a fact from its turns (the
   # lowest cost). [live]
@@ -5091,7 +5096,8 @@ settings:
 
   # Places a memory or knowledge search hit moves down within the served results when
   # its linked code (or a knowledge hit's section's described code) changed, was not
-  # found again or is gone (0 moves nothing). [live]
+  # found again or is gone, and a memory hit when a memory it rests on changed after it
+  # was written or last confirmed (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
