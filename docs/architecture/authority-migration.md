@@ -340,16 +340,12 @@ prediction. A full verification of every scope never runs inside the window.
 
 ## After the move
 
-A later release deletes the ClickHouse authority's path:
+The deployment runs on the Postgres authority. Its ClickHouse record says `postgres`, so
+a build configured for the ClickHouse authority refuses to boot on it.
 
-- every `pg.enabled()` branch's ClickHouse side;
-- the write leases;
-- the ClickHouse write fence;
-- the writes to ClickHouse's `idempotency` table;
-- the setting value `clickhouse`.
-
-That release refuses to boot on a ClickHouse record, naming this command. On a
-`migrating` record, it says to finish with this build's `--apply` or `--abort`.
+The ClickHouse authority stays supported. A deployment on ClickHouse alone, including
+[Loom Lite](loom-lite.md), keeps running on it, and this command removes none of its
+code paths. A deployment moves when it wants the Postgres write path at its scale.
 
 ## Observability and runbook
 
