@@ -26728,6 +26728,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "learnings": {
+     "prog": "loom learnings",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -26824,7 +26848,8 @@
     "instructions": "loom instructions",
     "repo-group": "loom repo-group",
     "docs": "loom docs",
-    "agent-use": "loom agent-use"
+    "agent-use": "loom agent-use",
+    "learnings": "loom learnings"
    },
    "choices_help": [
     {
@@ -27296,6 +27321,11 @@
      "dest": "agent-use",
      "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
      "metavar": "agent-use"
+    },
+    {
+     "dest": "learnings",
+     "help": "List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`).",
+     "metavar": "learnings"
     }
    ]
   }
