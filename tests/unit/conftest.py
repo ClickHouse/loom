@@ -1014,13 +1014,13 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document write records its sections and anchors once its row is in
     (`document_effects.after_publish_many`; a move and a restore first carry them,
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
-    `knowledge.list` read them back (`anchor_views.read`, `document_parses.page_parses`).
-    Unit fakes of the document store hold none of them, so writes record nothing and reads
-    find none unless a test is marked `document_anchors`."""
+    `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
+    `document_parses.page_parses`). Unit fakes of the document store hold none of them, so
+    writes record nothing and reads find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
-    from server.knowledge.app import anchor_views, anchoring, document_effects
+    from server.knowledge.app import anchor_views, anchoring, document_effects, document_reads
     from server.knowledge.app.anchoring import AnchorOutcome
     from server.knowledge.store import document_parses
 
@@ -1036,15 +1036,20 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _carried(*_a: object, **_k: object) -> None:
         return None
 
+    async def _unmarked(*_a: object, **_k: object) -> list[object]:
+        return []
+
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
+        document_reads._outline_marks,
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
+    document_reads._outline_marks = _unmarked  # type: ignore[assignment]
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
@@ -1052,6 +1057,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     (
         document_effects.after_publish_many,
         anchor_views.read,
+        document_reads._outline_marks,
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
@@ -1759,6 +1765,21 @@ def _vector_read_state_not_probed() -> Iterator[None]:
     patch_parts.reset()
 
 
+@pytest.fixture
+def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A deployment with the codes switch on whose replicas know the codes setting, so a
+    read of a coded table is codes first. The table readings start empty
+    (`_vector_read_state_not_probed`); a test that wants a patch part or a plain column
+    sets that reading."""
+    from server.core.vectors import quantized_setting
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    quantized_setting.set_quantized_codes_supported(True)
+    yield
+    quantized_setting.set_quantized_codes_supported(None)
+
+
 @pytest.fixture(autouse=True)
 def _revocation_snapshot_loaded() -> Iterator[None]:
     """A unit test models a booted process: the revocation snapshot, the
@@ -1962,4 +1983,6 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
+    # A forget's ordered take refuses a zero wait; uncontended it never waits.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
     return keeper

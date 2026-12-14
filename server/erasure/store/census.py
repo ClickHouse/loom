@@ -778,6 +778,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # content. Every step also purges the mirrors; this one writes them `deleted`.
     "knowledge_mirrors.forget": ("loom.knowledge_mirrors",),
     "collections.forget_owner": ("loom.collections", "loom.namespaces"),
+    # A namespace's document rules: a repository id, switches and the setters' names; no
+    # document text. Deleted with the namespace; a user erasure blanks the user's names.
+    "living_documents.delete": ("loom.document_rules",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
@@ -1031,7 +1034,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no memory content."
     ),
     "loom.namespace_types": "per-type retention/dedup configuration.",
-    "loom.namespace_visits": "last-seen per (subject, namespace) for the namespace picker.",
+    "loom.namespace_visits": (
+        "last-seen per (subject, namespace): the picker's new flag and the take-up a visit records."
+    ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": "admin-registered kinds/names for the ontology.",
     "loom.namespace_snapshots": (

@@ -1,9 +1,10 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { getMemory } from "../../api";
 import { getKnowledge } from "../../api/knowledge";
-import { updateReport, type ReportDetail, type ReportResolution } from "../../api/reports";
+import { REASON_MAX, updateReport, type ReportDetail, type ReportResolution } from "../../api/reports";
 import { toast } from "../../components/Toast";
 import { Alert, ChoiceGroup, fieldError, ListTime, Loading, MetaList, MetaRow, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -12,7 +13,13 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { REPORT_REASON_WORDS, resolveFailureWords, TARGET_UNREADABLE } from "../../lib/reportReasons";
-import { CHANGED_ELSEWHERE, WRITING } from "../../lib/reportWords";
+import {
+  CHANGED_ELSEWHERE,
+  RESOLVE_LEAVES_OPEN,
+  RESOLVE_NOTE,
+  RESOLVE_NOTE_HINT,
+  WRITING,
+} from "../../lib/reportWords";
 import { versionTime } from "../../lib/versionTime";
 
 /** What the read of the reported item answered. `failed` with no error is an answer that
@@ -78,6 +85,9 @@ export interface ReportResolveDialogProps {
   namespace: string;
   /** The report as the dialog under this one read it. */
   report: ReportDetail;
+  /** A correction the report's dialog lists is open: a resolve leaves it so, which the
+   *  form says. */
+  correctionOpen: boolean;
   /** Read the report again, and the list behind it. Settles when the report's read does. */
   onChanged: () => Promise<void>;
   onClose: () => void;
@@ -97,13 +107,23 @@ export interface ReportResolveDialogProps {
  * memory at a key (the namespace's shared copy, or the row of one agent) or a document at
  * an address. The dialog reads nothing first: the server reads the item and its revision.
  *
+ * Both forms take an optional note, sent trimmed as the resolve's `reason` when it is not
+ * empty: the report shows it to its reporter with the resolution.
+ *
  * Every resolve names the version of the report on screen. One runs at a time, and nothing
  * is sent again without a press. A refusal is one alert in the dialog, in the words of the
  * rule the server names (`resolveFailureWords`), and the dialog stays open with what was
  * typed. After a version conflict the report is read again and the next press names its
  * new version; a report that was not found closes the dialog.
  */
-export function ReportResolveDialog({ org, namespace, report, onChanged, onClose }: ReportResolveDialogProps) {
+export function ReportResolveDialog({
+  org,
+  namespace,
+  report,
+  correctionOpen,
+  onChanged,
+  onClose,
+}: ReportResolveDialogProps) {
   const isItem = !!report.target_kind;
   const memory = report.target_kind === "memory";
   const reported = report.target_version_text ?? "";
@@ -115,6 +135,7 @@ export function ReportResolveDialog({ org, namespace, report, onChanged, onClose
   const [key, setKey] = useState("");
   const [agent, setAgent] = useState("");
   const [address, setAddress] = useState("");
+  const [note, setNote] = useState("");
   // The field error shows from the first press on.
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -153,10 +174,12 @@ export function ReportResolveDialog({ org, namespace, report, onChanged, onClose
     inFlight.current = true;
     setBusy(true);
     setLine(null);
+    const reason = note.trim();
     try {
       await updateReport({ org, namespace }, report.report_id, {
         action: "resolve",
         ...resolution,
+        ...(reason ? { reason } : {}),
         expected_version: report.version,
       });
       // Said only on the report it is about: the dialog under this one may have left it.
@@ -238,10 +261,13 @@ export function ReportResolveDialog({ org, namespace, report, onChanged, onClose
       className="w-full max-w-[520px]"
       // Over the report's own dialog.
       layer="confirm"
-      // The item's form has no field: the reader starts at the dialog, not on Cancel.
+      // The item's form has one field, and it is optional: the reader starts at the dialog,
+      // where the two revisions are read first, not in the note.
       initialFocus={isItem ? "dialog" : "first"}
     >
       <form noValidate className="space-y-4" onSubmit={submit}>
+        {/* In view when the dialog opens, so a status and no alert. */}
+        {correctionOpen && <Alert role="status" state="warning" text={RESOLVE_LEAVES_OPEN} />}
         {isItem ? (
           <>
             <MetaList>
@@ -337,6 +363,20 @@ export function ReportResolveDialog({ org, namespace, report, onChanged, onClose
             )}
           </>
         )}
+        <div>
+          <TextAreaField
+            label={RESOLVE_NOTE}
+            value={note}
+            onChange={setNote}
+            readOnly={busy}
+            maxLength={REASON_MAX}
+            rows={2}
+            aria-describedby={`${id}note`}
+          />
+          <p id={`${id}note`} className="m-0 mt-1 text-xs text-text-muted">
+            {RESOLVE_NOTE_HINT}
+          </p>
+        </div>
         {line && <Alert role="alert" state="danger" text={line} />}
         <ModalFooter>
           <Unavailable reason={busy ? WRITING : null}>

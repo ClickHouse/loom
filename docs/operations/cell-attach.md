@@ -203,7 +203,7 @@ the cell `serving` ([design](../architecture/cells.md#a-later-cells-attach)). Be
    `recording` clauses are the first cell's: a later cell is `enforced` from prepare.
 
 ```bash
-# --dry-run prints the configured and end-user orgs it would place
+# --dry-run prints the configured orgs it would place
 loom cell attach --cell <cell> --dry-run \
   --ch-allow-user <servers' ClickHouse user> --pg-allow-role <servers' Postgres role>
 loom cell attach --cell <cell> \
@@ -212,16 +212,14 @@ loom cell attach --cell <cell> \
 
 It places the configured orgs of both values of its pair (`oidc_jit_org`, the
 `self_signup_org` of a cell with signup on, its code and tracker orgs), past its closed mark
-and `placements_max`, and its end-user issuers' exact orgs while it has room; an end-user
-org it does not place, and every org of a trailing-star pattern, is placed at its first
-sign-in. Prepare refuses a configured or exact end-user org another cell holds, and
-another spelling of a configured one. One another cell took since prepare refuses the
-attach before any placement, naming the org and the cell: clear the cell's state
-([fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state)), run
-`loom cell remove --cell <cell>`, and prepare it again without that configured or end-user
-org. Once it serves, a later cell serves the orgs it places itself, and takes created orgs
-(`org.create`, self-service sign-up) when neither it nor the first cell signs in through an
-IdP ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
+and `placements_max`; an end user's org is placed at its first sign-in. Prepare refuses a
+configured org another cell holds, and another spelling of one. One another cell took since
+prepare refuses the attach before any placement, naming the org and the cell; recover with
+[fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then run
+`loom cell remove --cell <cell>`, and prepare it again without that configured org. Once it
+serves, a later cell serves the orgs it places itself, and takes created orgs (`org.create`,
+self-service sign-up) when neither it nor the first cell signs in through an IdP
+([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
 
 ## Related
 

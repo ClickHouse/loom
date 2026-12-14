@@ -553,9 +553,10 @@ default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
 `LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401 outside the
-workload-token bearer mode, or Gemini's 400 `API_KEY_INVALID`) charges none of its org's
-rows an attempt: the pass records it as a failed leg, and the org's repositories are
-left out of the scans until the oldest such refusal is one full-scan interval old
+workload-token bearer mode, or Gemini's 400 for a bad key, from its own API or its
+OpenAI-compatible endpoint) charges none of its org's rows an attempt: the pass records
+it as a failed leg, and the org's repositories are left out of the scans until the
+oldest such refusal is one full-scan interval old
 (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
 do not fill the version-ordered page every pass reads. Every waiting org is then asked
 again in one scan from version 0. A 403 stays each text's failure, since a proxy can
@@ -1855,8 +1856,9 @@ files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
 `integrations/code-hook/`, the closure of the entry's, the flusher's, the OpenCode
-module's and the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
-starts rather than imports) imports with Cursor's session-capture script
+module's, the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
+starts rather than imports) and the checkout check's (`bin/loom-code-check.mjs`, which
+`loom doctor --client` runs) imports with Cursor's session-capture script
 (`integrations/cursor/cursor-session-hook.sh`) and a `code-hook.json` that carries the
 plugin's version, and the wheel ships it.
 

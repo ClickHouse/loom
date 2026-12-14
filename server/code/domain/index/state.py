@@ -28,13 +28,14 @@ STAGE_KEY = "bootstrap_stage"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
 # The state row a repair writes only when it ran to its end with no failed file: its
-# value is the commit it repaired. An aborted repair still records `NAME_TABLE_KEY` (the
+# value is the commit it repaired and its detail the paths it reached. An aborted repair still records `NAME_TABLE_KEY` (the
 # state generation moves with the rows it wrote) but never this.
 REPAIR_DONE_KEY = "repair_done"
 # The most paths one `repair_done` row names. Its detail lists the files the repair
 # covered, newest repair last, so the row stays a few tens of KiB; past the bound the oldest
 # are dropped, and a path left out is never settled by it (the pair stays unstable until a
 # repair names it again or a new commit lands).
+# not a setting: it bounds the size of a stored state row that every build reads
 REPAIR_COVER_MAX = 500
 # A file whose compiler-tier document the tier's last delta for it skipped (it failed
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`

@@ -121,6 +121,18 @@ export async function reviseMemoryById(
   });
 }
 
+/** The answer of memory.redact. The three counts are what was removed with the version:
+ *  decision records, cached answers and precedents made from it. A server that does not
+ *  count one leaves it out. */
+export interface RedactAnswer {
+  redacted: boolean;
+  refused_head: boolean;
+  redacted_at?: string | null;
+  records_deleted?: number;
+  cache_rows_deleted?: number;
+  precedent_rows_deleted?: number;
+}
+
 /** POST /v1/memory.redact (ADMIN): scrub one past version's value, keeping its row and
  *  audit trail. The live version is refused (`refused_head`); `redacted: false` otherwise
  *  means the version is not recorded or the caller is not admin of its namespace. */
@@ -129,7 +141,7 @@ export async function redactMemoryVersion(
   memoryId: string,
   versionText: string,
   reason: string,
-): Promise<{ redacted: boolean; refused_head: boolean }> {
+): Promise<RedactAnswer> {
   // Under the Postgres storage authority the redaction first waits until no server process can
   // still be copying the version into ClickHouse, which can outlast the 60 s default.
   return post(
@@ -152,13 +164,16 @@ export interface AmendAnswer {
 
 /** POST /v1/memory.amend: `value` as what the key held from `span.from` up to, not
  *  including, `span.to`. The current text is kept; `amended: false` means no live row
- *  carries the key. `id` is the row's own identity (`rowIdentity`). */
+ *  carries the key. `id` is the row's own identity (`rowIdentity`). `ifMatchSha256` is the
+ *  hash of the current value as the caller read it: the server refuses the amend with
+ *  409 PRECONDITION_FAILED once that value moved. A caller that read no hash sends none. */
 export async function amendMemory(
   id: Identity,
   memoryKey: string,
   span: { from: string; to: string },
   value: unknown,
   reason: string,
+  ifMatchSha256?: string,
 ): Promise<AmendAnswer> {
   return post("/v1/memory.amend", {
     ...id,
@@ -167,5 +182,6 @@ export async function amendMemory(
     valid_from: span.from,
     valid_to: span.to,
     ...(reason ? { reason } : {}),
+    ...(ifMatchSha256 ? { if_match_sha256: ifMatchSha256 } : {}),
   });
 }

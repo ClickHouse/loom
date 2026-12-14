@@ -51,7 +51,7 @@ def posted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         answer: dict[str, Any] = {"status": "ok", "profiles": []}
 
     server = Server()
-    monkeypatch.setattr(cli, "resolve_token", lambda token: (token, "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: (args.token, "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "declares", lambda: True)
 

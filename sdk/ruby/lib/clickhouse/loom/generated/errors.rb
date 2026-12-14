@@ -555,7 +555,7 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
-    # `LOCKED`: Server code
+    # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), or a document mirrored from a repository file (edit that file and commit).
     class Locked < Error
       CODE = "LOCKED"
     end
@@ -820,7 +820,7 @@ module ClickHouse
       CODE = "PAST_TIME_UNSUPPORTED"
     end
 
-    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for all bodies at once (`limit_bytes`); no retry would admit it.
+    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for one body (`limit_bytes`: its body pool less the tenant reserve); no retry would admit it.
     class PayloadTooLarge < Error
       CODE = "PAYLOAD_TOO_LARGE"
     end

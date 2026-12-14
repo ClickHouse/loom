@@ -156,8 +156,7 @@ class FilesMixin(CodeRepoBase):
         return [str(r["path"]) for r in rows]
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
-        """The live file paths of one language (the SQL files a folder vote
-        may decide)."""
+        """The live file paths of one language."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL
@@ -480,9 +479,10 @@ class FilesMixin(CodeRepoBase):
         scan. Each is written after the rows its repair wrote, so an idle branch settles
         without a new commit. A repair still running, aborted or failed in a file, or none,
         leaves its tombstones counted, as does a tombstone written after the record, a path
-        the record does not name (or names past its bound) and a record of another head. A chunk an embedding pass rewrites after the head keeps
-        the commit it was written at, which can be an older one, so it reads as unstable until
-        the next commit, and no repair record settles it.
+        the record does not name (or names past its bound) and a record of another head. A
+        chunk an embedding pass rewrites after the head keeps the commit it was written at,
+        which can be an older one, so it reads as unstable until the next commit, and no
+        repair record settles it.
         Row versions are the writers' clocks and the head's is past its key's newest row
         (`set_state`), so this build's commits are fenced by their slice cursor, not by
         this check. A previous-build row on a clock that trails the head's by more than

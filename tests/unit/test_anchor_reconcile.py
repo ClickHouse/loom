@@ -8,10 +8,11 @@ org's backfill then takes days), a first cycle that reaches repository documents
 (their baselines start hours late), a cursor left on the trunk phase after it ended, an
 org that pages again at once after a quiet cycle, a probe that walks the org's documents
 from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
-focus items served past the pass's budget, a wave that reads more than 32 MiB of text, a
-wave whose plans each read their own parse record and targets, a document that fails to
-plan without the pass counting the failure, and an org's failure that stops the other
-orgs or leaves its text out of the log."""
+focus items served past the pass's budget, a setter's item served from rules a replica
+has not seen yet, a wave that reads more than 32 MiB of text, a wave whose plans each
+read their own parse record and targets, a document that fails to plan without the pass
+counting the failure, and an org's failure that stops the other orgs or leaves its text
+out of the log."""
 
 from __future__ import annotations
 
@@ -285,6 +286,53 @@ async def test_focus_items_stop_when_the_pass_budget_ends(
     assert len(left) == 2
 
 
+async def test_a_repository_focus_item_pages_on_its_scoped_keys(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scoped key with no documents row neither ends the item nor holds its place."""
+    scoped = [("docs", "doc://0.md"), ("docs", "doc://1.md"), ("docs", "doc://2.md")]
+
+    async def page(org: str, repo_id: str, after: Any, *, batch: int) -> list[tuple[str, str]]:
+        return [k for k in scoped if after is None or k > tuple(after)][:batch]
+
+    async def rows(org: str, ks: Any, **_: Any) -> list[dict[str, Any]]:
+        return [_row(ns, uri) for ns, uri in ks if uri != "doc://1.md"]
+
+    monkeypatch.setattr(document_parses, "scoped_page", page)
+    monkeypatch.setattr(documents, "reconcile_rows", rows)
+    await anchor_reconcile.focus(ORG, repo_id="r1")
+    await anchor_reconcile._focused(ORG, AnchorPassResult(), until=float("inf"))
+    (item,) = (await code.worker_cursors(f"focus/{ORG}/r/", namespace="code_doc_anchors")).values()
+    assert json.loads(item)["after"] == ["docs", "doc://1.md"]
+    await anchor_reconcile._focused(ORG, AnchorPassResult(), until=float("inf"))
+    assert world["reparsed"] == [[("docs", "doc://0.md")], [("docs", "doc://2.md")]]
+    assert await code.worker_cursors(f"focus/{ORG}/r/", namespace="code_doc_anchors") == {}
+
+
+async def test_a_scope_item_reads_with_sequential_consistency_and_another_kind_waits(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A setter stores its rules before its item: a page read on a replica that has the
+    item but not yet the rules would find every record current and end the item. An item
+    of a kind this build does not know is left for the build that wrote it."""
+    from server.core.ch import sequential_reads_active
+
+    sequential: list[bool] = []
+
+    async def rows_of(org: str, rows: Any, result: Any) -> int:
+        sequential.append(sequential_reads_active())
+        return 0
+
+    monkeypatch.setattr(anchor_reconcile, "_reconcile_rows", rows_of)
+    await anchor_reconcile.focus(ORG, namespace="docs")
+    await anchor_reconcile._focus_item(ORG, "x", {"later": True})
+    for _ in range(2):
+        await anchor_reconcile._focused(ORG, AnchorPassResult(), until=float("inf"))
+    assert sequential == [True, True]
+    assert await code.worker_cursors(f"focus/{ORG}/n/", namespace="code_doc_anchors") == {}
+    assert await code.worker_cursors(f"focus/{ORG}/x/", namespace="code_doc_anchors")
+
+
 def test_a_wave_holds_at_most_its_count_and_32_mib_of_text() -> None:
     big = anchor_reconcile.RECONCILE_WAVE_BYTES // 2 + 1
     docs = [
@@ -463,11 +511,11 @@ def _deleted_row() -> Any:
     )
 
 
-def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker(
+def test_a_deleted_document_is_planned_as_its_last_writers_delete_through_the_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A delete no write's effects saw (an N-1 delete, a crash) closes the document's
-    marks `document_deleted` in its last writer's name, with channel `worker`."""
+    """A delete no write's effects saw (an N-1 delete, a crash) is planned in its last
+    writer's name, with channel `worker`."""
     seen: dict[str, Any] = {}
 
     async def delete_plan(org: str, ns: str, uri: str, **kw: Any) -> str:
@@ -479,15 +527,8 @@ def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker
     assert (
         asyncio.run(anchor_reconcile._plan(_deleted_row(), at, anchoring.WaveReads({}))) == "plan"
     )
-    close = seen["close"]
-    assert seen["address"] == (ORG, "docs", "doc://gone.md") and seen["writer"] == "agent:bot"
-    assert (close.how, close.by, close.by_kind, close.channel, close.at) == (
-        "document_deleted",
-        "agent:bot",
-        "agent",
-        "worker",
-        at,
-    )
+    assert seen["address"] == (ORG, "docs", "doc://gone.md")
+    assert (seen["writer"], seen["at"], seen["channel"]) == ("agent:bot", at, "worker")
 
 
 async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_lives(
@@ -502,7 +543,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
             "revision": 1,
             "parse_version": anchor_reconcile.anchor_grammar.PARSE_VERSION,
             "rules_digest": "",
-            "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([]),
+            "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0),
             "repo_ids": [],
             "scope_via": "none",
             "scope_ref": "",
@@ -519,8 +560,8 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
     async def currency(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
         return current
 
-    async def digest(org: str, repo_ids: Any) -> str:
-        return ""
+    async def rules_now(org: str, namespace: str, repo_ids: Any) -> Any:
+        return SimpleNamespace(digest=lambda: "")
 
     waves: list[list[str]] = []
 
@@ -529,7 +570,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
         return len(docs)
 
     monkeypatch.setattr(document_parses, "currency", currency)
-    monkeypatch.setattr(anchor_reconcile.anchoring, "rules_digest", digest)
+    monkeypatch.setattr(anchor_reconcile.anchoring, "rules_now", rules_now)
     monkeypatch.setattr(anchor_reconcile, "_wave", wave)
 
     def doc(uri: str, deleted: bool = False) -> dict[str, Any]:
@@ -538,6 +579,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
             "version": 1,
             "content_sha256": "h",
             "tags": [],
+            "auto_anchors_off": 0,
             "superseded_at": gone,
         }
 
@@ -567,23 +609,29 @@ async def test_a_loom_repo_name_configured_later_is_rescoped(
             raise RegistryUnread("not read yet")
         return known.get(ref, "")
 
-    async def digest(org: str, repo_ids: Any) -> str:
-        return ""
+    async def rules_now(org: str, namespace: str, repo_ids: Any) -> Any:
+        return SimpleNamespace(digest=lambda: "")
 
     monkeypatch.setattr(anchor_reconcile.anchoring, "frontmatter_repo_id", frontmatter_repo_id)
-    monkeypatch.setattr(anchor_reconcile.anchoring, "rules_digest", digest)
+    monkeypatch.setattr(anchor_reconcile.anchoring, "rules_now", rules_now)
     cur: Any = {
         "content_sha256": "h",
         "doc_version": 1,
         "parse_version": anchor_reconcile.anchor_grammar.PARSE_VERSION,
         "rules_digest": "",
-        "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([]),
+        "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0),
         "repo_ids": [],
         "scope_via": "frontmatter",
         "scope_ref": "acme/widgets",
         "tombstoned_at": None,
     }
-    doc: Any = {"content_sha256": "h", "version": 1, "tags": []}
+    doc: Any = {
+        "namespace": "docs",
+        "content_sha256": "h",
+        "version": 1,
+        "tags": [],
+        "auto_anchors_off": 0,
+    }
     rules = anchor_reconcile._Rules(ORG)
     assert await anchor_reconcile.needs(ORG, cur, doc, rules) is False
     known["acme/widgets"] = "0123456789"

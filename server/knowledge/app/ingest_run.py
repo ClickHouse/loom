@@ -67,6 +67,7 @@ from server.knowledge.app import (
     datasets,
     document_effects,
     document_gate,
+    document_rules,
     ingest_jobs,
     source_claims,
 )
@@ -410,19 +411,36 @@ async def _still_to_publish(
     job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published, lease: Any
 ) -> None:
     """What a publish checks again under the source's claim: the job is not cancelled,
-    the source is as it was read (`_check_unchanged`) and this run still holds the job."""
+    the source is as it was read (`_check_under_claim`) and this run still holds the job."""
     if await _cancelled(job):
         raise JobFailed("cancelled", "cancelled before it was published")
-    await _check_unchanged(job, prior, datasets_read)
+    await _check_under_claim(job, prior, datasets_read)
     if not lease.held:
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
 
 
-async def _check_unchanged(
+def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
+    """JobFailed with the refusal's reason and sentence when the review refuses this
+    publish over the source's newest row `prior` (`document_rules.judge`: the source is a
+    repository's document, whose text is edited in its file)."""
+    refused = document_rules.refusal(
+        "knowledge.ingest",
+        org=job["org"],
+        uri=job["source_uri"],
+        actor=str(job["actor"]),
+        prior=prior,
+        write_tags=list(job["tags"]),
+    )
+    if refused is not None:
+        raise JobFailed(str(refused.extra["reason"]), refused.message)
+
+
+async def _check_under_claim(
     job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published
 ) -> None:
     """Under the source's claim: JobFailed("revision_conflict") when the source is no
-    longer as it was when this publish decided its revision; a retry when one of its
+    longer as it was when this publish decided its revision; the review's refusal over
+    that unchanged head (`_judge`, the verdict that decides); a retry when one of its
     datasets was approved since the publish read them (`datasets.check_unchanged`)."""
     uri = job["source_uri"]
     # Read with sequential consistency: a write that released the claim just before this
@@ -435,6 +453,7 @@ async def _check_unchanged(
     # every earlier one in FINAL.
     if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
+    _judge(job, prior)
     await datasets.check_unchanged(job, datasets_read)
 
 
@@ -550,7 +569,9 @@ async def _publish(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
             await _still_to_publish(job, prior, datasets_read, lease)
-            row = _document_row(job, parsed, version=version, revision=revision, now=now)
+            row = _document_row(
+                job, parsed, prior=prior, version=version, revision=revision, now=now
+            )
             effects = WriteContext.stored(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior
             )
@@ -581,12 +602,19 @@ async def _publish(
 
 
 def _document_row(
-    job: dict[str, Any], parsed: Parsed, *, version: int, revision: int, now: datetime
+    job: dict[str, Any],
+    parsed: Parsed,
+    *,
+    prior: DocumentRow | None,
+    version: int,
+    revision: int,
+    now: datetime,
 ) -> DocumentInsertRow:
-    """The loom.documents row the job publishes: its extracted text, original and
-    artifact, at `version` and `revision`."""
+    """The loom.documents row the job publishes over `prior`: its extracted text,
+    original and artifact, at `version` and `revision`."""
     return documents_repo.build_document_row(
         **_author(job),
+        prior=prior,
         org=job["org"],
         namespace=job["namespace"],
         source_uri=job["source_uri"],
@@ -644,14 +672,16 @@ async def _insert_document(
     return True
 
 
-async def _refuse_past_quota(job: dict[str, Any]) -> None:
-    """A new source of an org at its documents limit ends the job before anything is
-    extracted or embedded; the source's row is read only for an org with no room."""
+async def _refuse_early(job: dict[str, Any]) -> None:
+    """End the job before anything is extracted or embedded when the review refuses it
+    over the source's newest row (advisory: the publish judges again under the claim),
+    or when it is a new source of an org at its documents limit."""
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    _judge(job, prior)
     room = await org_quota.room(org, org_quota.DOCUMENTS)
     if room is None or room > 0:
         return
-    prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     try:
         org_quota.refuse_past_room(org, org_quota.DOCUMENTS, documents_repo.new_source(prior), room)
     except QuotaExceededError as e:
@@ -704,7 +734,7 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         job, state="processing", stage=ingestions.PARSE, attempts=int(job["attempts"]) + 1
     )
     try:
-        await _refuse_past_quota(job)
+        await _refuse_early(job)
         parsed = await _parse(job)
         job = await _save(
             job,

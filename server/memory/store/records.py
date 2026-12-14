@@ -3,13 +3,14 @@ tombstone copies."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -116,6 +117,20 @@ SELECT memory_key, record_json, created_at,
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}"""
+
+
+# The keys of the active decision records each run of `{rids}` recorded, its newest
+# `{per}` a run. A record names its run only inside its JSON, so the read parses every
+# active decision record of the namespace: once per namespace, for any number of runs.
+_DECISION_KEYS_FOR_RUNS = f"""
+SELECT JSONExtractString(record_json, 'run_id') AS rid, memory_key, max(created_at) AS made
+FROM loom.memory_records FINAL
+WHERE {_ACTIVE}
+  AND JSONExtractString(record_json, 'run_id') IN {{rids:Array(String)}}
+GROUP BY rid, memory_key
+ORDER BY made DESC
+LIMIT {{per:UInt32}} BY rid
+LIMIT {{lim:UInt32}}"""
 
 
 class ActiveRecord(NamedTuple):
@@ -254,7 +269,7 @@ async def active_decision_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`."""
+    """The active decision records under `keys`, the keys bound a slice at a time."""
     ch = ch or _default_client()
     params = {
         "org": org,
@@ -263,11 +278,35 @@ async def active_decision_records(
         "keys": keys,
         "proposed": PROPOSED_TAG,
     }
-    rows = await ch.query_all(_ACTIVE_DECISION_RECORDS, params=params)
+    rows = await query_all_sliced(ch, _ACTIVE_DECISION_RECORDS, params, "keys")
     return [
         DecisionRecord(r["memory_key"], r["record_json"], r["created_at"], bool(r["proposed"]))
         for r in rows
     ]
+
+
+async def decision_keys_for_runs(
+    org: str,
+    namespace: str,
+    run_ids: Sequence[str],
+    *,
+    per_run: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """`(run_id, memory_key)` of the active decision records each of `run_ids` recorded in
+    the namespace, newest first, at most `per_run` a run. The ids are bound a slice at a
+    time; each slice parses every active decision record of the namespace."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "schema": SCHEMA_NAME,
+        "rids": list(run_ids),
+        "per": per_run,
+        "lim": per_run * len(run_ids),
+    }
+    rows = await query_all_sliced(ch, _DECISION_KEYS_FOR_RUNS, params, "rids")
+    return [(str(r["rid"]), str(r["memory_key"])) for r in rows]
 
 
 async def live_writer_record(

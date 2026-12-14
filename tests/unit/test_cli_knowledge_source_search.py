@@ -52,7 +52,7 @@ class Server(list[dict[str, Any]]):
 @pytest.fixture
 def posted(monkeypatch: pytest.MonkeyPatch) -> Server:
     server = Server()
-    monkeypatch.setattr(cli, "resolve_token", lambda token: (token, "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: (args.token, "flag"))
 
     def _post(
         base: str, op: str, body: dict[str, Any], token: str, timeout: float | None = None

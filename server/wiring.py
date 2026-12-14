@@ -73,9 +73,10 @@ def wire() -> None:
     )
     use_policy(
         ConsentPolicy(
-            fence_names=lambda org, kind, value: refusals.erasure_fence_names(org, kind, value),
+            fence=lambda org, kind, value: refusals.erasure_fence(org, kind, value),
             lease_client=lambda ch: refusals._lease_client(ch),
-            lock_postgres=lambda *args, **kwargs: refusals.lock_postgres(*args, **kwargs),
+            lock_erasure=lambda *args, **kwargs: refusals.lock_erasure(*args, **kwargs),
+            lock_namespaces=lambda *args, **kwargs: refusals.lock_namespaces(*args, **kwargs),
             record_clickhouse=lambda *args, **kwargs: refusals.record_clickhouse(*args, **kwargs),
             record_postgres=lambda *args, **kwargs: refusals.record_postgres(*args, **kwargs),
         )

@@ -377,12 +377,12 @@ test("an idle Memories tab issues only its watermark poll and runs no long task"
   expect(idleLong, `no long task over 50 ms while idle (saw ${idleLong.map(Math.round).join(", ")})`).toEqual([]);
 });
 
-// The Audit log page asks for the four fields its rows read.
+// The Audit log page asks for the six fields its rows read.
 test("the Audit log list asks for the fields its rows read", async ({ page }) => {
   const calls = await installApi(page);
   await page.goto("/admin/activity", { waitUntil: "domcontentloaded" });
   await expect.poll(() => calls.audit.length).toBeGreaterThanOrEqual(1);
-  expect(calls.audit[0].fields).toEqual(["ts", "event_type", "actor", "subject"]);
+  expect(calls.audit[0].fields).toEqual(["ts", "event_type", "actor", "subject", "namespace", "request_id"]);
 });
 
 // Interactions are counted. On the 100-row fixture at 4x, the longest event-timing entry

@@ -98,11 +98,14 @@ def _ts_methods() -> dict[str, str]:
 
 
 def _help(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
-    """What `loom <argv> --help` prints, for a command that exists."""
+    """What `loom <argv> --help` prints, for a command that exists. `loom call --help`
+    returns from `main`; every other command's help exits the process."""
     capsys.readouterr()
-    with pytest.raises(SystemExit) as exit_:
-        cli.main([*argv, "--help"])
-    assert exit_.value.code == 0, f"loom {' '.join(argv)} is not a command"
+    try:
+        code: object = cli.main([*argv, "--help"])
+    except SystemExit as exit_:
+        code = exit_.code
+    assert code == 0, f"loom {' '.join(argv)} is not a command"
     return capsys.readouterr().out
 
 

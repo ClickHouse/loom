@@ -1,0 +1,114 @@
+"""Every list a run read binds stays within one bound field at its scale limit.
+
+ClickHouse refuses a bound parameter over 128 KiB and Loom slices a list at
+`FIELD_BYTES`. Each statement here is called through its store function, with a
+recording client, at the largest list it is given, and every list field it binds
+must fit one field. A slice is cut short only by a LIMIT below the elements it holds,
+so each statement's LIMIT is checked against the rows one slice can return.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any
+
+import pytest
+
+from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
+from server.core.repo_base import query_all_sliced
+from server.memory.store import records
+from server.tasks.store import runs as runs_store
+
+# 5,000 runs of 128-character ids in one namespace: a fleet read at its scale limit.
+PAIRS = [("team-namespace", f"{i:0128d}") for i in range(5_000)]
+RUN_IDS = [run_id for _, run_id in PAIRS]
+
+
+class _Recording:
+    """Records each statement and its params; answers no rows."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.calls.append((sql, dict(params or {})))
+        return []
+
+
+def _fits(value: list[Any]) -> bool:
+    return len(format_bind_value(value).encode()) <= FIELD_BYTES
+
+
+def _limit(sql: str) -> int:
+    """The statement's last literal LIMIT."""
+    return int(re.findall(r"LIMIT (\d+)", sql)[-1])
+
+
+def test_run_heads_binds_every_slice_in_one_field() -> None:
+    ch = _Recording()
+    asyncio.run(runs_store.run_heads(ch, "o", PAIRS, concurrency=4))
+    assert len(ch.calls) > 1
+    assert sum(len(params["pairs"]) for _, params in ch.calls) == len(PAIRS)
+    for sql, params in ch.calls:
+        assert _fits(params["pairs"])
+        # One row a pair: the LIMIT never cuts a slice short.
+        assert len(params["pairs"]) <= _limit(sql)
+
+
+def test_decision_keys_bind_every_slice_in_one_field() -> None:
+    ch = _Recording()
+    asyncio.run(records.decision_keys_for_runs("o", "n", RUN_IDS, per_run=50, ch=ch))
+    assert len(ch.calls) > 1
+    assert sum(len(params["rids"]) for _, params in ch.calls) == len(RUN_IDS)
+    for _, params in ch.calls:
+        assert _fits(params["rids"])
+        # At most `per` keys a run, and the LIMIT holds every run's.
+        assert params["lim"] >= params["per"] * len(params["rids"])
+
+
+def test_the_decision_record_read_slices_its_keys() -> None:
+    ch = _Recording()
+    keys = [f"decision:{i:064d}" for i in range(2_000)]
+    asyncio.run(records.active_decision_records("o", "n", keys, ch=ch))
+    assert len(ch.calls) > 1
+    assert [k for _, params in ch.calls for k in params["keys"]] == keys
+    assert all(_fits(params["keys"]) for _, params in ch.calls)
+
+
+class _Slow:
+    """Answers each slice with its own values, after a pause, counting the reads that
+    run at once; a slice holding `fail` raises."""
+
+    def __init__(self, fail: str = "") -> None:
+        self.running = self.most = 0
+        self.fail = fail
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        part = (params or {})["ids"]
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            await asyncio.sleep(0.01 if part[0] != "0" * 60 else 0.03)
+            if self.fail in part:
+                raise LookupError(self.fail)
+            return [{"id": value} for value in part]
+        finally:
+            self.running -= 1
+
+
+IDS = [f"{i:060d}" for i in range(5_000)]
+
+
+@pytest.mark.parametrize("concurrency", [1, 4])
+def test_slices_come_back_in_order_with_at_most_concurrency_at_once(concurrency: int) -> None:
+    ch = _Slow()
+    rows = asyncio.run(query_all_sliced(ch, "SELECT", {"ids": IDS}, "ids", concurrency=concurrency))
+    assert [r["id"] for r in rows] == IDS
+    assert ch.most == min(concurrency, len(list(chunks(IDS))))
+
+
+def test_a_failed_slice_raises_its_own_error() -> None:
+    ch = _Slow(fail=IDS[-1])
+    with pytest.raises(LookupError):
+        asyncio.run(query_all_sliced(ch, "SELECT", {"ids": IDS}, "ids", concurrency=4))

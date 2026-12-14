@@ -1,0 +1,107 @@
+"""Every line a `loom docs` command prints of its own is a `CLI_TEXT` key, each one line,
+and every command answers a refusal of the server through `fail()`: its name, the
+server's message and reason on standard error, exit 2."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from string import Formatter
+
+import pytest
+from loom.cli_docs import CLI_TEXT
+
+from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
+
+# The catalogue: the keys of the commands that read, list and confirm documents and turn
+# repository documents on, with what they share.
+KEYS = {
+    "cli.refused",
+    "cli.not_supported",
+    "cli.no_terminal",
+    "cli.declined",
+    "cli.no_such_document",
+    "cli.repo_unknown",
+    "cli.repo_ambiguous",
+    "cli.repo_needed",
+    "cli.repo_no_address",
+    "cli.enable_already_on",
+    "cli.enable_not_admin",
+    "cli.enable_paths",
+    "cli.enable_prompt",
+    "cli.enable_done",
+    "cli.location_repository",
+    "cli.location",
+    "cli.location_document",
+    "cli.stale_scope_usage",
+    "cli.stale_ahead",
+    "cli.stale_refresh_hint",
+    "cli.stale_refresh_refused",
+    "cli.stale_counts",
+    "cli.label.code_changed_body",
+    "cli.label.code_moved",
+    "cli.label.back",
+    "cli.stale_by",
+    "cli.stale_confirm",
+    "cli.stale_needs_writer",
+    "cli.stale_by_commit",
+    "cli.row_missing",
+    "cli.row_changed",
+    "cli.row_changed_note",
+    "cli.confirm_usage",
+    "cli.confirm_seen_usage",
+    "cli.confirm_done",
+    "cli.confirm_not_open",
+    "cli.confirm_revision_moved",
+    "cli.confirm_prompt",
+    "cli.confirm_why.protected",
+    "cli.confirm_commit_list",
+    "cli.confirm_commit_what.moved",
+    "cli.confirm_commit_what.body",
+    "cli.confirm_commit_what.returned",
+    "cli.files.ls_stopped",
+    "cli.files.grep_stopped",
+}
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Wire:
+    return wiring(monkeypatch, tmp_path)
+
+
+def test_the_catalogue_is_the_documented_keys() -> None:
+    assert set(CLI_TEXT) == KEYS
+
+
+@pytest.mark.parametrize("key", sorted(KEYS))
+def test_each_line_formats_to_one_line(key: str) -> None:
+    fields = {name: "x" for _, name, _, _ in Formatter().parse(CLI_TEXT[key]) if name}
+    text = CLI_TEXT[key].format_map(fields)
+    assert text.strip() and "\n" not in text
+
+
+REFUSED = (403, {"detail": {"code": "FORBIDDEN", "message": "needs reader on team"}})
+
+
+@pytest.mark.parametrize(
+    ("args", "op"),
+    [
+        (["ls", "--namespace", "team"], "knowledge_list"),
+        (["cat", "a.md", "--namespace", "team"], "knowledge_get"),
+        (["grep", "x", "--namespace", "team"], "knowledge_grep"),
+        (["stale", "--namespace", "team"], "knowledge_list"),
+        (
+            ["confirm", "knowledge:team/a.md", "--document", "--seen", "a1b2c3d", "--note", "x"],
+            "knowledge_get",
+        ),
+        (["enable", "--repo", "widgets"], "code_repos"),
+    ],
+)
+def test_every_command_answers_a_refusal_through_fail(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str
+) -> None:
+    wired(ScriptedServer(**{op: [REFUSED]}))
+    assert docs(capsys, *args) == (
+        2,
+        "",
+        f"loom docs {args[0]}: needs reader on team (FORBIDDEN)\n",
+    )

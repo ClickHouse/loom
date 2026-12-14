@@ -356,16 +356,18 @@ async def publish_claims(
     claims: list[Claimed], *, refused: Sequence[str], worker: bool = True
 ) -> tuple[int, int]:
     """Publish claimed deliveries, a namespace at a time; how many landed, and how many
-    failed attempts were counted. A namespace whose batch fails is retried claim by
-    claim, and so is a claim taken over from a publish that stopped the process; a
-    claim that fails on its last attempt, owing its search document and not its memory
-    row, publishes a stub of it. A pass that ends without an outcome for a claim
-    (ClickHouse unavailable, a Postgres outage, a cancellation) releases it: taken over
-    again, it counts no attempt (`pg_memory.release`); the worker's cancelled pass keeps
-    the mark of the publish that was running (`_Pass`). The claims of a namespace an
-    erasure holds (`refusals.RefusalLocked`) are released the same way, and the pass
-    goes on to the next namespace. A namespace of an org that is not active now
-    (`org_registry.takes_work` against `refused`) gets nothing, not even a release: its
+    failed attempts were counted. A namespace whose batch fails is retried claim by claim,
+    and so is a claim taken over from a publish that stopped the process; a claim that fails
+    on its last attempt, owing its search document and not its memory row, publishes a stub
+    of it. A pass that ends without an outcome for a claim (ClickHouse unavailable, a
+    Postgres outage, a cancellation) releases it: taken over again, it counts no attempt
+    (`pg_memory.release`); the worker's cancelled pass keeps the mark of the publish that
+    was running (`_Pass`). The claims of a namespace an erasure holds, by its refusal lock
+    (`refusals.RefusalLocked`) or its unfinished ledger row (`refusals.ErasureUnfinished`),
+    are released the same way, and the pass goes on to the next namespace. A session
+    erasure's ledger row reaches only its own session's claims: each claim it refuses is
+    released alone, and the others are published. A namespace of an org that is not active
+    now (`org_registry.takes_work` against `refused`) gets nothing, not even a release: its
     claims wait for their lease to run out."""
     run = _Pass(worker=worker)
     # A namespace at a time, the one holding the oldest claim first (`claim_due`'s order).
@@ -380,7 +382,7 @@ async def publish_claims(
                 continue
             try:
                 await _publish_namespace(group, run)
-            except refusals.RefusalLocked:
+            except (refusals.RefusalLocked, refusals.ErasureUnfinished):
                 log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(group[0]))
                 await pg_memory.release(group)
     except _Stopped:
@@ -404,10 +406,13 @@ def _taken(claims: list[Claimed], refused: Sequence[str]) -> list[Claimed]:
 
 
 async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
-    """One namespace's claims, together, then one by one when that fails, counted on
-    `run` as they go. A Postgres outage is no outcome: the pass ends and releases its
-    claims. A refused statement fails the same way on a retry, so it is the claim's
-    attempt, counted and parked like a refusal by ClickHouse."""
+    """One namespace's claims, together, then one by one when that fails, counted on `run`
+    as they go. A Postgres outage is no outcome: the pass ends and releases its claims. Nor
+    is an erasure's refusal: its refusal lock or a ledger row that reaches the whole
+    namespace holds back the namespace (`publish_claims`), and a claim that only a session
+    erasure's ledger row refuses is released alone. A refused statement fails the same way
+    on a retry, so it is the claim's attempt, counted and parked like a refusal by
+    ClickHouse."""
     limit = settings.pg_delivery_max_attempts
     # Past the limit only a stub is published, of a claim owing only its search document.
     spent = [c for c in group if c.attempts >= limit]
@@ -423,6 +428,10 @@ async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
             batch = []
         except pg.PostgresUnavailableError:
             raise
+        except refusals.ErasureUnfinished as e:
+            if e.whole_namespace:
+                raise
+            log.info("pg_delivery: an erasure holds part of %s; one at a time", _ns(batch[0]))
         except Exception as e:  # each claim is tried on its own below
             why = error_summary(e)
             if await ch_errors.refused_nothing(e, probe=run.worker):
@@ -436,6 +445,10 @@ async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
             run.landed += await _publish_marked([c], run)
         except pg.PostgresUnavailableError:
             raise
+        except refusals.ErasureUnfinished as e:
+            if e.whole_namespace:
+                raise
+            await pg_memory.release([c])  # not tried: no attempt counted
         except Exception as e:  # one revision must not hold back the rest
             if await ch_errors.refused_nothing(e, probe=run.worker):
                 raise _Stopped from e
@@ -464,15 +477,26 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
 
 
 async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None:
-    """A claim whose publish failed on its last attempt (`error`), or that comes back
-    past the limit (None): a stub of its search document when that is all it owes,
-    otherwise parked; counted on `run`."""
+    """A claim whose publish failed on its last attempt (`error`), or that comes back past
+    the limit (None): a stub of its search document when that is all it owes, otherwise
+    parked; counted on `run`. A stub an unfinished erasure refuses was not tried: a failed
+    publish (`error`) still counts, unparked, so the next pass sends only the stub; a claim
+    past the limit is released. A refusal of the whole namespace is raised, after that
+    count, so its other claims are not tried."""
     try:
         if await _publish_stub(c, run):
             run.landed += 1
             return
     except pg.PostgresUnavailableError:
         raise
+    except refusals.ErasureUnfinished as e:
+        if error is not None:
+            run.failed += await pg_memory.record_failure([c], error)
+        if e.whole_namespace:
+            raise  # `publish_claims` releases the namespace's claims
+        if error is None:
+            await pg_memory.release([c])
+        return
     except Exception as e:  # the stub's refusal is the attempt's
         if await ch_errors.refused_nothing(e, probe=run.worker):
             raise _Stopped from e

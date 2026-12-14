@@ -837,9 +837,19 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). If the
-   first boot fails or stalls, never start the old build to take the new one out, as step 3
-   of the upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
+   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
+   new build's fingerprint of its unchanged configuration, which no longer lists its
+   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
+   with the cell's settings and a file of `version: 1` alone
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it
+   the cell's processes stay unready, their reason naming that command. A platform end-user
+   issuer's token for an org placed nowhere now goes to the first cell, which places the org
+   on itself, where a later cell that alone listed the issuer placed it before: set every
+   platform end-user issuer on the first cell too, with the value the other cells have,
+   before its processes start, or such an org's first sign-in answers 401. If the first boot
+   fails or stalls, never start the old build to take the new one out, as step 3 of the
+   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
@@ -862,7 +872,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
      old colour.
 7. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending`, resume what
    step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
-   that waits for the newer build to serve alone runs now.
+   that waits for the newer build to serve alone runs now. On each cell step 6 staged, run
+   `loom cell update --cell <cell> --finish --wait 600`
+   ([finish or revert](./cell-update.md#finish-or-revert)).
 
 A rollback returns the stores to step 5's backups. Every write the new build accepted is
 lost, and every removal it made comes back: a `memory.delete` or `memory.clear`, a

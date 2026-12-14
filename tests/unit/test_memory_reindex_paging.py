@@ -373,6 +373,7 @@ def test_a_cursor_carries_no_identity_in_clear(monkeypatch: Any) -> None:
     [
         "refused key",
         "gemini refused key",
+        "gemini compatible refused key",
         "outage",
         "timeout",
         "asyncio timeout",
@@ -389,12 +390,17 @@ def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) 
 
     from server.embedding._provider import MalformedEmbedding
     from server.llm import customer
-    from tests.unit.test_code_embed_credentials import _gemini_bad_key, _status
+    from tests.unit.test_code_embed_credentials import (
+        _gemini_bad_key,
+        _gemini_compatible_bad_key,
+        _status,
+    )
     from tests.unit.test_memory_reindex_mirror import _run_with
 
     error = {
         "refused key": _status(401),
         "gemini refused key": _gemini_bad_key(),  # a 400, but about the key: no split, no probe
+        "gemini compatible refused key": _gemini_compatible_bad_key(),
         "outage": _status(503),
         "timeout": httpx.ReadTimeout("slow"),
         "asyncio timeout": TimeoutError(),

@@ -51,6 +51,16 @@ def test_the_ruby_count_is_the_table_it_counts() -> None:
     assert "OP_COUNT = OPS.size" in text
 
 
+def test_session_content_table_matches_every_registered_operation() -> None:
+    # Fails when the table lacks a session-content op: the client would send that op on
+    # its own after the store reads protected.
+    text = (sdk_rb_gen.OUT_DIR / "ops.rb").read_text(encoding="utf-8")
+    rows = text.split("SESSION_CONTENT_OPS = [\n", 1)[1].split("      ].freeze", 1)[0]
+    names = [line.strip().rstrip(",").strip('"') for line in rows.splitlines()]
+    assert names == sorted(op.name for op in ALL_OPERATIONS if op.session_content)
+    assert "memory.set" in names and "memory.get" not in names
+
+
 def test_ruby_method_names_follow_the_python_sdk_and_skip_object_methods() -> None:
     assert sdk_rb_gen.split_op("tracker.source.add") == ("tracker", "source_add")
     assert sdk_rb_gen.split_op("memory.import") == ("memory", "import")

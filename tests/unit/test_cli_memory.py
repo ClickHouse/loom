@@ -348,6 +348,107 @@ def test_an_answer_without_protected_says_the_server_does_not_mark(
     ]
 
 
+_DEMOTE = ("--action", "demote", "--spec", '{"confidence_factor": 0.5}', "--reason", "r")
+_DEMOTED: dict[str, Any] = MemoryApplyOutput(
+    action="demote",
+    dry_run=True,
+    target="filter",
+    matched=4,
+    would_apply=3,
+    refused=1,
+    protected={"pinned": 1, "verified": 0, "has_files": 0},
+    rows=[
+        {
+            "memory_key": "note/a",
+            "status": "would_apply",
+            "version": 11,
+            "confidence": 0.8,
+            "confidence_after": 0.4,
+        },
+        {
+            "memory_key": "note/pinned",
+            "status": "would_apply",
+            "version": 12,
+            "pinned": True,
+            "confidence": 1.0,
+            "confidence_after": 0.5,
+        },
+        {
+            "memory_key": "note/floor",
+            "status": "would_apply",
+            "version": 13,
+            "confidence": 0.05,
+            "confidence_after": 0.05,
+        },
+        {
+            "memory_key": "note/locked",
+            "status": "refused",
+            "version": 14,
+            "detail": "locked read_only: hold",
+        },
+    ],
+).model_dump()
+
+
+def test_a_demote_row_prints_its_confidence_before_and_after(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row that states both confidences prints them with two decimals, after its marks
+    and before its detail; a refused row states none and prints as it does for any
+    action. `--json` prints the answer as sent, and a plan row holds no confidence."""
+    _wired(monkeypatch, tmp_path, _Wire(_DEMOTED))
+    code, out, err = _run(capsys, "--tag", "old", *_DEMOTE)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "4 match: 1 pinned, 0 verified, 0 with file rules",
+        "  would_apply note/a confidence 0.80 -> 0.40",
+        "  would_apply note/pinned [pinned] confidence 1.00 -> 0.50",
+        "  would_apply note/floor confidence 0.05 -> 0.05",
+        "  refused note/locked: locked read_only: hold",
+        HINT,
+        "",
+    ]
+    code, out, err = _run(capsys, "--tag", "old", *_DEMOTE, "--json")
+    assert (code, err) == (0, "") and json.loads(out) == _DEMOTED
+
+    out_file = tmp_path / "plan.jsonl"
+    assert _run(capsys, "--tag", "old", *_DEMOTE, "--out", str(out_file))[0] == 0
+    head, *rows = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
+    assert (head["action"], head["demote"]) == ("demote", {"confidence_factor": 0.5})
+    assert [row["memory_key"] for row in rows] == ["note/a", "note/pinned", "note/floor"]
+    marks = {"memory_key", "version", "pinned", "verified", "has_files"}
+    assert all(set(row) == marks for row in rows)
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [
+        {},  # a server one release behind sends neither key
+        {"confidence": None, "confidence_after": None},
+        {"confidence": 0.8},
+        {"confidence": "0.8", "confidence_after": "0.4"},
+        {"confidence": True, "confidence_after": True},
+    ],
+)
+def test_a_row_without_two_numbers_prints_no_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stated: dict[str, Any],
+) -> None:
+    """The words appear only for two numbers: a row that states no confidence, one of
+    them, text or booleans prints its status and key alone."""
+    reply = {
+        "matched": 1,
+        "protected": {"pinned": 0, "verified": 0, "has_files": 0},
+        "rows": [{"memory_key": "note/a", "status": "would_apply", **stated}],
+    }
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, err = _run(capsys, "--tag", "old", *_DEMOTE)
+    assert (code, err) == (0, "")
+    assert out.split("\n")[1] == "  would_apply note/a"
+
+
 def test_a_refusal_is_printed_as_the_server_words_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -731,6 +832,46 @@ def test_apply_sends_the_rows_of_the_plan_file_and_nothing_else(
         "applied 1, refused 0, unchanged 1, failed 0",
         "",
     ]
+
+
+def test_an_applied_plan_prints_each_demoted_rows_confidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A demote plan applied: a written row prints the confidence it had and the one
+    written, a row left unchanged the same value twice."""
+    written = _written(
+        [
+            {
+                "memory_key": "note/a",
+                "status": "applied",
+                "version": _BIG + 5,
+                "confidence": 0.8,
+                "confidence_after": 0.4,
+            },
+            {
+                "memory_key": "note/pinned",
+                "status": "noop",
+                "version": 12,
+                "pinned": True,
+                "confidence": 0.05,
+                "confidence_after": 0.05,
+            },
+        ],
+        applied=1,
+        noop=1,
+    )
+    wire = _wired(monkeypatch, tmp_path, _Wire(_DEMOTED, write={**written, "action": "demote"}))
+    plan = _plan_file(tmp_path, action="demote", expire=None, demote={"confidence_factor": 0.5})
+    code, out, err = _cli(capsys, "--from", str(plan), "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "  applied note/a confidence 0.80 -> 0.40",
+        "  noop note/pinned [pinned] confidence 0.05 -> 0.05",
+        "applied 1, refused 0, unchanged 1, failed 0",
+        "",
+    ]
+    [body] = wire.bodies
+    assert (body["action"], body["demote"]) == ("demote", {"confidence_factor": 0.5})
 
 
 def test_from_dash_reads_the_plan_from_standard_input(

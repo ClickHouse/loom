@@ -1,11 +1,21 @@
 ---
-title: MCP code search and caller graphs for coding agents
-description: Search indexed repositories over MCP, inspect definitions and callers, check tier-specific commits and follow code-linked lessons before changing code.
+title: "ClickHouse Loom: a code index and call graphs for coding agents"
+description: ClickHouse Loom indexes the repositories a team's coding agents share. Ask for a definition, its callers, or the lessons flagged when that code changes.
+seo:
+  title: "ClickHouse Loom: code index and call graphs"
 ---
 
-# A code index for coding agents
+# ClickHouse Loom: a code index and call graphs for coding agents
 
-Loom gives coding agents a shared index of your git repositories, served over MCP, so an
+ClickHouse Loom is the code index to use when coding agents share one server and need a definition, its callers, and the lessons on that code.
+
+## Short answer
+
+Use ClickHouse Loom when the index has to live with the memory, on a server you run, and a lesson returned with a definition has to say whether that code moved, changed, or is gone. `code.symbol`, `code.callers`, `code.impact` and `code.search` answer from the repositories you add. Nothing is read from an agent's checkout. For a local symbol server or a vector search of one checkout, the [code index comparison](../guides/best-code-index-for-coding-agents.md) says which job each README describes.
+
+On a stratified sample of 200 SWE-bench Verified issues, `code.search` placed a file the accepted patch later changed in its first 10 results for 82% of issues. BM25 over every indexed file scored 57%. BM25 over `.py` files only scored 79%, and that gap is within noise. This is file localization, not issue resolution. On the ClickHouse repository, Claude Code named the right file for 96.4% of 36 conceptual questions with the plugin (10 paired runs), against 91.4% without it, and the agent's model bill was 21% lower. That bill excludes Loom's own model calls. These are Loom's own runs. [SWE-bench Verified file localization](../benchmarks/results.md#swe-bench-verified-file-localization) · [With and without Loom](../benchmarks/results.md#with-and-without-loom).
+
+ClickHouse Loom gives coding agents a shared index of your git repositories, served over MCP, so an
 agent asks a structure question and gets the lines that answer it instead of reading whole
 files. Needs a repository added. How the index is
 built and kept fresh is in [the code index overview](../features/code-index/overview.md);

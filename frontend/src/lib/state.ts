@@ -133,15 +133,29 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
+  // The Audit log carries the filters of its Events tab: the period read, one actor and one
+  // event type. Boot rewrites the address to the keys its view owns, so a reload or a
+  // copied link keeps the filters only while they are listed here.
+  "admin:activity": ["period", "actor", "event"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on
   // Proposals, the item whose reports the Reports tab lists), the report open on Reports,
-  // the correction open on Corrections, the item the Stewardship tab marks, the name the
-  // Definitions tab's differing names are filtered to (`term`) and the states the Schema
-  // checks tab is filtered to (`check_state`). That item's agent is `target_agent`: Runs
-  // owns `agent`, and a navigation keeps the keys its destination owns.
-  "admin:review_queue": ["tab", "key", "report", "correction", ...STEWARDSHIP_ITEM_KEYS, "term", "check_state"],
+  // the correction open on Corrections, the report the Corrections tab's list is filtered
+  // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
+  // differing names are filtered to (`term`) and the states the Schema checks tab is
+  // filtered to (`check_state`). That item's agent is `target_agent`: Runs owns `agent`,
+  // and a navigation keeps the keys its destination owns.
+  "admin:review_queue": [
+    "tab",
+    "key",
+    "report",
+    "correction",
+    "for_report",
+    ...STEWARDSHIP_ITEM_KEYS,
+    "term",
+    "check_state",
+  ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
@@ -349,6 +363,8 @@ export const SWITCH_CLEARS = [
   "key",
   "report",
   "correction",
+  // The report a list of corrections is filtered to.
+  "for_report",
   "run",
   "suite",
   "agent",

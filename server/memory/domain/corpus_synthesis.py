@@ -28,6 +28,9 @@ class CorpusChunk:
     # where an extracted file's chunk sits in the source (lines, a key path, ...).
     revision: int = 0
     locator: dict[str, Any] | None = None
+    # The (namespace, source_uri) of the row that stores the chunk's document, when it is
+    # not the address read (a mirrored copy's mirror row).
+    stored_at: tuple[str, str] | None = None
 
 
 @dataclass

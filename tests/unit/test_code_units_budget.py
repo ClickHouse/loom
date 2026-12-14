@@ -32,7 +32,7 @@ def test_the_reply_limits_leave_a_margin_under_the_size_hint():
     assert MCP_REPLY_MAX_CHARS == 48_000
     assert RESULT_SIZE_HINT_CHARS == 100_000
     assert MCP_REPLY_MAX_CHARS < 50_000 < RESULT_SIZE_HINT_CHARS
-    assert set(units.LARGE_REPLY_TOOLS) == {"loom_code_read", "loom_code_rename_plan", "loom_op"}
+    assert set(units.LARGE_REPLY_TOOLS) == {"loom_code_read", "loom_op"}
 
 
 def test_reply_chars_is_the_length_of_the_text_block_the_transport_writes():

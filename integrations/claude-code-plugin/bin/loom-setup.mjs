@@ -96,7 +96,8 @@ if (args.some((a) => a !== "--remove")) {
 } else {
   try {
     const setting = setupPointers(process.env, installPointers());
-    const pointers = !remove && promptsGetPointers(setting, lastLookup(root, undefined, asked));
+    const lookup = remove ? null : lastLookup(root, undefined, asked);
+    const pointers = !remove && promptsGetPointers(setting, lookup);
     const apply = () =>
       applyInstructions(root, { client: entryIsFixed() ? "codex" : "claude-code", remove: remove || pointers });
     // What setup read, not what a prompt gets: under `on` the choice depends
@@ -117,6 +118,9 @@ if (args.some((a) => a !== "--remove")) {
       done = apply();
       if (done.action === "removed") report(done);
     }
+    // The person's own text on the repository's Markdown files, from the
+    // lookup the hooks cached: setup asks the server nothing.
+    if (lookup?.documentsNotice) process.stdout.write(`loom: ${lookup.documentsNotice}\n`);
   } catch (e) {
     process.stderr.write(`loom: could not change the instruction file: ${e.message}\n`);
     process.exitCode = 1;

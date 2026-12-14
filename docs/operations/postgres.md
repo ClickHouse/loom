@@ -73,13 +73,16 @@ One process opens at most
 pool + short sessions + long sessions + 1
 ```
 
-The pool is `LOOM_PG_POOL_MAX_SIZE`, opened on first use. A request that finds every
-connection in use waits `LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a
-`Retry-After`. One for an org with no row waits up to a second for the cell state read and
-three of its own waits, then answers 503 `BACKEND_UNAVAILABLE`, which
-`loom.pg.overloaded_total` does not count ([the org
-registry](../architecture/cells.md#the-org-registry)). Background work, and an erasure
-that holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a
+and a web process 2 more, the pool's [tenant
+reserve](../architecture/failure-and-recovery.md#tenant-reserve), which it opens only while
+`LOOM_TENANT_POOL_RESERVE` is above 0 and only for an org holding fewer than 2 pooled
+connections once the rest of the pool is in use. The pool is `LOOM_PG_POOL_MAX_SIZE`,
+opened on first use. A request that finds every connection in use waits
+`LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a `Retry-After`. One for an
+org with no row waits up to a second for the cell state read and three of its own waits,
+then answers 503 `BACKEND_UNAVAILABLE`, which `loom.pg.overloaded_total` does not count
+([the org registry](../architecture/cells.md#the-org-registry)). Background work, and an
+erasure that holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a
 connection is bounded apart, by the statement timeout, and a connect that fails answers
 503 `POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which
 one request can hold at once.
@@ -149,13 +152,13 @@ margin for that window when nodes come and go often.
 
 The chart sets every size and counts what the release can open:
 
-| Value                                                                           | Default | For                                                                     |
-| ------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------- |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process and the chart's Job pods: 9 connections                |
-| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13     |
-| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it         |
-| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                       |
-| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster |
+| Value                                                                           | Default | For                                                                        |
+| ------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------- |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process (11 connections, the reserved 2 included) and Job pod (9) |
+| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13        |
+| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it            |
+| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                          |
+| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster    |
 
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
 unset, and a set budget requires it). With `workers.enabled` false the web pod that leads
@@ -167,7 +170,7 @@ workers child, which one pod at a time runs, counts once, in the Deployment's):
 ```text
 web     = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
 workers = workers.replicaCount x workers process
-jobs    = (1 + 1 with analyticsExport.enabled) x web process
+jobs    = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 2)
 ```
 
 `pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. With
@@ -194,8 +197,8 @@ connection and is not counted. The chart reads them with `lookup`, which needs t
 list the namespace's Deployments, ReplicaSets, StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
-the reserve) the release opens 3 x 8 x 9 + 13 = 229, and needs 2 x 229 + 9 + 16 = 483. A
-budget of 900 holds 5 such pods. With nothing changed, the two totals are equal.
+the reserve) the release opens 3 x 8 x 11 + 13 = 277, and needs 2 x 277 + 9 + 16 = 579. A
+budget of 900 holds 4 such pods. With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -401,8 +404,13 @@ HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. Un
 retried or released, one that still owes its memory row (`targets` holds 1) and has a
 payload to send starts every `graph_relink` sweep no later than its commit, so each sweep
 reads every row written since then
-([delivery](../architecture/storage-authority.md#delivery)). This statement retries one
-(never a reconcile hold, which `loom reconcile` releases itself):
+([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
+or search document (`targets` holds 1 or 2) and its revision is its key's live head, a
+`memory.search` of its namespace answers with `memory.search: writes_parked` in `degraded`;
+a search with a time field does so for any revision that owes its memory row (`targets`
+holds 1) and whose payload is not cleared
+([search](../architecture/storage-authority.md#search)). This statement retries one (never a
+reconcile hold, which `loom reconcile` releases itself):
 
 ```sql
 UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …

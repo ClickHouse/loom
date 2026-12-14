@@ -161,7 +161,8 @@ answers 409 `PRECONDITION_FAILED`, and 503 when the lease store (Keeper) does no
 
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
-until then, which is how a bot keeps its own "retry later" backlog.
+until then, which is how a bot keeps its own "retry later" backlog. A team posts a finished task's result to the
+issue its `origin` names with [a receiver it runs](../guides/post-task-results.md).
 
 | Refusal                                 | Answer                                                 |
 | --------------------------------------- | ------------------------------------------------------ |

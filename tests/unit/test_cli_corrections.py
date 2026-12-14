@@ -289,6 +289,7 @@ def test_show_prints_each_input_with_its_revision_and_the_actions(
         "  reason          -",
         "  opened by       human:ann (attempt 2)",
         "  last write      2027-01-15T09:00:00 (3h ago)",
+        "  cost            $0.00",
         "  limits          5 stages, 12 references, 1.5 USD, idle after 600 s",
         "  inputs",
         "    report      report:r1  revision 3",
@@ -397,9 +398,11 @@ def test_show_prints_one_line_a_stage_with_its_cost_and_source(
         "  result          budget_exhausted",
         "  reason          Reported spend is above the limit.",
     ]
+    # The correction's whole cost is the sum of its stages'.
+    assert lines[6] == "  cost            $1.92"
     # One line a stage, under the inputs: a gap is a reference that is missing or not
     # readable, and a line break in a reason stays on the stage's line.
-    assert lines[10:16] == [
+    assert lines[11:17] == [
         "  stages",
         "    1. read.sources  completed  1 read, 2 gaps  1 external  $0.42 reported",
         "    2. draft  failed  0 read, 0 gaps  0 external  $1.50 metered  The page\\nwas down.",
@@ -698,6 +701,74 @@ def test_show_and_accept_print_one_line_a_report(
     server.correction = _planned()
     _, out, _ = _run(capsys, "show", CID)
     assert not [line for line in out.split("\n") if line.startswith("    report r")]
+
+
+def test_show_prints_what_the_accept_did_with_each_item(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` hides which item of an accepted plan was published, promoted,
+    put under test, refused or found stale, prints the outcomes out of the order served
+    or away from the plan, or when `accept --apply` prints other lines than `show`."""
+
+    def item(name: str, key: str, **target: Any) -> dict[str, Any]:
+        row = {"item": name, "action": "add", "proposed": "Text.", "readers": "namespace"}
+        return {**row, "target": {"memory_key": key, "agent": "cli", **target}}
+
+    plan = [
+        item("seats", "pricing/seats"),
+        item("price", "definition/price", memory_type="definition"),
+        {**item("onboarding", "procedures/onboard"), "action": "procedure"},
+        item("refunds", "pricing/refunds"),
+        item("faq", "pricing/faq"),
+    ]
+    published = {"version": 1765000000000000009, **APPLIED}
+    onboarded = {"item": "onboarding", "state": "applied", "memory_key": "procedures/onboard"}
+    outcomes = [
+        {"item": "seats", **published},
+        {"item": "price", **published, "promoted": True},
+        {**onboarded, "revision": 3, "digest": "1" * 16, "under_test": True},
+        {"item": "refunds", "state": "refused", "code": "BLACKLISTED"},
+        {"item": "faq", "state": "stale", "reason": "target_changed"},
+    ]
+    resolved = {"report_id": "r1", "state": "resolved"}
+    reports = [{**resolved, "resolution_revision": "1765000000000000009"}]
+    partly = {"plan_state": "partly_applied", "applied_items": 3, "plan_items": 5}
+    accepted = {**partly, "outcomes": outcomes, "reports": reports}
+    said = [
+        "seats  applied  pricing/seats at version 1765000000000000009",
+        "price  applied  definition/price v1765000000000000009 (promoted)",
+        "onboarding  applied  procedures/onboard revision 3 (under test)",
+        "refunds  refused  BLACKLISTED",
+        "faq  stale  - (target_changed)",
+    ]
+    held = _planned(plan=plan, plan_items=5)
+    server = _wired(monkeypatch, tmp_path, _Server(correction=held, accepted=accepted))
+    # A plan no accept reached has no outcome to print.
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "outcomes" not in out
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    report = "report r1: resolved on revision 1765000000000000009"
+    assert code == 1
+    assert out.split("\n") == [*said, report, "plan state: partly_applied 3/5", ""]
+    # A later reader of the same correction sees the same lines under the plan's items.
+    server.correction = _planned(plan=plan, **accepted)
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    at = lines.index("  outcomes")
+    assert lines[at - 1] == "      resolves      -"
+    assert lines[at + 1 : at + 8] == [
+        *(f"    {line}" for line in said),
+        f"    {report}",
+        "  plan state      partly_applied 3/5",
+    ]
+    # An answer of a server that serves neither field prints no block and no cost.
+    older = {k: v for k, v in server.correction.items() if k not in ("outcomes", "cost_usd")}
+    shown = cli_corrections.render_show(older).split("\n")
+    assert "  outcomes" not in shown and shown[6] == "  cost            $0.00"
+    assert cli_corrections.render_show({**older, "cost_usd": "n/a"}).split("\n")[6] == (
+        "  cost            $?"
+    )
 
 
 def _two_kinds() -> dict[str, Any]:

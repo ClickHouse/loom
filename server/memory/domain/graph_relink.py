@@ -40,7 +40,9 @@ class Cursor:
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
     `began` is when the sweep under way began and `since` when the one before it did
     (ISO, UTC; empty for none). `keyed` counts the sweeps finished since a sweep keys
-    the row links: a read finds a link's row by that key."""
+    the row links: a read finds a link's row by that key. `orgs_began` and `orgs_since`
+    are the least org registry `change_seq` the same two sweeps judged orgs by
+    (`org_registry.work_seq`; 0 off a cell)."""
 
     sweeps: int = 0
     org: str = ""
@@ -50,6 +52,8 @@ class Cursor:
     began: str = ""
     since: str = ""
     keyed: int = 0
+    orgs_began: int = 0
+    orgs_since: int = 0
 
     def passed(self, org: str, namespace: str) -> bool:
         """Whether a sweep that keys links has gone past the namespace."""
@@ -60,30 +64,31 @@ class Cursor:
         return (self.keyed, self.sweeps, self.org, self.namespace)
 
     def written_since(self) -> datetime | None:
-        """The time from which the legs that judge a row by its text read rows: a row
-        whose head was written since the sweep before this one began, less the clock
-        margin. None in a first sweep, which reads every row."""
+        """The time from which a sweep reads key links and rows: a key link seen, or a
+        row whose head was written, from `since` on, less the clock margin. None in a
+        first sweep, which reads every one."""
         try:
             return datetime.fromisoformat(self.since) - _CLOCK_MARGIN if self.since else None
         except ValueError:
             return None
 
     def text(self) -> str:
-        """The cursor as the status row stores it: eight elements, `keyed` last, so
-        the build before reads the first seven as its own. What is too long to store is
-        left blank, the last key first, then the leg, then the namespace: the next pass
-        reads from the start of what is left."""
+        """The cursor as the status row stores it: ten elements, of which the build
+        before reads the first eight as its own, and the last two are the registry seqs.
+        What is too long to store is left blank, the last key first, then the leg, then
+        the namespace: the next pass reads from the start of what is left."""
         when = [self.sweeps, self.began, self.since]
+        last = [self.keyed, self.orgs_began, self.orgs_since]
         for where in (
             [self.org, self.namespace, self.leg, list(self.after)],
             [self.org, self.namespace, self.leg, []],
             [self.org, self.namespace, "", []],
             [self.org, "", "", []],
         ):
-            text = json.dumps([*when, *where, self.keyed], ensure_ascii=False, separators=_COMPACT)
+            text = json.dumps([*when, *where, *last], ensure_ascii=False, separators=_COMPACT)
             if len(text) <= MAX_CURSOR:
                 return text
-        return json.dumps([*when, "", "", "", [], self.keyed], separators=_COMPACT)
+        return json.dumps([*when, "", "", "", [], *last], separators=_COMPACT)
 
     @classmethod
     def parse(cls, text: str) -> Cursor:
@@ -107,8 +112,23 @@ class Cursor:
         after = parts[6] if isinstance(parts[6], list) else []
         keyed = max(parts[7], 0)
         return cls(
-            sweeps, parts[3], parts[4], leg, tuple(str(a) for a in after), began, since, keyed
+            sweeps,
+            parts[3],
+            parts[4],
+            leg,
+            tuple(str(a) for a in after),
+            began,
+            since,
+            keyed,
+            _seq(parts, 8),
+            _seq(parts, 9),
         )
+
+
+def _seq(parts: list[object], at: int) -> int:
+    """The registry seq at `parts[at]`; 0, which every org's row is past, for none."""
+    seq = parts[at] if len(parts) > at else 0
+    return seq if isinstance(seq, int) and seq > 0 else 0
 
 
 def furthest(texts: Sequence[str]) -> str:

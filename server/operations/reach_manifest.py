@@ -563,6 +563,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.corrections.open": ("sdk_method",),
+    "knowledge.covering": ("sdk_method",),
     "knowledge.dataset_approve": (
         "sdk_method",
         "dashboard",
@@ -709,7 +710,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.exclude": ("sdk_method",),
+    "knowledge.source.exclude": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",
@@ -1352,6 +1356,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.issuers.delete": ("sdk_method",),
+    "org.issuers.get": ("sdk_method",),
+    "org.issuers.set": ("sdk_method",),
     "org.list": (
         "sdk_method",
         "dashboard",

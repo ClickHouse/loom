@@ -115,7 +115,7 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "knowledge.corrections.open knowledge.delete",
+            "knowledge.corrections.open knowledge.covering knowledge.delete",
             "knowledge.get knowledge.reports.submit knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.health memory.history",
             "memory.list memory.move",
@@ -159,7 +159,7 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-promote": Text(),
     "integrations/claude-code-plugin/skills/loom-session": Text(),
     "integrations/claude-code-plugin/skills/loom-setup": Text(
-        operation=_names("loom_code_search"),
+        operation=_names("code.repo.set_documents loom_code_search"),
     ),
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),
@@ -169,7 +169,7 @@ LABELS: dict[str, Text] = {
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
             "blacklist.add conflicts.resolve context.offload context.pack",
-            "knowledge.corrections.open knowledge.delete knowledge.get",
+            "knowledge.corrections.open knowledge.covering knowledge.delete knowledge.get",
             "knowledge.reports.submit knowledge.upsert memory.apply_everywhere",
             "memory.delete memory.get memory.health memory.history memory.list memory.move",
             "memory.record.write memory.set",
@@ -227,7 +227,7 @@ LABELS: dict[str, Text] = {
     "skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "knowledge.corrections.open knowledge.delete",
+            "knowledge.corrections.open knowledge.covering knowledge.delete",
             "knowledge.get knowledge.reports.submit knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.health memory.history",
             "memory.list memory.move",

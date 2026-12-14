@@ -12,11 +12,12 @@ from server.memory.domain.search_types import SearchQuery, _CHClient
 
 
 def _main_leg_threads_sql(settings_obj: Any) -> str:
-    """The thread pin on the main fact statement is a setting.
-    `max_threads = 4` measured neutral on the plain FINAL scan; under the codes
-    plan the same table serves (quantized shortlist, lazy
-    join over many parts) the pin cost server time for identical rows. 0 = no pin (the threads follow the marks)."""
-    pin = int(settings_obj.memory_search_fact_leg_max_threads or 0)
+    """The thread pin on the main fact statement is a setting, written in the statement's own
+    SETTINGS clause so it holds whoever sends the statement. `max_threads = 4` measured
+    neutral on the plain FINAL scan; under the codes plan the same table serves (quantized
+    shortlist, lazy join over many parts) the pin cost server time for identical rows. 0 = no
+    pin (the threads follow the marks)."""
+    pin = int(settings_obj.memory_search_scan_max_threads or 0)
     return f"max_threads = {pin},\n            " if pin > 0 else ""
 
 

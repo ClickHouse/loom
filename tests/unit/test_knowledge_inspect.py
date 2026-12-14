@@ -16,6 +16,7 @@ the scope.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import UTC, datetime
@@ -32,8 +33,9 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditSummary,
 )
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, honours_read_scope
-from server.knowledge.api.models_inspect import KnowledgeInspectInput
+from server.knowledge.api.models_inspect import AnchorTotals, KnowledgeInspectInput
 from server.knowledge.app import inspect as ki
+from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.store import inspect as store
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit import clickhouse_local
@@ -377,10 +379,29 @@ class Stubs:
         async def model() -> str:
             return self._answer(self.model)
 
+        async def marks_for(
+            org: str, keys: list[Any], *, tracking: bool = True, history: bool = False
+        ) -> PageMarks:
+            self.calls.setdefault("marks_for", []).append((org, keys, tracking, history))
+            return PageMarks(org, {k: DocumentMarks(k, None, (), ()) for k in keys}, {}, {}, {})
+
         monkeypatch.setattr(ki, "document_decision_tally", decisions)
         monkeypatch.setattr(ki, "handle_namespace_audit", audit)
+        monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+        # The living sections read stores of their own (test_inspect_living_totals.py).
+        monkeypatch.setattr(ki.document_parses, "repos_of_namespaces", self._living([]))
+        monkeypatch.setattr(ki.inspect_living, "anchor_totals", self._living(AnchorTotals()))
+        monkeypatch.setattr(ki.inspect_living, "repositories", self._living([]))
+        monkeypatch.setattr(ki.inspect_living, "document_living", self._living(None))
         monkeypatch.setattr(ki, "request_scope", lambda: self.scope)
         monkeypatch.setattr(ki, "_embedder_model", model)
+
+    @staticmethod
+    def _living(value: Any) -> Any:
+        async def read(*_args: Any) -> Any:
+            return value
+
+        return read
 
     @staticmethod
     def _answer(value: Any) -> Any:
@@ -465,10 +486,45 @@ async def test_a_report_of_one_document_reads_no_other_section(
     (doc,) = out.listed
     assert (doc.source_uri, doc.deleted_at) == ("docs/b.md", T1.replace(tzinfo=UTC))
     assert [r.doc_version for r in doc.revisions or []] == [V_LIVE, V_FIRST]
-    assert set(stubs.calls) == {"one_document", "document_ingestions", "retirements"}
+    assert set(stubs.calls) == {"one_document", "document_ingestions", "retirements", "marks_for"}
+    # a history names no tracking section, so none is read
+    assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True)]
     assert out.skipped and all(line.endswith(": not read for one document") for line in out.skipped)
+    assert doc.stale_history == []
     none = await ki.handle_knowledge_inspect(_inp(source_uri="docs/none.md"))
     assert none.listed == []
+
+
+@pytest.mark.asyncio
+async def test_a_report_of_one_document_reads_its_marks_beside_its_history(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document's anchors and marks wait for its mark history: each read
+    here waits for the other to start, so reads made one after the other time out."""
+    started = {"history": asyncio.Event(), "living": asyncio.Event()}
+
+    async def meet(own: str, other: str) -> None:
+        started[own].set()
+        await asyncio.wait_for(started[other].wait(), 1)
+
+    page = ki.marks_read.marks_for
+
+    async def marks_for(*args: Any, **kw: Any) -> PageMarks:
+        await meet("history", "living")
+        return await page(*args, **kw)
+
+    async def document_living(*_args: Any) -> None:
+        await meet("living", "history")
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "superseded_at": None}]
+
+    monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(store, "one_document", one_document)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
+    assert [d.source_uri for d in out.listed] == ["docs/b.md"]
+    assert all(line.endswith(": not read for one document") for line in out.skipped)
 
 
 @pytest.mark.asyncio

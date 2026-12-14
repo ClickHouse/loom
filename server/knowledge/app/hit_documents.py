@@ -22,34 +22,49 @@ from server.knowledge.app.synced_from import Hit
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.store import documents
+from server.knowledge.store.documents import PageDocument
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
 
-def _stored_at(hit: _SearchHit) -> tuple[str, str]:
+def stored_at(hit: _SearchHit) -> tuple[str, str]:
     """The `(namespace, source_uri)` that stores the hit's document: a mirrored hit's
     mirror row, else the hit's own namespace and address."""
     return hit._stored_at or (hit.namespace, hit.source_uri)
 
 
-async def fill(org: str, hits: list[_SearchHit]) -> None:
+async def _withheld(org: str, keys: Sequence[tuple[str, str]]) -> copy_freshness.Withheld:
+    """The sources past the withhold bound among the copies at the stored addresses `keys`."""
+    return await copy_freshness.withheld(
+        org, sorted({ns for ns, uri in keys if is_copy_address(uri)})
+    )
+
+
+async def page_rows(org: str, keys: Sequence[tuple[str, str]]) -> list[PageDocument]:
+    """The live rows at the stored addresses `keys` that a reader may be served: a copy
+    whose source passed the withhold bound is not read."""
+    held = await _withheld(org, keys)
+    return await documents.page_documents(org, [k for k in keys if not held.hides(*k)])
+
+
+async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDocument]:
     """Set `title`, `source_link` and `source_modified_at` on each of `hits` from its
     live document, then `synced_from` from the same rows. The stored link and date are
     served through `source_fields.served`: a link that is not https, or a text that is
     no time, is None. A hit of a copy whose source passed the withhold bound is removed
-    from `hits` and its document is not read."""
+    from `hits` and its document is not read. Answers the rows read, by stored address
+    (`stored_at`)."""
     if not hits:
-        return
+        return {}
     # The legs left out the sources past the bound; a hit whose source passed it since
     # they ranked the page is taken off it.
-    copies = sorted({ns for ns, uri in map(_stored_at, hits) if is_copy_address(uri)})
-    held = await copy_freshness.withheld(org, copies)
-    hits[:] = [h for h in hits if not held.hides(*_stored_at(h))]
-    rows = await documents.page_documents(org, [_stored_at(h) for h in hits])
+    held = await _withheld(org, [stored_at(h) for h in hits])
+    hits[:] = [h for h in hits if not held.hides(*stored_at(h))]
+    rows = await documents.page_documents(org, [stored_at(h) for h in hits])
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
     for hit in hits:
-        row = found.get(_stored_at(hit))
+        row = found.get(stored_at(hit))
         if row is None:
             continue
         hit.title = row["title"]
@@ -57,6 +72,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> None:
             row["source_link"], row["source_modified_at"]
         )
     await synced_from.fill(org, hits, found)
+    return found
 
 
 async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], str]:
@@ -72,11 +88,7 @@ async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], 
     if not unread:
         return unread
     try:
-        copies = sorted({ns for ns, uri in unread if is_copy_address(uri)})
-        held = await copy_freshness.withheld(org, copies)
-        rows = await documents.page_documents(
-            org, [address for address in unread if not held.hides(*address)]
-        )
+        rows = await page_rows(org, list(unread))
         found = {(r["namespace"], r["source_uri"]): r for r in rows}
         return await synced_from.source_states(org, hits, found)
     except Exception as e:  # noqa: BLE001 — the passage is the answer; its source reads unknown
@@ -85,4 +97,4 @@ async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], 
         return unread
 
 
-__all__ = ["fill", "source_states"]
+__all__ = ["fill", "page_rows", "source_states", "stored_at"]

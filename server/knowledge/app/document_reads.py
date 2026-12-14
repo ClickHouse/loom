@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -19,6 +19,7 @@ from server.core.cursors import (
     encode_cursor,
 )
 from server.core.diagnostics import private_work
+from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
     PastTimeUnsupportedError,
@@ -26,6 +27,7 @@ from server.core.errors import (
 )
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
+from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -37,12 +39,23 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import anchor_views, copy_freshness, pg_serving, source_publication
+from server.knowledge.app import (
+    anchor_views,
+    copy_freshness,
+    list_living,
+    marks_read,
+    pg_serving,
+    source_publication,
+)
+from server.knowledge.app.code_readers import readable_repo, repo_display_names
+from server.knowledge.app.document_rules import text_owner_of
+from server.knowledge.app.list_living import Living, Selection, StaleBound
+from server.knowledge.app.marks_read import PageMarks
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import doc_lines, list_filters, list_order, source_fields
+from server.knowledge.domain import doc_lines, list_filters, list_order, mark_notes, source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -50,20 +63,36 @@ from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
+from server.observability import degradations
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
+    from server.knowledge.app.copy_freshness import Withheld
     from server.knowledge.store.documents import DocumentHead, DocumentListRow, DocumentRow
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings and the properties come with a list row whatever
-# `fields` names: a reader that asked for one by name would get a 422 from a replica still
-# on a build without it. A projected row carries no key for one that is None or a count of
-# 0; `properties` is `{}`, not None, for a document parsed with no property.
-_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings", "properties")
+# A link, a date, anchor warnings, the properties and the living fields come with a list
+# row whatever `fields` names: a reader that asked for one by name would get a 422 from a
+# replica still on a build without it. A projected row carries no key for one that is
+# None, a count of 0 or an empty list; `properties` is `{}`, not None, for a document
+# parsed with no property.
+_LIST_WHEN_SET = (
+    "source_link",
+    "source_modified_at",
+    "anchor_warnings",
+    "properties",
+    "text_owner",
+    "marks",
+    "tracks_code_in",
+    "steward",
+    "responsible",
+)
+# The orders of a list: a cursor reads back only in the one it was made in.
+_ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -122,28 +151,53 @@ class ListRequest:
     input: KnowledgeListInput
     namespaces: tuple[str, ...]
     cursor: Position | None
+    # The `repo` filter's repository; `repo_unknown` when `repo` names none the caller
+    # reads (the namespaces are then empty).
+    repo_id: str = ""
+    repo_unknown: bool = False
+    stale_after: StaleBound | None = None  # the stale_since order's cursor
 
 
 async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     """Resolve authorized namespaces and the bound cursor before composing read plans."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
+    list_living.refuse_unpaired(input)
     input = input.model_copy(deep=True)
-    namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
-    cursor = (
-        _list_position(input.cursor, input.org, namespaces, input.order) if input.cursor else None
-    )
-    return ListRequest(input, tuple(namespaces), cursor)
+    repo_id, namespaces = "", []
+    if input.repo:
+        ref = await readable_repo(input.org, input.repo)
+        if ref is None:
+            return ListRequest(input, (), None, repo_unknown=True)
+        repo_id = ref.repo_id
+        namespaces = await marks_read.repo_namespaces(input.org, repo_id, op="knowledge.list")
+    else:
+        namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
+    if not input.cursor:
+        return ListRequest(input, tuple(namespaces), None, repo_id)
+    if input.order == list_living.STALE_SINCE:
+        after = _stale_position(input.cursor, input.org, namespaces, repo_id)
+        return ListRequest(input, tuple(namespaces), None, repo_id, stale_after=after)
+    cursor = _list_position(input.cursor, input.org, namespaces, input.order, repo_id)
+    return ListRequest(input, tuple(namespaces), cursor, repo_id)
 
 
 @dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
     parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
+    living: Living | None = None
+    stale_cursor: str | None = None  # the stale_since order's cursor past the page
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(self.selected(ordinary, mirrored), self.request, self.parsed)
+        return _list_output(
+            self.selected(ordinary, mirrored),
+            self.request,
+            self.parsed,
+            self.living,
+            self.stale_cursor,
+        )
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -242,14 +296,20 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    plan = await source_access.prepare(request.input.org, list(request.namespaces))
+    if input.stale or input.mine:  # lists the namespaces' own documents: no mirrored leg
+        return await run_checked_list(request, ReadPlan(input.org))
+    plan = await source_access.prepare(input.org, list(request.namespaces))
     return await run_checked_list(request, plan)
 
 
-async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
+async def run_checked_list(
+    request: ListRequest, plan: ReadPlan, *, living: bool = True
+) -> CheckedList:
+    """The checked list `request` asks for under `plan`. `living` False reads none of the
+    rows' living fields (where the text is changed, marks, stewards, `checked`): for an
+    in-process caller that serves none of them."""
     from server.core.ch import own_write_reads
     from server.knowledge.app import source_listing
-    from server.knowledge.store import documents as documents_repo
 
     input = request.input
     if input.org != plan.org:
@@ -257,22 +317,12 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
     # Whatever the mirror plan does: the copies of an assigned source nobody verified
     # within the bound are left out of the namespaces' own documents.
     withheld = await copy_freshness.withheld(input.org, request.namespaces)
+    selection = await list_living.select(
+        input, request.namespaces, repo_id=request.repo_id, unknown=request.repo_unknown
+    )
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
-            ordinary = await documents_repo.list_with_chunk_counts(
-                input.org,
-                list(request.namespaces),
-                include_superseded=input.include_superseded,
-                tag_filter=list_tag_filter(input.tags, every=input.tags_every),
-                tags_none=input.tags_none,
-                dated=date_range(input.since, input.until),
-                uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
-                order=input.order,
-                cursor=request.cursor,
-                limit=input.limit + 1,
-                exclude=withheld.sql,
-                property_equals=input.property_equals,
-            )
+            ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
             parsed = await list_parses(input.org, ordinary)
         proofs = None
         mirrored = []
@@ -282,13 +332,19 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request, parsed)
+        renderer = _ListRenderer(request, parsed, stale_cursor=stale_cursor)
+        merged = renderer.selected(ordinary, mirrored)
+        if living:
+            served = _servable(ordinary, merged, input.limit)
+            renderer = replace(
+                renderer, living=await list_living.read_living(input.org, served, selection)
+            )
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
             proofs = proofs.selected(
                 {
                     (row["namespace"], row["source_uri"])
-                    for row in renderer.selected(ordinary, mirrored)
+                    for row in merged
                     if id(row) in mirrored_rows
                 }
             )
@@ -305,32 +361,99 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
+def _servable(
+    ordinary: list[DocumentListRow], merged: list[DocumentListRow], limit: int
+) -> list[DocumentListRow]:
+    """The rows a page of `limit` can serve: the merged page's, and the namespaces' own
+    page's, served in its place when the mirrored leg is lost."""
+    own = ordinary[:limit]
+    listed = {id(row) for row in own}
+    return [*own, *(row for row in merged[:limit] if id(row) not in listed)]
+
+
+async def _ordinary_rows(
+    request: ListRequest, selection: Selection, withheld: Withheld
+) -> tuple[list[DocumentListRow], str | None]:
+    """The namespaces' own rows of the page (one more than `limit` by time), and for the
+    stale_since order the cursor past them."""
+    from server.knowledge.store import documents as documents_repo
+
+    input, namespaces = request.input, list(request.namespaces)
+    if selection.nothing:
+        return [], None
+    if input.order == list_living.STALE_SINCE:
+        addresses, cursor = await list_living.stale_since_page(
+            input,
+            namespaces,
+            selection,
+            after=request.stale_after,
+            withheld=withheld,
+            scope=_cursor_scope(input.org, namespaces, list_living.STALE_SINCE, request.repo_id),
+        )
+        at = await documents_repo.list_rows_at(
+            input.org, addresses, include_superseded=input.include_superseded
+        )
+        return list_living.in_order(at, addresses), cursor
+    rows = await documents_repo.list_with_chunk_counts(
+        input.org,
+        namespaces,
+        include_superseded=input.include_superseded,
+        tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+        tags_none=input.tags_none,
+        dated=date_range(input.since, input.until),
+        uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+        order=input.order,
+        cursor=request.cursor,
+        limit=input.limit + 1,
+        exclude=selection.exclude(input.org, namespaces, withheld.sql),
+        property_equals=input.property_equals,
+    )
+    return rows, None
+
+
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
     """What the parse records of the live rows of `rows` add to them, read whatever
-    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts and the properties."""
+    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts, of the warnings each
+    outline serves the caller, and the properties."""
     live = [r for r in rows if r["superseded_at"] is None]
     heads = {(r["namespace"], r["source_uri"]): (r["content_sha256"], r["version"]) for r in live}
-    return await document_parses.page_parses(org, heads, warnings=True)
+    parsed = await document_parses.page_parses(org, heads, warnings=True)
+    return await anchor_views.warning_counts(org, parsed)
 
 
 def _list_output(
-    raw_rows: list[DocumentListRow], request: ListRequest, parsed: document_parses.PageParses
+    raw_rows: list[DocumentListRow],
+    request: ListRequest,
+    parsed: document_parses.PageParses,
+    living: Living | None = None,
+    stale_cursor: str | None = None,
 ) -> KnowledgeListOutput:
+    """The answer for `raw_rows` (one more than a page by time); a stale_since page's
+    cursor is `stale_cursor`."""
     input = request.input
     page = raw_rows[: input.limit]
-    next_cursor = (
-        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
-        if page and len(raw_rows) > input.limit
-        else None
+    next_cursor = stale_cursor
+    if page and len(raw_rows) > input.limit:
+        next_cursor = _list_cursor(
+            page[-1], input.org, list(request.namespaces), input.order, request.repo_id
+        )
+    keys = [list_living.stored_at(r) for r in page]
+    return KnowledgeListOutput(
+        rows=list_entries(page, input, parsed, living),
+        next_cursor=next_cursor,
+        checked=living.checked(keys) if living is not None else [],
+        mine_note=living.selection.mine_note if living is not None else "",
     )
-    return KnowledgeListOutput(rows=list_entries(page, input, parsed), next_cursor=next_cursor)
 
 
 def list_entries(
-    page: list[DocumentListRow], input: KnowledgeListInput, parsed: document_parses.PageParses
+    page: list[DocumentListRow],
+    input: KnowledgeListInput,
+    parsed: document_parses.PageParses,
+    living: Living | None = None,
 ) -> list[_KnowledgeListEntry]:
-    """The answer rows of `page`, in its order, each kept to the fields `input` names,
-    with what `parsed` (`list_parses`) adds to them."""
+    """The answer rows of `page`, in its order, each kept to the fields `input` names, with
+    what `parsed` (`list_parses`) adds to them and what `living` read of their marks."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -351,6 +474,7 @@ def list_entries(
             source_modified_at=date,
             anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
             properties=parsed.properties.get((r["namespace"], r["source_uri"])),
+            **(living.fields(r) if living is not None else {}),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -358,70 +482,101 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0)}
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0, [])}
     return rows
 
 
 def _list_cursor(
-    last: DocumentListRow, org: str, namespaces: list[str], order: str = "ingested"
+    last: DocumentListRow,
+    org: str,
+    namespaces: list[str],
+    order: str = "ingested",
+    repo_id: str = "",
 ) -> str:
     """Position after `last` in a list in `order`. By write time: the plain `<ts>|<uri>`
     cursor for one namespace, else a bound one; a build without `order` issues and reads
     both. By date: a bound one for any number of namespaces, whose scope names the
-    order."""
+    order. A `repo` list's is bound to the repository (`_cursor_scope`)."""
     at: datetime = cast("dict[str, Any]", last)[list_order.keys(order)[0]]
-    if order == "ingested" and len(namespaces) == 1:
+    if order == "ingested" and len(namespaces) == 1 and not repo_id:
         return encode_cursor(at, last["source_uri"])
     return encode_bound_cursor(
-        _cursor_scope(org, namespaces, order),
+        _cursor_scope(org, namespaces, order, repo_id),
         at,
         json.dumps([last["namespace"], last["source_uri"]]),
     )
 
 
 def _list_position(
-    cursor: str, org: str, namespaces: list[str], order: str = "ingested"
+    cursor: str, org: str, namespaces: list[str], order: str = "ingested", repo_id: str = ""
 ) -> Position:
     """`_list_cursor` read back, for the same namespaces and `order`. A cursor made under
-    the other order names a place in another list: it is refused as that, never read as
-    a place in this one. A cursor that names no order is one by write time."""
+    another order names a place in another list: it is refused as that, never read as a
+    place in this one. A cursor that names no order is one by write time."""
     try:
-        return _read_cursor(cursor, org, namespaces, order)
+        return _read_cursor(cursor, org, namespaces, order, repo_id)
     except ValidationError:
-        other = "recent" if order == "ingested" else "ingested"
-        try:
-            _read_cursor(cursor, org, namespaces, other)
-        except ValidationError:
-            pass
-        else:
-            raise CursorOrderChangedError(
-                "Start again without a cursor to change the order."
-            ) from None
+        _refuse_other_order(cursor, org, namespaces, order, repo_id)
         raise
 
 
-def time_cursor_reads(cursor: str, org: str, namespaces: list[str]) -> bool:
-    """Whether `cursor` is one of a list by time, in either order, of these namespaces."""
-    for order in ("ingested", "recent"):
-        with suppress(ValidationError):
-            _read_cursor(cursor, org, namespaces, order)
-            return True
+def _stale_position(cursor: str, org: str, namespaces: list[str], repo_id: str) -> StaleBound:
+    """A stale_since cursor read back, refused as `_list_position` refuses one."""
+    try:
+        return _read_stale_cursor(cursor, org, namespaces, repo_id)
+    except ValidationError:
+        _refuse_other_order(cursor, org, namespaces, list_living.STALE_SINCE, repo_id)
+        raise
+
+
+def _refuse_other_order(
+    cursor: str, org: str, namespaces: list[str], order: str, repo_id: str
+) -> None:
+    """CURSOR_ORDER_CHANGED when `cursor` reads back under another order of this list."""
+    if any(_reads_in(cursor, org, namespaces, o, repo_id) for o in _ORDERS if o != order):
+        raise CursorOrderChangedError("Start again without a cursor to change the order.")
+
+
+def list_cursor_reads(cursor: str, org: str, namespaces: list[str]) -> bool:
+    """Whether `cursor` is one of a list of these namespaces, in any order."""
+    return any(_reads_in(cursor, org, namespaces, order) for order in _ORDERS)
+
+
+def _reads_in(cursor: str, org: str, namespaces: list[str], order: str, repo_id: str = "") -> bool:
+    """Whether `cursor` reads back as one of this list in `order`."""
+    with suppress(ValidationError):
+        if order == list_living.STALE_SINCE:
+            _read_stale_cursor(cursor, org, namespaces, repo_id)
+        else:
+            _read_cursor(cursor, org, namespaces, order, repo_id)
+        return True
     return False
 
 
-def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Position:
-    if order == "ingested" and len(namespaces) == 1:
+def _read_cursor(
+    cursor: str, org: str, namespaces: list[str], order: str, repo_id: str = ""
+) -> Position:
+    if order == "ingested" and len(namespaces) == 1 and not repo_id:
         at, uri = decode_cursor(cursor)
         return at, namespaces[0], uri
-    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces, order))
+    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces, order, repo_id))
     namespace, uri = json.loads(extra)
     return at, namespace, uri
 
 
-def _cursor_scope(org: str, namespaces: list[str], order: str) -> list[str]:
+def _read_stale_cursor(cursor: str, org: str, namespaces: list[str], repo_id: str) -> StaleBound:
+    scope = _cursor_scope(org, namespaces, list_living.STALE_SINCE, repo_id)
+    return list_living.read_stale_cursor(cursor, scope)
+
+
+def _cursor_scope(org: str, namespaces: list[str], order: str, repo_id: str = "") -> list[str]:
     """What a bound cursor holds for: the op, in its order when that is not the default,
-    the org and the namespaces listed."""
+    the org, and the namespaces listed or, for a `repo` list, the repository. A `repo`
+    list derives and gates its namespaces again on every page, so its cursor holds while
+    they change."""
     op = "knowledge.list" if order == "ingested" else f"knowledge.list:{order}"
+    if repo_id:
+        return [f"{op}:repo", org, repo_id]
     return [op, org, *sorted(namespaces)]
 
 
@@ -440,7 +595,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if doc is not None:
-        listed, anchors = await asyncio.gather(
+        listed, anchors, marks = await asyncio.gather(
             knowledge_repo.list_for_doc(
                 input.org,
                 input.namespace,
@@ -448,11 +603,12 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
                 embedding_model=get_embedder().model_name,
             ),
             anchor_views.read(doc),
+            _outline_marks(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
         output = _outline_output(input, doc.title or "", chunks)
-        return await anchor_views.outline(output, doc, chunks, anchors)
+        return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -482,6 +638,21 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         )
     )
     return output
+
+
+async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
+    """The open marks of the live `doc` as served to the caller, each with its section
+    key; none when the read failed, after a degradation note."""
+    key = (doc.namespace, doc.source_uri)
+    try:
+        page = await marks_read.marks_for(doc.org, [key], tracking=False)
+    except Exception as e:  # noqa: BLE001 — a failed marks read leaves the marks out, never fails the outline
+        degradations.partial("knowledge.outline", "marks_unread", error_summary(e))
+        return []
+    served = marks_read.served(page)[key]
+    owner = text_owner_of(doc, uri=doc.source_uri)
+    outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+    return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
 
 def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
@@ -546,25 +717,88 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if past:
             raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
         doc_lines.check_range(input.lines.start, input.lines.end)
-    if past:
+    if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
-    plan = await source_access.prepare(input.org, [input.namespace])
-    row = await _ordinary_get_row(input)
-    if row is not None or not plan.marked:
-        if row is not None:
-            # An ordinary document's read is receipted; a source copy's never is.
-            note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+    key = (input.namespace, input.source_uri)
+    # Beside the row's read: the namespace's own document is the usual answer.
+    marks_task = asyncio.create_task(_marks(input.org, key))
+    try:
+        plan = await source_access.prepare(input.org, [input.namespace])
+        row = await _ordinary_get_row(input)
+        if row is not None or not plan.marked:
+            if row is not None:
+                # An ordinary document's read is receipted; a source copy's never is.
+                note_document(
+                    input.namespace,
+                    input.source_uri,
+                    revision=row.revision,
+                    doc_version=row.version,
+                )
+            output = _get_output(row, input.source_uri, lines=input.lines)
+        else:
+            checked = await source_documents.get(plan, input.namespace, input.source_uri)
+            if checked is not None:
+                source_publication.retain_document(plan, checked)
+            row = checked.row if checked else None
+            output = _get_output(
+                row, input.source_uri, mirrored=checked is not None, lines=input.lines
             )
-        return _get_output(row, input.source_uri, lines=input.lines)
-    checked = await source_documents.get(plan, input.namespace, input.source_uri)
-    if checked is not None:
-        source_publication.retain_document(plan, checked)
-    return _get_output(
-        checked.row if checked else None,
-        input.source_uri,
-        mirrored=checked is not None,
-        lines=input.lines,
+        if row is not None and row.superseded_at is None:
+            stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
+            page = await _page_marks(input.org, stored, marks_task if stored == key else None)
+            _living(output, row, page)
+        return output
+    finally:
+        _drop(marks_task)
+
+
+def _drop(task: asyncio.Task[PageMarks]) -> None:
+    """Cancel a marks read no answer awaits; a finished one's error is retrieved, unread."""
+    if not task.done():
+        task.cancel()
+    elif not task.cancelled():
+        task.exception()
+
+
+async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
+    """The marks read of a get: its answer names no tracking section, so none is read."""
+    return await marks_read.marks_for(org, [stored], tracking=False)
+
+
+async def _page_marks(
+    org: str, stored: tuple[str, str], started: asyncio.Task[PageMarks] | None
+) -> PageMarks | None:
+    """The marks of the document stored at `stored`: from the read `started` beside the
+    row's, else read now; None when the read failed, after a degradation note."""
+    try:
+        return await started if started is not None else await _marks(org, stored)
+    except Exception as e:  # noqa: BLE001 — a failed marks read leaves the marks out, never fails the get
+        degradations.partial("knowledge.get", "marks_unread", error_summary(e))
+        return None
+
+
+def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None) -> None:
+    """Set where the document's text is changed, the line on how to change it and, when
+    its marks were read, its open marks with each section's heading line."""
+    owner = text_owner(
+        source_uri=row.source_uri,
+        tags=row.tags,
+        metadata=json_object(row.metadata),
+        actor=row.actor,
+        fmt=row.format,
+        ingestion_id=row.ingestion_id,
+        source_link=output.source_link or "",
+        repo_names=page.names if page is not None else repo_display_names(row.org),
+    )
+    mode = mark_notes.write_mode(owner)
+    output.text_owner = owner
+    output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
+    if page is None:
+        return
+    doc = marks_read.served(page)[(row.namespace, row.source_uri)]
+    index = doc.trusted(row.content_sha256, row.version)
+    output.stale_sections = marks_read.mark_outs(
+        doc, owner=owner, mode=mode, lines=marks_read.section_lines(row.content, index)
     )
 
 

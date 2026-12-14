@@ -48,9 +48,26 @@ On a team server, add `--header "Authorization: Bearer <JWT>"` with a writer tok
 
 Put the [agent instructions](../features/integrations/agent-instructions.md#where-each-client-reads-it) block in `GEMINI.md` at the repository root. `gemini mcp list` shows `loom` as connected once the URL and token are right. Gemini lists a server as disabled in a folder it does not trust.
 
-## Where another tool fits
+## When not to pick ClickHouse Loom
 
 Stay with claude-mem when one person on Claude Code, Codex or Cursor wants notes from tool calls on that machine and does not want to run a server. Stay with Mem0 or Supermemory when the memory lives inside an application you ship, which is the job their READMEs describe, not a Gemini CLI install this site's sources name. Keep standing rules in `GEMINI.md`. ClickHouse Loom stores what agents learn while they work. It does not replace that file.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Stay with claude-mem when one person on Claude Code, Codex or Cursor wants notes from tool calls on that machine and does not want to run a server. Stay with Mem0 or Supermemory when the memory lives inside an application you ship, which is the job their READMEs describe, not a Gemini CLI install this site's sources name. Keep standing rules in GEMINI.md. ClickHouse Loom stores what agents learn while they work. It does not replace that file."
+      }
+    }
+  ]
+}
+</script>
 
 ## Sources
 

@@ -31,11 +31,13 @@ import { SearchScores, SearchWhy } from "../components/SearchWhy";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
+import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowSkeleton } from "../components/Skeleton";
 import { toast, toastErrorLine } from "../components/Toast";
+import { CHANGE, NARROWED_CHANGE } from "../lib/bulkChangeWords";
 import { toastCommitted } from "../lib/errorWords";
 import { dayLabel, restoreText, displayAgent, DASHBOARD_AGENT, SENTINEL_AGENTS } from "../lib/format";
 import { AddMemoryDialog } from "../flows/AddMemoryDialog";
@@ -199,13 +201,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // A repository's member may add there whatever its role (`codeMember`): the server decides.
   const addReason = codeMember(roleRead, identity.namespace) ? null : why("memory.set");
   const readOnly = addReason !== null && needsLine("memory.set", roleRead, whoami, identity.namespace) !== null;
-  // Restore stays in view for a role that cannot call it, unavailable with why; Pin, Expire
-  // and Delete live in the selection, which waits for a role that can.
+  // Restore stays in view for a role that cannot call it, unavailable with why; Pin, Change,
+  // Expire and Delete live in the selection, which waits for a role that can.
   const pinReason = why("memory.pin");
   // The review of the ticked rows previews and writes with `memory.apply`, which the server
-  // refuses to a token narrowed to one user or session: Expire and Delete stay in the
-  // selection, unavailable with why. The drawer's Delete and its expiry are open to such a
-  // token.
+  // refuses to a token narrowed to one user or session: Change, Expire and Delete stay in
+  // the selection, unavailable with why. The drawer's Delete, its expiry, its tags and its
+  // lock are open to such a token.
   const narrowedCaller = narrowedToken(storedToken());
   const restoreReason = why("memory.restore");
   // Expire by filter stays in view for a role that cannot call it, unavailable with why.
@@ -215,7 +217,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   useEffect(() => {
     if (expireReason) setExpireOpen(false);
   }, [expireReason]);
-  // The review of a delete or an expiry of the ticked rows, as they were when it opened.
+  // The review of a change, an expiry or a delete of the ticked rows, as they were when it
+  // opened.
   const [review, setReview] = useState<{ action: ApplyAction; rows: ReviewRow[] } | null>(null);
   const selectable = !pinReason && !expireReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
@@ -460,6 +463,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searchExtra,
     searchAbstain,
     rankedError,
+    searchNotes,
     keywordTotal,
     keywordKeys,
     keywordFor,
@@ -1012,6 +1016,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 actions: [
                   { label: "Pin", icon: "pin", disabled: busy, onClick: bulkPin },
                   {
+                    label: CHANGE,
+                    icon: "pencil",
+                    disabled: busy,
+                    reason: narrowedCaller ? NARROWED_CHANGE : null,
+                    onClick: () => openReview("label"),
+                  },
+                  {
                     label: "Expire…",
                     icon: "clock",
                     disabled: busy,
@@ -1138,6 +1149,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           }
         />
       )}
+      {/* What the search's answer left out: the last notice under the count. Nothing while
+          the list is not a search, and no node for a complete answer. */}
+      <DegradedNotes notes={searchNotes} className="mb-3" />
 
       {checklist && (
         <GettingStarted
@@ -1246,6 +1260,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             !ranking &&
             !rankedError &&
             reviewFilter == null &&
+            // A partial answer is not an empty one: its notes stand under the count.
+            searchNotes.length === 0 &&
             !filterPending && (
               <ListState
                 kind="empty"
@@ -1287,6 +1303,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             !searching &&
             !ranking &&
             !rankedError &&
+            searchNotes.length === 0 &&
             filterRead &&
             !filterPending &&
             (showDeleted && !narrowed ? null : (
@@ -1301,15 +1318,22 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 }}
               />
             ))}
-          {entries !== null && !failed && showDeleted && flatList.length === 0 && !narrowed && filterRead && (
-            <ListState
-              kind="empty"
-              icon="trash"
-              title="No recently deleted memories"
-              description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
-              action={{ label: "Show live memories", onClick: () => setStatus("live") }}
-            />
-          )}
+          {/* A search's partial answer does not say that nothing was deleted. */}
+          {entries !== null &&
+            !failed &&
+            showDeleted &&
+            flatList.length === 0 &&
+            !narrowed &&
+            searchNotes.length === 0 &&
+            filterRead && (
+              <ListState
+                kind="empty"
+                icon="trash"
+                title="No recently deleted memories"
+                description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
+                action={{ label: "Show live memories", onClick: () => setStatus("live") }}
+              />
+            )}
 
           {truncated && (
             <p className="mb-3 text-xs text-text-muted">

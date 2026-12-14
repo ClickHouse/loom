@@ -32,6 +32,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form key/values stored on the run, except `session_run`, which only the server writes (one sent is dropped); `role`, when set, is added to it. |
 | `budget_usd` | `float` | `0.0` | Model spend in USD the run may reach; needs a session_id (0 = none, kept on a re-sent begin of the same run_id). |
 | `budget_seconds` | `int` | `0` | Seconds the run may take (0 = none, kept on a re-sent begin of the same run_id). |
+| `requirements` | `list[Requirement]` | *(computed)* | What the run must achieve, at most 20 `{id, text}` items with ids unique in the run (a repeated id is refused, 422). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -107,6 +108,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except the server's own `session_run`, `retain` and `store_writes`. |
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
+| `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -152,6 +154,9 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `cost_usd` | `float` | Summed model cost in USD of those turns; 0 as for `turns`. |
 | `elapsed_seconds` | `int` | Seconds from started_at to completed_at (to now while active), on the server's clock; not duration_ms. |
 | `over_budget` | `list[Literal['cost', 'time']]` | The budgets the run has gone past: `cost` (cost_usd > budget_usd) and `time` (elapsed_seconds > budget_seconds). |
+| `summary` | `RunSummary \| None` | What the run did and dropped, from run.complete or a session brief saved under the run; null when it has none. |
+| `requirements` | `list[RequirementView]` | The requirements run.begin stored, in the order given. |
+| `decisions` | `list[DecisionRow]` | The decisions recorded under the run's id (decision.record with its run_id), newest first, at most 50. |
 
 ## `run.grade`
 

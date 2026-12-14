@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import { sharedHealth } from "../lib/sharedReads";
 import { Alert } from "./ui/Alert";
 import { Summary } from "./ui/Summary";
@@ -48,6 +49,17 @@ function visibleProblems(all: HealthProblem[]): HealthProblem[] {
     .sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 
+/** The codes of the problems the banner draws now: none before its answer, once it is
+ *  dismissed and once it is unmounted. */
+const useDrawnCodes = create<{ codes: readonly string[] }>(() => ({ codes: [] }));
+
+/** Whether the banner draws a problem of that code now. A page that points at the banner
+ *  for one problem asks here: the banner reads health once and can be dismissed, so it may
+ *  not list what the page's own read finds. */
+export function useProblemsNoticeShows(code: string): boolean {
+  return useDrawnCodes((s) => s.codes.includes(code));
+}
+
 /**
  * ProblemsBanner — the `problems` list `/v1/health` carries, rendered on every view: one
  * line per warn/error problem, each with the fix sentence the server attached (an env var
@@ -83,8 +95,14 @@ export function ProblemsBanner() {
       });
   }, []);
 
-  if (dismissed || !reported) return null;
-  const problems = visibleProblems(reported);
+  const problems = dismissed || !reported ? [] : visibleProblems(reported);
+  // The codes drawn, as one string: the effect runs when they change, not at each render.
+  const drawn = problems.map((p) => p.code).join("\n");
+  useEffect(() => {
+    useDrawnCodes.setState({ codes: drawn ? drawn.split("\n") : [] });
+    return () => useDrawnCodes.setState({ codes: [] });
+  }, [drawn]);
+
   if (problems.length === 0) return null;
 
   const dismiss = () => {

@@ -21,7 +21,11 @@ from server.settings import settings
 from server.workers import holds
 from tests.unit.clock_fake import ManualClock
 from tests.unit.switch_state import switch_off
-from tests.unit.test_code_embed_credentials import _gemini_bad_key, _status
+from tests.unit.test_code_embed_credentials import (
+    _gemini_bad_key,
+    _gemini_compatible_bad_key,
+    _status,
+)
 
 _REFUSED = {"gateway_status": 429, "gateway_code": "budget_exceeded"}
 
@@ -328,6 +332,7 @@ def _two_orgs() -> list[dict[str, Any]]:
     [
         (lambda: _status(401), "HTTP 401 invalid_api_key"),
         (_gemini_bad_key, "HTTP 400 API_KEY_INVALID"),
+        (_gemini_compatible_bad_key, "HTTP 400 API_KEY_INVALID"),
     ],
 )
 async def test_a_refused_key_holds_its_rows_with_one_call_and_no_attempt(

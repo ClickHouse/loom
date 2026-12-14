@@ -4,6 +4,7 @@
 // changes nothing. Nothing here writes to Loom.
 import {
   auditNamespace,
+  FINDINGS_HISTORY_WINDOWS,
   inspectKnowledge,
   inspectMemories,
   mentorBrief,
@@ -25,6 +26,7 @@ import { humanizeError } from "../../../lib/errorWords";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
 import { isOpAbsent } from "../../../lib/opAbsent";
 import { useStore } from "../../../lib/state";
+import { PART_MISSING } from "../../../lib/worklistWords";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
 import { narrowedToken, tokenReadScope } from "../tokenScope";
@@ -85,26 +87,38 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
   };
 }
 
-/** The stored finding counts beside an audit, as the card keeps them. The server refuses
- *  them to a token narrowed to one user or session, so such a token is not asked. A server
- *  that does not serve the op adds nothing; any other failure is said in the card and
- *  never fails it. */
-function readOverTime(scope: { org: string; namespace: string }, signal: AbortSignal): Promise<OverTimeRead> {
+/** The Over time window a card's arguments name, in days: one of the windows the card
+ *  offers, else none, which is the op's default. */
+export const overTimeDaysOf = (args: CardArgs): number | undefined =>
+  FINDINGS_HISTORY_WINDOWS.find((days) => days === args.overTimeDays);
+
+/** The stored finding counts beside an audit, as the card keeps them, over `days` days or,
+ *  with none chosen, the op's default window, which the request then does not name. The
+ *  server refuses them to a token narrowed to one user or session, so such a token is not
+ *  asked. A server that does not serve the op adds nothing; any other failure is said in
+ *  the card and never fails it. */
+function readOverTime(
+  scope: { org: string; namespace: string },
+  days: number | undefined,
+  signal: AbortSignal,
+): Promise<OverTimeRead> {
   if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
-  return namespaceFindingsHistory(scope, { signal })
+  return namespaceFindingsHistory(scope, { days, signal })
     .then((history): OverTimeRead => ({ over_time: overTime(history) }))
     .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
 }
 
 /** The audit and the stored counts, read together under one signal. The audit decides the
  *  card: its failure is the card's, whatever the counts answered. The audit's window does
- *  not reach the counts, which are stored at each report's default inputs. */
+ *  not reach the counts, which are stored at each report's default inputs and read over
+ *  their own window, `overTimeDays`. */
 async function readAudit(
   scope: { org: string; namespace: string },
   windowSeconds: number | undefined,
+  overTimeDays: number | undefined,
   signal: AbortSignal,
 ): Promise<NamespaceAuditResult & OverTimeRead> {
-  const stored = readOverTime(scope, signal);
+  const stored = readOverTime(scope, overTimeDays, signal);
   const audit = await auditNamespace(scope, { windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
   return { ...audit, ...(await stored) };
 }
@@ -137,7 +151,7 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
     case "namespace.inventory":
       return namespaceInventory(scope, { signal });
     case "namespace.audit":
-      return readAudit(scope, a.windowSeconds, signal);
+      return readAudit(scope, a.windowSeconds, overTimeDaysOf(a), signal);
     case "mentor.brief":
       return mentorBrief(scope, { agent: a.agent || undefined, windowSeconds: a.windowSeconds, signal });
     case "memory.inspect":
@@ -190,7 +204,9 @@ function lineOf(op: CardOp, data: unknown): string {
           ? `Worklist: ${floor}${waiting} waiting`
           : `Worklist: nothing waiting${causes.size > 0 ? " in the kinds you can list" : ""}`;
       const role = causes.has("role") ? "; some kinds are not shown to your role" : "";
-      const unread = causes.has("unavailable") ? "; some kinds could not be read" : "";
+      // A note says part of the answer is missing; an unread kind's line already does.
+      const noted = Array.isArray(worklist.degraded) && worklist.degraded.length > 0;
+      const unread = causes.has("unavailable") ? "; some kinds could not be read" : noted ? `; ${PART_MISSING}` : "";
       return `${said}${role}${unread}.`;
     }
     case "graph":

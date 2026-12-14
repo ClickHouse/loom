@@ -296,14 +296,15 @@ async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(env: Any) -
     assert all("ferrets" not in h.content for h in hits)
 
 
-async def test_a_writers_resave_of_a_file_document_cannot_change_its_link(env: Any) -> None:
-    """Fails when a writer's `knowledge.upsert` of a file document's own text, which
-    keeps the leg as the row's author, stores the writer's link on it."""
+async def test_a_writers_resave_of_a_file_document_is_refused(env: Any) -> None:
+    """Fails when a writer's `knowledge.upsert` of a file document's own text, with a link
+    of their own, stores anything: the text is edited in the file (423
+    `mirrored_from_repository`)."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.code.app.index import repo_documents as leg
     from server.code.domain.index import repo_documents as docs
-    from server.core.errors import ValidationError
+    from server.core.errors import DocumentLockedError
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
     from server.operations.base import Role
@@ -325,7 +326,7 @@ async def test_a_writers_resave_of_a_file_document_cannot_change_its_link(env: A
         )
     )
     try:
-        with pytest.raises(ValidationError) as refused:
+        with pytest.raises(DocumentLockedError) as refused:
             await handle_knowledge_upsert(
                 KnowledgeUpsertInput(
                     org=ORG,
@@ -338,7 +339,12 @@ async def test_a_writers_resave_of_a_file_document_cannot_change_its_link(env: A
             )
     finally:
         set_current_auth(None)
-    assert refused.value.to_detail()["code"] == "SOURCE_METADATA_LOCKED"
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["reason"], detail["repo_path"]) == (
+        "LOCKED",
+        "mirrored_from_repository",
+        "docs/runbook.md",
+    )
     after = await env.document(uri)
     assert (after.version, after.actor, after.metadata) == (
         before.version,
@@ -454,6 +460,7 @@ async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_docum
     assert brought is not None and brought.tags == [docs.KIND_TAG, f"repo:{rid}"]
     files = [
         documents_repo.build_document_row(
+            prior=None,
             org=ORG,
             namespace=env.trunk,
             source_uri=docs.address(rid, f"guides/page-{i:04d}.md"),

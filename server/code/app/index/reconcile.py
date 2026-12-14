@@ -494,8 +494,8 @@ async def heal(
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
     `loom code reconcile --heal`) moves the state generation. A heal that wrote nothing
     records nothing. It also records `repair_done`, naming the paths it reached, when it ran
-    to its end and no file failed: a heal that raised, or whose file failed after it retired a row, leaves that row to a
-    later repair."""
+    to its end and no file failed: a heal that raised, or whose file failed after it retired
+    a row, leaves that row to a later repair."""
     if ingest_file is None:
         from server.code.app.index.ingest import ingest_file as _if
 
