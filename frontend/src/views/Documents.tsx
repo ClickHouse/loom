@@ -1415,6 +1415,8 @@ export function Documents() {
   const values = useMemo(() => propertyValues(rows ?? []), [rows]);
   const propertiesShown =
     propertyFiltered(living) || Object.keys(values).length > 0 || !!rows?.some((r) => r.replaced_by);
+  // The hidden-text filter likewise, once a loaded row holds hidden text or the filter is on.
+  const hiddenShown = hiddenOnly || !!rows?.some((r) => r.holds_hidden_text);
   // Why a row's writes are unavailable: the place shown's reason, or, for a row of another
   // place, that place's role (a viewer of a collection; the server decides the rest).
   const reasonFor = useCallback(
@@ -1656,14 +1658,6 @@ export function Documents() {
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
-  const hiddenToggle = (className: string) => (
-    <Checkbox
-      label="Holds hidden text"
-      checked={hiddenOnly}
-      onCheckedChange={(v) => setHiddenOnly(v === true)}
-      className={className}
-    />
-  );
   const sortSelect = (className: string) => (
     <Select
       value={sortBy}
@@ -2269,17 +2263,21 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
-        {hiddenToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
           the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
-        {hiddenToggle("inline-flex shrink-0")}
         {sortSelect("w-32 shrink sm:w-40")}
         {datesButton("inline-flex shrink-0")}
       </div>
+      {/* Under the bar, which has no room for it beside the search at any width. */}
+      {!emptyLibrary && !resolving && hiddenShown && (
+        <div className="mb-3 flex">
+          <Checkbox label="Holds hidden text" checked={hiddenOnly} onCheckedChange={(v) => setHiddenOnly(v === true)} />
+        </div>
+      )}
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
       {!emptyLibrary && !resolving && propertiesShown && (
         <LibraryPropertyFilters filter={living} values={values} onChange={(f) => setLiving({ ...living, ...f })} />

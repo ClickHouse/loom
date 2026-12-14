@@ -71,7 +71,8 @@ describe("The Library and hidden text", () => {
     await settle();
     expect(screen.getAllByText("Hidden text").length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getAllByRole("checkbox", { name: "Holds hidden text" })[0]);
+    // One filter, at every width: under the toolbar, which has no room for it.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Holds hidden text" }));
     await settle();
 
     const opts = api.listKnowledge.mock.calls.at(-1)?.[1];
@@ -123,6 +124,16 @@ describe("The Library and hidden text", () => {
     expect(screen.queryByText("Hidden text")).toBeNull();
   });
 
+  it("draws no filter while no loaded document holds hidden text", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], holds_hidden_text: false }], next_cursor: null });
+    history.replaceState(null, "", "/library");
+    render(<Documents />);
+    await settle();
+
+    expect(screen.getByRole("button", { name: "Preview Guide" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Holds hidden text" })).toBeNull();
+  });
+
   it("tells a screen reader what each row's hidden-text badge shows", async () => {
     const fresh = { ...ROWS[0], source_uri: "docs/new.html", title: "New", hidden_new_since_review: true };
     api.listKnowledge.mockResolvedValue({ rows: [...ROWS, fresh], next_cursor: null });
@@ -151,7 +162,7 @@ describe("The Library and hidden text", () => {
       </>,
     );
     await settle();
-    const filter = screen.getAllByRole("checkbox", { name: "Holds hidden text" })[0];
+    const filter = screen.getByRole("checkbox", { name: "Holds hidden text" });
     fireEvent.click(filter);
     await settle();
 
