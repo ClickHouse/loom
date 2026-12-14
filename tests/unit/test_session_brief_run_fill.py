@@ -23,6 +23,9 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_run_ledger import _run_row
 from tests.unit.test_session_brief import IDENT, _MemCH
 
+# The fill masks its items against the namespace blacklist: no pattern matches here.
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+
 
 def _sections(done: Sequence[str], dead_ends: Sequence[str] = ()) -> sb.BriefSections:
     return sb.BriefSections(

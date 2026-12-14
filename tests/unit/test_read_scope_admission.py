@@ -321,6 +321,8 @@ _ACTS_AS_A_USER = [
     "profile.set",
     "run.begin",
     "run.complete",
+    # A report resolves its run inside the scope: unresolved, no run is in it.
+    "run.progress",
     "session.brief_delete",
     "session.brief_save",
     "working_memory.append",

@@ -6612,6 +6612,17 @@ settings:
   # Days until expiry for `memory_run_complete_retain = expire`. [restart]
   # memory_run_complete_expire_days: 7
 
+  # --- run coordination ---
+
+  # Seconds with an open turn and no activity after which a run reads as stuck (reason
+  # idle); 0 turns the rule off. [live]
+  # run_stuck_idle_seconds: 1800
+
+  # Failing results (fail or error) of one check in a row that make a run read stuck
+  # (reason repeated_failure; 0 = off). No op records check results: it matches no run.
+  # [live]
+  # run_stuck_fail_streak: 3
+
   # ===== The tracker plane: records, duplicate checks, bisect =====
 
   # --- tracker record, read live ---

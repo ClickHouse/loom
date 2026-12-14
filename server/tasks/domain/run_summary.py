@@ -15,6 +15,8 @@ from typing import Any
 DONE_CHARS = 800
 DROPPED_CHARS = 200
 DROPPED_ITEMS = 5
+# A requirement's text bound.
+REQUIREMENT_CHARS = 300
 # Marks a summary session briefs wrote: a later save under the run adds to it, and a
 # summary `run.complete` sent, which carries no mark, is never changed by a save.
 FROM_BRIEF = "from_brief"

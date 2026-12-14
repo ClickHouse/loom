@@ -101,6 +101,18 @@ def test_validate_drops_stray_underscores_from_the_subject() -> None:
     )
 
 
+def test_validate_reads_the_first_items_and_listed_turns_reads_them_all() -> None:
+    """`validate` reads at most `MAX_ITEMS` items; `listed_turns` names the turn of every
+    item, whether it holds or not, and no turn for an index that is none."""
+    msgs = [ASSISTANT, USER] * (uc.MAX_ITEMS + 1)
+    items = [_item(turn=2 * k + 1) for k in range(uc.MAX_ITEMS + 1)]
+    found, drops = uc.validate(items, msgs, [], EXISTING)
+    assert [c.turn for c in found] == [2 * k + 1 for k in range(uc.MAX_ITEMS)] and not drops
+    assert uc.listed_turns(items, len(msgs)) == {2 * k + 1 for k in range(uc.MAX_ITEMS + 1)}
+    odd = [_item(subject="package-manager"), _item(turn=True), _item(turn=99), _item(turn="3")]
+    assert uc.listed_turns(odd, len(msgs)) == {1}
+
+
 def test_turn_zero_reads_last_messages() -> None:
     found, drops = uc.validate([_item(turn=0)], [USER], [ASSISTANT], EXISTING)
     assert [c.turn for c in found] == [0] and not drops

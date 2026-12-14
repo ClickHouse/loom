@@ -110,6 +110,10 @@ class _Table:
     drops: list[tuple[str, str, str, int]] = field(default_factory=list)
     allowed: dict[str, tuple[str, str]] = field(default_factory=dict)
     policy: str = "auto_reinforce"
+    # The conflict threshold of each type, and the max distance beside it.
+    floors: dict[str, tuple[float, float]] = field(
+        default_factory=lambda: {"semantic": (0.8, 0.2), "preference": (0.95, 0.05)}
+    )
     events: list[str] = field(default_factory=list)
 
     def change(self, mid: str, **update: Any) -> None:
@@ -157,17 +161,24 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         t.reads.append("namespace")
         return {"default_conflict_policy": t.policy}
 
-    async def floor(*_: Any, **__: Any) -> tuple[float, float]:
-        t.reads.append("floor")
-        return 0.8, 0.2
+    async def floor(
+        _org: str, _ns: str, memory_type: str, *, ns_row: Any = None
+    ) -> tuple[float, float]:
+        # As `resolve_conflict_floor` reads: the type's config, and the namespace row when
+        # the caller holds none.
+        t.reads.extend(["floor"] if ns_row is not None else ["floor", "namespace"])
+        return t.floors[memory_type]
 
     async def peer_rows(**kw: Any) -> list[dict[str, Any]]:
         t.events.append("peers>")
         t.peer_reads.append(kw)
         await asyncio.sleep(0)
         t.events.append("peers<")
-        # As the peer statements answer: rows of the write's scope key only.
-        return fact_scope.peers_for([dict(p) for p in t.peers], kw["write_scope"])
+        # As the peer statements answer: rows of the type asked and the write's scope key.
+        typed = [
+            dict(p) for p in t.peers if t.rows[p["memory_id"]].memory_type == kw["memory_type"]
+        ]
+        return fact_scope.peers_for(typed, kw["write_scope"])
 
     async def allowlisted(*_: Any, **__: Any) -> dict[str, tuple[str, str]]:
         t.reads.append("allowlist")
@@ -205,7 +216,8 @@ def _probe(table: _Table, cfg: WriteConfig = FULL, **over: Any) -> restates.Rest
         "namespace": "ops",
         "successor_id": S,
         "successor_key": s.memory_key,
-        "memory_type": "semantic",
+        "retired_type": "semantic",
+        "successor_type": "semantic",
         "new_value": s.value_text,
         "successor_sha": s.content_sha256,
         "retired_sha": "sha-old",
@@ -291,13 +303,14 @@ def test_an_object_in_another_key_order_replaces_nothing_and_restates_the_new_va
     [
         {"tags": ["source:claude-code", "source_role:assistant"], "memory_type": "preference"},
         {"sensitivity": "high"},
+        {"memory_type": "episodic"},
         {"memory_type": "definition"},
         {"status": "duplicate"},
         {"status": "proposed"},
     ],
-    ids=["undecided", "high", "definition", "duplicate", "proposed"],
+    ids=["undecided", "high", "no-vectors", "definition", "duplicate", "proposed"],
 )
-def test_revision_probe_is_none_for_an_undecided_high_or_definition_successor(
+def test_revision_probe_is_none_for_a_successor_that_disputes_nothing(
     successor: dict[str, Any],
 ) -> None:
     old = _row(S, "staging_deploy_day", OLD)
@@ -546,7 +559,7 @@ async def test_flag_restaters_skips_append_only(table: _Table, cfg: str) -> None
     configs = {
         "prefetched": replace(FULL, policy="append_only"),
         # A batch's: the policy from its namespace row, no threshold read under append_only.
-        "batch": WriteConfig(policy="append_only", memory_type="semantic"),
+        "batch": WriteConfig(policy="append_only"),
         "read": WriteConfig(),
     }
     assert await _flag(_probe(table, configs[cfg])) == []
@@ -668,6 +681,36 @@ async def test_a_restater_in_another_scope_is_not_flagged(
     assert await _flag(_probe(table, write_scope=probe.write_scope)) == ([R] if flagged else [])
     assert table.rows[R].status == ("conflicted" if flagged else "active")
     assert bool(table.audit) is flagged and bool(table.written) is flagged
+
+
+async def test_a_retyped_key_probes_the_rows_of_its_old_and_new_types(table: _Table) -> None:
+    """memory.set may change a live key's type. The probe reads the rows of the type the
+    key had, which a write of the old value is compared with, and of the new type, each at
+    its own type's threshold: the write's config holds the new type's."""
+    near, far = "aaaaaaaa-0000-0000-0000-000000000008", "aaaaaaaa-0000-0000-0000-000000000009"
+    table.rows[near] = _row(near, "deploy_preference", RESTATED, memory_type="preference")
+    table.rows[far] = _row(far, "deploy_habit", RESTATED, memory_type="preference")
+    table.change(S, memory_type="preference")
+    table.peers = [
+        _peer(table.rows[R], dist=0.1),  # within semantic's 0.8
+        _peer(table.rows[near], dist=0.03),  # within preference's 0.95
+        _peer(table.rows[far], dist=0.1),  # not within preference's 0.95
+    ]
+    successor = memory_repo.build_memory_version_row(table.rows[S])
+    write_cfg = replace(FULL, threshold=0.95, memory_type="preference")
+    old = _row(S, "staging_deploy_day", OLD)
+    probe = restates.revision_probe(old, successor, VECTOR, op="memory.set", cfg=write_cfg)
+    assert probe is not None
+    assert sorted(await _flag(probe)) == sorted([R, near])
+    for mid in (R, near):
+        assert (table.rows[mid].status, table.rows[mid].conflict_with) == ("conflicted", [S])
+    assert table.rows[far].status == "active"
+    assert [(read["memory_type"], read["max_distance"]) for read in table.peer_reads] == [
+        ("semantic", pytest.approx(0.2)),
+        ("preference", pytest.approx(0.05)),
+    ]
+    # Semantic's floor, which reads the namespace row: the write's config holds preference's.
+    assert table.reads == ["floor", "namespace"]
 
 
 async def test_nothing_flagged_writes_no_audit_row(table: _Table) -> None:
@@ -832,10 +875,39 @@ async def test_flag_bulk_probes_revised_rows_only(table: _Table, probes: _Probes
     ((probe, verdict_peers),) = probes.calls
     assert (probe.successor_id, probe.retired_sha, probe.op) == (S, "sha-old-1", "memory.bulk_set")
     assert probe.retired_embedding == [0.0, 0.5, 0.5] and probe.new_value == _stored(NEW)
-    assert (probe.cfg.threshold, probe.cfg.policy) == (0.8, "auto_reinforce")
+    assert (probe.floors, probe.cfg.policy) == ({"semantic": (0.8, 0.2)}, "auto_reinforce")
+    assert probe.namespace_row == {"default_conflict_policy": "auto_reinforce"}
     assert verdict_peers == {X}
     assert embedder.requests == []  # the replaced text rode the batch's request
     assert "restates" in work["stage_ms"]
+
+
+@pytest.mark.parametrize(
+    ("held", "reads"),
+    [(("semantic", "preference"), []), (("preference",), ["floor"])],
+    ids=["both-floors-held", "old-floor-read"],
+)
+async def test_a_batch_that_retypes_a_key_probes_the_rows_of_its_old_and_new_types(
+    table: _Table, held: tuple[str, ...], reads: list[str]
+) -> None:
+    """As for memory.set: a batch's revision that changes its key's type reads the rows of
+    the type the replaced value had and of the new type, each at its type's floor. A floor
+    the batch read is not read again, and one it did not is read with the batch's
+    namespace row."""
+    table.change(S, memory_type="preference")
+    table.peers = [_peer(table.rows[R], dist=0.1)]
+    state = _bulk_state(table, (S, OLD))
+    state.floors = {mt: table.floors[mt] for mt in held}
+    key = table.rows[S].memory_key
+    retired = state.existing_rows[key].model_copy(update={"memory_type": "semantic"})
+    state.existing_rows[key] = retired
+    assert (await _flag_bulk(state))[0] == 1
+    assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
+    assert [(read["memory_type"], read["max_distance"]) for read in table.peer_reads] == [
+        ("semantic", pytest.approx(0.2)),
+        ("preference", pytest.approx(0.05)),
+    ]
+    assert table.reads == [*reads, "allowlist"]  # the allowlist, which a batch does not read
 
 
 async def test_flag_bulk_probes_rows_the_batch_retires_by_key(
@@ -865,6 +937,30 @@ async def test_flag_bulk_probes_rows_the_batch_retires_by_key(
     ((probe, _),) = probes.calls
     assert (probe.successor_id, probe.retired_sha) == (WINNER, "sha-5")
     assert probe.retired_embedding == [0.0, 1.0, 0.0] and probe.user_id == "-"
+
+
+async def test_flag_bulk_embeds_and_probes_nothing_for_a_winner_with_no_vector(
+    table: _Table, probes: _Probes
+) -> None:
+    """A batch's row of a type with no vectors disputes nothing, as memory.set's plain
+    insert does: the row of another session it retires by key is neither embedded nor
+    probed."""
+    table.rows[WINNER] = _row(
+        WINNER, "staging_deploy_day", NEW, session_id="s2", memory_type="episodic"
+    )
+    table.rows[LOSER] = _row(
+        LOSER,
+        "staging_deploy_day",
+        OLD,
+        session_id="s1",
+        status="superseded",
+        superseded_by=WINNER,
+    )
+    state = _bulk_state(table)
+    state.memory_rows.append(memory_repo.build_memory_version_row(table.rows[WINNER]))
+    embedder = _Embedder()
+    await _flag_bulk(state, pairs=[(LOSER, WINNER)], embedder=embedder)
+    assert embedder.requests == [] and probes.calls == []
 
 
 async def test_flag_bulk_caps_revisions_and_retirements_together(
