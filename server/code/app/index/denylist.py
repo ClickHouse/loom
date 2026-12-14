@@ -49,6 +49,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.code.app.index import rechunk_inputs
+
 logger = logging.getLogger(__name__)
 
 # A repository's `.loomignore` and `.gitattributes` together name at most this many
@@ -307,8 +309,8 @@ def denylist_for(cfg: Any, ignore_text: str = "", attributes_text: str = "") -> 
 async def load_denylist(cfg: Any, sha: str, show_file: Any) -> Denylist:
     """`denylist_for` with the repo-local ignore file and `.gitattributes` read at `sha`
     through `show_file(git_dir, sha, path, max_bytes=...)`, each up to 1 MiB and at most
-    `REPO_PATTERNS_MAX` patterns together. A missing, unreadable or oversize file is no
-    patterns — never a failed pass."""
+    `REPO_PATTERNS_MAX` patterns together. Missing and oversize files supply no patterns;
+    unreadable files are best-effort outside repair and retryable within a repair page."""
     name = cfg.ignore_file
     ignore_text = await _show_text(cfg, sha, show_file, name) if name else ""
     attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES)
@@ -322,11 +324,14 @@ async def _show_text(cfg: Any, sha: str, show_file: Any, name: str) -> str:
     """The file's text, read up to `PATTERN_FILE_MAX_BYTES`; '' past it."""
     from server.code.app.index.gitrepo import BlobTooLarge
 
+    rechunk_inputs.record_text(name)
     try:
         raw = await show_file(cfg.git_dir, sha, name, max_bytes=PATTERN_FILE_MAX_BYTES)
     except BlobTooLarge as e:
         logger.warning("code ingest: %s: %s not read, no patterns from it: %s", cfg.label, name, e)
         raw = None
-    except Exception:  # noqa: BLE001 — a repo-local file is best-effort
+    except Exception:  # ordinary ingest treats repo-local files as best-effort
+        if rechunk_inputs.capture_token():
+            raise
         raw = None
     return raw.decode("utf-8", "replace") if raw else ""

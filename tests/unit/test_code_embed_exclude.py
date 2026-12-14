@@ -29,6 +29,7 @@ class _Repo:
 
     describe_hints = None
     embed_hints = None
+    unwritten = 0
 
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
@@ -185,7 +186,7 @@ def test_the_round_prefetch_is_not_given_an_embed_excluded_file(
     async def show_file(*_: Any, **__: Any) -> bytes:
         return SOURCE
 
-    reads = SimpleNamespace(hits=0, misses=0, prefetch=nothing, flush=nothing)
+    reads = SimpleNamespace(hits=0, misses=0, prefetch=nothing, flush=nothing, unwritten={})
     monkeypatch.setattr(settings, "code_ingest_round_files", 10)
     monkeypatch.setattr(round_reads, "RoundReads", lambda *_: reads)
     monkeypatch.setattr(pass_commit, "_prefetch_round_models", prefetch_models)

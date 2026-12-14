@@ -10,6 +10,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="$HERE/cursor-session-hook.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/loom-cursor-test.XXXXXX")"
+WORK="$(cd "$WORK" && pwd)"
 trap 'rm -rf "$WORK"' EXIT
 
 TOKEN="test-token-value"

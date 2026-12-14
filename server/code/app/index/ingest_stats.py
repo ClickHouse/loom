@@ -26,6 +26,8 @@ class FileIngestStats:
     embed_stubs: int = 0
     described: int = 0
     error: str = ""
+    # A source parse failed after running; no unfinished I/O remains to retry.
+    parse_terminal: bool = False
     skipped: bool = False
     edges_only: bool = False  # dependents re-extraction: chunks/symbols untouched
     # A generated file indexed for its declarations only (no chunks)

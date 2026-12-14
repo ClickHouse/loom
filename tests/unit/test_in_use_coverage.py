@@ -59,6 +59,7 @@ EXEMPT: dict[str, str] = {
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
     "loom.query_nodes": "beside its memory's rows, which the check reads, and erased with them",
     "loom.procedure_runs": "beside its memory's rows, which the check reads, and erased with them",
+    "loom.document_anchors": "beside its loom.documents row, which the check reads, and ordered by code namespace",
     "loom.qa_item_embeddings": _TRACKER,
     "loom.qa_fail_hours": _TRACKER,
     "loom.qa_link_candidates": _TRACKER,
@@ -114,9 +115,10 @@ EXEMPT: dict[str, str] = {
         f"loom.{t}": _CODE
         for t in (
             "code_call_sites_unresolved code_caller_guards code_chunks_prefix "
-            "code_commit_cache code_context_packs code_contract_facets code_coverage_files "
-            "code_coverage_watches code_doc_stats code_edges code_files code_gh_items "
-            "code_index_state code_pr_history "
+            "code_commit_cache code_context_packs code_contract_facets "
+            "code_coverage_files code_coverage_watches code_doc_stats "
+            "code_edges code_file_corpus_revision code_symbol_corpus_revision "
+            "code_files code_gh_items code_index_state code_pr_history "
             "code_pr_reviews code_review_briefs code_scip_batches code_scip_parts "
             "code_search_memo code_symbol_ids code_symbol_names code_symbol_stats "
             "code_symbols code_term_df code_term_freq code_test_facets code_test_map "

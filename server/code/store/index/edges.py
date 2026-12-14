@@ -48,6 +48,29 @@ _OWN_TARGET_SQL = """(tier != 'scip' OR to_symbol_id IN (
 class EdgesMixin(CodeRepoBase):
     """Call edges, declined call sites and caller guards."""
 
+    async def hierarchy_resolution_revision(self, org: str, ns: str) -> str:
+        """Winning ancestry publications, including retired keys and their versions,
+        folded into a bounded digest: no per-key array materialization or sort."""
+        row = await self._ch.query_one(
+            """
+            WITH SHA256(toString(
+                tuple(tier, from_symbol_id, to_symbol_id, from_qualified_name,
+                      to_qualified_name, path, line, confidence, version, tombstoned_at)
+            )) AS fingerprint
+            SELECT concat(toString(count()), ':',
+                toString(sumWithOverflow(reinterpretAsUInt128(substring(fingerprint, 1, 16)))),
+                ':',
+                toString(sumWithOverflow(reinterpretAsUInt128(substring(fingerprint, 17, 16))))
+            ) AS revision
+            FROM loom.code_edges FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND edge_kind = 'inherits'
+            """,
+            {"org": org, "ns": ns},
+        )
+        assert row is not None  # an aggregate with no GROUP BY answers one row
+        return str(row["revision"])
+
     async def live_edges_for_path(
         self, org: str, ns: str, path: str, tier: str
     ) -> list[dict[str, Any]]:

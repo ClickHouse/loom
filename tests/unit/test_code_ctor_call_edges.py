@@ -546,7 +546,7 @@ class _StateApplyRepo(_ApplyRepo):
         self.payload = ""
         self.statuses: list[str] = []
 
-    async def all_state(self, org, ns):
+    async def coverage_state(self, org, ns, keys):
         return {k: {"value": v, "detail": d, "updated_at": None} for k, v, d in self.state}
 
     async def get_state(self, org, ns, key):
@@ -618,7 +618,7 @@ async def test_a_full_run_without_the_claim_withdraws_the_one_a_clean_full_run_m
     skipped file, so no stale mark speaks for what it missed, and makes no claim: src/foo.h,
     outside the files it converts, fails to decode, or the run has no source and converts
     src/a.cpp without its factory edge. However the delta reaches the apply, the claim is
-    withdrawn, and the reader that cached it reads the withdrawal."""
+    withdrawn, and the reader observes the withdrawal on its next request."""
     from server.code.app.symbol.coverage import _ctor_edge_coverage
     from tests.unit.test_scip_to_delta_skip import _converter, _overload_index
 
@@ -643,7 +643,7 @@ async def test_a_full_run_without_the_claim_withdraws_the_one_a_clean_full_run_m
     for delta, carried in ((clean, True), (unclaimed, False)):
         assert delta["skipped_files"] == []
         await run(repo, delta, tmp_path, monkeypatch)
-        # no cache is cleared between the runs: the probe the first read cached serves both
+        # Consecutive requests observe both runs without clearing process state.
         assert (await _ctor_edge_coverage(repo, "o", "n"))[0] is carried  # type: ignore[arg-type]
 
 
@@ -772,7 +772,7 @@ class _ReadRepo:
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set(sorted(self.stale_marks)[:limit]) if tier in ("clang", None) else set()
 
-    async def all_state(self, org, ns):
+    async def coverage_state(self, org, ns, keys):
         self.state_reads += 1
         return {k: {"value": v, "detail": "", "updated_at": None} for k, v in self._state.items()}
 
@@ -824,7 +824,7 @@ async def test_constructor_with_no_edges_is_a_lower_bound_until_the_index_carrie
     assert out.edges == [] and out.epistemic == "lower_bound"
     assert out.causes == [ep.CAUSE_CTOR]
     assert "constructor" in out.note and "make_shared" in out.note
-    # the probe is one state read, cached across calls
+    # Each request observes a newly pending or completed dependency walk.
     with (
         patch.object(intel, "CodeRepo", return_value=repo),
         patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
@@ -834,7 +834,7 @@ async def test_constructor_with_no_edges_is_a_lower_bound_until_the_index_carrie
                 org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
             )
         )
-    assert repo.state_reads == 1
+    assert repo.state_reads == 2
 
 
 async def test_constructor_goes_back_to_exact_once_the_compiler_tier_carries_ctor_calls(
@@ -877,7 +877,7 @@ async def test_a_skipped_file_withdraws_the_claim_a_clean_full_run_made(intel) -
     assert out.causes == [ep.CAUSE_CTOR, ep.CAUSE_STALE]
 
 
-async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -> None:
+async def test_a_mark_written_between_calls_withdraws_exact(intel) -> None:
     from server.code.api.models_symbol import CodeCallersInput
 
     # one process, no cache clear: a clean full run set the bit and the first answer is
@@ -901,12 +901,12 @@ async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -
     assert out.epistemic == "lower_bound" and out.causes == [ep.CAUSE_CTOR, ep.CAUSE_STALE]
     repo.stale_marks = set()
     assert (await callers()).epistemic == "exact"
-    assert repo.state_reads == 1  # all three answers went through the one cached probe
+    assert repo.state_reads == 3  # convergence and stale marks can change between calls
 
 
-async def test_a_withdrawal_written_after_the_probe_is_cached_withdraws_exact(intel) -> None:
-    """A reader answers while a clean full run's claim is recorded, and its probe is
-    cached. A separate writer then applies a full C++ delta that makes no claim and lists
+async def test_a_withdrawal_written_between_calls_withdraws_exact(intel) -> None:
+    """A reader answers while a clean full run's claim is recorded.
+    A separate writer then applies a full C++ delta that makes no claim and lists
     no skipped file, so no stale mark speaks for what it missed. The reader's next answer,
     with no cache clear, is a lower bound; the next clean full run makes it exact again."""
     from server.code.api.models_symbol import CodeCallersInput
@@ -941,8 +941,8 @@ async def test_a_withdrawal_written_after_the_probe_is_cached_withdraws_exact(in
     assert out.causes == [ep.CAUSE_CTOR]
     await full_run(["ctor_calls", "full"])
     assert (await callers()).epistemic == "exact"
-    # the namespace's state is read once; each answer reads the claim's key
-    assert reader.state_reads == 1 and reader.key_reads == ["scip_ctor_calls"] * 3
+    # Every answer reads state; only a claimed compiler tier needs its point read.
+    assert reader.state_reads == 3 and reader.key_reads == ["scip_ctor_calls"] * 2
 
 
 async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel) -> None:

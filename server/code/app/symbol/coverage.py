@@ -1,6 +1,6 @@
 """What the index can vouch for under a structural answer: scip coverage and
 staleness of the seed paths, declined call sites, unindexed paths, and whether
-constructor call edges were ingested (process cache).
+constructor call edges were ingested.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ import asyncio
 import logging
 from typing import Any
 
-from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
@@ -18,7 +17,6 @@ from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
 from server.core.errors import caller_text
-from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -228,12 +226,6 @@ async def _declined_calls_for(
     return unresolved, ambiguous
 
 
-# (compiler tier, parser tier, the failed read's kind or "")
-_CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
-    3600.0, name="code.ctor_coverage"
-)
-
-
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
     The compiler tier says so while a full index converted with its source claims it
@@ -241,24 +233,22 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
     C++ file is marked stale (the `clang` tier's marks: the constructor scan is the C++
     converter's), since a file whose document a run skipped may hold the only factory
     call and has no edge to show it.
-    When the cached probe saw the claim, the claim's row and then the marks are read on
-    every call, outside the cache: a full run may withdraw the claim and a delta may mark
-    a file at any time, and a cached yes would outlive either. A cached no only lowers an
-    answer, so it is kept the hour. Both reads are every request's, so they run outside a
+    The coverage state, claim's row and marks are read on every call: a full run may
+    withdraw the claim and a delta may mark a file at any time. These reads run outside a
     best-effort block, as `_ctor_state` does: a full lane would otherwise refuse them and
     report incomplete coverage for a namespace that claims it. A failed read of either
     says no, for that call only, and is named in `degraded`; a failed state read in
     `_ctor_state` says no to both and is named in `degraded` on every answer that serves
-    it."""
+    it. Pending dependencies refuse parser coverage."""
     from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
 
-    cached_claim, ts_ok = await _ctor_state(repo, org, ns)
-    if not cached_claim:
+    claim, ts_ok = await _ctor_state(repo, org, ns)
+    if not claim:
         return False, ts_ok
     try:
         with shared_work():
             if await repo.get_state(org, ns, STATE_SCIP_CTOR_CALLS) != "1":
-                return False, ts_ok  # withdrawn since the probe was cached
+                return False, ts_ok  # withdrawn since the coverage state was read
             marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
     except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
         logger.debug("constructor claim or scip stale-marks read skipped: %s", e)
@@ -268,32 +258,23 @@ async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, 
 
 
 async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
-    """(`scip_ctor_calls` is "1", parser tier carries constructor calls): one
-    code_index_state read, cached 1 h per namespace like the `overrides` probe. The
-    parser tier carries them when the namespace's edge stage has converged on the
-    running extractor stamp (or was indexed by it). Fail closed to (False, False): an
-    error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S,
-    named in `degraded` on every answer that serves it. The read is every request's, so it
-    runs outside a best-effort block."""
-    hit = _CTOR_CACHE.get((org, ns))
-    if hit is None:
-        ttl: float | None = None
-        try:
-            from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
-            from server.code.domain.extract.extractor_stamp import stage_stamps
+    """Read the compiler bit and parser convergence; unreadable state lowers both."""
+    try:
+        from server.code.app.index.rechunk_dependents import pending
+        from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+        from server.code.domain.extract.extractor_stamp import stage_stamps
 
-            with shared_work():
-                state = await repo.all_state(org, ns)
-            scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
-            edge_stamp = state_value(state, "extractor_stamp_edge")
-            ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
-            hit = (scip_ok, ts_ok, "")
-        except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
-            hit, ttl = (False, False, caller_text(e)), PROBE_ERROR_TTL_S
-        _CTOR_CACHE.put((org, ns), hit, ttl_s=ttl)
-    if hit[2]:
-        degradations.partial("code_index", "constructor_coverage_unread", hit[2])
-    return hit[0], hit[1]
+        with shared_work():
+            state = await repo.coverage_state(
+                org, ns, ["extractor_stamp_edge", STATE_SCIP_CTOR_CALLS]
+            )
+        scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
+        edge_stamp = state_value(state, "extractor_stamp_edge")
+        ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"] and not pending(state)
+        return scip_ok, ts_ok
+    except Exception as e:  # noqa: BLE001 — unreadable coverage can only lower an answer
+        degradations.partial("code_index", "constructor_coverage_unread", caller_text(e))
+        return False, False
 
 
 def _has_ctor_seed(rows: list[dict[str, Any]]) -> bool:
@@ -306,7 +287,7 @@ async def _ctor_edges_absent(
     """For the tier that answers for these seed paths (the compiler tier where it covers
     them, the parser tier otherwise), are constructor calls through factories missing
     from the index? Mixed coverage needs both. When the compiler tier covers none of
-    the seed paths, only the cached parser-tier probe is read, not the compiler tier's
+    the seed paths, only the parser-tier state is read, not the compiler tier's
     claim and marks."""
     covered = [p in scip_paths for p in seed_paths if p]
     if covered and not any(covered):

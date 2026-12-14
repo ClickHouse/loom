@@ -285,6 +285,13 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for node in ast.walk(fn):
+            # Repair selects its local map or the process-wide fallback through this helper.
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "live_paths_cache"
+            ):
+                written.update(arg.id for arg in node.args if isinstance(arg, ast.Name))
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:

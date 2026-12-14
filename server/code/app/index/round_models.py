@@ -98,7 +98,7 @@ async def _plans(
     parsed: list[tuple[str, Any, list[Any], dict[int, str]]] = []
     for path, got in reads.parsed.items():
         pf = got[0] if got else None
-        if pf is None or path not in sources or pf.lang == REFERENCE_LANG:
+        if pf is None or not got[2] or path not in sources or pf.lang == REFERENCE_LANG:
             continue
         try:
             # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop

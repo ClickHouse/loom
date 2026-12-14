@@ -46,6 +46,7 @@ def test_every_leg_the_pass_writes_maps_to_its_phase() -> None:
     assert ingest_budget.cut_phase("code-a:walk") == "walk"
     assert ingest_budget.cut_phase("code-a:rechunk") == "walk"
     assert ingest_budget.cut_phase("code-a:rechunk@700/22136") == "walk"
+    assert ingest_budget.cut_phase("code-a:rechunk-dependents@1/3") == "walk"
     assert ingest_budget.cut_phase("code-a:heal@10/40") == "walk"
     assert (
         ingest_budget.cut_phase("") == ""
@@ -164,6 +165,16 @@ def test_the_next_pass_starts_each_phase_at_the_entry_the_last_one_cut(
         "post:code-b",
     ], order
     assert result.resume == "o/code-a:walk"
+
+
+def test_a_dependency_cut_in_the_last_repo_rotates_its_walk_first(monkeypatch) -> None:
+    clock = _Clock()
+    order, cfgs = _three(monkeypatch, clock, cost=100.0)
+    previous = ingest_budget.CodeIngestResult()
+    previous.cut("code-c:rechunk-dependents@1/3", cfg=cfgs[-1])
+    result = _run_with_cursor(previous.resume)
+    assert [entry for entry in order if entry.startswith("walk:")] == ["walk:code-c", "walk:code-a"]
+    assert result.resume == "o/code-b:walk"
 
 
 def _two_orgs(monkeypatch: pytest.MonkeyPatch, clock: _Clock) -> list[str]:

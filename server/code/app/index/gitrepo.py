@@ -1586,8 +1586,24 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     data = await show_file(git_dir, sha, path, max_bytes=max_bytes)
     if data is not None:
         return data
-    listed = await _git(git_dir, "ls-tree", _rev(sha), "--", path)
-    if any(line.split(" ", 2)[1:2] == ["blob"] for line in listed.splitlines()):
+    # A pathspec would parse `:(...)` magic inside a file name, so a missing
+    # `:(literal)normal.py` could confirm a sibling `normal.py` instead and be
+    # taken for a failed read. Probe the exact path with literal pathspecs and
+    # NUL-delimited output — one name per git call, the same metadata lookup
+    # `blob_ids_at` uses — so a missing sibling, header or ignore file never
+    # walks the whole tree.
+    out = await _git(
+        git_dir,
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--end-of-options",
+        _rev(sha),
+        "--",
+        path,
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
+    if path in _tree_blobs(out):
         raise GitError(f"git cat-file {path} failed at {sha}")
     return None
 
@@ -1657,9 +1673,9 @@ async def blob_ids_at(
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name: a path with a line break, or one git reads as
-    relative to its working directory (`./`, `../`), which a bare mirror refuses and
-    which no tree holds."""
+    as is one git reads as relative to its working directory (`./`, `../`), which a
+    bare mirror refuses and which no tree holds. Line-break names use exact,
+    NUL-terminated tree metadata instead of the line-based batch."""
     wanted = sorted(
         path
         for path in paths
@@ -1668,6 +1684,22 @@ async def blob_ids_at(
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
+    for revision in revisions:
+        for path in sorted(paths - set(wanted)):
+            if path.split("/", 1)[0] in (".", ".."):
+                continue
+            out = await _git(
+                git_dir,
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                "--end-of-options",
+                revision,
+                "--",
+                path,
+            )
+            if blob := _tree_blobs(out).get(path):
+                found[revision][path] = blob[1]
     if not pairs:
         return found
     payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()

@@ -335,6 +335,9 @@ class _WalkRepo:
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, str]]:
         return self.state
 
+    async def all_state_for_repair(self, org: str, ns: str) -> dict[str, dict[str, str]]:
+        return self.state
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = {"value": value, "detail": detail}
 
@@ -354,7 +357,12 @@ def test_a_cut_rechunk_advances_its_cursor_by_the_rounds_it_started_and_the_next
     monkeypatch.setattr(es, "stage_stamps", lambda: dict(cur))
     paths = [f"src/{i}.cpp" for i in range(6)]
     state = {"extractor_stamp": {"value": "OLD", "detail": "{}"}}
-    state.update({f"extractor_stamp_{s}": {"value": "x", "detail": "{}"} for s in stages})
+    state.update(
+        {
+            f"extractor_stamp_{s}": {"value": "x" if s == "chunk" else cur[s], "detail": "{}"}
+            for s in stages
+        }
+    )
     repo = _WalkRepo(paths, state)
     healed_batches: list[list[str]] = []
     cut = {"attempted": 2, "partial": True}
@@ -362,7 +370,7 @@ def test_a_cut_rechunk_advances_its_cursor_by_the_rounds_it_started_and_the_next
     async def fake_heal(repo_: Any, cfg: Any, head: str, batch: list[str], **kw: Any) -> Any:
         healed_batches.append(list(batch))
         assert kw["stop_after"] == 42.0, "the pass budget reaches the heal"
-        return SimpleNamespace(files=cut["attempted"], identical=0, **cut)
+        return SimpleNamespace(files=cut["attempted"], identical=0, errors=0, **cut)
 
     import server.embedding.embedder as emb
 

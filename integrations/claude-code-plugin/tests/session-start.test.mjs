@@ -703,7 +703,7 @@ function startSession(
   { client, env = {}, source, processCwd = home, shown = true, payload = {} } = {},
 ) {
   if (shown) switchesShown(home);
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
       cwd: processCwd,
       env: hostEnv({
@@ -720,7 +720,11 @@ function startSession(
     });
     let out = "";
     child.stdout.on("data", (c) => (out += c));
-    child.on("close", () => resolve(out));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code !== 0) reject(new Error(`SessionStart exited with code ${code}, signal ${signal}`));
+      else resolve(out);
+    });
     child.stdin.end(
       JSON.stringify({
         cwd,
@@ -2064,11 +2068,16 @@ test("Codex reads record_sessions from ~/.loom/config.json", async (t) => {
   const loom = await fakeLoom({ answers: own.answers });
   t.after(loom.close);
   const { home, dir } = checkout(t);
-  fs.mkdirSync(path.join(home, ".loom"), { recursive: true });
-  fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify({ record_sessions: true }));
+  const configPath = path.join(home, ".loom", "config.json");
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  // Keep the fixture's offer disabled: its detached refresh outlives the hook.
+  fs.writeFileSync(configPath, JSON.stringify({ ...config, record_sessions: true }));
   const out = await startSession(loom.url, dir, home, { client: "codex" });
   assert.ok(loom.ops.includes("conversation.set_logging"));
   assert.ok(out.includes(STOP), out);
+  assert.deepEqual(offerStateOf(home), { off: true });
+  assert.deepEqual(offerJobs(home), []);
+  assert.ok(!loom.ops.includes("memory.instructions_plan"), loom.ops.join(" "));
 });
 
 test("record_sessions in a shared namespace is told once that its admin sets recording", async (t) => {

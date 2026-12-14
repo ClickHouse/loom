@@ -73,6 +73,7 @@ def _edge(path: str, to: str, conf: float = 0.6, kind: str = "calls") -> dict[st
 class _Stats:
     def __init__(self, added=(), removed=(), ids=(), path=""):
         self.path = path
+        self.error = ""
         self.symbol_names_added = list(added)
         self.symbol_names_removed = list(removed)
         self.symbols_tombstoned_ids = list(ids)
@@ -170,6 +171,9 @@ class _Repo:
 
     async def all_state(self, org, ns):
         return self.state
+
+    async def all_state_for_repair(self, org, ns):
+        return await self.all_state(org, ns)
 
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
@@ -360,6 +364,29 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
     assert (res.reingested, res.skipped, res.errors) == (1, 1, 1)
 
 
+def test_a_returned_parse_error_is_retried_even_when_marked_skipped() -> None:
+    _, show_file, _ = _fakes()
+
+    async def failed(*_args, **_kwargs):
+        return SimpleNamespace(skipped=True, error="parse: RuntimeError")
+
+    res = asyncio.run(
+        d.reextract_paths(
+            _Repo(),
+            "o",
+            "n",
+            ["src/a.cpp"],
+            commit_sha=SHA,
+            git_dir="/g",
+            show_file=show_file,
+            ingest_file=failed,
+            embedding_model="m",
+        )
+    )
+    assert (res.reingested, res.skipped, res.errors) == (0, 0, 1)
+    assert res.retry_paths == ["src/a.cpp"]
+
+
 def test_drain_pending_respects_budget_and_writes_the_rest_back() -> None:
     repo = _Repo()
     repo.state[d.PENDING_KEY] = {
@@ -502,10 +529,15 @@ class _IngestRepo:
         self.reads.append("misses")
         return []
 
+    async def live_call_guards_for_path(self, *_):
+        return []
+
     async def name_candidates(self, org, ns, names):
         return {n: self.table[n] for n in names if n in self.table}
 
     async def insert_rows(self, table, rows):
+        if table == "code_caller_guards" and not rows:
+            return
         self.inserts.append((table, rows))
 
 
@@ -538,6 +570,55 @@ def _nested_c_source(depth: int) -> bytes:
         + b"}\n" * depth
         + b"}\n"
     )
+
+
+@pytest.mark.asyncio
+async def test_failed_edge_derivation_keeps_stored_edges_misses_and_guards(monkeypatch):
+    from server.code.app.index import ingest_edges
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("extract failed")
+
+    monkeypatch.setattr(ingest_edges, "extract_edges_and_misses", fail)
+    repo = _IngestRepo(existing_edges=[{"to_symbol_id": "stored"}])
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha=SHA,
+        embedding_model="m",
+        edges_only=True,
+    )
+    assert stats.error.startswith("edges: ")
+    assert repo.inserts == []
+    assert repo.reads == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["code_call_sites_unresolved", "code_caller_guards"])
+async def test_disclosure_write_failure_is_returned_for_page_retry(monkeypatch, table):
+    repo = _IngestRepo()
+    original = repo.insert_rows
+
+    async def fail_table(name, rows):
+        if name == table:
+            raise RuntimeError("write failed")
+        await original(name, rows)
+
+    monkeypatch.setattr(repo, "insert_rows", fail_table)
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path="src/a.cpp",
+        source=_SRC,
+        commit_sha=SHA,
+        embedding_model="m",
+        edges_only=True,
+    )
+    assert stats.error.startswith("edges: ")
 
 
 @pytest.mark.asyncio
