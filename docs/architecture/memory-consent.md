@@ -27,9 +27,14 @@ anchor matched. The hashing therefore grows with the write and the anchors it ma
 not with how many values its scope deleted: one run per token for each short length
 deleted, one for the anchors, and one full-length hash per anchor match. A long literal
 without the mark is looked for at every position. Each run is hashed from one encoding of
-the string, and the work bound counts hash calls, a long run as several. The policy reads
-still scan the scope's literal rows, so their cost grows with the values the scope
-deleted, except in the batched reads of the past under Postgres, below.
+the string, and the work bound counts hash calls, a long run as several. With ClickHouse
+alone the policy reads scan the scope's literal rows, so their cost grows with the values
+the scope deleted. Under Postgres a write's check runs inside the commit's locks and uses
+the lookups of the batched reads of the past, below, for its one key. Its policy read
+finds which of its scopes hold a row, with their lengths, and the unfinished erasures; a
+write whose scopes hold none sends nothing more. Otherwise one statement looks up the
+write's hashes and its anchors together, only in the scopes that hold a row, and a second
+looks up the full-length hashes where an anchor matched.
 
 Under Postgres a long literal stored without its mark also has a hint row: the literal's
 own row with kind `unmarked`. Builds before the mark recorded long literals without one,

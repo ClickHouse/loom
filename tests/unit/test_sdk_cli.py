@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
+import io
 import json
 from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, cli
+from loom import Agent, cli, cli_output, ops
+from loom.cli_fields import FieldForm, build_body, forms
 from loom.errors import AuthInsufficient
 
 
@@ -40,10 +43,19 @@ def test_data_must_be_an_object(capsys) -> None:
     assert e.value.code == 2 and "JSON object" in capsys.readouterr().err
 
 
-def test_fields_win_over_data() -> None:
-    args = argparse.Namespace(data='{"a": 1, "b": 2}', fields=[("b", 3)])
-    assert cli._body(args) == {"a": 1, "b": 3}
-    assert cli._body(argparse.Namespace(data=None, fields=[])) is None
+def test_data_is_applied_first_and_its_keys_are_not_checked() -> None:
+    """Fails when a token loses to `--data`, when a list token replaces the list `--data`
+    holds, when a key of `--data` the op table lacks is refused or dropped, when a route
+    target is typed, or when `build_body` changes the mapping it was given."""
+    data = '{"query": "a", "top_k": 2, "tags": ["z"], "newer_field": 1}'
+    args = argparse.Namespace(target="memory.search", data=data, fields=["top_k=3", "tags=y"])
+    assert cli._body(args) == {"query": "a", "top_k": 3, "tags": ["z", "y"], "newer_field": 1}
+    route = argparse.Namespace(target="/v1/x", data='{"a": 1, "b": 2}', fields=["b:=3"])
+    assert cli._body(route) == {"a": 1, "b": 3}
+    assert cli._body(argparse.Namespace(target="memory.search", data=None, fields=[])) is None
+    held = {"tags": ["z"]}
+    assert build_body("memory.search", ["tags=y"], held) == {"tags": ["z", "y"]}
+    assert held == {"tags": ["z"]}
 
 
 def test_list_names_every_op_with_its_role(capsys) -> None:
@@ -155,11 +167,16 @@ def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
 
 
 def test_a_path_is_sent_as_given(wire) -> None:
+    """Fails when a field of a /path is typed, read from a file or split at a dot."""
     cli.main(["call", "/v1/me/service_accounts"])
-    cli.main(["call", "/v1/me/service_accounts.revoke", "name=ci"])
+    cli.main(["call", "/v1/me/service_accounts.revoke", "name=ci", "n=5", "x=@y", "a.b=1"])
     assert wire.seen == [
         ("GET", "/v1/me/service_accounts", None),
-        ("POST", "/v1/me/service_accounts.revoke", {"name": "ci"}),
+        (
+            "POST",
+            "/v1/me/service_accounts.revoke",
+            {"name": "ci", "n": "5", "x": "@y", "a.b": "1"},
+        ),
     ]
 
 
@@ -268,9 +285,18 @@ def test_options_may_come_before_the_fields(wire) -> None:
     assert path == "/v1/memory.get" and body["memory_key"] == "a/b/c" and body["namespace"] == "ns1"
 
 
-def test_an_unknown_operation_points_at_the_list(capsys) -> None:
+def test_an_unknown_operation_points_at_the_list(wire, capsys) -> None:
+    """Fails when the line names no route for an op of a newer server, or when a field
+    of an op the SDK does not know is checked against a table that lacks the op."""
     assert cli.main(["call", "memory.nosuch"]) == 2
-    assert "--list" in capsys.readouterr().err
+    line = capsys.readouterr().err
+    assert "--list" in line and "/v1/memory.nosuch" in line and line.count("\n") == 1
+    assert cli.main(["call", "memory.nosuch", "a=b"]) == 2
+    assert capsys.readouterr().err == line and wire.seen == []
+    assert cli.main(["call"]) == 2
+    assert capsys.readouterr().err == (
+        "loom call: name an op or a /path (`loom call --list` lists the ops)\n"
+    )
 
 
 def test_a_stray_option_is_still_an_error() -> None:
@@ -387,3 +413,283 @@ def test_token_takes_its_options_after_the_action(wire) -> None:
     argv = ["token", "create", "--name", "ci", "--namespace", "docs"]
     assert cli.main([*argv, "--server", "http://loom.test"]) == 0
     assert wire.seen[0][1] == "/v1/me/service_accounts.create"
+
+
+def _sent(wire: _Wire, *argv: str) -> Any:
+    """The body the last request carried for `loom call <argv>`, which the server answered."""
+    assert cli.main(["call", *argv]) == 0
+    return wire.seen[-1][2]
+
+
+def _refused(wire: _Wire, capsys: Any, *argv: str) -> str:
+    """Standard error of `loom call <argv>`, refused as a usage error before any request."""
+    with pytest.raises(SystemExit) as e:
+        cli.main(["call", *argv])
+    assert e.value.code == 2 and wire.seen == []
+    return str(capsys.readouterr().err)
+
+
+def test_a_number_or_boolean_field_is_sent_typed(wire) -> None:
+    """Fails when a number or a boolean reaches the wire as text, which an op with a
+    strict input refuses."""
+    body = _sent(wire, "memory.search", "query=x", "top_k=5", "alpha=0.5", "explain=true")
+    assert (body["query"], body["top_k"], body["alpha"], body["explain"]) == ("x", 5, 0.5, True)
+    assert [type(body[k]) for k in ("top_k", "alpha", "explain")] == [int, float, bool]
+    assert build_body("knowledge.source.worker_profiles", ["limit=5"]) == {"limit": 5}
+
+
+def test_text_that_is_no_number_or_boolean_is_refused(wire, capsys) -> None:
+    """Fails when text for a number or a boolean field is sent for the server to refuse,
+    or when `yes` is read as a boolean."""
+    for token, words in (
+        ("top_k=five", "top_k: expected a whole number, got 'five'"),
+        ("alpha=nan", "alpha: expected a number, got 'nan'"),
+        ("explain=yes", "explain: expected true or false, got 'yes'"),
+        ("top_k:=five", "top_k: not JSON: 'five'"),
+    ):
+        assert words in _refused(wire, capsys, "memory.search", "query=x", token)
+
+
+def test_a_token_without_a_name_or_an_equals_sign_is_refused(wire, capsys) -> None:
+    """Fails when a token with no `=`, no name or an empty segment is sent or dropped."""
+    for argv in (
+        ("memory.search", "noequals"),
+        ("memory.search", "=x"),
+        ("memory.search", ":=1"),
+        ("knowledge.get", "lines..start=1"),
+    ):
+        err = _refused(wire, capsys, *argv)
+        assert f"expected name=text or name:=json, got {argv[1]!r}" in err
+    err = _refused(wire, capsys, "/v1/me/service_accounts.revoke", "noequals")
+    assert "expected key=value or key:=json, got 'noequals'" in err
+
+
+def test_a_text_field_holding_digits_stays_text(wire) -> None:
+    """Fails when digits in a text field, or in a field that takes text among other
+    types, are sent as a number."""
+    body = _sent(wire, "memory.set", "memory_key=2024", "value=2024")
+    assert (body["memory_key"], body["value"]) == ("2024", "2024")
+
+
+def test_a_list_field_takes_one_token_per_element(wire) -> None:
+    """Fails when a list field is sent as text, when a second token replaces the first,
+    or when an element is not typed as the list's elements are."""
+    assert _sent(wire, "memory.search", "query=x", "tags=a")["tags"] == ["a"]
+    assert _sent(wire, "memory.search", "query=x", "tags=a", "tags=b")["tags"] == ["a", "b"]
+    assert _sent(wire, "code.history", "numbers=7")["numbers"] == [7]
+
+
+def test_a_json_token_replaces_what_is_at_its_path(wire) -> None:
+    """Fails when `:=` appends to a list, or when a later `=` replaces the list `:=` set."""
+    search = ("memory.search", "query=x")
+    assert _sent(wire, *search, "tags=a", 'tags:=["x"]')["tags"] == ["x"]
+    assert _sent(wire, *search, 'tags:=["x"]', "tags=a")["tags"] == ["x", "a"]
+    assert _sent(wire, *search, "--data", '{"tags": ["z"]}', 'tags:=["x"]')["tags"] == ["x"]
+
+
+def test_a_dotted_name_sets_a_key_inside_an_object(wire) -> None:
+    """Fails when a dotted name is sent as one key, when its value is not typed from the
+    object's own field, or when it replaces the object `--data` holds."""
+    body = _sent(wire, "knowledge.get", "source_uri=docs/a.md", "lines.start=10", "lines.end=40")
+    assert body["source_uri"] == "docs/a.md" and body["lines"] == {"start": 10, "end": 40}
+    assert "lines.start" not in body
+    data = '{"source_uri": "a", "lines": {"start": 1}}'
+    assert _sent(wire, "knowledge.get", "--data", data, "lines.end=5")["lines"] == {
+        "start": 1,
+        "end": 5,
+    }
+
+
+def test_a_dotted_name_through_what_is_not_an_object_is_refused(wire, capsys) -> None:
+    """Fails when a key is set inside a text field or inside a number `--data` holds, or
+    when a misspelled key of an object is sent."""
+    err = _refused(wire, capsys, "memory.search", "query.x=1")
+    assert "query.x: query is not an object" in err
+    err = _refused(wire, capsys, "knowledge.get", "--data", '{"lines": 5}', "lines.start=1")
+    assert "lines.start: lines is not an object" in err
+    err = _refused(wire, capsys, "knowledge.get", "lines.strat=1")
+    assert "knowledge.get has no field 'lines.strat'; did you mean 'lines.start'?" in err
+
+
+def test_a_field_reads_its_text_or_its_json_from_a_file(wire, capsys, tmp_path) -> None:
+    """Fails when `@file` is sent as text, when the file's last newline is kept, when its
+    text is not typed, when a refusal prints what the file held, or when a token that is
+    refused for its form reads the file first."""
+    note, number, cited = tmp_path / "note.txt", tmp_path / "n.txt", tmp_path / "cited.json"
+    note.write_text("hello\n", encoding="utf-8")
+    number.write_text("5\n", encoding="utf-8")
+    cited.write_text('[{"source_uri": "docs/a.md"}]', encoding="utf-8")
+    write = ("memory.set", "memory_key=k")
+    assert _sent(wire, *write, f"value={note}")["value"] == f"{note}"
+    assert _sent(wire, *write, f"value=@{note}")["value"] == "hello"
+    assert _sent(wire, "memory.search", "query=x", f"top_k=@{number}")["top_k"] == 5
+    body = _sent(wire, *write, "value=v", f"citations:=@{cited}")
+    assert body["citations"] == [{"source_uri": "docs/a.md"}]
+    assert _sent(wire, *write, 'value:="@handle"')["value"] == "@handle"
+    wire.seen.clear()
+
+    missing = tmp_path / "missing.txt"
+    err = _refused(wire, capsys, *write, f"value=@{missing}")
+    assert f"value: cannot read {missing}: No such file or directory" in err
+    assert "value:='\"@...\"'" in err
+    assert "value: cannot read : " in _refused(wire, capsys, *write, "value=@")
+    binary = tmp_path / "binary"
+    binary.write_bytes(b"\xff\xfe")
+    err = _refused(wire, capsys, *write, f"value=@{binary}")
+    assert f"value: {binary} is not UTF-8 text" in err
+    err = _refused(wire, capsys, *write, "value=v", f"citations:=@{note}")
+    assert f"citations: {note} does not hold JSON" in err and "hello" not in err
+    number.write_text("five", encoding="utf-8")
+    err = _refused(wire, capsys, "memory.search", "query=x", f"top_k=@{number}")
+    assert f"top_k: expected a whole number in {number}" in err and "five" not in err
+    # The form is decided first: text for a JSON field is refused before any file is read.
+    err = _refused(wire, capsys, *write, "value=v", f"citations=@{missing}")
+    assert "citations takes JSON, not text: write citations:=<json>" in err
+    assert "cannot read" not in err
+
+
+def test_one_reader_of_standard_input(wire, capsys, monkeypatch) -> None:
+    """Fails when `@-` is sent as text, or when a second reader of standard input gets
+    the empty rest of it."""
+    monkeypatch.setattr("sys.stdin", io.StringIO("a note\n"))
+    assert _sent(wire, "memory.set", "memory_key=k", "value=@-")["value"] == "a note"
+    wire.seen.clear()
+    once = "standard input can be read once: by --data - or by one field"
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    assert once in _refused(wire, capsys, "memory.set", "--data", "-", "value=@-")
+    monkeypatch.setattr("sys.stdin", io.StringIO("k"))
+    assert once in _refused(wire, capsys, "memory.set", "memory_key=@-", "value=@-")
+
+
+def test_a_field_given_twice_is_refused_unless_it_is_a_list(wire, capsys) -> None:
+    """Fails when the last of two values of one field is sent without a word."""
+    err = _refused(wire, capsys, "memory.search", "query=a", "query=b")
+    assert "query was given twice and is not a list" in err
+    err = _refused(wire, capsys, "memory.search", "query=a", "top_k:=5", "top_k:=6")
+    assert "top_k was given twice and is not a list" in err
+
+
+def test_an_unknown_field_is_refused_with_the_nearest_name_and_the_ways_out(wire, capsys) -> None:
+    """Fails when a misspelled field is sent for the server to ignore, or when the
+    refusal names neither the nearest field nor how to send a field the SDK lacks."""
+    err = _refused(wire, capsys, "memory.search", "query=a", "tok_k=5")
+    assert "memory.search has no field 'tok_k'; did you mean 'top_k'?" in err
+    assert "--data" in err and "loom call /v1/memory.search" in err
+    err = _refused(wire, capsys, "memory.search", "query=a", "zzzzzz=5")
+    assert "memory.search has no field 'zzzzzz'. " in err and "did you mean" not in err
+    assert "--data" in err and "loom call /v1/memory.search" in err
+
+
+def test_text_for_an_object_field_is_refused(wire, capsys) -> None:
+    """Fails when text is sent where the op takes an object."""
+    err = _refused(wire, capsys, "code.callers", "name=f", "pr_files=a.py")
+    assert "pr_files takes JSON, not text: write pr_files:=<json>" in err
+
+
+def test_a_body_with_free_keys_takes_any_name(monkeypatch) -> None:
+    """Fails when an op whose body declares no field makes the builder raise."""
+    monkeypatch.setattr(ops, "FreeKeysBody", dict[str, int], raising=False)
+    spec = dataclasses.replace(ops.OPS["memory.get"], name="free.keys", body="FreeKeysBody")
+    monkeypatch.setitem(ops.OPS, "free.keys", spec)
+    assert build_body("free.keys", ["a=1"]) == {"a": 1}
+    assert forms("free.keys") == []
+
+
+def test_the_keys_any_op_takes_are_sent_as_text(wire) -> None:
+    """Fails when an identity key an op's body does not declare is refused as unknown."""
+    body = _sent(wire, "grants.pending_for_me", "namespace=support", "agent=7")
+    assert (body["namespace"], body["agent"]) == ("support", "7")
+
+
+def test_forms_names_each_field_with_how_to_write_it() -> None:
+    """Fails when a field's form, type words, choices or required mark differ from what
+    `build_body` takes for it."""
+    search = {f.field: f for f in forms("memory.search")}
+    assert search["query"] == FieldForm("query", "text", False, "str", True, ())
+    assert search["top_k"] == FieldForm("top_k", "int", False, "int", False, ())
+    assert search["alpha"] == FieldForm("alpha", "float", False, "float", False, ())
+    assert search["explain"] == FieldForm("explain", "bool", False, "bool", False, ())
+    assert search["tags"] == FieldForm("tags", "text", True, "list[str]", False, ())
+    kinds = ("semantic", "procedural", "preference", "reflection", "decision")
+    assert search["memory_type"] == FieldForm("memory_type", "text", False, "str", False, kinds)
+    assert search["legs"] == FieldForm(
+        "legs", "text", True, "list[str]", False, ("memory", "sessions")
+    )
+    assert [f.field for f in forms("memory.search")] == list(ops.MemorySearchBody.__annotations__)
+    callers = {f.field: f for f in forms("code.callers")}
+    assert callers["pr_files"] == FieldForm("pr_files", "json", False, "object", False, ())
+    value = {f.field: f for f in forms("memory.set")}["value"]
+    assert value == FieldForm(
+        "value", "text", False, "object | list[any] | str | int | float | bool", True, ()
+    )
+
+
+def test_call_names_the_fields_the_server_did_not_apply_on_stderr(wire, capsys) -> None:
+    """Fails when a field the server ignored is named only inside the JSON answer, when
+    the line reaches standard output, or when it follows the request id."""
+    wire.body = {"results": [], "ignored_args": ["tok_k"], "did_you_mean": {"tok_k": "top_k"}}
+    wire.request_id = "srv-7f3a"
+    line = "not applied by the server: tok_k (did you mean top_k?)\n"
+    data = ("--data", '{"query": "a", "tok_k": 5}')
+    for target in ("memory.search", "/v1/memory.search"):
+        assert cli.main(["call", target, *data]) == 0
+        printed = capsys.readouterr()
+        assert json.loads(printed.out) == wire.body and printed.err == line
+        assert cli.main(["call", target, *data, "--show-request-id"]) == 0
+        shown = capsys.readouterr()
+        assert shown.out == printed.out and shown.err == line + "request-id: srv-7f3a\n"
+    wire.body = {"results": []}
+    assert cli.main(["call", "memory.search", *data]) == 0
+    assert capsys.readouterr().err == ""
+    # A field the transport refuses when unapplied keeps its failure and its exit code.
+    wire.body = {"found": True, "ignored_args": ["lines"]}
+    get = ["call", "knowledge.get", "source_uri=a", "lines.start=1", "lines.end=2"]
+    assert cli.main(get) == 1
+    refused = capsys.readouterr()
+    assert refused.out == "" and "does not support lines" in refused.err
+    assert "not applied by the server" not in refused.err
+
+
+def test_notes_lists_ignored_fields_then_degraded_entries() -> None:
+    """Fails when a degraded entry is dropped or printed before the ignored fields, when
+    a control character of an answer reaches the terminal, or when an answer of another
+    shape raises."""
+    answer = {
+        "degraded": ["rerank: timed out", "lexical \x1b[31m"],
+        "ignored_args": ["tok_k", "zzz"],
+        "did_you_mean": {"tok_k": "top_k"},
+    }
+    assert cli_output.ignored_line(answer) == (
+        "not applied by the server: tok_k (did you mean top_k?), zzz"
+    )
+    assert cli_output.notes(answer) == [
+        "not applied by the server: tok_k (did you mean top_k?), zzz",
+        "degraded: rerank: timed out",
+        "degraded: lexical \\x1b[31m",
+    ]
+    assert cli_output.notes({"degraded": ["a"]}) == ["degraded: a"]
+    for other in (["degraded"], {}, {"degraded": "x"}, {"ignored_args": "x"}, None):
+        assert cli_output.notes(other) == [] and cli_output.ignored_line(other) == ""
+
+
+def test_leftover_tokens_of_a_command_that_declares_an_op_are_typed(capsys) -> None:
+    """Fails when a command that declares its op gets its leftover tokens untyped, when a
+    command that declares none takes them, or when a bad token passes."""
+    parser = argparse.ArgumentParser(prog="loom")
+    args = argparse.Namespace(cmd="proposals", tokens_op="memory.search")
+    cli._take_tokens(parser, args, ["top_k=5", "tags=a"])
+    assert args.token_fields == {"top_k": 5, "tags": ["a"]}
+    args = argparse.Namespace(cmd="proposals", tokens_op="memory.search")
+    cli._take_tokens(parser, args, [])
+    assert args.token_fields == {}
+    plain = argparse.Namespace(cmd="proposals")
+    cli._take_tokens(parser, plain, [])
+    assert not hasattr(plain, "token_fields")
+    for declared, extra, words in (
+        ({}, ["top_k=5"], "unrecognized arguments: top_k=5"),
+        ({"tokens_op": "memory.search"}, ["--bogus"], "unrecognized arguments: --bogus"),
+        ({"tokens_op": "memory.search"}, ["top_k=five"], "top_k: expected a whole number"),
+    ):
+        with pytest.raises(SystemExit) as e:
+            cli._take_tokens(parser, argparse.Namespace(cmd="proposals", **declared), extra)
+        assert e.value.code == 2 and words in capsys.readouterr().err

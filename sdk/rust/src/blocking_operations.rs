@@ -5283,6 +5283,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgSsoDeleteOutput>, crate::CallFailure> {
         self.call("org.sso.delete", &request, options)
     }
+    /// Call `org.issuers.set`.
+    pub fn org_issuers_set(
+        &self,
+        request: crate::OrgIssuersSetInput,
+    ) -> Result<crate::OrgIssuersOutput, crate::Error> {
+        self.org_issuers_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.set` with per-request options and metadata.
+    pub fn org_issuers_set_with_options(
+        &self,
+        request: crate::OrgIssuersSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersOutput>, crate::CallFailure> {
+        self.call("org.issuers.set", &request, options)
+    }
+    /// Call `org.issuers.get`.
+    pub fn org_issuers_get(
+        &self,
+        request: crate::OrgIssuersGetInput,
+    ) -> Result<crate::OrgIssuersOutput, crate::Error> {
+        self.org_issuers_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.get` with per-request options and metadata.
+    pub fn org_issuers_get_with_options(
+        &self,
+        request: crate::OrgIssuersGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersOutput>, crate::CallFailure> {
+        self.call("org.issuers.get", &request, options)
+    }
+    /// Call `org.issuers.delete`.
+    pub fn org_issuers_delete(
+        &self,
+        request: crate::OrgIssuersDeleteInput,
+    ) -> Result<crate::OrgIssuersDeleteOutput, crate::Error> {
+        self.org_issuers_delete_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.delete` with per-request options and metadata.
+    pub fn org_issuers_delete_with_options(
+        &self,
+        request: crate::OrgIssuersDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
+        self.call("org.issuers.delete", &request, options)
+    }
     /// Call `facts.list`.
     pub fn facts_list(
         &self,

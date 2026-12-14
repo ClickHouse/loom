@@ -2398,8 +2398,9 @@ full stop covers it.
      current value until the worker's next sweep: a sweep is cut into passes of at
      most 900 seconds a minute apart, and the next sweep starts
      `graph_relink_interval_s` after one ends (3600 by default). A sweep after the
-     first reads, for the links that take a row's text, the rows whose head was
-     written since the sweep before it began. The gauge
+     first reads the key links seen since the sweep before it began, and, for the
+     links that take a row's text, the rows whose head was written since then, and
+     every key link and row of an org whose registry row changed since then. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
      found unlinked plus the row links it keyed, and reads 0 once a pass finds
      neither. The worker's place is its
@@ -4948,7 +4949,35 @@ full stop covers it.
      the parse records and anchors (rule 247). A rollback leaves the tables, which N-1
      ignores; their open marks stay open until N runs again.
 
-254. **A session erasure's audit rows around its ledger rows** (migration
+254. **A cell's fingerprint that changes for an unchanged configuration** (no migration): a
+     process of a cell serves only while its fingerprint matches its cell's `current` or
+     `next` value ([cells](cells.md#the-cells-own-row)), so a release that computes another
+     fingerprint for the same configuration is staged first. Before any N process of a cell
+     starts, N's `loom cell update --cell <cell> --config <file>`, given a settings file
+     that sets nothing (`version: 1` alone), stores N's value of the unchanged configuration
+     as `next`: N-1's processes keep matching `current`, N's match `next`, and the router
+     routes the issuers of both values. Once no N-1 process runs, the same command's
+     `--finish` makes N's value current. An N process that matches neither value names the
+     staging command in its gate reason. In this release a cell's bearer issuers leave out
+     its end-user issuers and the fingerprint has no `end_user_orgs`, so only a cell with
+     `LOOM_JWT_END_USER_ISSUERS_JSON` set computes another value; N's router ignores an N-1
+     value's `end_user_orgs`, as any field it does not know. The router runs N first, which
+     sends an end-user token by its `org` claim ([the router](cells.md#the-router), rule 3),
+     so no end-user token loses its cell when a cell's value drops its issuer, and two cells
+     may share an end-user issuer once both have finished. A token for an org placed nowhere
+     goes to the first cell, which places the org on itself, where N-1 sent it to the later
+     cell that alone listed its issuer: every platform end-user issuer is set on the first
+     cell too, and an org placed at its first sign-in lands there. N's
+     `loom.org_token_issuers` (Postgres migration `040_org_token_issuers.sql`) gates
+     nothing: N-1 neither reads nor writes it, and an org's own issuer verifies on N alone.
+     Under [the full stop](../operations/upgrades.md#the-full-stop-from-14) the staging runs
+     after the router starts and before the cells' processes, and a rollback restores the
+     directory and the cells' stores from that stop's backups, which hold N-1's values.
+     `tests/unit/test_cell.py` checks the gate reason and
+     `tests/unit/test_cell_fingerprint_reservations.py` the fields; the mixed-version gate
+     does not check this rule.
+
+255. **A session erasure's audit rows around its ledger rows** (migration
      `224_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its

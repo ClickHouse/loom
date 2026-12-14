@@ -295,7 +295,7 @@ collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
 While a source of the place has copies that are withheld, the **Sources** button carries
-a warning mark and its name ends with how many sources have withheld copies; the source's
+a warning mark and its name says how many sources have withheld copies; the source's
 row says how many copies, since when nobody verified its connection, and when they are
 deleted
 ([how long an unverified source's copies are served](knowledge.md#how-long-an-unverified-sources-copies-are-served)).

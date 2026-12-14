@@ -38,7 +38,7 @@ class Server(list[dict[str, Any]]):
 @pytest.fixture
 def posted(monkeypatch: pytest.MonkeyPatch) -> Server:
     server = Server()
-    monkeypatch.setattr(cli, "resolve_token", lambda token: (token, "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: (args.token, "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     # A person's call at a terminal, which declares session protection: what an
     # undeclared one adds to a refusal is `test_cli_session_protection.py`'s.

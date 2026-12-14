@@ -24,10 +24,12 @@ import {
   resolveServerUrl,
   tokenId,
   tokenLookup,
+  tokenSourceName,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { sessionSearchGaps } from "../lib/attention.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
+import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
 import { captureReviewCheck, entryKey } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
@@ -59,12 +61,6 @@ import { serverVersionMessage } from "../lib/server-version.mjs";
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d{13}-\d+\.json$/;
 const WRITER_ROLES = new Set(["writer", "admin", "jwt", "org_admin", "platform_admin"]);
-/** What the `source` line calls a `tokenLookup` kind. */
-function tokenSourceName(kind) {
-  if (kind === "config") return loomConfigPath();
-  if (kind === "file") return loomTokenPath();
-  return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
-}
 
 function staleFlushCount(directory, now) {
   try {
@@ -127,6 +123,9 @@ export async function clientStatus({
   // Whether the memory plane runs; only then do the `session search` lines
   // name the gaps the health answer reports.
   memoryPlane = false,
+  // What the code hook does in a checkout, `{ cwd }` (`codeCheck`): its lines
+  // follow `pointers` as `code hook: <line>`. Unset, they are left out.
+  codeHook,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -253,6 +252,10 @@ export async function clientStatus({
   const usable = ["server", "token", "auth"].every(passed) ? token : "";
   const arriving = pointers ? await pointersStatus({ ...pointers, token: usable }) : null;
   if (arriving) add("pointers", arriving.grade, arriving.detail);
+  if (codeHook) {
+    for (const line of codeCheckLines(await codeCheck(codeHook)))
+      add(`code hook: ${line.name}`, line.grade, line.detail);
+  }
   if (unknownRecall) {
     add(
       "prompt recall",
@@ -364,6 +367,8 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
         : undefined,
       outOfDate: memory ? outOfDateCheck(lastLookup(root, undefined, asked), scope.repo?.canonical || "") : null,
       memoryPlane: memory,
+      // The session's own directory where Claude Code names it, as the hook's calls do.
+      codeHook: { cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd() },
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

@@ -1875,6 +1875,15 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(plane: Any
         "tier_health": [],  # always returned
         "groups": [],  # always returned
         "default_branch": "",  # always returned
+        "documents": {  # always returned; the option was never set
+            "enabled": False,
+            "paths": ["**/*.md"],
+            "link_template": "",
+            "namespace": "code-loom",
+            "count": 0,
+            "head": "",
+            "left_out": 0,
+        },
     }
 
 

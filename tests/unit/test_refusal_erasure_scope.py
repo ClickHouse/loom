@@ -26,7 +26,7 @@ _ROW = refusals.content_policy_row(
 
 class _Ledger:
     """A Postgres connection whose policy read lists the given unfinished erasures and
-    whose refusal table matches nothing."""
+    no refusal scope that holds a row, so a check sends no other statement."""
 
     def __init__(self, *erasures: tuple[str, str]) -> None:
         self.erasures = erasures
@@ -34,11 +34,8 @@ class _Ledger:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "loom.erasure_ledger" in sql and "LIMIT $6" in sql
         assert "CASE scope_type WHEN 'namespace' THEN scope_value = $2" in sql
-        assert args[:3] == ("o", "n", "u") and args[5] == refusals._ERASURE_ROWS
+        assert args[:3] == ("o", "n", ["u"]) and args[5] == refusals._ERASURE_ROWS
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
-
-    async def fetchval(self, sql: str, *args: Any) -> None:
-        return None
 
 
 @pytest.mark.parametrize(

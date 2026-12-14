@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from email.message import Message
 from typing import Any, Final
 
-from server.cli._client import error_line
+from server.cli._client import error_line, renewed
 from server.cli._ingest_off_record import LedgerMark
 
 # not a setting: a 429 is refused before any work, so a resend is safe
@@ -53,6 +53,23 @@ def _retry_after(headers: Mapping[str, str] | Message[str, str] | None) -> float
     return min(s, 30.0) if s > 0 else 2.0
 
 
+def _open(req: urllib.request.Request, headers: dict[str, str], timeout: float) -> Any:
+    """Open `req`. A 401 to a `loom login` session's token is answered by one refresh
+    and the same request once more, and the second answer stands; the renewed token is
+    left in `headers`, the dict the run's later calls are built from."""
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        scheme, _, sent = (req.get_header("Authorization") or "").partition(" ")
+        token = renewed(sent, req.full_url) if e.code == 401 and scheme == "Bearer" else ""
+        if not token:
+            raise
+        e.close()
+    headers["Authorization"] = f"Bearer {token}"
+    req.add_header("Authorization", headers["Authorization"])
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def post_op(
     base: str, headers: dict[str, str], op: str, body: dict[str, Any], *, timeout: float
 ) -> OpReply:
@@ -62,7 +79,7 @@ def post_op(
         f"{base}/v1/{op}", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open(req, headers, timeout) as resp:
             status, raw = resp.status, resp.read()
     except urllib.error.HTTPError as e:  # before URLError: it is one
         return OpReply(e.code, {}, http_error_line(e), 6, _retry_after(e.headers))
@@ -123,7 +140,7 @@ def post_turn(
     )
     where = f"thread {thread_id} turn {index}"
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with _open(req, headers, 15) as resp:
             raw_resp = resp.read()
     except urllib.error.HTTPError as e:
         print(f"ERROR: {where} failed: {http_error_line(e)}", file=sys.stderr)

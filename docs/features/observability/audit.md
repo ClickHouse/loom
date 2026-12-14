@@ -327,7 +327,11 @@ All settings are in the [configuration reference](../../reference/configuration.
   fail-open writes whose insert raised since it started, in total and by event type:
   `GET /v1/health?include=events` reports them under `events.audit` (`dropped`,
   `by_event_type`), and the `loom.audit.dropped` counter carries the same numbers by
-  `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). The count is the
+  `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count
+  is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
+  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
+  banner and `loom doctor --client` show it
+  ([problem codes](../../operations/monitoring.md#v1health)). The count is the
   answering process's own, starts at 0 on a restart and names no org, namespace or actor.
   The verifier cannot report a row that was not inserted: no hash and no sealed count
   disagrees. The count is an upper bound on the rows missing from `loom.audit_log`, but for

@@ -435,6 +435,9 @@ OpName = Literal[
     "org.create",
     "org.delete",
     "org.get",
+    "org.issuers.delete",
+    "org.issuers.get",
+    "org.issuers.set",
     "org.list",
     "org.model_calls",
     "org.retention",
@@ -937,6 +940,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.create",
     "org.delete",
     "org.get",
+    "org.issuers.delete",
+    "org.issuers.get",
+    "org.issuers.set",
     "org.list",
     "org.model_calls",
     "org.retention",
@@ -5746,6 +5752,42 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         100,
         False,
+        False,
+    ),
+    "org.issuers.delete": OpSpec(
+        "org.issuers.delete",
+        "OrgIssuersDeleteInput",
+        "OrgIssuersDeleteBody",
+        "OrgIssuersDeleteOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "org.issuers.get": OpSpec(
+        "org.issuers.get",
+        "OrgIssuersGetInput",
+        "OrgIssuersGetBody",
+        "OrgIssuersOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
+    "org.issuers.set": OpSpec(
+        "org.issuers.set",
+        "OrgIssuersSetInput",
+        "OrgIssuersSetBody",
+        "OrgIssuersOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
         False,
     ),
     "org.list": OpSpec(
@@ -26495,6 +26537,71 @@ class OrgGetInput(TypedDict, total=False):
 
 class OrgGetBody(TypedDict, total=False):
     name: Required[str]
+
+
+class OrgIssuersDeleteInput(TypedDict, total=False):
+    "Remove one of the org's own end-user token issuers."
+
+    org: Required[str]
+    issuer: Required[str]
+
+
+class OrgIssuersDeleteBody(TypedDict, total=False):
+    "Remove one of the org's own end-user token issuers."
+
+    org: NotRequired[str]
+    issuer: Required[str]
+
+
+class OrgIssuersDeleteOutput(TypedDict, total=False):
+    deleted: Required[bool]
+    takes_effect_within_s: Required[float]
+
+
+class OrgIssuersGetInput(TypedDict, total=False):
+    "List the org's own end-user token issuers, enabled or not."
+
+    org: Required[str]
+
+
+class OrgIssuersGetBody(TypedDict, total=False):
+    "List the org's own end-user token issuers, enabled or not."
+
+    org: NotRequired[str]
+
+
+class OrgIssuersOutput(TypedDict, total=False):
+    org: Required[str]
+    issuers: Required[list["OrgIssuer"]]
+    takes_effect_within_s: Required[float]
+
+
+class OrgIssuer(TypedDict, total=False):
+    issuer: Required[str]
+    jwks_url: Required[str]
+    audiences: Required[list[str]]
+    enabled: Required[bool]
+    version: Required[int]
+
+
+class OrgIssuersSetInput(TypedDict, total=False):
+    "Register or change one of the org's own end-user token issuers."
+
+    org: Required[str]
+    issuer: Required[str]
+    jwks_url: NotRequired[Optional[str]]
+    audiences: NotRequired[Optional[list[str]]]
+    enabled: NotRequired[Optional[bool]]
+
+
+class OrgIssuersSetBody(TypedDict, total=False):
+    "Register or change one of the org's own end-user token issuers."
+
+    org: NotRequired[str]
+    issuer: Required[str]
+    jwks_url: NotRequired[Optional[str]]
+    audiences: NotRequired[Optional[list[str]]]
+    enabled: NotRequired[Optional[bool]]
 
 
 class OrgListInput(TypedDict, total=False):

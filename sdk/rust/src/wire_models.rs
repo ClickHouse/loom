@@ -1552,6 +1552,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.sso.set", true, false, &["org"], &[]),
     ("org.sso.get", true, false, &["org"], &[]),
     ("org.sso.delete", true, false, &["org"], &[]),
+    ("org.issuers.set", true, false, &["org"], &[]),
+    ("org.issuers.get", true, false, &["org"], &[]),
+    ("org.issuers.delete", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -70068,6 +70071,170 @@ impl OrgGetInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
         client.call("org.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgIssuersDeleteOutput {
+    pub deleted: bool,
+    pub takes_effect_within_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgIssuersDeleteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub issuer: String,
+}
+impl OrgIssuersDeleteInput {
+    pub fn new(issuer: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            issuer: issuer.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgIssuersDeleteOutput>, crate::CallFailure> {
+        client.call("org.issuers.delete", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgIssuer {
+    pub issuer: String,
+    pub jwks_url: String,
+    pub audiences: Vec<String>,
+    pub enabled: bool,
+    pub version: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgIssuersOutput {
+    pub org: String,
+    pub issuers: Vec<OrgIssuer>,
+    pub takes_effect_within_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgIssuersGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgIssuersGetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgIssuersGetInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgIssuersOutput>, crate::CallFailure> {
+        client.call("org.issuers.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgIssuersSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub issuer: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub jwks_url: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audiences: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub enabled: Option<Option<bool>>,
+}
+impl OrgIssuersSetInput {
+    pub fn new(issuer: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            issuer: issuer.into(),
+            jwks_url: None,
+            audiences: None,
+            enabled: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn jwks_url(mut self, jwks_url: impl Into<String>) -> Self {
+        self.jwks_url = Some(Some(jwks_url.into()));
+        self
+    }
+    pub fn jwks_url_null(mut self) -> Self {
+        self.jwks_url = Some(None);
+        self
+    }
+    pub fn audiences(mut self, audiences: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.audiences = Some(Some(audiences.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn audiences_null(mut self) -> Self {
+        self.audiences = Some(None);
+        self
+    }
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = Some(Some(enabled));
+        self
+    }
+    pub fn enabled_null(mut self) -> Self {
+        self.enabled = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgIssuersOutput>, crate::CallFailure> {
+        client.call("org.issuers.set", &self, options).await
     }
 }
 

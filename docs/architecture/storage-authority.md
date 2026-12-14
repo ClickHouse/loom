@@ -1054,9 +1054,11 @@ ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a sweep p
 namespace is then read by the next one. A parked delivery counts too, since a retry sends
 it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
 counts them); one parked because its payload was cleared never sends and does not count.
-Deliveries of a suspended, deleting or deleted org do not count either: no claim takes them,
-and the sweep passes that org's namespaces. Under the ClickHouse authority a write is in
-ClickHouse when it answers, and a sweep begins at its own start.
+Deliveries of a suspended, deleting or deleted org do not count either, since no claim takes
+them, and a sweep passes that org's namespaces. Making the org active again changes its
+registry row, and a sweep after that reads every row of its namespaces
+(`org_registry.changed_since`). Under the ClickHouse authority a write is in ClickHouse when
+it answers, and a sweep begins at its own start.
 
 ### Only durable revisions are published
 
@@ -1886,7 +1888,14 @@ served otherwise.
 (`server/knowledge/app/pg_serving.py`) before it reranks, collapses or cuts it. A full
 page that left a candidate out (a stale one, or a second served version of one chunk) is
 fetched once more, twice as deep, with a second read, and `stale_dropped` counts the
-stale ones. Stale chunks are a passing state under this authority: every write that
+stale ones. A hybrid search ranks the hits only its BM25 leg found without their rows,
+and a chunk's revision is in its row: the check judges those hits by their version
+first, and again when the rows of the page's hits are read, with one more read for each
+round of that row read, three at most
+([a hybrid search reads rows after fusion](clickhouse.md#rank-then-read-rows)). Until
+its row is read such a hit takes no chunk's place on the page, so a version the check
+then leaves out does not displace the served one ranked after it. Stale
+chunks are a passing state under this authority: every write that
 inserts a source's chunks over an earlier version retires that version's. Fusion keys a
 chunk by its version too, so a stale chunk and the served one at the same index are two
 candidates, and the page keeps one hit per chunk. `knowledge.outline`, the chunks

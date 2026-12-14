@@ -602,7 +602,7 @@ def test_listing_an_archive_needs_no_token_or_namespace(
     assert len(capsys.readouterr().out.strip().splitlines()) == 2
     # Importing still asks for the token first.
     assert shell._cmd_ingest_transcript(_args(src, select="1", token=None, namespace=None)) == 2
-    assert "--token is required" in capsys.readouterr().err
+    assert "not signed in; run `loom login`, or pass --token" in capsys.readouterr().err
 
 
 def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:

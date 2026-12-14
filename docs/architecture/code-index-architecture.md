@@ -1855,8 +1855,9 @@ files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
 `integrations/code-hook/`, the closure of the entry's, the flusher's, the OpenCode
-module's and the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
-starts rather than imports) imports with Cursor's session-capture script
+module's, the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
+starts rather than imports) and the checkout check's (`bin/loom-code-check.mjs`, which
+`loom doctor --client` runs) imports with Cursor's session-capture script
 (`integrations/cursor/cursor-session-hook.sh`) and a `code-hook.json` that carries the
 plugin's version, and the wheel ships it.
 

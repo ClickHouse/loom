@@ -63,6 +63,11 @@ _STATUS_CHECKS = """\
    this file states a version older than the server's, say so.
 4. **The memory.** `memory.get` on its key, or one `loom_search`. `abstain`
    means nothing was saved under those words in the namespaces searched.
+5. **Code answers.** Where the user has the `loom` CLI, running
+   `loom doctor --client` in the checkout says whether the client's reads
+   and searches there are answered from Loom's code index or run locally.
+   For `unknown` or `capped`, give the fix the line names (most often push
+   or pull).
 """
 
 # "<skill>/<file>" -> the edits that make it portable. A skill's files are the
@@ -180,7 +185,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "`<root>` below is the installed plugin:",
             _STATUS_CHECKS.rstrip("\n"),
-            until="It names the command.",
+            until="a named off switch is no fault.",
         ),
         Edit(
             "and one next action from\n[reference.md](reference.md).",

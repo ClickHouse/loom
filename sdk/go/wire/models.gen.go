@@ -14157,6 +14157,62 @@ type OrgHTTPResponse struct {
 	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 }
 
+// OrgIssuer is a model used by Loom operations.
+type OrgIssuer struct {
+	Issuer    string   `json:"issuer"`
+	JwksURL   string   `json:"jwks_url"`
+	Audiences []string `json:"audiences"`
+	Enabled   bool     `json:"enabled"`
+	Version   int64    `json:"version"`
+}
+
+// OrgIssuersDeleteInput is the request to org.issuers.delete.
+type OrgIssuersDeleteInput struct {
+	Org    string `json:"org"`
+	Issuer string `json:"issuer"`
+}
+
+// OrgIssuersDeleteOutput is the response from org.issuers.delete.
+type OrgIssuersDeleteOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Deleted            bool               `json:"deleted"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+}
+
+// OrgIssuersGetInput is the request to org.issuers.get.
+type OrgIssuersGetInput struct {
+	Org string `json:"org"`
+}
+
+// OrgIssuersGetOutput is the response from org.issuers.get.
+type OrgIssuersGetOutput = OrgIssuersOutput
+
+// OrgIssuersOutput is a model used by Loom operations.
+type OrgIssuersOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Issuers            []OrgIssuer        `json:"issuers"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+}
+
+// OrgIssuersSetInput is the request to org.issuers.set.
+type OrgIssuersSetInput struct {
+	Org       string             `json:"org"`
+	Issuer    string             `json:"issuer"`
+	JwksURL   Optional[string]   `json:"jwks_url,omitempty"`
+	Audiences Optional[[]string] `json:"audiences,omitempty"`
+	Enabled   Optional[bool]     `json:"enabled,omitempty"`
+}
+
+// OrgIssuersSetOutput is the response from org.issuers.set.
+type OrgIssuersSetOutput = OrgIssuersOutput
+
 // OrgListInput is the request to org.list.
 type OrgListInput struct {
 	Cursor          *string          `json:"cursor,omitempty"`

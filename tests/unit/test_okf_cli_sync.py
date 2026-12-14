@@ -221,6 +221,13 @@ def _project(row: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k == "memory_key" or k in body["fields"]}
 
 
+@pytest.fixture(autouse=True)
+def _own_home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A `--token` with no `--server-url` goes to the server a `loom login` session
+    names: a home of the test's own holds none."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
 @pytest.fixture
 def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
     fake = _FakeLoom()

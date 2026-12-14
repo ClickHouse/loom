@@ -37,15 +37,15 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
+    NOT_SIGNED_IN,
     UNDECLARED_HINT,
+    add_client_options,
+    connect,
     declares,
-    default_base_url,
     detail_line,
     jwt_claims,
     post_op,
     refused_for_agent,
-    resolve_token,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -439,12 +439,7 @@ def _common(
 ) -> None:
     p.add_argument("--namespace", required=True, help=namespace_help)
     p.add_argument("--org", default="", help="Default: the token's org")
-    p.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
-    )
-    p.add_argument("--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)")
+    add_client_options(p)
 
 
 def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> None:
@@ -593,12 +588,16 @@ def _phrase(status: int) -> str:
 
 
 def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
-    """The token and the org a command calls with, or None once it has printed why it
-    has none: an agent with no token, or a token that names no org and no `--org`."""
-    token, source = resolve_token(args.token)
+    """The token and the org a command calls with, on the server `connect` resolved, or
+    None once it has printed why it has none: an agent with no token, or no `--org` and
+    no token or one that names no org."""
+    token, source = connect(args)
     if refused_for_agent(source):
         return None
     org = args.org or str(jwt_claims(token).get("org") or "")
+    if not org and not token:
+        print(f"{NOT_SIGNED_IN}, or pass --org", file=sys.stderr)
+        return None
     if not org:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
         return None
@@ -620,7 +619,8 @@ def _call(
     makes of it, or through `show` for a command that words it, with one line on stderr
     when the answer shown carries the server's mark of private source text (the JSON
     holds the mark itself). A refusal prints one line, or what `refused` makes of that line
-    and the refusal's code. A `denied` or `unavailable` status of a call that declared
+    and the refusal's code, and a 401 to a call sent without a token is followed by
+    `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that declared
     no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
     `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not serve `op`
     prints that sentence and exits 2."""
@@ -651,6 +651,8 @@ def _call(
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", code)
         if code == "SESSION_PROTECTION_REQUIRED" and not declares():
             lines.append(UNDECLARED_HINT)
+        if status == 401 and not token:
+            lines.append(NOT_SIGNED_IN)
         print("\n".join(lines), file=sys.stderr)
         return 1
     if show is None:

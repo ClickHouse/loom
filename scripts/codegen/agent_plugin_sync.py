@@ -13,7 +13,8 @@ The second target, `integrations/code-hook/`, is the code hook alone for a
 client that runs no Loom plugin: its entry
 (`hooks/loom-code-shunt.mjs`), its spool's flusher, the OpenCode plugin module
 (`opencode/plugin.mjs`), the agent token's renewal script
-(`bin/loom-agent-token.mjs`), every client adapter, the library modules they
+(`bin/loom-agent-token.mjs`), the check `loom doctor --client` runs
+(`bin/loom-code-check.mjs`), every client adapter, the library modules they
 import, the files BUNDLE_COPIES names from outside the plugin (Cursor's
 session-capture script), and `code-hook.json`, which names the bundle and the
 plugin version it was cut from. The import closure follows `import … from
@@ -59,6 +60,8 @@ BUNDLE_ENTRIES: tuple[str, ...] = (
     "opencode/plugin.mjs",
     # Started, not imported: lib/loom-client.mjs runs it to renew an agent's token.
     "bin/loom-agent-token.mjs",
+    # Run by `loom doctor --client`: what the hook does in the current checkout.
+    "bin/loom-code-check.mjs",
 )
 # Bundled whole: the entry imports the adapter its client names (ADAPTERS).
 BUNDLE_DIRS: tuple[tuple[str, str], ...] = (("lib/adapters", "*.mjs"),)
