@@ -1,7 +1,8 @@
 """The link store's statements against a recording client: an insert drops its rows
 again for memories an erasure removed meanwhile, writes that follow a read take the
 version after it, and each read is scoped as its callers rely on. Which memories the
-drop counts as holding no links is real SQL on clickhouse-local."""
+drop counts as holding no links, and what a backfill page returns, is real SQL on
+clickhouse-local."""
 
 from __future__ import annotations
 
@@ -271,8 +272,8 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
     flat = " ".join(sql.split())
     bound = f"{predicate} {page}"
     assert flat.endswith(f") {page}")  # the union's own page, which `backfill` counts
-    # DISTINCT in each leg: a page counts memories, not a key's links or unmerged versions,
-    # and a short page ends the scan.
+    # DISTINCT in each leg: a leg's LIMIT counts memories; one that counts a key's links or
+    # unmerged versions returns fewer, and the page's cursor passes the ones it left out.
     leg = "SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM"
     assert (
         f"{leg} loom.memory WHERE tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, "
@@ -471,16 +472,12 @@ async def test_a_backfill_page_counts_memories_not_their_links_or_versions(tmp_p
         tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_code_links")
     )
     # "m1" twice, as two unmerged versions; "l1" with three links: each counts once.
-    for key, tags, version in (
-        ("m1", "['repo:r']", 1),
-        ("m1", "['repo:r']", 2),
-        ("m2", "['repo:r']", 1),
-    ):
+    for key, version in (("m1", 1), ("m1", 2), ("m2", 1)):
         await ch.execute(
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
             "memory_id, value, status, tags, version) VALUES "
-            f"('o', 'n', 'a', '-', '-', '{key}', '{uuid.uuid4()}', '\"v\"', 'active', {tags}, "
-            f"{version})"
+            f"('o', 'n', 'a', '-', '-', '{key}', '{uuid.uuid4()}', '\"v\"', 'active', "
+            f"['repo:r'], {version})"
         )
     ids = {"l1": uuid.uuid4(), "l2": uuid.uuid4()}
     for key, name in (("l1", "f"), ("l1", "g"), ("l1", "h"), ("l2", "f")):
