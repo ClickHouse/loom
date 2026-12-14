@@ -13,10 +13,11 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple, TypedDict, cast
+from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core import ch_params
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
@@ -836,44 +837,64 @@ async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) 
     return await pg_documents.owed_heads_at(org, namespace, uris, actor)
 
 
-class DocumentListRow(TypedDict):
-    """One `knowledge.list` row: the document's listing columns and its live
-    chunk count."""
+class DocumentOwnerRow(TypedDict):
+    """A document's address, whether it is retired, and what decides where its text is
+    changed (`text_owner`)."""
 
     namespace: str
     source_uri: str
+    superseded_at: datetime | None
+    tags: list[str]
+    # What the document's `metadata` holds under `source_link` and `source_modified_at`,
+    # '' for none: unchecked, so a read serves them through `source_fields.served`.
+    source_link: str
+    source_modified_at: str
+    # Who wrote it and how: `metadata`'s `source_name` and `repo_path` ('' for none)
+    # stand for its metadata.
+    actor: str
+    format: str
+    ingestion_id: str
+    source_name: str
+    repo_path: str
+    # A source's copy listed at the address it is served at: the address it is stored at,
+    # which its marks are kept under. Never on a namespace's own row; never served.
+    stored_at: NotRequired[tuple[str, str]]
+
+
+class DocumentListRow(DocumentOwnerRow):
+    """One `knowledge.list` row: the document's listing columns and its live
+    chunk count."""
+
     title: str
     description: str
-    tags: list[str]
     ingested_at: datetime
     # The document's date: its source's date, or its write time when it has none.
     dated_at: datetime
-    superseded_at: datetime | None
     blob_path: str
     blob_size: int
     blob_content_type: str
     original_filename: str
     content_preview: str
-    # What the document's `metadata` holds under `source_link` and `source_modified_at`,
-    # '' for none: unchecked, so a read serves them through `source_fields.served`.
-    source_link: str
-    source_modified_at: str
     chunk_count: int
     # Internal, never served: what the row's parse record must match to be current.
     version: int
     content_sha256: str
 
 
+# What `DocumentOwnerRow` reads of loom.documents.
+_OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               actor, toString(format) AS format, ingestion_id,
+               JSONExtractString(metadata, 'source_name') AS source_name,
+               JSONExtractString(metadata, 'repo_path') AS repo_path"""
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
 # The preview is the stored `content_preview`, never a substring of `content`: ClickHouse
 # reads a column to take a substring of it, so one page would read every document's text
 # (12 MB for 37 kB).
-_LIST_COLUMNS = """namespace, source_uri, title, description, tags, ingested_at, dated_at,
-               superseded_at, blob_path, blob_size,
-               toString(blob_content_type) AS blob_content_type,
-               original_filename, content_preview, source_link,
-               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
-               version, content_sha256"""
+_LIST_COLUMNS = f"""{_OWNER_COLUMNS},
+               title, description, ingested_at, dated_at, blob_path, blob_size,
+               toString(blob_content_type) AS blob_content_type, original_filename,
+               content_preview, version, content_sha256"""
 
 
 def list_filters_sql(
@@ -937,6 +958,74 @@ def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str
     return f" AND {term}" if term else ""
 
 
+def property_equals_sql(
+    params: dict[str, Any],
+    org: str,
+    namespaces: Sequence[str],
+    pairs: Mapping[str, str] | None,
+) -> str:
+    """' AND …' keeping the documents whose current parse record holds every pair of
+    `pairs` (`property_equals`), read from the records alone; '' for none."""
+    if not pairs:
+        return ""
+    held = document_parses.property_terms(pairs, params)
+    return " AND " + document_parses.current_semi_join(
+        params, org=org, namespaces=namespaces, where=held
+    )
+
+
+def addresses_term(
+    name: str, addresses: Collection[tuple[str, str]]
+) -> Callable[[dict[str, Any]], str]:
+    """A term over `namespace` and `source_uri` (a list's `exclude`) that keeps the
+    documents at `addresses`, bound in parameters `<name>0`, `<name>1`, ... that each fit
+    one form field; one that keeps nothing for no address."""
+
+    def term(params: dict[str, Any]) -> str:
+        held = []
+        for n, some in enumerate(ch_params.chunks(sorted(addresses))):
+            params[f"{name}{n}"] = some
+            held.append(f"(namespace, source_uri) IN {{{name}{n}:Array(Tuple(String, String))}}")
+        return f"({' OR '.join(held)})" if held else "0"
+
+    return term
+
+
+def documents_term(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    include_superseded: bool,
+    tag_filter: TagFilter | None,
+    tags_none: Sequence[str],
+    dated: DateRange | None,
+    property_equals: Mapping[str, str] | None,
+    exclude: Callable[[dict[str, Any]], str] | None,
+) -> Callable[[dict[str, Any]], str]:
+    """A term over `namespace` and `source_uri` that keeps the documents of `namespaces`
+    a list with these filters keeps (`list_filters_sql`, `property_equals_sql`,
+    `exclude`): the stale list's document filter, so a filter means one thing in every
+    list."""
+
+    def term(params: dict[str, Any]) -> str:
+        params["dt_org"], params["dt_ns"] = org, list(namespaces)
+        where = list_filters_sql(
+            params,
+            include_superseded=include_superseded,
+            tag_filter=tag_filter,
+            tags_none=tags_none,
+            dated=dated,
+        )
+        where += property_equals_sql(params, org, namespaces, property_equals)
+        where += excluded_sql(params, exclude)
+        return (
+            "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
+            f" WHERE org = {{dt_org:String}} AND namespace IN {{dt_ns:Array(String)}}{where})"
+        )
+
+    return term
+
+
 async def list_with_chunk_counts(
     org: str,
     namespaces: list[str],
@@ -994,10 +1083,7 @@ async def list_with_chunk_counts(
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
-    if property_equals:
-        held = document_parses.property_terms(property_equals, params)
-        parsed = document_parses.current_semi_join(params, namespaces=namespaces, where=held)
-        extra_where += f" AND {parsed}"
+    extra_where += property_equals_sql(params, org, namespaces, property_equals)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -1098,23 +1184,40 @@ async def list_rows_at(
     """The list rows, with chunk counts, of the documents at these `(namespace,
     source_uri)` addresses in one keyed read; an address with no row (no live row unless
     `include_superseded`) is absent. No address, no read."""
+    ch = ch or _default_client()
+    page = await _rows_at(ch, _LIST_COLUMNS, org, addresses, live=not include_superseded)
+    return await _with_chunk_counts(org, page, ch)
+
+
+async def owner_rows_at(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[DocumentOwnerRow]:
+    """What decides where the text of each live document at these `(namespace,
+    source_uri)` addresses is changed, in one keyed read of the owner columns alone: no
+    preview, no chunk count. No address, no read."""
+    rows = await _rows_at(ch or _default_client(), _OWNER_COLUMNS, org, addresses, live=True)
+    return cast(list[DocumentOwnerRow], rows)
+
+
+async def _rows_at(
+    ch: _CHClient, columns: str, org: str, addresses: Sequence[tuple[str, str]], *, live: bool
+) -> list[dict[str, Any]]:
+    """`columns` of the rows at `addresses` (the live ones when `live`), one keyed read."""
     wanted = sorted(set(addresses))
     if not wanted:
         return []
-    ch = ch or _default_client()
-    live = "" if include_superseded else " AND superseded_at IS NULL"
+    current = " AND superseded_at IS NULL" if live else ""
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
-    page = await ch.query_all(
+    return await ch.query_all(
         f"""
-        SELECT {_LIST_COLUMNS}
+        SELECT {columns}
         FROM loom.documents FINAL
         WHERE org = {{org:String}}
-          AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}{live}
+          AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}{current}
         """,
         params={"org": org, "addresses": wanted},
     )
-    return await _with_chunk_counts(org, page, ch)
 
 
 async def _with_chunk_counts(

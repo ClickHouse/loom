@@ -893,9 +893,12 @@ async def take_one_of_each(
             stale.append(random.choice(old))
         else:
             raise LeaseBusy(group.slots[0])
-    taken = await _insert_wave(free, ttl_s, client, default_holder()) if free else []
-    if taken is None:
+    wave = await _insert_wave(free, ttl_s, client, default_holder()) if free else []
+    if wave is None:
         return None
+    # A copy: the insert's leases share `wave` as the names their one release deletes, and
+    # a key taken over below has a holder of its own and is released alone.
+    taken = list(wave)
     try:
         for name in stale:  # rare: a key a dead or uncertain holder left past its TTL
             lease = await take(name, ttl_s=ttl_s, ch=client)  # no wait: one attempt

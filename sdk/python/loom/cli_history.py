@@ -1,8 +1,8 @@
-"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage`, `run` and
-`amend`: read what one memory key, or a whole namespace, held at another time, search
-it as it was, what changed between two times, the revisions of one key, what a read
-at another time can answer for, and what a run was served; and correct what a key
-says about a past period.
+"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage`, `run`,
+`amend` and `restore`: read what one memory key, or a whole namespace, held at another
+time, search it as it was, what changed between two times, the revisions of one key,
+what a read at another time can answer for, and what a run was served; correct what a
+key says about a past period; and write an earlier version of a key back.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -22,6 +22,7 @@ says about a past period.
   loom history versions deploy_window --namespace team --since 2030-01-01
   loom history versions deploy_window --namespace team --diff 1893456000000000000 \
       1893542400000000000
+  loom history restore deploy_window --namespace team --version 1893456000000000000
   loom history coverage --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history coverage --namespace team --since 2029-12-01 --fail-incomplete
   loom history amend oncall_owner --namespace team --from 2030-01-05 --to 2030-01-15 \
@@ -109,10 +110,16 @@ agent's, user's and session's keys the token may read; `--agent`, `--user-id` an
 
 `loom history versions` lists the revisions of one key, newest first, with
 `memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, the record-time period it stood for and, for a rejected revision, the
+its status, the world-time period it holds for with where its start came from,
+`amended` for a correction of a past period, when and why it was redacted, why its text
+is withheld, the record-time period it stood for and, for a rejected revision, the
 reason given). `--since` and `--until` keep the revisions recorded in that period.
 `--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
 and a unified diff of the two texts, or says which side is redacted or withheld.
+
+`loom history restore` writes an earlier version of a key back as a new version, with
+`memory.update_by_id`. It prints what it would do and sends nothing until `--apply`:
+`loom history restore --help` describes it.
 
 `loom history coverage` says what a read of the namespace at another time can answer
 for, with `namespace.history_coverage`, and reads no content: one line a kind of
@@ -171,7 +178,9 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from loom import cli_history_restore
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import notes
 from loom.cli_skill import _text
 from loom.errors import PastTimeNotAnswered
 
@@ -317,6 +326,7 @@ def add_parser(sub: Any) -> None:
     _add_document(actions)
     _add_amend(actions)
     _add_run(actions)
+    cli_history_restore.add_restore(actions)
 
 
 def _add_search(actions: Any) -> None:
@@ -913,6 +923,14 @@ def run_search(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+def _print_notes(answer: Mapping[str, Any]) -> None:
+    """After a command's text, on standard error: what the server did not apply and
+    what the answer is missing. A script reads the text alone."""
+    sys.stdout.flush()
+    for note in notes(answer):
+        print(note, file=sys.stderr)
+
+
 def _not_answered(action: str, fail_incomplete: bool) -> int:
     print(
         f"loom history {action}: the server's answer carries no coverage, so it is not an "
@@ -1168,8 +1186,9 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 def render_version(row: Mapping[str, Any]) -> str:
     """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, the record-time period it stood for and, where the server answers one, why
-    it was rejected."""
+    status, the marks it has (its world-time period, an amended period, a redaction,
+    withheld text), the record-time period it stood for and, where the server answers
+    one, why it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
@@ -1180,6 +1199,7 @@ def render_version(row: Mapping[str, Any]) -> str:
             *(_line(p) for p in parts),
             _line(row.get("actor") or "-"),
             _line(status),
+            *cli_history_restore.version_marks(row),
             period,
             # Named: a delete of a rejected key copies the reason onto its own line.
             *([f"rejection reason: {_line(reason)}"] if reason else []),
@@ -1253,6 +1273,7 @@ def run_versions(args: argparse.Namespace, base_url: str | None) -> int:
             print(render_version(row))
         if answer.get("next_cursor"):
             print(f"more: --cursor {answer['next_cursor']}")
+        _print_notes(answer)
     return 0
 
 
@@ -1646,6 +1667,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return run_amend(args, base_url)
     if args.action == "run":
         return run_run(args, base_url)
+    if args.action == "restore":
+        return cli_history_restore.run_restore(args, base_url)
     if args.skill or args.guide:
         return run_kind(args, base_url)
     if not args.key:
@@ -1669,6 +1692,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     except PastTimeNotAnswered:
         return _not_answered("get", args.fail_incomplete)
     print(json.dumps(answer, indent=2, default=str) if args.json else render(answer))
+    if not args.json:
+        _print_notes(answer)
     if args.fail_incomplete and not answer["coverage"].get("complete"):
         return 3
     return 0

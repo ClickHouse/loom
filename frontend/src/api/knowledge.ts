@@ -569,8 +569,8 @@ export interface KnowledgeSearchResult {
   /** What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
    *  (its chunks' text) or both; empty when no lexical leg ranked. */
   lexical_methods?: string[];
-  /** The legs (`lexical`) whose chunks of one score at the end of the page were chosen
-   *  through the vector read's short list; empty when none was. */
+  /** The legs (`lexical`, `keys`) whose chunks of one score at the end of the page were
+   *  chosen through the vector read's short list; empty when none was. */
   tie_shortlisted_legs?: string[];
   /** What the answer covers, on a search at a record time; an answer to one without it
    *  is from a server that did not read the time. */

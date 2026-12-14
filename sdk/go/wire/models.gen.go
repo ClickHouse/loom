@@ -124,6 +124,22 @@ type AnchorOut struct {
 	CheckedCommit  *string `json:"checked_commit,omitempty"`
 }
 
+// AnchorStateCount is a model used by Loom operations.
+type AnchorStateCount struct {
+	State    string `json:"state"`
+	Channel  string `json:"channel"`
+	Anchors  int64  `json:"anchors"`
+	Tracking int64  `json:"tracking"`
+}
+
+// AnchorTotals is a model used by Loom operations.
+type AnchorTotals struct {
+	AnchoredDocuments Optional[int64]     `json:"anchored_documents,omitempty"`
+	Anchors           *[]AnchorStateCount `json:"anchors,omitempty"`
+	OpenMarks         Optional[int64]     `json:"open_marks,omitempty"`
+	OpenMarksByState  *map[string]int64   `json:"open_marks_by_state,omitempty"`
+}
+
 // AnchorWarningOut is a model used by Loom operations.
 type AnchorWarningOut struct {
 	Code     string          `json:"code"`
@@ -2509,6 +2525,10 @@ type CodeRepoDocuments struct {
 	AutoAnchors       *bool     `json:"auto_anchors,omitempty"`
 	AutoAnchorExclude *[]string `json:"auto_anchor_exclude,omitempty"`
 	BodyMarks         *string   `json:"body_marks,omitempty"`
+	RepoID            *string   `json:"repo_id,omitempty"`
+	CanEnable         *bool     `json:"can_enable,omitempty"`
+	Notice            *string   `json:"notice,omitempty"`
+	EnableEffects     *string   `json:"enable_effects,omitempty"`
 }
 
 // CodeRepoGroupDeleteInput is the request to code.repo_group.delete.
@@ -6881,6 +6901,8 @@ type InspectDocument struct {
 	DeletedAt        Optional[string]             `json:"deleted_at,omitempty"`
 	StaleHistory     Optional[[]MarkOut]          `json:"stale_history,omitempty"`
 	StaleHistoryMore *bool                        `json:"stale_history_more,omitempty"`
+	Anchors          Optional[[]AnchorOut]        `json:"anchors,omitempty"`
+	Marks            Optional[[]MarkOut]          `json:"marks,omitempty"`
 }
 
 // InspectRow is a model used by Loom operations.
@@ -7890,6 +7912,8 @@ type KnowledgeInspectOutput struct {
 	Extraction     ExtractionTotals        `json:"extraction"`
 	IngestFindings *[]IngestFinding        `json:"ingest_findings,omitempty"`
 	MemoryFindings *[]MemoryFindingRef     `json:"memory_findings,omitempty"`
+	Anchors        *AnchorTotals           `json:"anchors,omitempty"`
+	Repositories   *[]RepoAnchorTotals     `json:"repositories,omitempty"`
 	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 
@@ -7912,6 +7936,11 @@ type KnowledgeListEntry struct {
 	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
 	AnchorWarnings   *int64                      `json:"anchor_warnings,omitempty"`
 	Properties       Optional[map[string]string] `json:"properties,omitempty"`
+	TextOwner        Optional[TextOwner]         `json:"text_owner,omitempty"`
+	Marks            *[]MarkOut                  `json:"marks,omitempty"`
+	TracksCodeIn     *[]string                   `json:"tracks_code_in,omitempty"`
+	Steward          Optional[string]            `json:"steward,omitempty"`
+	Responsible      Optional[string]            `json:"responsible,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -7932,6 +7961,9 @@ type KnowledgeListInput struct {
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
 	Delimiter         Optional[string]   `json:"delimiter,omitempty"`
 	Fields            Optional[[]string] `json:"fields,omitempty"`
+	Stale             *bool              `json:"stale,omitempty"`
+	Repo              *string            `json:"repo,omitempty"`
+	Mine              *bool              `json:"mine,omitempty"`
 }
 
 // KnowledgeListOutput is the response from knowledge.list.
@@ -7943,6 +7975,8 @@ type KnowledgeListOutput struct {
 	Rows        []KnowledgeListEntry `json:"rows"`
 	Prefixes    *[]DirectoryPrefix   `json:"prefixes,omitempty"`
 	NextCursor  Optional[string]     `json:"next_cursor,omitempty"`
+	Checked     *[]CheckStateOut     `json:"checked,omitempty"`
+	MineNote    *string              `json:"mine_note,omitempty"`
 }
 
 // KnowledgeLiveHit is a model used by Loom operations.
@@ -9667,6 +9701,14 @@ type MarkRef struct {
 	Section string    `json:"section"`
 	Cause   string    `json:"cause"`
 	Parts   *[]string `json:"parts,omitempty"`
+}
+
+// MarkTrendDay is a model used by Loom operations.
+type MarkTrendDay struct {
+	Day     string `json:"day"`
+	Open    int64  `json:"open"`
+	Raised  int64  `json:"raised"`
+	Cleared int64  `json:"cleared"`
 }
 
 // MemoryAgentsListInput is the request to memory.agents_list.
@@ -15924,6 +15966,14 @@ type ReplacedMemory struct {
 	KeptTags      *[]string `json:"kept_tags,omitempty"`
 }
 
+// RepoAnchorTotals is a model used by Loom operations.
+type RepoAnchorTotals struct {
+	Repo      string          `json:"repo"`
+	Checked   CheckStateOut   `json:"checked"`
+	OpenMarks *int64          `json:"open_marks,omitempty"`
+	Trend     *[]MarkTrendDay `json:"trend,omitempty"`
+}
+
 // RepoGroup is a model used by Loom operations.
 type RepoGroup struct {
 	RepoGroup     string    `json:"repo_group"`
@@ -17660,6 +17710,7 @@ type StewardshipItem struct {
 	NextReviewAt         Optional[string]            `json:"next_review_at,omitempty"`
 	LastReview           Optional[StewardshipReview] `json:"last_review,omitempty"`
 	RewrittenSinceReview *bool                       `json:"rewritten_since_review,omitempty"`
+	OpenMarks            Optional[int64]             `json:"open_marks,omitempty"`
 }
 
 // StewardshipListInput is the request to stewardship.list.

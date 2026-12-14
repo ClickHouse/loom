@@ -490,6 +490,10 @@ function hitEntry(ts, match, st, originAt) {
     searchable: hit.searchable !== false,
     coverage: typeof hit.embedding_coverage === "number" ? hit.embedding_coverage : 1,
     primaryNamespace: primaryNamespaceOf(hit),
+    // While the repository's own Markdown files are not documents: what turning
+    // them on does and who can, worded for the person, which `/loom-setup`
+    // relays as it is; "" while they are, and from a server that says nothing.
+    documentsNotice: typeof hit.documents?.notice === "string" ? hit.documents.notice : "",
     // Whether memories naming the repository's PRs and issues are checked for
     // being out of date (`code.index_status`'s `event_coverage`), for the
     // client status check; null from a server that answers none.

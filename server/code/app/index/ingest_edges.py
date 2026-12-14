@@ -123,7 +123,9 @@ async def _py_lane_context(
     }
 
 
-_PY_BASES_DEPTH = 3  # base, grandparent, great-grandparent rows
+# not a setting: the backfill's second resolution walks as many levels down as a file's
+# hierarchy read climbs (base, grandparent, great-grandparent), so the two must not drift
+PY_BASES_DEPTH = 3
 
 
 async def _py_class_bases(
@@ -136,8 +138,8 @@ async def _py_class_bases(
     """{class qualified name: [base qualified names]} for the classes this file's
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
-    `super().__init__()` a mixin's. One keyed edge read per level, three levels, only
-    for files with clauses."""
+    `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
+    levels, only for files with clauses."""
     if not pf.inherits:
         return {}
     ids: list[str] = []
@@ -146,7 +148,7 @@ async def _py_class_bases(
         ids.extend(c[0] for c in name_table.get(bare, []) if c[2] == "class")
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
-    for _ in range(_PY_BASES_DEPTH):
+    for _ in range(PY_BASES_DEPTH):
         wanted = [i for i in dict.fromkeys(ids) if i not in seen][:400]
         if not wanted:
             break

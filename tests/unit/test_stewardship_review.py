@@ -619,9 +619,9 @@ async def test_mine_lists_the_local_single_users_items(monkeypatch: pytest.Monke
     monkeypatch.setattr(aliases, "subject_aliases", spellings)
     serve(monkeypatch)
     with acting_as(None):
-        assert await app._caller_spellings(ORG) == frozenset({"you"})
+        assert await app.caller_spellings(ORG) == frozenset({"you"})
         serve(monkeypatch, bind_host="0.0.0.0")
-        assert await app._caller_spellings(ORG) == frozenset()
+        assert await app.caller_spellings(ORG) == frozenset()
 
 
 @pytest.mark.usefixtures("as_ana")

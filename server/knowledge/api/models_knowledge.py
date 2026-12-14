@@ -27,6 +27,7 @@ from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
     AutomaticOut,
+    CheckStateOut,
     ClientChannelIn,
     ConfirmIn,
     ConfirmResultOut,
@@ -582,9 +583,10 @@ class KnowledgeSearchOutput(BaseModel):
     # (its chunks' text) or both, when the search read namespaces in both states; empty
     # when no lexical leg ranked (`semantic` mode, `order: "recent"`).
     lexical_methods: list[str] = Field(default_factory=list)
-    # The legs (`lexical`) whose chunks of one score at the end of the page outnumbered
-    # the rows the ranking read, so the vector read's short list chose which of them the
-    # page holds; empty when there is none.
+    # The legs (`lexical`, `keys`) whose chunks of one score at the end of the page
+    # outnumbered the rows the ranking read, so the vector read's short list chose which
+    # of them the page holds; empty when there is none. The exact-key leg scores a chunk
+    # by how many of the query's keys it holds.
     tie_shortlisted_legs: list[str] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
@@ -1117,14 +1119,16 @@ class KnowledgeListInput(BaseModel):
         Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
     ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
-    # (`recent`), so an import written in one hour lists by its sources' dates.
-    order: Literal["ingested", "recent"] = "ingested"
+    # (`recent`), so an import written in one hour lists by its sources' dates. With
+    # `stale`, `stale_since` lists the oldest open mark first, and documents whose marks
+    # are all moved code (or body changes a repository labels) after the others.
+    order: Literal["ingested", "recent", "stale_since"] = "ingested"
     # At most this many rows per page (1-500), with `delimiter` rows and prefixes together;
     # `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)
-    # The `next_cursor` of the page before, sent with the same `order`, namespaces and,
-    # with `delimiter`, `uri_prefix`; one made under the other order, or one of a list by
-    # time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED).
+    # The `next_cursor` of the page before, sent with the same `order`, namespaces (or
+    # `repo`) and, with `delimiter`, `uri_prefix`; one made under another order, or one of
+    # a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED).
     cursor: str | None = None
     # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
     # lists the top) and, in `prefixes`, each next path segment with its document count,
@@ -1136,9 +1140,24 @@ class KnowledgeListInput(BaseModel):
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has. The Library page names the eleven fields its rows render and drops the 24 kB of
-    # content_preview.
+    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
+    # `steward`, `responsible`) unless null or an empty list. The Library page names the
+    # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
+
+    # Living documents
+
+    # Only documents with an open mark: a section whose described code changed, moved or
+    # went, or a source it was built from changed. Default off.
+    stale: bool = False
+    # With `stale`: the stale sections of this repository (its id, owner/name or a code
+    # namespace), in its trunk code namespace and every namespace you can read, in place of
+    # `namespace` and `namespaces`; an unknown repository lists nothing. '' for no
+    # repository filter.
+    repo: str = Field(default="", max_length=256)
+    # Only documents you are responsible for, as stewardship.list's `mine` means it.
+    # Default off.
+    mine: bool = False
 
 
 class _KnowledgeListEntry(ProjectedRow):
@@ -1174,6 +1193,21 @@ class _KnowledgeListEntry(ProjectedRow):
     # None.
     properties: dict[str, str] | None = None
 
+    # Living documents
+
+    # Where the document's text is changed.
+    text_owner: TextOwner | None = None
+    # The document's open marks, the document level first, then by section order.
+    marks: list[MarkOut] = Field(default_factory=list)
+    # The repositories (ids) whose code the document's sections track.
+    tracks_code_in: list[str] = Field(default_factory=list)
+    # With `stale` or `mine`: the document's steward and the account that should act, as
+    # stewardship.list names them, '' for nobody; null on another list, and on a stale
+    # list when its namespace's items could not be read (`stewards_unread` in the
+    # degradation notes).
+    steward: str | None = None
+    responsible: str | None = None
+
 
 class DirectoryPrefix(BaseModel):
     """One next path segment of a folder listing."""
@@ -1188,15 +1222,28 @@ class DirectoryPrefix(BaseModel):
 
 
 class KnowledgeListOutput(BaseModel):
-    # Documents, newest first by the request's `order`: by `ingested_at`, or with
-    # `order: "recent"` by the date `since` compares. With `delimiter`: the documents
-    # directly under `uri_prefix`, in path order (namespace, then address).
+    # Documents in the request's `order`: newest first by `ingested_at`, or with
+    # `order: "recent"` by the date `since` compares; with `order: "stale_since"`, the
+    # oldest open mark first, and documents whose marks all sort last after the others.
+    # With `delimiter`: the documents directly under `uri_prefix`, in path order
+    # (namespace, then address).
     rows: list[_KnowledgeListEntry]
     # With `delimiter`: each next path segment under `uri_prefix`, in path order; empty
     # otherwise.
     prefixes: list[DirectoryPrefix] = Field(default_factory=list)
-    # Pass as `cursor` for the next page; None when this is the last page.
+    # Pass as `cursor` for the next page; None when this is the last page. A
+    # `stale_since` page can hold fewer rows than `limit` while a cursor follows: a
+    # marked document with no live row is left out.
     next_cursor: str | None = None
+
+    # Living documents
+
+    # The check state of each repository the rows' marks and anchors name and, with
+    # `stale`, of each one the namespaces' documents describe that you can read, or of
+    # `repo`: answered with no rows too, so an empty list never reads as nothing stale.
+    checked: list[CheckStateOut] = Field(default_factory=list)
+    # With `mine`, when nothing listed is yours to act on: why; '' otherwise.
+    mine_note: str = ""
 
 
 class KnowledgeDeleteInput(BaseModel):

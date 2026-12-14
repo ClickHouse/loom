@@ -2694,7 +2694,11 @@ not syncing** when the hit's `use_guidance.freshness.source` is `not_syncing`.
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
 mode the query's identifiers are looked up in them, and the chunks that name the most
-rank first in a third leg; a hit from it reports `keys_matched`. A term counts as an
+rank first in a third leg; a hit from it reports `keys_matched`. Chunks that name
+equally many are ordered by distance, nearest first, and chunks equal in both by their
+address. When more chunks name that many at the end of the leg's list than the ranking
+read (twice the list), the nearest of them are taken through the vector read's short
+list and the answer names `keys` in `tie_shortlisted_legs`. A term counts as an
 identifier when it cannot be a plain word (an underscore, a dot, a `$` or a digit, or a
 capital after a lowercase letter: `orders_daily`, `server.port`, `userId`; the acronyms
 `ID` and `TTL` are not), or when it is the whole query, and a dash joins the segments of
@@ -2816,15 +2820,16 @@ words and keeps the chunks the filter holds
 
 The answer says what ranked the leg:
 
-| Field                  | Holds                                                                                                                                                                                                                 |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lexical_methods`      | What ranked the lexical leg: `postings` (stored term counts), `text` (the chunks' text) or both, when the search read namespaces in both states. Empty when no lexical leg ranked (`semantic` mode, `order: recent`). |
-| `tie_shortlisted_legs` | The legs whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds: `lexical`. Empty when there is none.             |
+| Field                  | Holds                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lexical_methods`      | What ranked the lexical leg: `postings` (stored term counts), `text` (the chunks' text) or both, when the search read namespaces in both states. Empty when no lexical leg ranked (`semantic` mode, `order: recent`).     |
+| `tie_shortlisted_legs` | The legs whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds: `lexical`, `keys` or both. Empty when there is none. |
 
 Both fields are on every answer. `postings` says the ranking read the stored counts of
 the query's words alone, and `text` that it read the chunks' text. A leg named in
 `tie_shortlisted_legs` returned the short list's nearest chunks of that score, which
-are the nearest of all of them only when the short list holds every one.
+are the nearest of all of them only when the short list holds every one. The exact-key
+leg's score is the number of the query's keys a chunk holds.
 
 A retention TTL that drops chunks leaves their postings until the postings worker
 removes them, and a search skips each one it ranks. A search that reads its
@@ -4931,9 +4936,10 @@ reports, facts or documents records the investigation as a
 - [Retention and erasure](./memory/retention-and-erasure.md) — what erasure removes.
 - [Stewardship](./memory/history-and-provenance.md#stewardship) — who answers for a
   document, and a person's review of the text `knowledge.get` returned.
-- [The dashboard](./dashboard.md) — the Library page lists the documents of one place or
-  of every place the person reads (`knowledge.list` with `namespaces`), uploads and
-  downloads them, and finds a passage inside them, cited by revision and place.
+- [The dashboard](./dashboard.md#the-library) — the Library page lists the documents of
+  one place or of every place the person reads (`knowledge.list` with `namespaces`),
+  uploads and downloads them, and finds a passage inside them, cited by revision and
+  place.
 - [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
   goes instead of a document.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and

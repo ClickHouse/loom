@@ -24,7 +24,7 @@ import pytest
 
 from server.core.errors import OverloadedError
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
-from server.knowledge.app import copy_freshness, schema_checks
+from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app.report_counts import OpenReportCounts
 from server.knowledge.store.sources import AssignedStamp
 from server.memory.app import finding_counts
@@ -57,6 +57,8 @@ ZEROS = {
     "reports_open": 0,
     "drafts_pending": 0,
     "schema_checks_failing": 0,
+    "stale_sections": 0,
+    "stale_sections_oldest_days": 0,
 }
 # What a draft row holds beside its status: none of it may reach a task.
 TERM, DRAFT_KEY = "net revenue retention", "definition/net-revenue-retention"
@@ -90,6 +92,8 @@ class Counted:
     checks: Checks = field(default_factory=lambda: Checks(ScriptedSource()))
     # The assigned sources of a namespace: (name, how long ago its connection was verified).
     sources: dict[str, list[tuple[str, timedelta]]] = field(default_factory=dict)
+    # The open marks of a namespace's documents: (count, the oldest alarm, None for none).
+    stale: dict[str, tuple[int, datetime | None]] = field(default_factory=dict)
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -128,6 +132,10 @@ class Counted:
                 "proposed_value": f"{TERM} is the revenue kept from a cohort.",
             }
         ]
+
+    async def open_summary(self, org: str, namespace: str) -> tuple[int, datetime | None]:
+        self._read("stale", org, namespace)
+        return self.stale.get(namespace, (0, None))
 
     async def deployment_on(self, org: str = "", namespace: str = "") -> bool:
         return self.worker_on
@@ -201,6 +209,7 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(app.curator_store, "proposal_queue", held.proposal_queue)
     monkeypatch.setattr(app, "open_report_counts", held.open_report_counts)
     monkeypatch.setattr(app.learnings, "quality_by_namespace", held.quality_by_namespace)
+    monkeypatch.setattr(marks_read.document_marks, "open_summary", held.open_summary)
     monkeypatch.setattr(finding_counts.curator_gates, "deployment_on", held.deployment_on)
     monkeypatch.setattr(finding_counts.curator_gates, "mode_on", held.mode_on)
     monkeypatch.setattr(finding_counts.store, "stored_days", held.stored_days)
@@ -313,7 +322,7 @@ async def test_a_pending_draft_alone_posts_and_only_its_count_is_sent(counted: C
     assert {"knowledge_gap", "query_history", "curator_draft"} == set(PRIVATE_CANDIDATE_KINDS)
 
 
-@pytest.mark.parametrize("read", ["proposals", "reports", "drafts", "checks", "sources"])
+@pytest.mark.parametrize("read", ["proposals", "reports", "drafts", "checks", "sources", "stale"])
 async def test_a_count_that_cannot_be_read_skips_the_namespace(counted: Counted, read: str) -> None:
     """Fails when a task is posted from the counts that were read, or when one
     namespace's failed read stops the namespaces after it."""
@@ -348,6 +357,7 @@ async def test_a_restricted_namespace_reads_the_counts_after_the_audit_row(
         "proposals:vault",
         "reports:vault",
         "sources:vault",
+        "stale:vault",
     ]
 
     await counted.land.add("vault-2", SETTLED)
@@ -394,7 +404,7 @@ def test_the_objective_names_each_count_above_zero() -> None:
         "Waiting in team: 1 due soon, 2 pending proposals, 1 draft to review."
     )
     counted = set(ZEROS) | {"audit_critical", "validate_errors"}
-    assert set(rules.WAITING_WORDS) | {rules.OLDEST_PROPOSAL} == counted
+    assert set(rules.WAITING_WORDS) | set(rules.OLDEST.values()) == counted
 
 
 def test_an_unknown_key_is_written_by_its_name() -> None:
@@ -810,3 +820,38 @@ async def test_the_brief_holds_no_source_name(counted: Counted) -> None:
     # The source's id is not in the row either.
     source_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"team/{SOURCE_NAME}"))
     assert source_id not in stored
+
+
+async def test_stale_sections_counted_with_oldest_days(counted: Counted) -> None:
+    """Fails when the open marks are not counted, or the oldest alarm's whole days are
+    read off another clock than the pass's."""
+    counted.stale["team"] = (3, NOW - timedelta(days=5, hours=23))
+    counted.stale["quiet"] = (2, None)  # every open part back to the text: no alarm
+    assert await app.waiting(ORG, "team", NOW) == {
+        **ZEROS,
+        "stale_sections": 3,
+        "stale_sections_oldest_days": 5,
+    }
+    assert await app.waiting(ORG, "quiet", NOW) == {**ZEROS, "stale_sections": 2}
+
+
+async def test_oldest_mark_of_14_days_triggers(counted: Counted) -> None:
+    """Fails when an open mark that has alarmed for 14 days does not post alone, or one of
+    13 days does."""
+    counted.stale["team"] = (1, NOW - timedelta(days=13, hours=23))
+    assert not rules.anything_waits({}, 0, await app.waiting(ORG, "team", NOW))
+    counted.stale["team"] = (1, NOW - timedelta(days=14))
+    assert rules.anything_waits({}, 0, await app.waiting(ORG, "team", NOW))
+
+
+def test_objective_words_stale_sections() -> None:
+    """Fails when the open marks are worded as possibly stale (moved code and labelled
+    body changes are counted too), or their oldest days get a clause of their own."""
+    waiting = {**ZEROS, "stale_sections": 4, "stale_sections_oldest_days": 15}
+    assert rules.objective("team", {}, 0, waiting) == (
+        "Waiting in team: 4 document sections to recheck (oldest 15 days)."
+    )
+    one = {**ZEROS, "drafts_pending": 1, "stale_sections": 1, "stale_sections_oldest_days": 0}
+    assert rules.objective("team", {}, 0, one) == (
+        "Waiting in team: 1 draft to review, 1 document section to recheck."
+    )

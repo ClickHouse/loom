@@ -36,8 +36,8 @@ from server.memory.domain import refusals
 from server.memory.domain.trust import _projection_rendering
 from server.memory.domain.vector_index import MEMORY_INDEX
 
-# Protocol constant: a deletion takes every stripe of its scopes, a write a stripe of each
-# of its scopes; every build must use the same number.
+# Protocol constant: a deletion takes every stripe of its scopes, a publication one stripe
+# of each of its scopes; every build must use the same number.
 _STRIPES = 32
 _GATE = "memory_gate/"
 # The most unfinished erasures one policy read lists, erasures of other single namespaces
@@ -118,21 +118,12 @@ def _row_scopes(row: Mapping[str, Any]) -> tuple[str, str, str]:
     return _scope("org", org, ""), _scope("namespace", org, ns), _scope("user_id", org, uid)
 
 
-def fence_names(rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    """A write's refusal fence: the stripe its identity hashes to, in each of its scopes."""
-    names: set[str] = set()
-    for row in rows:
-        org, ns, uid = str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-")
-        encoded = json.dumps(
-            [org, ns, row.get("agent"), uid, row.get("session_id"), row.get("memory_key")],
-            separators=(",", ":"),
-            default=str,
-        )
-        stripe = int.from_bytes(hashlib.sha256(encoded.encode()).digest()[:4]) % _STRIPES
-        names.add(_name(_scope("org", org, ""), stripe))
-        names.add(_name(_scope("namespace", org, ns), stripe))
-        names.add(_name(_scope("user_id", org, uid), stripe))
-    return sorted(names)
+def fence_slots(rows: Sequence[Mapping[str, Any]]) -> list[leases.SlotGroup]:
+    """A publication's refusal fence: one stripe of each scope its rows are in, any free
+    one, while no deletion holds the scope's gate. Its row count does not matter: a
+    deletion takes every stripe of its scope, so any one excludes it."""
+    scopes = {scope for row in rows for scope in _row_scopes(row)}
+    return [_group(scope) for scope in sorted(scopes)]
 
 
 def forget_fence(rows: Sequence[Mapping[str, Any]]) -> lease_writes.Exclusive:
@@ -247,7 +238,7 @@ async def source_publication(
     # fence there.
     key_fence = [] if pg.enabled() else [lease_name(key)]
     async with lease_writes.fenced_many(
-        key_fence + fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+        key_fence, slots=fence_slots([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         async with AsyncExitStack() as stack:
             conn = None
@@ -302,7 +293,7 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
     sources = [{**base, "user_id": user or "-"} for user in sorted(users)] if users else [base]
     async with (
         lease_writes.fenced_many(
-            fence_names([base]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+            [], slots=fence_slots([base]), ch=_lease_client(ch), wait_s=_admission_wait_s()
         ) as mark,
         AsyncExitStack() as stack,
     ):
@@ -1630,7 +1621,7 @@ async def publication(
 ) -> AsyncIterator[Sequence[Mapping[str, Any]]]:
     """Hold the policy admission through the complete memory/vector send."""
     async with lease_writes.fenced_many(
-        fence_names(rows), ch=_lease_client(ch), wait_s=_admission_wait_s()
+        [], slots=fence_slots(rows), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         if pg.enabled():
             from server.memory.store import pg_memory
