@@ -10,11 +10,11 @@ const HERE = "/admin/review_queue?namespace=team&tab=reports";
 
 beforeEach(() => {
   window.history.replaceState(null, "", HERE);
-  // The page shows `team`.
+  // The page shows `team`, on a view neither link opens: a click that sets no view fails.
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     deniedNamespace: null,
-    view: "admin:review_queue",
+    view: "memories",
   });
 });
 afterEach(() => {
@@ -94,7 +94,7 @@ describe("a link to a page of the dashboard", () => {
       document.removeEventListener("click", after);
     }
     expect(followed).toEqual([true]);
-    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(useStore.getState().view).toBe("memories");
     expect(window.location.pathname + window.location.search).toBe(HERE);
     expect(useStore.getState().identity?.namespace).toBe("team");
   });
