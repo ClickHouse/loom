@@ -672,14 +672,18 @@ async def _receipts_from(ch: Any, now: datetime) -> datetime:
     last beat of one below `SESSION_RECEIPTS_MIGRATION`, which the heartbeats keep for good
     (`instances.read_below`), plus how long it may have run a saga after it, a live window
     while its beats failed, then its shutdown drain. A session such a build erased may
-    have neither row once the ledger drops the saga."""
+    have neither row once the ledger drops the saga. A build before the session scope,
+    1.4's among them, erased no session and sets no bound."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+    from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 
     # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
     # request (the recovery worker after an outage, `erasure-re-verify --resume`) completes
     # after a point the ledger no longer reaches by the export.
-    age_ms, _live = await instances.read_below(ch, SESSION_RECEIPTS_MIGRATION)
+    age_ms, _live = await instances.read_below(
+        ch, SESSION_RECEIPTS_MIGRATION, since=SESSION_ERASURE_MIGRATION
+    )
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
     return now - timedelta(milliseconds=age_ms) + timedelta(seconds=after)
 

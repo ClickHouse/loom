@@ -4958,8 +4958,10 @@ full stop covers it.
      `erasure.started` row no `erasure.completed` row of its session follows. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
-     it. The export's file holds session erasures from the last beat of an N-1 process in
-     `loom.instances` (`read_below`), plus a live window and the shutdown drain
+     it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
+     session scope, to 223: one upgraded from 1.4 by the full stop ran no session erasure
+     before N. The export's file holds session erasures from the last beat of such a
+     process in `loom.instances` (`read_below`), plus a live window and the shutdown drain
      (`receipts_from`), and the apply refuses a point before then. With
      `--past-erasure-window` it carries the rest and exits 3: send `erasure.request` again
      for each session N-1 erased since the point

@@ -650,11 +650,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   suspended: start the deployment, resume a suspended org, send `erasure.request` for the
   session until it completes, then stop the deployment and export again. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
-  again (the table above). A build older than migration `224_session_erasure_receipts.sql`
-  wrote both audit rows after the ledger's and passed a failed write, so a session it erased
-  may have neither once the ledger drops the saga: the file holds session erasures from the
+  again (the table above). A build from migration `205_session_erasure.sql` to 223 wrote
+  both audit rows after the ledger's and passed a failed write, so a session it erased may
+  have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
-  the time it may have run on after it (`receipts_from`). Any other erasure requested
+  the time it may have run on after it (`receipts_from`). A build before 205, 1.4's among
+  them, erased no session and sets no such bound. Any other erasure requested
   before those 89 days is not in it:
   restore a backup younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,

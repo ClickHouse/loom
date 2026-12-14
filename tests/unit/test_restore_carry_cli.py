@@ -1815,6 +1815,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     and the time it may have run on after it; a point before then is refused."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+    from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 
     out = tmp_path / "carry.jsonl"
     store = _store(older_build=timedelta(days=2))  # the audit log kept for good
@@ -1827,6 +1828,8 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
     (read,) = store.statements("WHERE schema_version <")
     assert read.params["migration"] == SESSION_RECEIPTS_MIGRATION
+    # A build before the session scope, 1.4's among them, erased no session.
+    assert read.params["since"] == SESSION_ERASURE_MIGRATION
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"
     assert asyncio.run(restore_carry.export(_store(), fresh)) == 0

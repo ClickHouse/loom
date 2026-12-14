@@ -311,20 +311,21 @@ async def read_recent(
     return [dict(r) for r in rows]
 
 
-async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+async def read_below(ch: Any, migration: int, *, since: int = 0) -> tuple[int, bool]:
     """The processes of every deployment sharing this ClickHouse that run a schema
-    below `migration`, stopped ones included: the milliseconds since the newest of their
-    beats, kept for good (`_prune`), and whether one of them is live, both judged in
-    ClickHouse. With no such process the age is the time since the epoch."""
+    below `migration`, and at `since` or later, stopped ones included: the milliseconds
+    since the newest of their beats, kept for good (`_prune`), and whether one of them is
+    live, both judged in ClickHouse. With no such process the age is the time since the
+    epoch."""
     row = await ch.query_one(
         f"""
         SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms,
                countIf(heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
                        AND stopped = 0) AS live
         FROM {TABLE}
-        WHERE schema_version < {{migration:UInt32}}
+        WHERE schema_version < {{migration:UInt32}} AND schema_version >= {{since:UInt32}}
         """,
-        {"live": int(live_window_s() * 1000), "migration": migration},
+        {"live": int(live_window_s() * 1000), "migration": migration, "since": since},
     )
     if row is None:
         raise ValueError(f"{TABLE} returned no row")
