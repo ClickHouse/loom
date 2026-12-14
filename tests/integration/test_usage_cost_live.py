@@ -113,8 +113,14 @@ async def test_an_insert_through_a_view_counts_under_its_table_and_credits_the_t
     assert (by_org[sync].table, by_org[sync].written_rows) == (source, 6)
     assert (by_org[waited].table, by_org[waited].written_rows) == (source, 2)
     assert sources[target] == [source]
+    # the target's merges go by the rows each insert wrote through the view, 6 to 2
+    alone = usage_cost.allocate(rows, {}, {}, sources)
     meters = usage_cost.allocate(rows, {target: 800.0}, {}, sources)
-    assert meters[sync][usage_cost.CPU] >= 600 and meters[waited][usage_cost.CPU] >= 200
+    merged = {
+        org: meters[org][usage_cost.CPU] - alone.get(org, {}).get(usage_cost.CPU, 0)
+        for org in (sync, waited)
+    }
+    assert merged == {sync: 600, waited: 200}
 
 
 @pytest.mark.lite_differs("chDB keeps no part_log")

@@ -9,9 +9,10 @@ Hour H is rolled up from H + 1 h 10 min (`usage_cost.DUE_AFTER`): one read of
 `usage_cost.hour_key(H)`. The publication lanes' statements carry no org, so their share
 goes by each org's revisions the lanes published in H (`usage_meter.published_meter`),
 which every process has flushed by then. A pass rolls up the oldest due hours not yet
-marked, within `LOOKBACK`; an hour whose reads fail is logged and left for the next pass,
-and the later hours go on. A rerun of an hour replaces its rows with the same values, so
-two leaders for a moment write them twice and no lease is needed.
+marked, within `LOOKBACK`; an hour whose reads fail is logged and waits `RETRY_AFTER`
+before this process tries it again, so the passes in between go on to the later hours.
+A rerun of an hour replaces its rows with the same values, so two leaders for a moment
+write them twice and no lease is needed.
 
 The first pass of each UTC day writes its byte gauges instead (`held.ch_bytes`,
 `held.bucket_bytes`, then `held.pg_bytes`), once a process a day: a Postgres scan that
@@ -48,12 +49,17 @@ WORKER = "usage_cost_rollup"
 LOOKBACK = timedelta(days=7)
 # not a setting: bounds one pass's reads while it catches up
 HOURS_PER_PASS = 24
+# not a setting: how long an hour whose reads failed waits, so a run of failing hours
+# does not take every pass's slots from the hours after it
+RETRY_AFTER = timedelta(hours=1)
 # The pass deadline, which bounds the day's Postgres scan with room for its writes.
 MAX_PASS_S = 900.0
 HELD_SCAN_S = 600.0  # not a setting: inside MAX_PASS_S
 
 # The last day this process tried the byte gauges for.
 _held_tried: date | None = None
+# The hours whose reads failed in this process, each with when it may be tried again.
+_retry_at: dict[datetime, datetime] = {}
 
 
 def _now() -> datetime:
@@ -62,7 +68,7 @@ def _now() -> datetime:
 
 async def run_pass() -> int:
     """The number of hours rolled up; 0 for a pass that wrote the day's gauges."""
-    global _held_tried
+    global _held_tried, _retry_at
     with record_pass(WORKER) as rec:
         ch = get_client()
         now = _now()
@@ -77,18 +83,22 @@ async def run_pass() -> int:
         todo = [h for h in hours if (usage_cost.CPU, usage_cost.hour_key(h)) not in marked]
         if not todo:
             pass_context.mark_idle()
+        # an hour rolled up since, or past LOOKBACK, is forgotten
+        _retry_at = {h: _retry_at[h] for h in todo if h in _retry_at}
+        ready = [h for h in todo if _retry_at.get(h, now) <= now]
         done = failed = 0
-        sources = await usage.view_sources(ch) if todo else {}
-        for hour in todo[:HOURS_PER_PASS]:
+        sources = await usage.view_sources(ch) if ready else {}
+        for hour in ready[:HOURS_PER_PASS]:
             try:
                 await _roll_up(ch, hour, sources)
                 done += 1
             except Exception as e:  # noqa: BLE001 — a failed hour must not hold back later ones
                 failed += 1
+                _retry_at[hour] = now + RETRY_AFTER
                 label = f"{hour:%Y-%m-%dT%H}:00Z"
                 log.warning("usage_cost_rollup: hour %s not rolled up: %s", label, e)
                 pass_context.note_failure(e, label)
-        if len(todo) > HOURS_PER_PASS:
+        if len(ready) > HOURS_PER_PASS:
             pass_context.mark_behind()
         rec.outcome = {"hours": done, "failed": failed, "left": len(todo) - done - failed}
     return done

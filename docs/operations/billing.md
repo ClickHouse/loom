@@ -124,10 +124,11 @@ The publication lanes' statements carry no org, so their share goes by each org'
 `pub.rows.<HH>` of that hour. Each table's merges go by the rows each org's inserts wrote
 into it, or into the table whose materialized views fill it. An insert's rows count those
 its views wrote, as query_log records them. An hour whose reads fail is logged and tried
-again on the next pass, and the later hours go on; one the worker has not written is listed
-in `partial_hours`: its ClickHouse work is in no share. The worker catches up hours missed
-within the last 7 days; query_log and part_log keep 30. What it meters for an org that is
-deleting or deleted goes under no org, so no row written after a deletion names the org.
+again an hour later, and the passes in between go on to the later hours; one the worker has
+not written is listed in `partial_hours`: its ClickHouse work is in no share. The worker
+catches up hours missed within the last 7 days; query_log and part_log keep 30. What it
+meters for an org that is deleting or deleted goes under no org, so no row written after a
+deletion names the org.
 
 ClickHouse's logs record only part of the server's CPU, 65-80% on the test deployment the
 law was fitted on: reads through the reader thread pool and the server's own threads record

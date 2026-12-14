@@ -26,11 +26,12 @@ _CPU = "ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicrose
 # One hour of every replica's statements, grouped by the quota key's org, by kind (a
 # publication lane's statement carries no org; a worker pass's names `worker.<name>`)
 # and by the table an insert names, which `tables` lists beside its views' targets and
-# the tables it reads. Finished and failed statements both count. An insert's rows are
-# its flush row's (`AsyncInsertFlush`, which carries the settings, quota key included,
-# of the inserts it flushed) or, not async, its own: an awaited async insert's row has
-# them too. Its rows count those its views wrote. Read bytes are read statements' alone,
-# as the law's per-MiB constant was fitted (an insert's row counts its payload).
+# the tables it reads. Finished and failed statements both count. An insert's written
+# rows are counted once: from its flush row (`AsyncInsertFlush`, which carries the
+# settings, quota key included, of the inserts it flushed) when it was async, else from
+# its own row; an async insert's own row repeats them and is skipped. They include the
+# rows its views wrote. Read bytes are read statements' alone, as the law's per-MiB
+# constant was fitted (an insert's row counts its payload).
 _LOG_SQL = f"""
 WITH query_kind = 'AsyncInsertFlush'
          OR (query_kind = 'Insert' AND ProfileEvents['AsyncInsertQuery'] = 0) AS wrote,
@@ -129,10 +130,10 @@ GROUP BY c.relname
 
 
 def _held_pg_sql(columns: dict[str, list[str]]) -> str:
-    """Each org's bytes in the tables of `columns`: each column's stored size, which for a
-    value kept out of line is its TOAST pointer's size, read without fetching the value
-    (a whole-row `pg_column_size(t.*)` fetches every one). Sequential scans, which go
-    through Postgres's small ring buffer and leave the cached heads in shared buffers."""
+    """Each org's bytes in the tables of `columns`: `pg_column_size` of each column on its
+    own, which reads an out-of-line value's stored size without fetching it (a whole-row
+    `pg_column_size(t.*)` fetches every one). Sequential scans, which go through
+    Postgres's small ring buffer and leave the cached heads in shared buffers."""
     scans = [
         f"SELECT org, {' + '.join(f'coalesce(pg_column_size({c}), 0)' for c in cols)} AS n "
         f"FROM loom.{table}"

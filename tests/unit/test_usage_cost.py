@@ -451,6 +451,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(rollup, "get_client", lambda: object())
     monkeypatch.setattr(rollup, "_now", lambda: NOW)
     monkeypatch.setattr(rollup, "_held_tried", None)
+    monkeypatch.setattr(rollup, "_retry_at", {})
     monkeypatch.setattr(org_registry, "retired", lambda org: False)
     return fake
 
@@ -515,6 +516,29 @@ async def test_an_hour_that_fails_holds_back_no_later_hour(store: _Store) -> Non
     assert [p for _, p, _ in store.writes] == [uc.hour_key(h) for h in due[-2:]]
 
 
+async def test_a_day_of_failing_hours_leaves_the_next_passes_to_the_later_ones(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _gauges_marked(store)
+    due = uc.due_hours(NOW - rollup.LOOKBACK, NOW)
+    store.marked |= {(uc.CPU, uc.hour_key(h)) for h in due[:-30]}
+    failing, later = due[-30:-6], due[-6:]
+    store.failing = set(failing)
+    assert await rollup.run_pass() == 0
+    assert store.reads == failing
+    store.reads.clear()
+    # the failed hours wait, and the next pass rolls up the six after them
+    assert await rollup.run_pass() == 6
+    assert store.reads == later
+    store.marked |= {(uc.CPU, uc.hour_key(h)) for h in later}
+    store.reads.clear()
+    # then they are tried again
+    monkeypatch.setattr(rollup, "_now", lambda: NOW + rollup.RETRY_AFTER)
+    store.failing = set()
+    await rollup.run_pass()
+    assert store.reads[: len(failing)] == failing
+
+
 async def test_a_retired_orgs_hour_and_gauges_go_under_no_org(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -573,15 +597,14 @@ async def test_a_lanes_publish_meters_each_orgs_revisions_by_the_hour(
 
 
 def test_published_revisions_count_under_the_hours_meter(monkeypatch: pytest.MonkeyPatch) -> None:
+    late = datetime(2026, 3, 9, 23, 59, 30, tzinfo=UTC)
     added: list[tuple[str, str, int, date | None]] = []
+    monkeypatch.setattr(usage_meter, "datetime", SimpleNamespace(now=lambda tz: late))
     monkeypatch.setattr(
         usage_meter, "add", lambda org, meter, n, day=None: added.append((org, meter, n, day))
     )
     usage_meter.count_published("a", 3)
-    [(org, meter, n, day)] = added
-    assert (org, n) == ("a", 3)
-    assert meter.startswith("pub.rows.") and len(meter) == len("pub.rows.00")
-    assert day is not None
+    assert added == [("a", "pub.rows.23", 3, date(2026, 3, 9))]
     assert usage_meter.published_meter(7) == "pub.rows.07"
 
 
