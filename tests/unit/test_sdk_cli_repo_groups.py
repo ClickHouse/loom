@@ -21,6 +21,7 @@ import pytest
 from loom import cli, cli_repo_groups
 
 from server.cli.login import SDK_COMMANDS
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
 PLATFORM = {
@@ -286,6 +287,37 @@ def test_delete_without_a_terminal_needs_yes(wired, capsys, monkeypatch) -> None
     code, out, _ = _run(capsys, "delete", "platform", "--org", "acme", "--yes")
     assert code == 0 and out.startswith("deleted platform;")
     assert [op for op, _ in server.sent] == ["code.repo_group.delete"]
+
+
+def test_each_action_prints_the_servers_notes_on_standard_error(wired, capsys) -> None:
+    """Fails when `list`, `set` or `delete` prints its text without what the answer says
+    the server did not apply or could not read, when the notes change standard output,
+    or when `--json`, whose answer holds both keys, prints them a second time. Fails too
+    when a `set` that changes nothing, which prints from the group as read and sends
+    nothing, prints the notes of that read."""
+    updated = {"group": PLATFORM | {"members": ["a", "c"]}, "created": False}
+    gone = {"repo_group": "platform", "deleted": True, "members": ["a", "b"]}
+    replies = {
+        "list": {"groups": [PLATFORM]},
+        "set": updated | {"added": ["c"], "removed": ["b"]},
+        "delete": gone,
+    }
+    server = wired(**replies)
+    runs = [
+        ("list",),
+        ("set", "platform", "--member", "a", "--member", "c"),
+        ("delete", "platform", "--yes"),
+    ]
+    plain = [_run(capsys, *argv, "--org", "acme") for argv in runs]
+    server.replies = {name: reply | NOTED for name, reply in replies.items()}
+    for argv, (code, out, err) in zip(runs, plain, strict=True):
+        assert (code, err) == (0, "")
+        assert _run(capsys, *argv, "--org", "acme") == (0, out, NOTES)
+        code, out, err = _run(capsys, *argv, "--org", "acme", "--json")
+        assert (code, err) == (0, "") and json.loads(out) == server.replies[argv[0]]
+    code, out, err = _run(capsys, "set", "platform", "--org", "acme", "--add", "a")
+    assert (code, out) == (0, "no member changed in platform\n")
+    assert err == "a is already a member of platform\n"
 
 
 def _jwt(org: str) -> str:
