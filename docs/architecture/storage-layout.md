@@ -1511,14 +1511,15 @@ every move, and the first wave's pull request designs it.
 A wave that ships in the first release after 1.4 moves its tables in that release's
 [full stop](../operations/upgrades.md#the-full-stop-from-14): the new build's migration
 step, at its first boot or in `loom migrate`, moves them while no process serves. That
-step takes the place of requirement 2's operator start and window, and requirement 3's
+step takes the place of requirement 2's operator start and window. Requirement 3's
 acknowledgements and requirement 7's availability budget, pre-copy and cache bound do
 not apply to it; the rest do. A deployment that moves to Postgres after a wave has
 shipped moves that wave's tables with the same mover after the authority migration's
 switch, once Postgres records `postgres` and `--abort` refuses, and before its first
-Postgres-mode boot. The source's writes are stopped then, so requirement 2's window,
-requirement 3's acknowledgements and requirement 7's cache bound do not apply to it
-either, and its time adds to the downtime past the authority migration's
+Postgres-mode boot, so every later build keeps each shipped wave's move in the mover.
+The source's writes are stopped then, so requirement 2's window, requirement 3's
+acknowledgements and requirement 7's cache bound do not apply to it either, and its time
+adds to the downtime past the authority migration's
 [window](authority-migration.md#the-window). A move made in a later release rolls, with
 N-1 serving beside N, and meets every requirement below; the first wave's pull request
 is reviewed on them all:
@@ -1556,20 +1557,20 @@ is reviewed on them all:
    is never absent, and no later ClickHouse migration touches it there: the runner
    leaves a flipped table's statements out, as it adapts others to the Postgres
    authority ([runner directives](../development/migrations.md#runner-directives)). A
-   ClickHouse-only deployment's tables are untouched. A table that splits into a
-   Postgres head and a ClickHouse projection (`shared`, `memory_records`, `agent_runs`,
-   `operator_edges`, the `namespaces`, `org_retention`, `code_repos` and `sql_access`
-   mirrors) keeps its name, and a mirror that leaves a column behind (the sealed
-   credentials of `code_repos`) is rebuilt without it and swapped in whole at the flip;
-   a write to it by a process older than N after the flip is the rollback the flip
-   forbids. A table that splits by role keeps its name for the role that stays (search
-   pages in `context_blobs`, the bytes in `document_blobs` where no bucket is
-   configured, the messages in `conversations`, the code-index ledger rows in
-   `code_index_state`), and the moved role is refused by a guard the flip adds: an
-   insert constraint (no offload row, no catalog column change, no `knowledge_source:`
-   key in `code_index_state`) and, for state written in place today, the revoke of
-   `ALTER UPDATE` on that table from Loom's ClickHouse user, so a stale write of it
-   fails.
+   ClickHouse-only deployment swaps in no refusing view and skips no migration
+   statement. A table that splits into a Postgres head and a ClickHouse projection
+   (`shared`, `memory_records`, `agent_runs`, `operator_edges`, the `namespaces`,
+   `org_retention`, `code_repos` and `sql_access` mirrors) keeps its name, and a mirror
+   that leaves a column behind (the sealed credentials of `code_repos`) is rebuilt
+   without it and swapped in whole at the flip; a write to it by a process older than N
+   after the flip is the rollback the flip forbids. A table that splits by role keeps
+   its name for the role that stays (search pages in `context_blobs`, the bytes in
+   `document_blobs` where no bucket is configured, the messages in `conversations`, the
+   code-index ledger rows in `code_index_state`), and the moved role is refused by a
+   guard the flip adds: an insert constraint (no offload row, no catalog column change,
+   no `knowledge_source:` key in `code_index_state`) and, for state written in place
+   today, the revoke of `ALTER UPDATE` on that table from Loom's ClickHouse user, so a
+   stale write of it fails.
 5. **One commit decides.** The copy, its verify against the source key by key (inserts,
    updates, and deletes of owned rows the source no longer holds) and the record commit
    in one Postgres transaction. Before it, any failure or a flip past its deadline rolls
@@ -1598,9 +1599,9 @@ is reviewed on them all:
    to before the flip), the mover finishes or re-applies the flip from the record
    (marker, refusing view and kept-table rename) before a process refuses to boot. A
    Postgres restore to before a flip re-runs that flip from the kept copy (copy, verify,
-   commit); N+1 and later builds keep the mover with the registry until the kept table
-   is dropped. The restored record is never re-applied back to ClickHouse
-   ([restores](#restores)).
+   commit); N+1 and later builds keep the registry until the kept table is dropped, and
+   every later build keeps the mover. The restored record is never re-applied back to
+   ClickHouse ([restores](#restores)).
 9. **N+1 depends on every flip.** In a Postgres-mode deployment N+1 refuses to boot
    while a move N carries has not flipped, and on its Postgres-mode path no code reads
    the old home but the kept-table registry (requirement 5) and the mover, which the
