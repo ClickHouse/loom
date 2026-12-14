@@ -1178,10 +1178,11 @@ any relation. Of each window's counted links it keeps the upstream keys whose ro
 changed after the first link into them (at most 2,000 a window), and judges the rows
 resting on those, inside the reader's scope on both sides. A namespace with no counted
 link answers after one statement. The read stops at the namespace's end, after 2.5
-seconds or what is left of the call's 3-second budget if less, and, when it only counts
-the kind (the all-kinds page, or a listing of another kind), at 1,000 notes. One that
-stopped early, or whose 2,000 filled, is `capped`, and its `total` and `groups_total`
-are floors, so a count can be lower than a listing's. A row whose history cannot be read
+seconds, or what is left of the call's 3-second budget less 0.3 seconds if that is
+shorter, which it keeps for the kinds read after it, and, when it only counts the kind
+(the all-kinds page, or a listing of another kind), at 1,000 notes. One that stopped
+early, or whose 2,000 filled, is `capped`, and its `total` and `groups_total` are
+floors, so a count can be lower than a listing's. A row whose history cannot be read
 whole is neither listed nor counted, and `degraded` names `upstream_unavailable`. Under
 the Postgres memory authority the read finds a change once ClickHouse's copy of the
 history holds it: a change the projection has not delivered yet is neither listed nor
@@ -1199,7 +1200,7 @@ instead. Revising the resting memory (`memory.update_by_id`) or verifying it
 `memory.health` counts the notes in `staleness.upstream_flagged`. It first reads whether
 the namespace holds a counted link (`staleness.upstream_edges`); with none the count is 0
 after that one statement. Otherwise it counts plainly for what is left of the op's
-budget, at most 120 milliseconds, and a count cut short is a floor
+budget less 20 milliseconds, at most 120 milliseconds, and a count cut short is a floor
 (`upstream_flagged_lower_bound`): out of time, at 1,000 notes, or at 2,000 changed
 upstream keys in one window. A count that failed is null, and so is `upstream_edges`
 when its read failed. `memory.backlinks` answers `dependents_total`: the counted links
