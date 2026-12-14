@@ -655,7 +655,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
   the time it may have run on after it (`receipts_from`). A build before 205, 1.4's among
-  them, erased no session and sets no such bound. Any other erasure requested
+  them, erased no session: its beats set that bound only after migration 205 was applied,
+  as after a rollback past it. Any other erasure requested
   before those 89 days is not in it:
   restore a backup younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,

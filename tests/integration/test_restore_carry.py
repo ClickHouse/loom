@@ -470,19 +470,23 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # A process of a build below the session receipts' migration that beat since the
     # point: a session erasure it ran may have neither audit row, so the point is refused.
-    # One of a build before the session scope (1.4's schema, 119) erased no session.
+    # One of 1.4 (schema 119), which stopped before this build applied the session scope's
+    # migration, erased no session.
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
 
     unscoped, older = (f"restore-carry-drill-{uuid.uuid4()}" for _ in range(2))
-    beat = ["instance_id", "schema_version", "stopped"]
-    ch_client.insert("loom.instances", [[unscoped, 119, 1]], column_names=beat)
+    beat = ["instance_id", "schema_version", "stopped", "heartbeat_at"]
+    scope_sql = "SELECT min(applied_at) FROM loom._migrations WHERE startsWith(filename, '205_')"
+    scoped_at = ch_client.query(scope_sql).result_rows[0][0]
+    stop = [[unscoped, 119, 1, scoped_at - timedelta(minutes=1)]]
+    ch_client.insert("loom.instances", stop, column_names=beat)
     try:
         before_scope = tmp_path / "before-scope.jsonl"
         assert await restore_carry.export(store, before_scope, orgs={o.org}) == 0
         since = json.loads(before_scope.read_text().splitlines()[0])["receipts_from"]
         assert datetime.fromisoformat(since) < point
-        ch_client.insert(
-            "loom.instances", [[older, SESSION_RECEIPTS_MIGRATION - 1, 1]], column_names=beat
+        ch_client.insert(  # beating now, the server's clock
+            "loom.instances", [[older, SESSION_RECEIPTS_MIGRATION - 1, 1]], column_names=beat[:3]
         )
         mixed = tmp_path / "mixed.jsonl"
         assert await restore_carry.export(store, mixed, orgs={o.org}) == 0

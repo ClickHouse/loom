@@ -290,6 +290,18 @@ _SESSIONS_OPEN = (
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
+# How long ago a process that wrote a session saga's audit rows best effort last beat: a
+# build from the session scope's migration to the receipts', or an older one that beat
+# after the scope's migration was applied. Such an older build erased no session, but one
+# before migration 176 prunes every beat an hour old, so after a rollback past the scope
+# its own beat may be the only one left of that time. One that stopped before the scope's
+# migration was applied, 1.4's at the full stop, sets no bound.
+_BEST_EFFORT_BEAT = (
+    "SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms "
+    "FROM loom.instances WHERE schema_version < {receipts:UInt32} "
+    "AND (schema_version >= {scope:UInt32} OR heartbeat_at > (SELECT min(applied_at) "
+    "FROM loom._migrations WHERE startsWith(filename, {scope_file:String})))"
+)
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
     "SELECT org, namespace, subject, revoked_at FROM loom.namespace_grants FINAL "
@@ -669,11 +681,10 @@ async def _audit_days(ch: Any) -> int:
 
 async def _receipts_from(ch: Any, now: datetime) -> datetime:
     """From when every process that ran wrote a session saga's audit rows strictly: the
-    last beat of one below `SESSION_RECEIPTS_MIGRATION`, which the heartbeats keep for good
-    (`instances.read_below`), plus how long it may have run a saga after it, a live window
-    while its beats failed, then its shutdown drain. A session such a build erased may
-    have neither row once the ledger drops the saga. A build before the session scope,
-    1.4's among them, erased no session and sets no bound."""
+    last beat of one that may not have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
+    beat of each schema version for good, `instances._prune`), plus how long it may have
+    run a saga after it, a live window while its beats failed, then its shutdown drain. A
+    session such a build erased may have neither row once the ledger drops the saga."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
@@ -681,9 +692,15 @@ async def _receipts_from(ch: Any, now: datetime) -> datetime:
     # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
     # request (the recovery worker after an outage, `erasure-re-verify --resume`) completes
     # after a point the ledger no longer reaches by the export.
-    age_ms, _live = await instances.read_below(
-        ch, SESSION_RECEIPTS_MIGRATION, since=SESSION_ERASURE_MIGRATION
-    )
+    params = {
+        "receipts": SESSION_RECEIPTS_MIGRATION,
+        "scope": SESSION_ERASURE_MIGRATION,
+        "scope_file": f"{SESSION_ERASURE_MIGRATION:03d}_",
+    }
+    row = await ch.query_one(_BEST_EFFORT_BEAT, params)
+    if row is None:
+        raise ValueError("loom.instances returned no row")
+    age_ms = int(row["newest_age_ms"])
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
     return now - timedelta(milliseconds=age_ms) + timedelta(seconds=after)
 
