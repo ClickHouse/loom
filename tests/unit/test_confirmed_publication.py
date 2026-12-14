@@ -1,9 +1,10 @@
 """Confirmed publication under the Postgres authority on a replicated ClickHouse
 (`server.core.unconfirmed`, `server.memory.store.visibility`): a lane clears its send once
-a confirm sees it on every replica, else with unconfirmed markers at its budget; a sweep
-deletes a marker once every replica shows its row; the barrier reads the markers; boot
-refuses a replicated engine with no cluster listing its replicas; the erasure census
-names the table."""
+a confirm sees every row of it on every replica, else with unconfirmed markers at its
+budget; a sweep or a search's wait deletes a marker once every replica shows its row, or
+answers the same for it past the insert bound; the barrier captures the markers and a
+search on self-managed replicas confirms them itself; boot refuses a replicated engine
+with no cluster listing its replicas; the erasure census names the table."""
 
 from __future__ import annotations
 
@@ -20,40 +21,56 @@ from server.memory.store import pg_memory, pg_publish, visibility
 from server.observability import pg_pipeline
 from server.settings import settings
 
-LISTING = unconfirmed.Listing("c", 2, False, {"memory": None, "memory_embeddings": None})
+LISTING = unconfirmed.Listing("c", False, {"memory": None, "memory_embeddings": None})
 IDENTITY = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+SEARCHED = pg_memory.SEARCHED
 
 
 def _row(key: str, version: int) -> dict[str, Any]:
-    return {**IDENTITY, "memory_key": key, "version": version}
+    """A memory row, and the fields its search document adds."""
+    return {
+        **IDENTITY,
+        "memory_key": key,
+        "version": version,
+        "scope": "private",
+        "embedding_model": "m",
+    }
 
 
 class _Replicas:
     """A cluster's replicas, each the newest version its plain read shows of a key, by
     (table, key). Answers a confirm as `clusterAllReplicas` does: a row per replica and
-    table, with the (index, version) of each listed key it holds."""
+    table with the (index, version) of each listed key it holds, after the row of the
+    hosts the cluster lists (`listed`)."""
 
     def __init__(self, count: int = 2) -> None:
         self.shows: list[dict[tuple[str, tuple[str, ...]], int]] = [{} for _ in range(count)]
+        self.hosts = [f"r{r}" for r in range(count)]
+        self.listed = count
         self.statements = 0
+        self.fails: Exception | None = None
 
     def land(self, replica: int, table: str, row: dict[str, Any], version: int = -1) -> None:
-        w = visibility.witness(table, row)
-        self.shows[replica][(table, w.key)] = w.version if version < 0 else version
+        m = unconfirmed.marker(table, row)
+        assert m is not None
+        key = (m.org, m.namespace, *m.witness)
+        self.shows[replica][(table, key)] = m.version if version < 0 else version
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.statements += 1
         assert "clusterAllReplicas({cluster:String}" in sql and "skip_unavailable_shards" in sql
         assert "select_sequential_consistency = 0" in sql and "FINAL" not in sql
-        out = []
+        if self.fails:
+            raise self.fails
+        out = [{"t": "", "h": "", "seen": [(self.listed, 0)]}]
         n = 0
         while f"t{n}" in params:
             table, keys = params[f"t{n}"], [tuple(map(str, k)) for k in params[f"w{n}"]]
-            for r, shows in enumerate(self.shows):
+            for host, shows in zip(self.hosts, self.shows, strict=True):
                 seen = [
                     (i, shows[(table, k)]) for i, k in enumerate(keys, 1) if (table, k) in shows
                 ]
-                out.append({"t": table, "h": f"r{r}", "seen": seen})
+                out.append({"t": table, "h": host, "seen": seen})
             n += 1
         return out
 
@@ -63,7 +80,7 @@ def replicas(monkeypatch: pytest.MonkeyPatch) -> _Replicas:
     """Two self-managed replicas, listed."""
     found = _Replicas()
     monkeypatch.setattr(visibility, "_default_client", lambda: found)
-    unconfirmed._listing[:] = [LISTING]
+    monkeypatch.setattr(unconfirmed, "_listing", LISTING)
     return found
 
 
@@ -79,33 +96,48 @@ async def test_a_row_one_replica_of_two_shows_is_not_confirmed(replicas: _Replic
     assert replicas.statements == 2  # one statement a confirm
 
 
-async def test_a_witness_shown_newer_has_each_row_of_its_part_looked_for(
-    replicas: _Replicas,
-) -> None:
-    """The part's newest row stands for it, unless a replica shows a newer version of its
-    key, which a later part may have brought: then every row of the part is looked for."""
-    rows = [_row("k1", 3), _row("k2", 2)]
-    replicas.land(0, "memory", rows[0])
+async def test_every_row_of_a_send_is_looked_for(replicas: _Replicas) -> None:
+    """A row a lane sends again may already be on every replica from an earlier send,
+    while the rest of the new part is on one: each row is looked for at its version or
+    newer, not one row a part."""
+    rows = [_row("k1", 5), _row("k2", 3)]
+    for r in (0, 1):
+        replicas.land(r, "memory", rows[0])
     replicas.land(0, "memory", rows[1])
-    replicas.land(1, "memory", rows[0], version=5)
     assert not await visibility.confirm([("memory", rows)], LISTING)
-    replicas.land(1, "memory", rows[1])
+    replicas.land(1, "memory", rows[1], version=4)  # a newer version shows it too
     assert await visibility.confirm([("memory", rows)], LISTING)
+    assert replicas.statements == 2
 
 
-async def test_an_answer_from_fewer_replicas_than_listed_confirms_nothing(
+async def test_fewer_hosts_than_the_cluster_lists_now_confirm_nothing(
     replicas: _Replicas,
 ) -> None:
-    replicas.shows.pop()
+    """The hosts the cluster lists are read in the confirm itself, and two answers from
+    one host count once."""
     row = _row("k", 1)
-    replicas.land(0, "memory", row)
+    for r in (0, 1):
+        replicas.land(r, "memory", row)
+    replicas.hosts = ["r0", "r0"]
     assert not await visibility.confirm([("memory", [row])], LISTING)
+    replicas.hosts, replicas.listed = ["r0", "r1"], 3
+    assert not await visibility.confirm([("memory", [row])], LISTING)
+    replicas.listed = 2  # a replica dropped from the cluster is not waited for
+    assert await visibility.confirm([("memory", [row])], LISTING)
 
 
-async def test_the_confirm_binds_typed_keys_one_block_a_table(replicas: _Replicas) -> None:
-    witnesses = [
-        visibility.Witness("memory_chunks", ("o", "n", "s", "7", "h"), 0),
-        visibility.Witness("memory", ("o", "n", "a", "-", "-", "k"), 2),
+async def test_a_row_without_its_whole_key_confirms_nothing(replicas: _Replicas) -> None:
+    row = _row("k", 1)
+    del row["session_id"]
+    assert not await visibility.confirm([("memory", [row])], LISTING)
+    assert await visibility.confirm([("memory", [])], LISTING)  # nothing to look for
+    assert replicas.statements == 0
+
+
+async def test_the_confirm_binds_typed_keys_one_block_a_table() -> None:
+    markers = [
+        unconfirmed.Marker("o", "n", "memory_chunks", ("s", "7", "h"), 0),
+        unconfirmed.Marker("o", "n", "memory_embeddings", ("a", "-", "-", "private", "m", "k"), 2),
     ]
     sent: list[tuple[str, dict[str, Any]]] = []
 
@@ -114,12 +146,16 @@ async def test_the_confirm_binds_typed_keys_one_block_a_table(replicas: _Replica
             sent.append((sql, params))
             return []
 
-    assert await visibility.shown(witnesses, LISTING, ch=_CH()) is None
+    assert await visibility.shown(markers, LISTING, ch=_CH()) is None
     ((sql, params),) = sent
-    assert sql.count("clusterAllReplicas") == 2 and " UNION ALL " in sql
+    assert sql.count("clusterAllReplicas") == 2 and "FROM system.clusters" in sql
     assert "Array(Tuple(String, String, String, UInt32, String))" in sql
     assert "toUInt64(0)" in sql and "max(version)" in sql
     assert params["w0"] == [("o", "n", "s", 7, "h")] and params["cluster"] == "c"
+    # A document is found by the table's whole key, scope and model included: the key
+    # prunes the read, and its Enum scope is matched by name.
+    key = "org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key"
+    assert f"WHERE ({key}) IN" in sql and "toString(scope)" in sql
 
 
 # A lane's send
@@ -127,20 +163,29 @@ async def test_the_confirm_binds_typed_keys_one_block_a_table(replicas: _Replica
 
 @pytest.fixture
 def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`_publish`'s stores faked: what it clears and with what, and the confirms' outcomes."""
-    seen: dict[str, Any] = {"cleared": [], "completed": [], "held": [], "confirms": []}
+    """`_publish`'s stores faked: what it clears and with what, the confirms' outcomes,
+    the documents ClickHouse already holds (`held`, by key, with their model) and the
+    claims whose key's head moved on (`moved`, by seq)."""
+    seen: dict[str, Any] = {
+        "cleared": [],
+        "completed": [],
+        "published": [],
+        "confirms": [],
+        "held": {},
+        "moved": set(),
+    }
 
     async def publish_rows(rows: Any, audits: Any, seqs: Any, **kw: Any) -> None:
-        seen["held"].append(kw["held"])
+        seen["published"].append(kw["held"])
 
     async def nothing(*a: Any, **kw: Any) -> None:
         return None
 
-    async def none_held(*a: Any, **kw: Any) -> set[Any]:
-        return set()
+    async def held(keys: Any, **kw: Any) -> dict[Any, str]:
+        return {k: m for k, m in seen["held"].items() if k in keys}
 
     async def heads(claims: list[Any], deadline: float) -> list[Any]:
-        return claims
+        return [c for c in claims if c.seq not in seen["moved"]]
 
     async def documents(claims: list[Any], *, stub: bool = False) -> list[dict[str, Any]]:
         return [dict(c.row) for c in claims]
@@ -159,7 +204,7 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", admit)
     monkeypatch.setattr("server.memory.app.after_write.index_late_rows", lambda *a, **k: None)
     monkeypatch.setattr(pg_publish, "publish_rows", publish_rows)
-    monkeypatch.setattr(pg_publish, "held_document_keys", none_held)
+    monkeypatch.setattr(pg_publish, "held_document_keys", held)
     monkeypatch.setattr(pg_publish, "retire_decision_records", nothing)
     monkeypatch.setattr(pg_delivery, "_still_heads", heads)
     monkeypatch.setattr(pg_delivery, "_search_documents", documents)
@@ -171,12 +216,12 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-def _claim(row: dict[str, Any]) -> pg_memory.Claimed:
-    owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+def _claim(row: dict[str, Any], seq: int = 1, owed: int = 0) -> pg_memory.Claimed:
+    owed = owed or pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
     return pg_memory.Claimed(
         org="o",
         namespace="n",
-        seq=1,
+        seq=seq,
         targets=owed,
         lease_token=7,
         attempts=0,
@@ -195,12 +240,10 @@ async def test_a_send_one_replica_of_two_shows_within_the_budget_is_marked_not_c
     started = time.monotonic()
     assert await pg_delivery._publish([_claim(row)], confirm=True) == 1
     assert time.monotonic() - started >= 0.06  # it asked until the budget's end
-    # The memory row is held back from `publish_rows` and cleared with the document.
-    assert lane["held"] == [pg_memory.MEMORY_ROW] and lane["completed"] == []
-    assert lane["cleared"] == [
-        pg_memory.Clear(("o", "n", 1), pg_memory.MEMORY_ROW, 7, 0),
-        pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, 0),
-    ]
+    # The memory row is held back from `publish_rows` and cleared with the document, in
+    # one clear of the delivery; the document's marker names its model.
+    assert lane["published"] == [pg_memory.MEMORY_ROW] and lane["completed"] == []
+    assert lane["cleared"] == [pg_memory.Clear(("o", "n", 1), SEARCHED, 7, 0, "m")]
     assert lane["confirms"] == ["marked"]
 
 
@@ -212,7 +255,7 @@ async def test_a_send_every_replica_shows_is_cleared_with_no_marker(
         replicas.land(r, "memory", row)
         replicas.land(r, "memory_embeddings", row)
     assert await pg_delivery._publish([_claim(row)], confirm=True) == 1
-    assert [c.confirmed for c in lane["cleared"]] == [pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC]
+    assert lane["cleared"] == [pg_memory.Clear(("o", "n", 1), SEARCHED, 7, SEARCHED, "m")]
     assert lane["confirms"] == ["confirmed"] and replicas.statements == 1
 
 
@@ -237,47 +280,73 @@ async def test_a_send_cut_in_its_confirm_or_its_documents_clears_its_rows_with_m
 
 
 async def test_a_help_or_one_server_sends_no_confirm(
-    replicas: _Replicas, lane: dict[str, Any]
+    replicas: _Replicas, lane: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An admission's help or a reconcile (no `confirm`) clears as a flush does, leaving
-    its markers (`pg_memory.complete`); on one server a lane does the same, and marks
+    its markers (`pg_memory.complete_each`); on one server a lane does the same, and marks
     nothing."""
     assert await pg_delivery._publish([_claim(_row("k", 3))]) == 1
-    unconfirmed._listing[:] = [None]
+    monkeypatch.setattr(unconfirmed, "_listing", None)
     assert await pg_delivery._publish([_claim(_row("k", 3))], confirm=True) == 1
-    assert lane["held"] == [0, 0] and lane["cleared"] == []
-    assert lane["completed"] == [pg_memory.SEARCH_DOC, pg_memory.SEARCH_DOC]
+    assert lane["published"] == [0, 0] and lane["completed"] == []
+    assert lane["cleared"] == [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, 0, "m")] * 2
     assert replicas.statements == 0 and lane["confirms"] == []
 
 
-# The sweep
+async def test_a_document_held_is_marked_by_its_model_and_one_not_built_is_not(
+    replicas: _Replicas, lane: dict[str, Any]
+) -> None:
+    """A document ClickHouse already held was read on one replica: marked, under the model
+    of the copy it holds. One whose key's head moved on was never sent: no marker. With
+    nothing sent there is no confirm, and no confirm time is recorded."""
+    held, moved = _row("held", 3), _row("moved", 4)
+    lane["held"] = {pg_publish.document_key(held): "older-model"}
+    lane["moved"] = {2}
+    claims = [_claim(held, 1, pg_memory.SEARCH_DOC), _claim(moved, 2, pg_memory.SEARCH_DOC)]
+    for confirm in (False, True):
+        lane["cleared"].clear()
+        assert await pg_delivery._publish(claims, confirm=confirm) == 2
+        assert lane["cleared"] == [
+            pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, 0, "older-model"),
+            pg_memory.Clear(("o", "n", 2), pg_memory.SEARCH_DOC, 7, pg_memory.SEARCH_DOC, ""),
+        ]
+    assert lane["confirms"] == [] and replicas.statements == 0
 
 
-async def test_the_sweep_deletes_a_marker_once_every_replica_shows_its_version(
+# Settling markers: a lane's sweep
+
+
+def _stored(i: int, table: str, key: str, version: int, age_s: float) -> unconfirmed.Stored:
+    m = unconfirmed.marker(table, _row(key, version))
+    assert m is not None
+    return unconfirmed.Stored(i, m, age_s)
+
+
+async def test_the_sweep_deletes_what_every_replica_shows_or_agrees_on_past_the_bound(
     monkeypatch: pytest.MonkeyPatch, replicas: _Replicas
 ) -> None:
-    def stored(i: int, table: str, key: str, version: int, age_s: float) -> unconfirmed.Stored:
-        witness = unconfirmed.witness_of(table, _row(key, version))
-        return unconfirmed.Stored(i, unconfirmed.Marker("o", "n", table, witness, version), age_s)
-
     markers = [
-        stored(1, "memory", "both", 3, 1.0),
-        stored(2, "memory", "one", 3, 1.0),
-        stored(3, "memory", "newer", 3, 1.0),
-        stored(4, "memory", "gone", 3, 1000.0),
-        stored(5, "memory", "young", 3, 1.0),
-        stored(6, "memory_embeddings", "old-on-one", 3, 1000.0),
+        _stored(1, "memory", "both", 3, 1.0),
+        _stored(2, "memory", "one", 3, 1.0),
+        _stored(3, "memory", "newer", 3, 1.0),
+        _stored(4, "memory", "gone", 3, 1000.0),
+        _stored(5, "memory", "young", 3, 1.0),
+        _stored(6, "memory_embeddings", "old-on-one", 3, 1000.0),
+        _stored(7, "memory", "older", 3, 1000.0),
+        _stored(8, "memory", "older-young", 3, 1.0),
     ]
     for r in (0, 1):
         replicas.land(r, "memory", _row("both", 3))
         replicas.land(r, "memory", _row("newer", 3), version=4 + r)
+        replicas.land(r, "memory", _row("older", 3), version=2)
+        replicas.land(r, "memory", _row("older-young", 3), version=2)
     replicas.land(0, "memory", _row("one", 3))
     replicas.land(1, "memory_embeddings", _row("old-on-one", 3))
     deleted: list[int] = []
-    readings: list[tuple[int, float | None]] = []
+    readings: list[tuple[int, int, float | None]] = []
 
-    async def oldest(limit: int) -> list[unconfirmed.Stored]:
-        assert limit == visibility.SWEEP_ROWS == 1000
+    async def oldest(limit: int, lane: int, lanes: int) -> list[unconfirmed.Stored]:
+        assert (limit, lane, lanes) == (visibility.SETTLE_ROWS, 1, 2)
         return markers
 
     async def delete(gone: list[unconfirmed.Stored]) -> None:
@@ -286,12 +355,13 @@ async def test_the_sweep_deletes_a_marker_once_every_replica_shows_its_version(
     monkeypatch.setattr(unconfirmed, "oldest", oldest)
     monkeypatch.setattr(unconfirmed, "delete", delete)
     monkeypatch.setattr(pg, "insert_bound_s", lambda: 80.0)
-    monkeypatch.setattr(pg_pipeline, "set_unconfirmed", lambda n, age: readings.append((n, age)))
-    assert await visibility.sweep(LISTING) == 3
-    # Shown on every replica at its version or newer, or on none past the insert bound
-    # (an erased row, or one that never landed); one replica alone keeps it.
-    assert deleted == [1, 3, 4]
-    assert readings == [(6, 1.0)] and replicas.statements == 1
+    monkeypatch.setattr(pg_pipeline, "set_unconfirmed", lambda *reading: readings.append(reading))
+    assert await visibility.sweep(LISTING, 1, 2) == 4
+    # Shown on every replica at its version or newer; or, past the insert bound, every
+    # replica answering the same, an older version (a redacted or never written row) or
+    # none (an erased one). Replicas that disagree keep it, and so does a young one.
+    assert deleted == [1, 3, 4, 7]
+    assert readings == [(1, 8, 1.0)] and replicas.statements == 1
 
 
 async def test_a_direct_writes_marker_is_swept_once_the_confirm_sees_its_rows(
@@ -301,7 +371,7 @@ async def test_a_direct_writes_marker_is_swept_once_the_confirm_sees_its_rows(
     (marker,) = unconfirmed.direct_markers("loom.memory_chunks", [chunk], LISTING)
     deleted: list[int] = []
 
-    async def oldest(limit: int) -> list[unconfirmed.Stored]:
+    async def oldest(*a: Any) -> list[unconfirmed.Stored]:
         return [unconfirmed.Stored(9, marker, 1.0)]
 
     async def delete(gone: list[unconfirmed.Stored]) -> None:
@@ -317,13 +387,13 @@ async def test_a_direct_writes_marker_is_swept_once_the_confirm_sees_its_rows(
     assert deleted == [9]
 
 
-async def test_a_lane_pass_sweeps_with_or_without_claims_and_a_failed_sweep_is_logged(
+async def test_a_lane_pass_sweeps_its_share_and_a_failed_sweep_is_logged(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    swept: list[unconfirmed.Listing] = []
+    swept: list[tuple[unconfirmed.Listing, int, int]] = []
 
-    async def sweep(found: unconfirmed.Listing) -> int:
-        swept.append(found)
+    async def sweep(listing: unconfirmed.Listing, lane: int, lanes: int) -> int:
+        swept.append((listing, lane, lanes))
         if len(swept) == 2:
             raise ConnectionError("a replica did not answer")
         return 0
@@ -337,55 +407,107 @@ async def test_a_lane_pass_sweeps_with_or_without_claims_and_a_failed_sweep_is_l
     monkeypatch.setattr(visibility, "sweep", sweep)
     monkeypatch.setattr("server.core.org_registry.work_refused", none_refused)
     monkeypatch.setattr(pg_memory, "claim_due", no_claims)
-    await pg_delivery.lane_pass()
+    monkeypatch.setattr(settings, "pg_publish_lanes", 3)
+    await pg_delivery.lane_pass(lane=1)
     assert swept == []  # one server: nothing to sweep
-    unconfirmed._listing[:] = [LISTING]
-    await pg_delivery.lane_pass()
-    await pg_delivery.lane_pass()
-    assert swept == [LISTING, LISTING] and "not swept" in caplog.text
+    monkeypatch.setattr(unconfirmed, "_listing", LISTING)
+    await pg_delivery.lane_pass(lane=1)
+    await pg_delivery.lane_pass(lane=2)
+    assert swept == [(LISTING, 1, 3), (LISTING, 2, 3)] and "not swept" in caplog.text
 
 
-# The barrier
+# The barrier, and a search's wait
 
 
 @pytest.fixture
 def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`pg_memory.barrier` that finds a marker and nothing owed, and the marker probe."""
-    seen: dict[str, Any] = {"asked": [], "probes": 0, "standing": 10**6}
+    """`pg_memory.barrier` answering `seen["barrier"]`, and the markers Postgres holds
+    (`seen["markers"]`), which the wait reads (`unconfirmed.captured`) and deletes."""
+    seen: dict[str, Any] = {
+        "barrier": pg_memory.Barrier({}, False),
+        "asked": [],
+        "markers": [],
+        "captured": [],
+    }
 
     async def read(org: str, namespaces: Any, owed: int, window_s: float, **kw: Any) -> Any:
         seen["asked"].append(kw["marked"])
-        return pg_memory.Barrier({}, False, marked=kw["marked"])
+        return seen["barrier"]
 
-    async def marked_in(org: str, namespaces: Any) -> bool:
-        seen["probes"] += 1
-        return seen["probes"] <= seen["standing"]
+    async def captured(
+        org: str, namespaces: Any, marked: int, behind: Any, limit: int
+    ) -> list[unconfirmed.Stored]:
+        seen["captured"].append((marked, dict(behind)))
+        return list(seen["markers"])
+
+    async def delete(gone: list[unconfirmed.Stored]) -> None:
+        seen["markers"] = [s for s in seen["markers"] if s not in gone]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "barrier", read)
-    monkeypatch.setattr(pg_memory, "marked_in", marked_in)
+    monkeypatch.setattr(unconfirmed, "captured", captured)
+    monkeypatch.setattr(unconfirmed, "delete", delete)
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 30)
     return seen
 
 
-async def test_the_barrier_refuses_while_a_marker_stands_on_self_managed_replicas(
-    barrier: dict[str, Any],
+async def test_a_search_on_self_managed_replicas_confirms_the_markers_it_captured(
+    replicas: _Replicas, barrier: dict[str, Any]
 ) -> None:
-    unconfirmed._listing[:] = [LISTING]
+    row = _row("k", 3)
+    barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
+    replicas.land(0, "memory", row)
     with pytest.raises(pg_admission.ProjectionBehindError):
         await pg_validation.admit("o", ["n"], stamps=False)
-    barrier["probes"], barrier["standing"] = 0, 2
+    assert len(barrier["markers"]) == 1
+    replicas.land(1, "memory", row)
     assert await pg_validation.admit("o", ["n"], stamps=False) is True
+    # The wait asked the replicas itself and deleted the marker: no lane's sweep needed.
+    assert barrier["markers"] == [] and barrier["captured"][-1] == (5, {})
     assert barrier["asked"] == [True, True]
 
 
-async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_server_has_none(
-    barrier: dict[str, Any],
+async def test_a_search_confirms_the_markers_its_own_wait_for_what_is_owed_left(
+    replicas: _Replicas, barrier: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    unconfirmed._listing[:] = [unconfirmed.Listing("c", 3, True, {})]
+    """The barrier saw a delivery owed and no marker; the wait's help publishes it and
+    leaves its markers, which the search then confirms through the generation it saw."""
+    row = _row("k", 3)
+    barrier["barrier"] = pg_memory.Barrier({"n": 9}, False)
+
+    async def helped(org: str, namespace: str, through: int, **kw: Any) -> None:
+        barrier["markers"] = [_stored(6, "memory", "k", 3, 1.0)]
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", helped)
+    replicas.land(0, "memory", row)
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await pg_validation.admit("o", ["n"], stamps=False)
+    replicas.land(1, "memory", row)
     assert await pg_validation.admit("o", ["n"], stamps=False) is True
-    assert barrier["probes"] == 0
-    unconfirmed._listing[:] = [None]
+    assert barrier["markers"] == [] and barrier["captured"][-1] == (0, {"n": 9})
+
+
+async def test_an_unanswered_confirm_waits_to_the_deadline_then_answers_behind(
+    replicas: _Replicas, barrier: dict[str, Any]
+) -> None:
+    barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
+    replicas.fails = ConnectionError("a replica did not answer")
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await pg_validation.admit("o", ["n"], stamps=False)
+    assert replicas.statements > 1 and len(barrier["markers"]) == 1
+
+
+async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_server_has_none(
+    replicas: _Replicas, barrier: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", True, {}))
+    assert await pg_validation.admit("o", ["n"], stamps=False) is True
+    assert barrier["captured"] == [] and replicas.statements == 0
+    monkeypatch.setattr(unconfirmed, "_listing", None)
+    barrier["barrier"] = pg_memory.Barrier({}, False)
     assert await pg_validation.admit("o", ["n"], stamps=False) is False
     assert barrier["asked"] == [True, False]
 
@@ -394,40 +516,77 @@ async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_ser
 
 
 class _Tables:
-    """system.tables and system.clusters of one deployment."""
+    """system.tables, system.clusters, system.replicas and system.databases of one
+    deployment: `hosts` as (shard, host), `replicas` as Keeper counts loom.memory's."""
 
-    def __init__(self, engine: str, shards: list[int]) -> None:
-        self.engine, self.shards = engine, shards
+    def __init__(
+        self,
+        engine: str,
+        hosts: list[tuple[int, str]],
+        *,
+        replicas: int = 0,
+        database: str = "Atomic",
+        memory: bool = True,
+    ) -> None:
+        self.engine, self.hosts, self.replicas = engine, hosts, replicas
+        self.database, self.memory = database, memory
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if "system.tables" in sql:
-            return [
-                {"name": "memory", "engine": self.engine, "partition_key": ""},
-                {"name": "memory_chunks", "engine": self.engine, "partition_key": "toYYYYMM(t)"},
-            ]
-        assert params == {"c": settings.ch_cluster}
-        return [{"shard_num": s} for s in self.shards]
+            tables = [{"name": "memory_chunks", "engine": self.engine, "partition_key": "f(t)"}]
+            if self.memory:
+                tables.append({"name": "memory", "engine": self.engine, "partition_key": ""})
+            return tables
+        if "system.clusters" in sql:
+            assert params == {"c": settings.ch_cluster}
+            return [{"shard_num": s, "host_name": h, "port": 9000} for s, h in self.hosts]
+        if "system.replicas" in sql:
+            return [{"total_replicas": self.replicas}] if self.replicas else []
+        assert "system.databases" in sql
+        return [{"name": "loom", "engine": self.database}]
 
 
-async def test_the_listing_names_the_replicas_a_confirm_asks(
+async def test_the_listing_names_the_cluster_a_confirm_asks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "ch_cluster", "c")
+    two = [(1, "a"), (1, "b")]
     assert await unconfirmed.read_listing(_Tables("ReplacingMergeTree(version)", [])) is None
-    found = await unconfirmed.read_listing(_Tables("ReplicatedReplacingMergeTree", [1, 1]))
-    assert found is not None and (found.cluster, found.replicas, found.shared) == ("c", 2, False)
+    found = await unconfirmed.read_listing(_Tables("ReplicatedReplacingMergeTree", two, replicas=2))
+    assert isinstance(found, unconfirmed.Listing)
+    assert (found.cluster, found.shared) == ("c", False)
     assert found.partitions["memory"] is None and found.partitions["memory_chunks"] is not None
-    shared = await unconfirmed.read_listing(_Tables("SharedReplacingMergeTree", [1]))
-    assert shared is not None and shared.shared
+    shared = await unconfirmed.read_listing(_Tables("SharedReplacingMergeTree", two[:1]))
+    assert isinstance(shared, unconfirmed.Listing) and shared.shared
+
+
+async def test_a_listing_read_before_loom_memory_exists_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker process whose first read comes before the migrations does not keep 'one
+    server' for its lifetime."""
+    monkeypatch.setattr(settings, "ch_cluster", "c")
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed._UNREAD)
+    replicated = _Tables("ReplicatedReplacingMergeTree", [(1, "a"), (1, "b")], replicas=2)
+    replicated.memory = False
+    assert await unconfirmed.listing(replicated) is None
+    replicated.memory = True
+    found = await unconfirmed.listing(replicated)
+    assert isinstance(found, unconfirmed.Listing) and await unconfirmed.listing() is found
 
 
 @pytest.mark.parametrize(
-    ("cluster", "shards"),
-    [("", [1, 1]), ("c", []), ("c", [1, 2])],
-    ids=["unset", "empty", "shards"],
+    ("cluster", "hosts", "why"),
+    [
+        ("", [(1, "a"), (1, "b")], "unset"),
+        ("c", [], "lists no replica"),
+        ("c", [(1, "a"), (2, "b")], "holds 2 shards"),
+        ("default", [(1, "localhost")], "lists 1 of the 2 replicas"),
+    ],
+    ids=["unset", "empty", "shards", "fewer"],
 )
 async def test_boot_refuses_the_postgres_authority_on_replicas_no_cluster_lists(
-    monkeypatch: pytest.MonkeyPatch, cluster: str, shards: list[int]
+    monkeypatch: pytest.MonkeyPatch, cluster: str, hosts: list[tuple[int, str]], why: str
 ) -> None:
     from server import boot
     from server.core import cell, pg_profile
@@ -449,8 +608,11 @@ async def test_boot_refuses_the_postgres_authority_on_replicas_no_cluster_lists(
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
     monkeypatch.setattr(cell, "_deployment_id", cell.deployment_id())
     monkeypatch.setattr(cell, "_code_orgs", None)
-    with pytest.raises(unconfirmed.ListingMissing, match="LOOM_CH_CLUSTER"):
-        await boot.require_storage_authority(_Tables("ReplicatedReplacingMergeTree", shards))
+    tables = _Tables("ReplicatedReplacingMergeTree", hosts, replicas=2, database="Replicated")
+    with pytest.raises(unconfirmed.ListingMissing, match=why) as refused:
+        await boot.require_storage_authority(tables)
+    # A Replicated database lists its replicas as the cluster named after it.
+    assert "LOOM_CH_CLUSTER" in str(refused.value) and "as cluster loom" in str(refused.value)
 
 
 # Erasure

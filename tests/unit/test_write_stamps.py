@@ -59,7 +59,7 @@ class _Conn:
             witness = [json.loads(w) for w in witness]
             marks = zip(org, namespace, tbl, witness, version, user_id, strict=True)
             self.log.append(("mark", list(marks)))
-        elif sql == pg_memory._MARK:
+        elif sql == pg_memory._mark_sql():
             self.log.append(("mark", list(zip(*args, strict=True))))
         else:
             self.log.append(("sql", sql))
@@ -585,12 +585,14 @@ async def test_a_clear_outside_a_transaction_refuses(log: list[tuple[str, Any]])
 
 
 @pytest.fixture
-def replicated() -> None:
-    """A listing of two self-managed replicas; loom.memory_chunks partitioned by month."""
+def replicated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A listing of self-managed replicas; loom.memory_chunks partitioned by month."""
     by_month = partition_of("toYYYYMM(created_at)")
-    unconfirmed._listing[:] = [
-        unconfirmed.Listing("c", 2, False, {"memory_chunks": by_month, "memory_evidence": None})
-    ]
+    listing = unconfirmed.Listing("c", False, {"memory_chunks": by_month, "memory_evidence": None})
+    monkeypatch.setattr(unconfirmed, "_listing", listing)
+
+
+EVIDENCE = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 
 
 def _marks(log: list[tuple[str, Any]]) -> list[Any]:
@@ -622,7 +624,9 @@ async def test_a_direct_write_marks_each_table_namespace_and_partition_with_its_
                 _chunk("m", "01", 4),
             ],
         )
-        await ch.insert("loom.memory_evidence", [{**ROW, "evidence_id": "e1"}, {**ROW}])
+        # A row that leaves a column of the key to ClickHouse witnesses nothing.
+        turn = {**ROW, "agent": "a", "user_id": "-", "session_id": "-"}
+        await ch.insert("loom.memory_evidence", [{**turn, "evidence_id": EVIDENCE}, turn])
     assert _kinds(log) == ["BEGIN", "insert", "insert", "stamp", "mark", "COMMIT"]
     (marks,) = _marks(log)
     # One per table, namespace and partition, witnessed by one row of it, at no version.
@@ -630,7 +634,7 @@ async def test_a_direct_write_marks_each_table_namespace_and_partition_with_its_
         ("o", "m", "memory_chunks", ("s", "4", "h4")),
         ("o", "n", "memory_chunks", ("s", "1", "h1")),
         ("o", "n", "memory_chunks", ("s", "3", "h3")),
-        ("o", "n", "memory_evidence", ("", "", "", "e1")),
+        ("o", "n", "memory_evidence", ("a", "-", "-", EVIDENCE)),
     ]
     assert {m[4] for m in marks} == {0}
 
@@ -659,18 +663,32 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
 ) -> None:
     owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
     conn.locked = [_locked("n", owed)]
-    await pg_memory.complete([("o", "n", 1)], owed)
-    # The revision's key and version are read from its row by the insert itself.
-    assert _marks(log) == [[("o", "n", 1, pg_memory.SEARCHED)]]
+    await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, model="m")])
+    # The revision's key and version are read from its row by the insert itself; its
+    # search document's marker names the model it was built with.
+    assert _marks(log) == [[("o", "n", 1, pg_memory.SEARCHED, "m")]]
     assert _kinds(log) == ["BEGIN", "mark", "stamp", "COMMIT"]
     log.clear()
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, confirmed=owed)])
     assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
     log.clear()
     await pg_memory.complete_each(
-        [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.MEMORY_ROW)]
+        [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.SEARCH_DOC)]
     )
-    assert _marks(log) == [[("o", "n", 1, pg_memory.SEARCH_DOC)]]
+    assert _marks(log) == [[("o", "n", 1, pg_memory.MEMORY_ROW, "")]]
+    # A search document's marker needs its model.
+    with pytest.raises(ValueError, match="model"):
+        await pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC)
+
+
+def test_a_markers_witness_is_its_tables_key_as_rmt_carry_holds_it() -> None:
+    """The witness of a delivery's search document is the table's ORDER BY after org and
+    namespace (scope and model included), as the confirm looks it up."""
+    key = rmt_carry.key("loom.memory_embeddings")
+    assert [c for c, _ in unconfirmed.spec("memory_embeddings").columns] == list(key[2:])
+    assert "scope" in key and "embedding_model" in key
+    sql = pg_memory._mark_sql()
+    assert "'private'::text, k.model" in sql
 
 
 # Source checks

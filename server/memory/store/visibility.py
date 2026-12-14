@@ -1,159 +1,149 @@
 """Confirmed publication under the Postgres authority on a replicated ClickHouse
 (`server.core.unconfirmed`): the confirm, one statement through `clusterAllReplicas`
 asking every replica the cluster lists what its plain read shows of given rows, and the
-sweep of unconfirmed markers.
+settling of unconfirmed markers, by a lane's sweep or a search's wait.
 
 Each table's block aggregates inside `view()`, so a replica that shows none of the rows
 still answers, with an empty list; `skip_unavailable_shards = 0` fails the statement
-when a listed replica does not answer, and an answer from fewer replicas than the
-listing names confirms nothing. The read is a replica's plain one: no FINAL, no
-sequential consistency, no query cache. storage-authority.md, "Confirmed publication".
+when a listed replica does not answer. The same statement reads how many hosts the
+cluster lists now, and an answer from fewer distinct hosts confirms nothing. The read is
+a replica's plain one: no FINAL, no sequential consistency, no query cache.
+storage-authority.md, "Confirmed publication".
 """
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping, Sequence
-from typing import Any, NamedTuple
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from server.core import cell_ch, pg, unconfirmed
 from server.core.ch import query_tag
-from server.core.ch_writes import Partition
 from server.core.repo_base import _default_client
+from server.core.unconfirmed import Marker, Stored
 from server.observability import pg_pipeline
 
 # system.query_log's log_comment of a confirm.
 TAG = "publish.confirm"
-# not a setting: the markers a lane's sweep reads and confirms in one statement a pass
-SWEEP_ROWS = 1000
+# not a setting: the markers a lane's sweep, or a search's wait, settles in one confirm
+SETTLE_ROWS = 1000
 # The cluster read's settings, and a plain read on each replica whatever a profile sets.
 _SETTINGS = f"{cell_ch.CLUSTER_SQL}, select_sequential_consistency = 0"
-
-
-class Witness(NamedTuple):
-    """A row a confirm looks for: its table, its key (org, namespace, then the table's
-    witness columns, `unconfirmed.WITNESS`) as text, and its version."""
-
-    table: str
-    key: tuple[str, ...]
-    version: int
-
-
-def witness(table: str, row: Mapping[str, Any]) -> Witness:
-    return Witness(
-        table,
-        (str(row["org"]), str(row["namespace"]), *unconfirmed.witness_of(table, row)),
-        unconfirmed.version_of(table, row),
-    )
-
-
-def _parts(
-    table: str, rows: Sequence[Mapping[str, Any]], partition: Partition | None
-) -> list[list[Witness]]:
-    """The rows of one insert into `table` as witnesses, one list per part they land in
-    (by `partition`, None for an unpartitioned table), its newest version first: the row
-    the part keeps of its key."""
-    groups: dict[Hashable, list[Witness]] = {}
-    for r in rows:
-        groups.setdefault(partition(r) if partition else None, []).append(witness(table, r))
-    return [sorted(g, key=lambda w: w.version, reverse=True) for g in groups.values()]
+# The hosts the cluster lists now, read on the server the statement runs on.
+_LISTED = (
+    "SELECT '' AS t, '' AS h, [(toUInt64(count()), toUInt64(0))] AS seen FROM ("
+    "SELECT DISTINCT host_name, port FROM system.clusters WHERE cluster = {cluster:String})"
+)
 
 
 def _value(ch_type: str, text: str) -> Any:
     return int(text) if ch_type.startswith("UInt") else text
 
 
+def _text(column: str, ch_type: str) -> str:
+    """`column` as `indexOf` matches it against a witness: a text column as text, so an
+    Enum key such as memory_embeddings' scope matches its name."""
+    return f"toString({column})" if ch_type == "String" else column
+
+
 async def shown(
-    witnesses: Sequence[Witness], found: unconfirmed.Listing, *, ch: Any = None
+    markers: Sequence[Marker], listing: unconfirmed.Listing, *, ch: Any = None
 ) -> list[list[int | None]] | None:
-    """What each replica's plain read shows of each witness's key: for each witness, the
+    """What each replica's plain read shows of each marker's key: for each marker, the
     newest version each replica holds (None: no row of the key; 0 for a table whose rows
-    carry none). None when fewer replicas answered than `found` lists."""
+    carry none). None when fewer distinct hosts answered than the cluster lists."""
     index: dict[str, dict[tuple[str, ...], int]] = {}
-    for w in witnesses:
-        keys = index.setdefault(w.table, {})
-        keys.setdefault(w.key, len(keys) + 1)
-    blocks = []
-    params: dict[str, Any] = {"cluster": found.cluster}
+    for m in markers:
+        keys = index.setdefault(m.table, {})
+        keys.setdefault((m.org, m.namespace, *m.witness), len(keys) + 1)
+    blocks = [_LISTED]
+    params: dict[str, Any] = {"cluster": listing.cluster}
     for n, (table, keys) in enumerate(index.items()):
-        spec = unconfirmed.WITNESS[table]
-        columns = ", ".join(("org", "namespace", *(c for c, _ in spec.columns)))
-        types = ("String", "String", *(t for _, t in spec.columns))
-        param = f"{{w{n}:Array(Tuple({', '.join(types)}))}}"
+        spec = unconfirmed.spec(table)
+        columns = (("org", "String"), ("namespace", "String"), *spec.columns)
+        param = f"{{w{n}:Array(Tuple({', '.join(t for _, t in columns)}))}}"
         params[f"t{n}"] = table
         params[f"w{n}"] = [
-            tuple(_value(t, v) for t, v in zip(types, key, strict=True)) for key in keys
+            tuple(_value(t, v) for (_, t), v in zip(columns, key, strict=True)) for key in keys
         ]
         version = f"max({spec.version})" if spec.version else "toUInt64(0)"
+        named = ", ".join(c for c, _ in columns)
+        texts = ", ".join(_text(c, t) for c, t in columns)
         blocks.append(
             f"SELECT {{t{n}:String}} AS t, h, seen FROM clusterAllReplicas({{cluster:String}}, "
             "view(SELECT hostName() AS h, groupArray((i, v)) AS seen FROM ("
-            f"SELECT indexOf({param}, ({columns})) AS i, {version} AS v FROM loom.{table} "
-            f"WHERE ({columns}) IN {param} GROUP BY i)))"
+            f"SELECT indexOf({param}, ({texts})) AS i, {version} AS v FROM loom.{table} "
+            f"WHERE ({named}) IN {param} GROUP BY i)))"
         )
     with query_tag(TAG):
         rows = await (ch or _default_client()).query_all(
             " UNION ALL ".join(blocks) + f" {_SETTINGS}", params
         )
-    answers: dict[str, list[dict[int, int]]] = {}
+    listed = 1
+    answers: dict[str, dict[str, dict[int, int]]] = {}
     for r in rows:
-        answers.setdefault(str(r["t"]), []).append({int(i): int(v) for i, v in r["seen"]})
-    if any(len(answers.get(table, [])) < found.replicas for table in index):
+        if not r["t"]:  # `_LISTED`'s row: [(hosts, 0)]
+            listed = max(listed, int(r["seen"][0][0]))
+            continue
+        answers.setdefault(str(r["t"]), {})[str(r["h"])] = {int(i): int(v) for i, v in r["seen"]}
+    if any(len(answers.get(table, {})) < listed for table in index):
         return None
-    return [[a.get(index[w.table][w.key]) for a in answers[w.table]] for w in witnesses]
+    return [
+        [a.get(index[m.table][(m.org, m.namespace, *m.witness)]) for a in answers[m.table].values()]
+        for m in markers
+    ]
 
 
 async def confirm(
-    sends: Sequence[tuple[str, Sequence[Mapping[str, Any]]]], found: unconfirmed.Listing
+    sends: Sequence[tuple[str, Sequence[Mapping[str, Any]]]], listing: unconfirmed.Listing
 ) -> bool:
-    """Whether every replica shows every row of these inserts, each (table, rows): one
-    witness a part (by the table's partition in `found`), at its own version. A newer
-    version of a witness does not prove its part arrived, so where a replica shows one,
-    every row of that part is looked for at its version or newer."""
-    parts = [p for table, rows in sends for p in _parts(table, rows, found.partitions.get(table))]
-    if not parts:
-        return True
-    seen = await shown([p[0] for p in parts], found)
-    if seen is None:
+    """Whether every replica shows every row of these inserts, each (table, rows), at its
+    version or newer. A row that lacks a column of its table's key cannot be looked for,
+    and confirms nothing."""
+    markers = [unconfirmed.marker(table, row) for table, rows in sends for row in rows]
+    looked = [m for m in markers if m is not None]
+    if len(looked) < len(markers):
         return False
-    again: list[Witness] = []
-    for part, versions in zip(parts, seen, strict=True):
-        if any(v is None or v < part[0].version for v in versions):
-            return False
-        if any(v > part[0].version for v in versions if v is not None):
-            again += part
-    if not again:
+    if not looked:
         return True
-    seen = await shown(again, found)
+    seen = await shown(looked, listing)
     return seen is not None and all(
-        v is not None and v >= w.version
-        for w, versions in zip(again, seen, strict=True)
+        v is not None and v >= m.version
+        for m, versions in zip(looked, seen, strict=True)
         for v in versions
     )
 
 
-async def sweep(found: unconfirmed.Listing, limit: int = SWEEP_ROWS) -> int:
-    """Up to `limit` of the oldest markers in one confirm: those whose row every replica
-    shows at its version or newer are deleted, and so are those whose row no replica shows
-    once the insert bound has passed since the marker (an erased row, or one that never
-    landed). Records the markers read and the oldest one's age. Returns how many went."""
-    stored = await unconfirmed.oldest(limit)
-    pg_pipeline.set_unconfirmed(len(stored), stored[0].age_s if stored else None)
-    known = [s for s in stored if s.marker.table in unconfirmed.WITNESS]
-    if not known:
-        return 0
-    marked = [
-        Witness(m.table, (m.org, m.namespace, *m.witness), m.version)
-        for m in (s.marker for s in known)
-    ]
-    seen = await shown(marked, found)
+def _settled(stored: Stored, versions: list[int | None], bound_s: float) -> bool:
+    """Whether a marker needs no more waiting: every replica shows its row at its version
+    or newer, or, once the insert bound has passed since it, every replica gives the same
+    answer, an older version or none (a row erased or redacted, or one never written)."""
+    if all(v is not None and v >= stored.marker.version for v in versions):
+        return True
+    return stored.age_s > bound_s and len(set(versions)) == 1
+
+
+async def settle(stored: Sequence[Stored], listing: unconfirmed.Listing) -> list[Stored]:
+    """Delete those of these markers that need no more waiting (`_settled`), asked in one
+    confirm. Returns the markers left: all of them when fewer replicas answered than
+    the cluster lists."""
+    if not stored:
+        return []
+    seen = await shown([s.marker for s in stored], listing)
     if seen is None:
-        return 0
-    bound = pg.insert_bound_s()
-    gone = [
-        s
-        for s, w, versions in zip(known, marked, seen, strict=True)
-        if all(v is not None and v >= w.version for v in versions)
-        or (s.age_s > bound and all(v is None for v in versions))
-    ]
-    await unconfirmed.delete(gone)
-    return len(gone)
+        return list(stored)
+    bound_s = pg.insert_bound_s()
+    gone = {
+        s.id for s, versions in zip(stored, seen, strict=True) if _settled(s, versions, bound_s)
+    }
+    await unconfirmed.delete([s for s in stored if s.id in gone])
+    return [s for s in stored if s.id not in gone]
+
+
+async def sweep(listing: unconfirmed.Listing, lane: int = 0, lanes: int = 1) -> int:
+    """Settle the oldest markers of publication lane `lane` of `lanes`, up to SETTLE_ROWS,
+    in one confirm. Records the markers read and the oldest one's age. Returns how many
+    went."""
+    stored = await unconfirmed.oldest(SETTLE_ROWS, lane, lanes)
+    pg_pipeline.set_unconfirmed(lane, len(stored), stored[0].age_s if stored else None)
+    left = await settle(stored, listing)
+    return len(stored) - len(left)

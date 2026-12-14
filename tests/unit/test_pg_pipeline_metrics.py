@@ -249,14 +249,16 @@ def test_the_backlog_gauges_export_this_process_s_fresh_readings_only(
     assert [len(gauges[n](None)) for n in names] == [2, 1, 1]
     clock.advance(121)
     assert [len(gauges[n](None)) for n in names] == [0, 0, 0]
-    # The last sweep's read of the unconfirmed markers, under the same rule.
+    # Each lane's last sweep of the unconfirmed markers, under the same rule: the markers
+    # its shares held, and the oldest of them.
     monkeypatch.setattr(pg_pipeline, "_unconfirmed", {})
     markers = ("loom.pg.unconfirmed_markers", "loom.pg.unconfirmed_oldest_age_s")
     assert [len(gauges[n](None)) for n in markers] == [0, 0]
-    pg_pipeline.set_unconfirmed(0, None)
+    pg_pipeline.set_unconfirmed(0, 0, None)
     assert [[o.value for o in gauges[n](None)] for n in markers] == [[0], []]
-    pg_pipeline.set_unconfirmed(3, 2.5)
-    assert [[o.value for o in gauges[n](None)] for n in markers] == [[3], [2.5]]
+    pg_pipeline.set_unconfirmed(1, 3, 2.5)
+    pg_pipeline.set_unconfirmed(2, 4, 7.0)
+    assert [[o.value for o in gauges[n](None)] for n in markers] == [[7], [7.0]]
     clock.advance(121)
     assert [len(gauges[n](None)) for n in markers] == [0, 0]
 

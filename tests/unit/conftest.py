@@ -871,9 +871,9 @@ def _one_clickhouse_server() -> Iterator[None]:
     confirm and no unconfirmed marker. A test of a replicated one sets the listing."""
     from server.core import unconfirmed
 
-    unconfirmed._listing[:] = [None]
+    unconfirmed._listing = None
     yield
-    unconfirmed._listing[:] = [None]
+    unconfirmed._listing = None
 
 
 @pytest.fixture(autouse=True)

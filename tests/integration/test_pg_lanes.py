@@ -8,9 +8,10 @@ for; suspects beside a revision that hangs land, and suspects that hang together
 isolated at their third silent send; an admission's help ends with its wait and leaves
 nothing leased past it; parked deliveries are released with their attempts at 0; two
 processes share the lane slots (server/memory/app/pg_lanes.py); and on replicas a lane's
-send clears once every replica shows it, or with unconfirmed markers that the barrier
-reads, the sweep deletes once every replica shows their rows and an erasure deletes with
-its revisions (server/core/unconfirmed.py)."""
+send clears once every replica shows it, or with unconfirmed markers that a search confirms
+up to the newest its barrier captured, the sweep deletes once every replica agrees on their
+rows, and an erasure deletes with its revisions or its namespace
+(server/core/unconfirmed.py)."""
 
 from __future__ import annotations
 
@@ -419,11 +420,9 @@ async def replicas(stores: None, monkeypatch: pytest.MonkeyPatch) -> unconfirmed
     )
     if not rows or len({r["shard_num"] for r in rows}) > 1:
         pytest.skip(f"LOOM_CH_CLUSTER ({settings.ch_cluster}) lists no replicas of one shard")
-    found = unconfirmed.Listing(
-        settings.ch_cluster, len(rows), False, await pg_publish.read_partitions()
-    )
-    monkeypatch.setattr(unconfirmed, "_listing", [found])
-    return found
+    listing = unconfirmed.Listing(settings.ch_cluster, False, await pg_publish.read_partitions())
+    monkeypatch.setattr(unconfirmed, "_listing", listing)
+    return listing
 
 
 async def _markers(org: str) -> list[tuple[str, list[str], int, bool]]:
@@ -436,22 +435,24 @@ async def _markers(org: str) -> list[tuple[str, list[str], int, bool]]:
     return [(r["tbl"], list(r["witness"]), int(r["version"]), r["of_revision"]) for r in rows]
 
 
-async def _no_sweep() -> None:
+async def _no_sweep(lane: int) -> None:
     """A lane pass's sweep held off, so that the markers it would delete stay."""
 
 
 def _witnessed(committed: list[dict[str, Any]]) -> list[tuple[str, list[str], int, bool]]:
-    """The markers of a lane's clear of these revisions with no confirm."""
-    return sorted(
-        (
-            table,
-            [r["agent"], r["user_id"], r["session_id"], r["memory_key"]],
-            int(r["version"]),
-            True,
-        )
-        for r in committed
-        for table in ("memory", "memory_embeddings")
-    )
+    """The markers of a lane's clear of these revisions with no confirm: the memory row's
+    key, and its search document's, private and under this embedder's model."""
+    from server.embedding import get_embedder
+
+    model = get_embedder().model_name
+    marks = []
+    for r in committed:
+        identity = [r["agent"], r["user_id"], r["session_id"]]
+        version = int(r["version"])
+        marks.append(("memory", [*identity, r["memory_key"]], version, True))
+        doc = [*identity, "private", model, r["memory_key"]]
+        marks.append(("memory_embeddings", doc, version, True))
+    return sorted(marks)
 
 
 async def test_a_lane_clears_what_every_replica_shows_and_marks_past_its_budget(
@@ -462,7 +463,7 @@ async def test_a_lane_clears_what_every_replica_shows_and_marks_past_its_budget(
     assert (done.published, done.failed) == (2, 0)
     assert await _markers(confirmed[0]["org"]) == []
     # Past its budget (0: none asked) each cleared delivery leaves a marker per searched
-    # table, witnessed by its revision's key and version; the pass's sweep is held off.
+    # table, witnessed by its row's key and version; the pass's sweep is held off.
     monkeypatch.setattr(settings, "pg_publish_confirm_budget_ms", 0)
     sweep = pg_delivery._sweep
     monkeypatch.setattr(pg_delivery, "_sweep", _no_sweep)
@@ -470,18 +471,27 @@ async def test_a_lane_clears_what_every_replica_shows_and_marks_past_its_budget(
     org = marked[0]["org"]
     assert (await pg_delivery.lane_pass()).published == 2
     assert await _markers(org) == _witnessed(marked)
-    assert await pg_memory.marked_in(org, ["ns0"]) and not await pg_memory.marked_in(org, ["x"])
-    # Every replica shows the rows: the next pass's sweep deletes the markers.
+    # Every replica shows the rows: the next passes' sweeps, a share each, delete them.
     monkeypatch.setattr(pg_delivery, "_sweep", sweep)
-    assert (await pg_delivery.lane_pass()).claimed == 0
+    for lane in range(settings.pg_publish_lanes):
+        assert (await pg_delivery.lane_pass(lane=lane)).claimed == 0
     assert await _markers(org) == []
-    assert not await pg_memory.marked_in(org, ["ns0"])
 
 
-async def test_a_read_waits_on_a_marker_on_self_managed_replicas_until_the_sweep_ends_it(
+async def test_a_search_confirms_the_markers_it_captured_and_no_later_ones(
     replicas: unconfirmed.Listing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    org = unique_org("marked")
+    """On self-managed replicas a search confirms the markers its barrier captured itself,
+    deleting what every replica shows; a marker of a row no replica shows keeps it waiting,
+    then 503. On SharedMergeTree a marker makes the read sequential instead."""
+    monkeypatch.setattr(settings, "pg_publish_confirm_budget_ms", 0)
+    monkeypatch.setattr(pg_delivery, "_sweep", _no_sweep)
+    committed = await _stage(1)
+    org = committed[0]["org"]
+    assert (await pg_delivery.lane_pass()).published == 1
+    assert len(await _markers(org)) == 2
+    assert await pg_validation.admit(org, ["ns0"], stamps=False) is True
+    assert await _markers(org) == []  # the search's own confirm deleted them
     absent = unconfirmed.Marker(org, "ns0", "memory", ("a", "-", "-", "absent"), 1)
     async with pg.transaction() as conn:
         await unconfirmed.insert(conn, [absent])
@@ -489,28 +499,59 @@ async def test_a_read_waits_on_a_marker_on_self_managed_replicas_until_the_sweep
     with pytest.raises(pg_admission.ProjectionBehindError):
         await pg_validation.admit(org, ["ns0"], stamps=False)
     assert await pg_validation.admit(org, ["ns1"], stamps=False) is False
-    # On SharedMergeTree the marker makes the read sequential instead.
-    monkeypatch.setattr(unconfirmed, "_listing", [dataclasses.replace(replicas, shared=True)])
+    monkeypatch.setattr(unconfirmed, "_listing", dataclasses.replace(replicas, shared=True))
     assert await pg_validation.admit(org, ["ns0"], stamps=False) is True
-    # No replica shows its row: kept while the insert may still land, then deleted.
-    await visibility.sweep(replicas)
+    # What a wait reads: the markers up to the newest the barrier saw, and those of a
+    # revision through the generation it saw of a namespace behind, not a later write's.
+    (newest,) = [s.id for s in await unconfirmed.captured(org, ["ns0"], 2**62, {}, 10)]
+    later = unconfirmed.Marker(org, "ns0", "memory_chunks", ("s", "1", "h"), 0)
+    async with pg.transaction() as conn:
+        await unconfirmed.insert(conn, [later])
+    await pg.execute(
+        "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq) "
+        'VALUES ($1, \'ns0\', \'memory\', \'["a", "-", "-", "k3"]\', 1, 3), '
+        '($1, \'ns0\', \'memory\', \'["a", "-", "-", "k9"]\', 1, 9)',
+        org,
+    )
+    found = await unconfirmed.captured(org, ["ns0"], newest, {"ns0": 5}, 10)
+    assert [s.marker.witness[-1] for s in found] == ["absent", "k3"]
+    assert await unconfirmed.captured(org, ["ns1"], newest, {"ns0": 5}, 10) == []
+
+
+async def test_the_sweep_deletes_a_marker_every_replica_agrees_on_past_the_insert_bound(
+    replicas: unconfirmed.Listing,
+) -> None:
+    """A marker no replica shows the row of is kept while the insert may still land, then
+    deleted: every replica answers the same for it."""
+    org = unique_org("marked")
+    absent = unconfirmed.Marker(org, "ns0", "memory", ("a", "-", "-", "absent"), 1)
+    async with pg.transaction() as conn:
+        await unconfirmed.insert(conn, [absent])
+    lanes = settings.pg_publish_lanes
+    for lane in range(lanes):
+        await visibility.sweep(replicas, lane, lanes)
     assert len(await _markers(org)) == 1
     await pg.execute(
         "UPDATE loom.memory_unconfirmed SET marked_at = now() - interval '1 day' WHERE org = $1",
         org,
     )
-    await visibility.sweep(replicas)
+    for lane in range(lanes):
+        await visibility.sweep(replicas, lane, lanes)
     assert await _markers(org) == []
 
 
-async def test_an_erasure_deletes_its_revisions_markers_and_leaves_a_direct_writes(
+async def test_an_erasure_deletes_its_markers(
     replicas: unconfirmed.Listing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A namespace's erasure deletes every marker of the namespace, a direct write's too;
+    a user's leaves a direct write's, which other users' rows of its insert share."""
+
     async def no_wait(leases_left_s: list[float]) -> None:
         return None
 
     monkeypatch.setattr(settings, "pg_publish_confirm_budget_ms", 0)
     monkeypatch.setattr(pg_delivery, "_sweep", _no_sweep)
+    monkeypatch.setattr(pg, "wait_out", no_wait)  # no publisher of these is left
     committed = await _stage(2)
     org = committed[0]["org"]
     assert (await pg_delivery.lane_pass()).published == 2
@@ -518,8 +559,11 @@ async def test_an_erasure_deletes_its_revisions_markers_and_leaves_a_direct_writ
     async with pg.transaction() as conn:
         await unconfirmed.insert(conn, [direct])
     assert len(await _markers(org)) == 5
-    monkeypatch.setattr(pg, "wait_out", no_wait)  # no publisher of these is left
-    await steps_pg.delete_pg_memory_by_namespace(org, "ns0")
+    user = str(committed[0]["user_id"])
+    await steps_pg.delete_pg_memory_by_user(org, user)
     assert await _markers(org) == [("memory_chunks", ["s", "1", "h"], 0, False)]
+    assert (await steps_pg.pg_residue(org, "user_id", user))["pg:loom.memory_unconfirmed"] == 0
+    await steps_pg.delete_pg_memory_by_namespace(org, "ns0")
+    assert await _markers(org) == []
     residue = await steps_pg.pg_residue(org, "namespace", "ns0")
     assert residue["pg:loom.memory_unconfirmed"] == 0

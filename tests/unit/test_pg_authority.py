@@ -2087,7 +2087,7 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
 
     async def held(keys, **kw):
         assert keys == [pg_publish.document_key(c.row) for c in claims]  # one read
-        return {pg_publish.document_key(claims[0].row)}
+        return {pg_publish.document_key(claims[0].row): "m"}
 
     async def heads(owed, deadline):
         assert [c.seq for c in owed] == [2, 3, 4]
@@ -2100,8 +2100,8 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
         assert [r["version"] for r in rows] == [30, 4]
         return rows[:1]
 
-    async def complete(seqs, target, *, tokens):
-        completed.append((seqs, target, tokens))
+    async def complete_each(clears):
+        completed.extend(clears)
 
     async def release(owed):
         released.extend(c.seq for c in owed)
@@ -2115,11 +2115,16 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", insert)
     monkeypatch.setattr(after_write, "index_late_rows", lambda rows, **kw: indexed.extend(rows))
-    monkeypatch.setattr(pg_memory, "complete", complete)
+    monkeypatch.setattr(pg_memory, "complete_each", complete_each)
     monkeypatch.setattr(pg_memory, "release", release)
     assert await pg_delivery._publish(claims) == 3
+    # The document held (marked under the model held), the one whose key's head moved on
+    # (sent nothing, no marker) and the one sent onto a newer copy of its row.
+    doc = pg_memory.SEARCH_DOC
     assert completed == [
-        ([("o", "n", 1), ("o", "n", 2), ("o", "n", 3)], pg_memory.SEARCH_DOC, [11, 12, 13])
+        pg_memory.Clear(("o", "n", 1), doc, 11, 0, "m"),
+        pg_memory.Clear(("o", "n", 2), doc, 12, doc, ""),
+        pg_memory.Clear(("o", "n", 3), doc, 13, 0, ""),
     ]
     assert released == [4] and [r["version"] for r in indexed] == [30]
 
@@ -2188,8 +2193,8 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
     async def no_documents(*a: Any, **kw: Any) -> list[Any]:
         return []
 
-    async def nothing_held(*a: Any, **kw: Any) -> set[Any]:
-        return set()
+    async def nothing_held(*a: Any, **kw: Any) -> dict[Any, str]:
+        return {}
 
     class _Embedder:
         model_name = "served-model"
@@ -2204,6 +2209,7 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
     monkeypatch.setattr(pg_delivery, "_search_documents", no_documents)
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
     monkeypatch.setattr(pg_memory, "complete", none)
+    monkeypatch.setattr(pg_memory, "complete_each", none)
 
     assert await pg_delivery._publish(claims) == len(claims)
     key = ("o", "n", "a", "-", "-")
@@ -2251,15 +2257,16 @@ async def test_a_copy_settles_only_an_exact_document_held_in_clickhouse(monkeypa
 
     async def held(keys, **kw):
         assert keys == [pg_publish.document_key(row)]
-        return set(keys) if present else {(*keys[0][:-1], 6)}
+        return {keys[0]: "m"} if present else {(*keys[0][:-1], 6): "m"}
 
-    async def complete(seqs, target):
-        completed.append((seqs, target))
+    async def complete_each(clears):
+        completed.extend(clears)
 
     monkeypatch.setattr(pg_publish, "held_document_keys", held)
-    monkeypatch.setattr(pg_memory, "complete", complete)
+    monkeypatch.setattr(pg_memory, "complete_each", complete_each)
     await lifecycle._settle_documents(SimpleNamespace(rows=[row], seqs=[seq]), [True], ch=object())
-    assert completed == [([seq] if present else [], pg_memory.SEARCH_DOC)]
+    # The clear names the model of the copy held, which its marker witnesses.
+    assert completed == ([pg_memory.Clear(seq, pg_memory.SEARCH_DOC, model="m")] if present else [])
 
 
 @pytest.mark.asyncio
@@ -3149,18 +3156,18 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
         steps.append("rows")
         return refusal
 
-    async def _held(*_: object, **__: object) -> set[object]:
-        return set()
+    async def _held(*_: object, **__: object) -> dict[object, str]:
+        return {}
 
     async def _docs(claims: list[object], *, stub: bool = False) -> list[dict[str, object]]:
-        return [{"org": "o", "namespace": "n", "memory_key": "k"}]
+        return [{"org": "o", "namespace": "n", "memory_key": "k", "embedding_model": "m"}]
 
     async def _insert(docs: list[object], ch: object = None) -> list[object]:
         steps.append("documents")
         return docs
 
-    async def _complete(seqs: object, done: int, *, tokens: object = 1) -> None:
-        steps.append(f"complete {done}")
+    async def _complete(clears: list[pg_memory.Clear]) -> None:
+        steps.extend(f"complete {c.done}" for c in clears)
 
     async def _no_late_rows(docs: object, ch: object = None) -> int:
         return 0
@@ -3176,7 +3183,7 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
         return claims
 
     monkeypatch.setattr(pg_delivery, "_still_heads", _all_heads)
-    monkeypatch.setattr(pg_memory, "complete", _complete)
+    monkeypatch.setattr(pg_memory, "complete_each", _complete)
     monkeypatch.setattr(pg_lease, "check_lease", lambda deadline: None)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     claim = _claim(4, pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW)
@@ -4842,7 +4849,7 @@ async def test_a_stub_with_no_outcome_after_a_refused_last_publish_counts_it_unp
 
     refusal = RuntimeError("ClickHouse refused a row")
 
-    async def _publish(batch: list[Any], *, stub: bool = False) -> int:
+    async def _publish(batch: list[Any], *, stub: bool = False, **_: Any) -> int:
         if not stub:
             raise refusal
         if cut == "admission's wait":
@@ -5034,9 +5041,9 @@ async def test_a_send_reads_the_documents_clickhouse_holds_once_whatever_its_nam
     ]
     reads: list[list[Any]] = []
 
-    async def _held(keys: list[Any], **kw: Any) -> set[Any]:
+    async def _held(keys: list[Any], **kw: Any) -> dict[Any, str]:
         reads.append(keys)
-        return set(keys)
+        return dict.fromkeys(keys, "m")
 
     async def _none(*a: Any, **kw: Any) -> None:
         return None
@@ -5049,6 +5056,7 @@ async def test_a_send_reads_the_documents_clickhouse_holds_once_whatever_its_nam
     monkeypatch.setattr(pg_publish, "held_document_keys", _held)
     monkeypatch.setattr(pg_delivery, "_still_heads", _heads)
     monkeypatch.setattr(pg_memory, "complete", _none)
+    monkeypatch.setattr(pg_memory, "complete_each", _none)
     assert await pg_delivery._publish(claims) == 3
     assert reads == [[pg_publish.document_key(c.row) for c in claims]]
 
@@ -5432,10 +5440,11 @@ async def test_a_search_document_clickhouse_holds_is_not_built_again() -> None:
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [row]
+            return [{**row, "embedding_model": "m"}]
 
-    assert document_key(row) in await pg_publish.held_document_keys([document_key(row)], ch=_CH())
-    assert await pg_publish.held_document_keys([], ch=_CH()) == set()
+    held = await pg_publish.held_document_keys([document_key(row)], ch=_CH())
+    assert held == {document_key(row): "m"}  # with the model of the copy held
+    assert await pg_publish.held_document_keys([], ch=_CH()) == {}
 
 
 def test_a_raw_socket_error_is_no_clickhouse_connection_failure() -> None:
@@ -8554,7 +8563,7 @@ async def test_the_documents_a_delivery_holds_are_read_a_field_at_a_time() -> No
             return []
 
     keys = [("o", f"n{i % 2}", "a", "-", "-", "k/" + "x" * 300 + f"/{i}", i) for i in range(500)]
-    assert await pg_publish.held_document_keys(keys, ch=_CH()) == set()
+    assert await pg_publish.held_document_keys(keys, ch=_CH()) == {}
     assert len(sent) > 1 and [k for part in sent for k in part] == keys
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in sent)
     assert all(scope == (["o"], ["n0", "n1"]) for scope in scopes)

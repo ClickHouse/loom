@@ -60,7 +60,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Leases:
     async def standbys() -> tuple[str, int]:
         return "FIRST 1 (standby)", 1
 
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         return pg_delivery.LanePass()
 
     monkeypatch.setattr(leases, "take", rows.take)
@@ -104,7 +104,7 @@ async def test_a_held_lane_passes_and_a_lane_given_back_stops(
 ) -> None:
     passes: list[bool] = []
 
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         passes.append(outage)
         return pg_delivery.LanePass()
 
@@ -134,7 +134,7 @@ async def test_a_lane_with_no_flush_interval_still_pauses_between_passes(
     `MIN_PAUSE_S` between passes rather than claiming back to back."""
     passes: list[bool] = []
 
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         passes.append(outage)
         return pg_delivery.LanePass()
 
@@ -163,7 +163,7 @@ async def test_a_lane_with_no_flush_interval_still_pauses_between_passes(
 async def test_a_pass_that_lands_nothing_and_gets_no_answer_starts_the_outage_mode(
     monkeypatch: pytest.MonkeyPatch, done: pg_delivery.LanePass, outage: bool, after: bool
 ) -> None:
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         return done
 
     monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)
@@ -171,7 +171,7 @@ async def test_a_pass_that_lands_nothing_and_gets_no_answer_starts_the_outage_mo
 
 
 async def test_a_failed_pass_keeps_the_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         raise pg.PostgresUnavailableError("failover")
 
     monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)

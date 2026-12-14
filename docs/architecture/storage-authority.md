@@ -1108,10 +1108,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   claim finds it out of attempts, and the wait then ends without it: the namespaces waited
   for are probed again once it ends, a statement only a wait sends. A statement Postgres
   does not answer fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in
-  its place. On a replicated ClickHouse the statement also reads the namespaces' unconfirmed
-  markers ([confirmed publication](#confirmed-publication)). A stamp read in a statement of
-  its own could miss a delivery cleared between the two, and a search over several
-  namespaces that read only the addressed one's stamp would miss a write to another
+  its place. On a replicated ClickHouse the statement also captures the namespaces' newest
+  unconfirmed marker ([confirmed publication](#confirmed-publication)). A stamp read in a
+  statement of its own could miss a delivery cleared between the two, and a search over
+  several namespaces that read only the addressed one's stamp would miss a write to another
   (`tests/unit/test_search_barrier.py`). A `memory.search` with `namespace_scope: taken_up`
   captures the addressed namespace alone: a revision of a taken-up namespace that is not yet
   published is not found, and a write stamp of one does not make the search read
@@ -1366,47 +1366,58 @@ it answers, and a sweep begins at its own start.
 
 ### Confirmed publication
 
-On a replicated ClickHouse an insert's acknowledgement does not mean every replica shows
-its rows: a replica fetches the part some time later, and a search may read any replica.
-Under the Postgres authority a cleared delivery therefore stands for rows every replica
-shows, or leaves an unconfirmed marker (`loom.memory_unconfirmed`,
-`server/core/unconfirmed.py`) until a confirm sees them there. On one server an insert is
-visible at its acknowledgement: no confirm is sent and no marker is written.
+On a replicated ClickHouse an insert's acknowledgement does not mean every replica shows its
+rows: a replica fetches the part some time later, and a search may read any replica. Under
+the Postgres authority a cleared delivery therefore stands for rows every replica shows, or
+leaves an unconfirmed marker (`loom.memory_unconfirmed`, `server/core/unconfirmed.py`) until
+a confirm sees them there. On one server an insert is visible at its acknowledgement: no
+confirm is sent and no marker is written.
 
 - **The confirm** (`server/memory/store/visibility.py`) is one statement through
   `clusterAllReplicas` over `LOOM_CH_CLUSTER`, a block per table, each aggregated inside
   `view()` so a replica that shows none of the rows still answers. It runs with
-  `skip_unavailable_shards = 0` and no sequential consistency, and confirms nothing when
-  fewer replicas answer than the cluster lists. A replica takes a part whole, so one row
-  of each part, the witness, stands for the rest: the part's newest version of its key.
-  Where a replica shows a newer version of a witness, which a later part may have
-  brought, every row of that part is looked for at its version or newer.
+  `skip_unavailable_shards = 0` and no sequential consistency, reads how many hosts the
+  cluster lists at that moment, and confirms nothing when fewer distinct hosts answer. Each
+  row is looked for by its table's whole sort key (`rmt_carry.register`'s, so a search
+  document's scope and embedding model too) at its version or newer.
 - **A lane's send** holds back its memory rows' clear, sends its documents, then asks the
-  confirm at once and every 25 ms. When every replica shows the send it clears the
-  memory rows and the documents together with no marker; past
-  `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS` (1000) it clears them with a marker each, in the
-  same transaction. A document ClickHouse already held was read on one replica and is
-  marked; one not built because its key's head moved on sent nothing and is not.
+  confirm at once and every 25 ms. When every replica shows the send it clears the memory
+  rows and the documents together with no marker, one clear a delivery; past
+  `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS` (1000) it clears them with a marker each, in the same
+  transaction. A send with nothing sent asks no confirm.
 - **Every other clear** (a process's flush, a revision's own request publication, an
   admission's help, a reconcile, a copy's document settle) inserts a marker per cleared
-  delivery and searched table in its own transaction, as does every direct write
-  (`write_stamps.stamp_direct`): one per table, namespace and partition of its insert, in
-  the transaction that raises its write stamp.
-- **The sweep.** Each lane pass reads up to 1,000 of the oldest markers and asks one
-  confirm. It deletes those whose row every replica shows at its version or newer, and
-  those whose row no replica shows once the insert bound (`pg.insert_bound_s`) has passed
-  since the marker: an erased row, or an insert that never landed.
-- **The barrier** ([search](#search)) reads the markers of the namespaces it captures in its
-  one statement. On SharedMergeTree a marker makes the read sequential, which sees every
-  acknowledged insert; on self-managed replicas the read waits for the markers to go, within
-  `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`.
-- **Erasure** deletes the markers of the revisions it deletes, in the statement that
-  deletes them; a direct write's marker names no revision and is left to the sweep, which
-  deletes it once the insert bound has passed with no replica showing its row. The census
-  counts a revision's markers (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`).
+  delivery and searched table in its own transaction. A search document's marker names the
+  model it was built with; one ClickHouse already held was read on one replica and is marked
+  under the held copy's model, and one not built because its key's head moved on sent
+  nothing and is not. Every direct write (`write_stamps.stamp_direct`) inserts one per
+  table, namespace and partition of its insert, in the transaction that raises its write
+  stamp, witnessed by a row that carries its table's whole key.
+- **The barrier** ([search](#search)) captures, in its one statement, the newest marker of
+  the namespaces it reads. On SharedMergeTree a marker makes the read sequential, which sees
+  every acknowledged insert. On self-managed replicas the search confirms itself, up to
+  1,000 at a time, the markers up to that one, and those of a revision through the
+  generation it captured of a namespace it waited on, which its own publication of what was
+  owed may leave. It deletes what every replica shows and waits for the rest within
+  `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`. Any other marker
+  written after the capture is not waited for.
+- **The sweep.** Each lane pass reads up to 1,000 of the oldest markers of its share (marker
+  id modulo `LOOM_PG_PUBLISH_LANES`) and asks one confirm. A marker goes once every replica
+  shows its row at its version or newer, or, once the insert bound (`pg.insert_bound_s`) has
+  passed since it, once every replica gives the same answer: an older version or none (a row
+  erased or redacted, or one never written).
+- **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
+  them, and a namespace's erasure every marker of the namespace on its last page. In a
+  user's scope a direct write's marker names no revision and stands for an insert other
+  users' rows may share, so it is left to the sweep. The census
+  (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`) counts a revision's markers, and
+  in a namespace scope every marker.
 - **Boot** reads the engine of `loom.memory` (`system.tables`): under the Postgres authority
   a Replicated or Shared engine needs `LOOM_CH_CLUSTER` to name a cluster of one shard
-  listing its replicas (`system.clusters`), and the boot refuses otherwise.
+  listing its replicas (`system.clusters`), at least as many hosts as a Replicated
+  `loom.memory` has replicas (`system.replicas`), and the boot refuses otherwise, naming a
+  Replicated database's own cluster. A process that reads the listing before `loom.memory`
+  exists reads it again at its next use.
 
 The write stamps are raised on every searched clear, confirmed or not: the delivery's
 evidence rule reads them, and so does the barrier's read-your-writes window. Metrics:

@@ -22,16 +22,21 @@ row near the reach is never ruled out on the local copy. A policy generation tha
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from server.core import unconfirmed
+from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
 from server.core.ttl_cache import TtlCache
-from server.memory.store import embeddings, pg_memory
+from server.memory.store import embeddings, pg_memory, visibility
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # A vector is read only for a commit that lands during another write's check, so one not put
 # or read for this long is not missed when the bound drops it.
@@ -145,13 +150,33 @@ async def wait_searchable(
         pause = min(pause * 2, 0.05)
 
 
-async def wait_confirmed(org: str, namespaces: Sequence[str] | None, *, deadline: float) -> None:
-    """Return once these namespaces (all the org's when None) hold no unconfirmed marker:
-    on self-managed replicas a replica may not show yet what another acknowledged, until
-    a publication lane's sweep sees it on every one (`server.core.unconfirmed`).
-    ProjectionBehindError at `deadline` (monotonic)."""
+async def wait_confirmed(
+    org: str,
+    namespaces: Sequence[str] | None,
+    marked: int,
+    behind: Mapping[str, int],
+    listing: unconfirmed.Listing,
+    *,
+    deadline: float,
+) -> None:
+    """Return once every replica shows the rows of the unconfirmed markers a search's
+    barrier captured in these namespaces (all the org's when None; `unconfirmed.captured`):
+    a self-managed replica may not show yet what another acknowledged. The wait confirms
+    them itself, deleting what every replica shows (`visibility.settle`), as
+    `wait_searchable` publishes what it waits for. ProjectionBehindError at `deadline`
+    (monotonic)."""
     pause = 0.005
-    while await pg_memory.marked_in(org, namespaces):
+    while stored := await unconfirmed.captured(
+        org, namespaces, marked, behind, visibility.SETTLE_ROWS
+    ):
+        try:
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                left = await visibility.settle(stored, listing)
+        except Exception as e:  # noqa: BLE001 — a confirm not answered keeps the markers
+            log.debug("pg_admission: confirm not answered: %s", error_summary(e))
+            left = stored
+        if not left:
+            continue
         if time.monotonic() >= deadline:
             raise ProjectionBehindError("earlier writes are not on every replica yet")
         await asyncio.sleep(pause)

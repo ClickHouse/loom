@@ -25,8 +25,8 @@
   `loom.pg.publish_confirm_ms` {outcome}, from a lane's send to its confirm on every
   replica (`confirmed`) or to the budget's end (`marked`, which also counts on
   `loom.pg.publish_confirm_budget_total`), and `loom.pg.unconfirmed_markers` with
-  `loom.pg.unconfirmed_oldest_age_s`, from the last sweep's read (at most its 1,000 rows),
-  under the same two-export-period rule.
+  `loom.pg.unconfirmed_oldest_age_s`, from the last sweep of each of this process's lanes
+  (at most 1,000 rows of its share each), under the same two-export-period rule.
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
   (`observability.audit`, `pg_publish`), under either authority. Memory rows and search
@@ -126,7 +126,7 @@ _tables: dict[str, tuple[TableStats, float]] = {}
 _database: dict[str, tuple[DatabaseStats, float]] = {}
 # When each retention worker last read the statistics (nothing but the time).
 _stats_reads: dict[str, tuple[None, float]] = {}
-# The last sweep's read: markers read and the oldest one's age (None for none).
+# Each lane's last sweep: markers read and the oldest one's age (None for none).
 _unconfirmed: dict[str, tuple[tuple[int, float | None], float]] = {}
 _lock = threading.Lock()
 
@@ -178,9 +178,9 @@ def stats_read(worker: str) -> None:
     _put(_stats_reads, worker, None)
 
 
-def set_unconfirmed(count: int, oldest_age_s: float | None) -> None:
-    """A sweep's read of the unconfirmed markers."""
-    _put(_unconfirmed, "", (count, oldest_age_s))
+def set_unconfirmed(lane: int, count: int, oldest_age_s: float | None) -> None:
+    """A lane's sweep's read of its share of the unconfirmed markers."""
+    _put(_unconfirmed, str(lane), (count, oldest_age_s))
 
 
 def fresh_readings() -> dict[str, tuple[Backlog, float]]:
@@ -339,23 +339,27 @@ def register(meter: Any) -> None:
     def _markers(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        return [Observation(r[0]) for r, _ in _fresh(_unconfirmed).values()]
+        read = [r for r, _ in _fresh(_unconfirmed).values()]
+        return [Observation(sum(n for n, _ in read))] if read else []
 
     def _marker_age(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        return [Observation(r[1]) for r, _ in _fresh(_unconfirmed).values() if r[1] is not None]
+        ages = [age for (_, age), _ in _fresh(_unconfirmed).values() if age is not None]
+        return [Observation(max(ages))] if ages else []
 
     meter.create_observable_gauge(
         name="loom.pg.unconfirmed_markers",
         callbacks=[_markers],
-        description="Unconfirmed markers the last sweep read, at most its 1,000",
+        description="Unconfirmed markers this process's lanes read at their last sweeps, "
+        "at most 1,000 each",
         unit="1",
     )
     meter.create_observable_gauge(
         name="loom.pg.unconfirmed_oldest_age_s",
         callbacks=[_marker_age],
-        description="Age of the oldest unconfirmed marker at the last sweep",
+        description="Age of the oldest unconfirmed marker this process's lanes read at "
+        "their last sweeps",
         unit="s",
     )
     _register_retention(meter)

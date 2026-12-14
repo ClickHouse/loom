@@ -167,7 +167,7 @@ async def _pass(i: int, outage: bool) -> bool:
     """One pass of lane `i`; returns whether the lane is in outage mode after it: a pass
     that landed nothing and got no outcome starts it, one that landed ends it."""
     try:
-        done = await pg_delivery.lane_pass(outage=outage)
+        done = await pg_delivery.lane_pass(outage=outage, lane=i)
     except Exception as e:  # noqa: BLE001 — the lane goes on; the next pass tries again
         log.warning("pg_lanes: lane %d pass failed: %s", i, error_summary(e))
         return outage

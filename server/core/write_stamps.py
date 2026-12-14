@@ -137,8 +137,8 @@ async def stamp_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     if not direct:
         return
     pairs = {(str(r["org"]), str(r["namespace"])) for r in direct}
-    found = await unconfirmed.listing()
-    markers = unconfirmed.direct_markers(table, direct, found) if found is not None else []
+    listing = await unconfirmed.listing()
+    markers = unconfirmed.direct_markers(table, direct, listing) if listing is not None else []
     if note(pairs, markers):
         return
     async with pg.transaction() as conn:

@@ -75,7 +75,7 @@ COMPUTED_TARGETS = {
         "its row's sort key in its own (org, namespace)"
     ),
     ("server/memory/store/graph_projections.py", "<module>"): "graph projections",
-    ("server/memory/store/pg_memory.py", "<module>"): "the Postgres unconfirmed markers",
+    ("server/memory/store/pg_memory.py", "_mark_sql"): "the Postgres unconfirmed markers",
     ("server/memory/store/webhooks.py", "mark_dead"): "webhook attempts",
 }
 

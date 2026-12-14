@@ -55,32 +55,35 @@ async def admit(
     `memory.search: writes_parked` in `degraded`. A delivery waited for can park during
     the wait, which then ends without it, so the namespaces waited for are probed again.
 
-    On a replicated ClickHouse the statement also looks for an unconfirmed marker of
-    these namespaces (`server.core.unconfirmed`): on SharedMergeTree one makes the read
-    sequential, which sees every acknowledged insert; on self-managed replicas it is
-    waited for like what is owed."""
+    On a replicated ClickHouse the statement also captures the newest unconfirmed marker
+    of these namespaces (`server.core.unconfirmed`): on SharedMergeTree a marker makes the
+    read sequential, which sees every acknowledged insert; on self-managed replicas the
+    wait confirms the markers up to it, and those its own publication of what is owed
+    leaves (`wait_confirmed`)."""
     if not pg.enabled():
         return False
     window_s = 0.0
     if stamps and read_your_writes_enabled() and not sequential_reads_active():
         window_s = settings.ch_read_your_writes_window_s
-    found = await unconfirmed.listing()
+    listing = await unconfirmed.listing()
     seen = await pg_memory.barrier(
-        org, namespaces, owed, window_s, parked=parked, marked=found is not None
+        org, namespaces, owed, window_s, parked=parked, marked=listing is not None
     )
     if seen.parked:
         _note_parked()
-    wait_marked = seen.marked and found is not None and not found.shared
-    if not seen.behind and not wait_marked:
-        return seen.fresh or seen.marked
+    confirming = listing if listing is not None and not listing.shared else None
+    if not seen.behind and not (confirming and seen.marked):
+        return seen.fresh or bool(seen.marked)
     started = time.monotonic()
     wait_s = settings.pg_projection_wait_ms / 1000
     deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
     try:
         for namespace, through in sorted(seen.behind.items()):
             await wait_searchable(org, namespace, through, deadline=deadline, owed=owed)
-        if wait_marked:
-            await wait_confirmed(org, namespaces, deadline=deadline)
+        if confirming is not None:
+            await wait_confirmed(
+                org, namespaces, seen.marked, seen.behind, confirming, deadline=deadline
+            )
     except ProjectionBehindError:
         # The wait reached its deadline: the op answers 503 PROJECTION_BEHIND, a report
         # that may skip the projection reads on.

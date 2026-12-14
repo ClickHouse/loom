@@ -2,11 +2,13 @@
 -- (`server/core/unconfirmed.py`), on a replicated ClickHouse only. A clear of a searched
 -- delivery that no confirm covered inserts one marker per cleared delivery per searched
 -- table, with its revision's `seq`; a direct write inserts one per table, namespace and
--- partition of its insert, with no `seq`. `witness` is the witness row's key columns
--- after org and namespace, as text, and `version` its version (0 for a table whose rows
--- carry none): ids, never values. A publication lane's sweep deletes a marker once a
--- confirm sees its row on every replica, and an erasure deletes the markers of the
--- revisions it deletes. A search's barrier reads the markers of its namespaces.
+-- partition of its insert, with no `seq`. `witness` is the witness row's sort key after
+-- org and namespace, as text, and `version` its version (0 for a table whose rows carry
+-- none): ids, never values. A publication lane's sweep deletes a marker once a confirm
+-- sees its row on every replica, or, past the insert bound, the same answer on every
+-- replica; an erasure deletes the markers of the revisions it deletes, and a namespace's
+-- erasure every marker of the namespace. A search's barrier captures the newest marker
+-- of its namespaces.
 CREATE TABLE IF NOT EXISTS loom.memory_unconfirmed (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,

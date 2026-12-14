@@ -424,16 +424,16 @@ def document_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
 
 async def held_document_keys(
     keys: Sequence[tuple[Any, ...]], *, ch: _CHClient
-) -> set[tuple[Any, ...]]:
+) -> dict[tuple[Any, ...], str]:
     """Which of these search documents (`document_key`), of any namespaces, ClickHouse
-    holds at that version: one read a slice of keys at a time, from a replica that has
-    them."""
+    holds at that version, each with the embedding model of a copy it holds: one read a
+    slice of keys at a time, from a replica that has them."""
     if not keys:
-        return set()
+        return {}
     rows = await query_all_sliced(
         ch,
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, version "
-        "FROM loom.memory_embeddings "
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
+        "embedding_model FROM loom.memory_embeddings "
         "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
         "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
         "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
@@ -445,7 +445,7 @@ async def held_document_keys(
         },
         "keys",
     )
-    return {document_key(r) for r in rows}
+    return {document_key(r): str(r["embedding_model"]) for r in rows}
 
 
 async def commit_and_publish(

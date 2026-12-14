@@ -549,10 +549,12 @@ def _landed(
             done = 0
             if not e.rows_sent:
                 done |= (MEMORY_ROW if rows_in else 0) | (AUDIT_ROW if audits_in else 0)
+            model = ""
             if documents_in and _doc_key(row) in sent:
                 done |= SEARCH_DOC
+                model = str(sent[_doc_key(row)].get("embedding_model") or "")
             if done:
-                out.append(pg_memory.Clear(seq, done))
+                out.append(pg_memory.Clear(seq, done, model=model))
     return out
 
 
