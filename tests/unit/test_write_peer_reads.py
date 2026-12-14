@@ -291,8 +291,8 @@ async def test_the_postgres_gap_reach_resolves_from_the_calls_namespace_row(monk
     monkeypatch.setattr("server.memory.app.namespace_types.get_type_config", type_config)
     state = _BulkWriteState(namespace_row={"conflict_threshold": 0.7})
     row = {"org": "o", "namespace": "n", "memory_type": "semantic", "memory_key": "k"}
-    state.embedding_rows = [{**row, "embedding": [0.1, 0.2]}]
-    ((mt, key, _vector, reach),) = await bulk_set._reach_of(state)
+    state.embedding_rows = [{**row, "embedding": [0.1, 0.2], "tags": [], "session_id": "-"}]
+    ((mt, key, _vector, reach, _scope),) = await bulk_set._reach_of(state)
     assert (mt, key) == ("semantic", "k")
     assert state.floors["semantic"] == (0.7, reach)
 

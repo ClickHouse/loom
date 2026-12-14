@@ -103,6 +103,23 @@ async def test_a_close_but_different_pair_is_a_conflict(env: NS) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_check_names_every_row_of_its_scope_it_reached_its_verdict_on(env: NS) -> None:
+    """`peer_ids` gets the id of each row the verdict was reached on, and not one of
+    another scope: a batch's commit sends a gap that changed one of them back to its
+    verdicts (`pg_admission.batch_gap_check`)."""
+    other = _row("p2", "other_key", "PR 2 is about storage", dist=0.1)
+    session = {
+        **_row("p3", "s_key", "PR 1 is in review", dist=0.05),
+        "scope_tags": ["scope:session"],
+    }
+    env.rows.extend([other, session])
+    peer_ids: set[str] = set()
+    res = await _check("PR 1 is about the merge join", peer_ids=peer_ids)
+    assert res.verdict == "conflict"
+    assert peer_ids == {_P1, "p2"}
+
+
+@pytest.mark.asyncio
 async def test_a_one_word_update_is_a_conflict_not_a_duplicate(env: NS) -> None:
     env.rows[:] = [
         _row(_P1, "moshe_kahlon_profession", "Moshe Kahlon works in the field of politician", 0.02)

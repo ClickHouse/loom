@@ -519,6 +519,39 @@ async def _substitution_verdict(
     return dataclasses.replace(result, peers=disputed) if disputed else None
 
 
+async def _read_peers(
+    org: str,
+    namespace: str,
+    memory_type: str,
+    memory_key: str,
+    embedding: list[float],
+    threshold: float,
+    scope: ReadFilters | None,
+    write_scope: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """The peers `check_on_commit` reads for a write when its caller passed none: its
+    nearest rows inside the writer's `scope`, and for a type not identified by its key
+    the pinned rows outside it too."""
+    # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
+    # cosineDistance gets equal-length arrays — mixed-embedder rows in a namespace else
+    # raise SIZES_OF_ARRAYS.
+    ch = get_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "mt": memory_type,
+        **_own_keys(memory_key),
+        "emb": embedding,
+        "max_dist": _peer_query_distance(threshold),
+        "dim": len(embedding),
+    }
+    if memory_type not in KEY_IDENTIFIED_TYPES:
+        return await _scoped_and_pinned_peers(ch, params, scope, write_scope=write_scope)
+    if scope is None:
+        return []
+    return await nearest_peer_rows(ch, params, scope, write_scope=write_scope)
+
+
 async def check_on_commit(
     *,
     org: str,
@@ -537,6 +570,7 @@ async def check_on_commit(
     resolved_policy: str | None = None,
     allowlisted_keys: dict[str, tuple[str, str]] | None = None,
     write_scope: tuple[str, ...],
+    peer_ids: set[str] | None = None,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
@@ -569,7 +603,11 @@ async def check_on_commit(
     `candidate_rows`: the peers a caller already read (`peer_rows` under the Postgres
     authority), pinned arm included; the peer and pinned statements are skipped.
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
-    lookups are skipped."""
+    lookups are skipped.
+
+    `peer_ids`: gets the memory id of every row of the write's scope the verdict was
+    reached on (a batch's commit sends a gap that changed one back to its verdicts,
+    `pg_admission.batch_gap_check`)."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -585,37 +623,19 @@ async def check_on_commit(
         if resolved_threshold is not None
         else await _resolve_threshold(org, namespace, memory_type=memory_type)
     )
-    max_distance = _peer_query_distance(threshold)
-
-    # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
-    # cosineDistance gets equal-length arrays — mixed-embedder rows in a namespace else
-    # raise SIZES_OF_ARRAYS.
-    ch = get_client()
-    new_dim = len(new_embedding)
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "mt": memory_type,
-        **_own_keys(memory_key),
-        "emb": new_embedding,
-        "max_dist": max_distance,
-        "dim": new_dim,
-    }
     scope = _writer_scope(new_user_id)
     keyed = memory_type in KEY_IDENTIFIED_TYPES
     # Rows passed in (`peer_rows`) carry their pinned arm already; a decision needs none.
     if candidate_rows is not None:
         rows = [dict(r) for r in candidate_rows]
-    elif keyed:
-        rows = (
-            []
-            if scope is None
-            else await nearest_peer_rows(ch, params, scope, write_scope=write_scope)
-        )
     else:
-        rows = await _scoped_and_pinned_peers(ch, params, scope, write_scope=write_scope)
+        rows = await _read_peers(
+            org, namespace, memory_type, memory_key, new_embedding, threshold, scope, write_scope
+        )
     rows = await without_erased(org, namespace, rows)
     rows = fact_scope.peers_for(rows, write_scope)
+    if peer_ids is not None:
+        peer_ids.update(str(r["memory_id"]) for r in rows)
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
