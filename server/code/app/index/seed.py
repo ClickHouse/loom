@@ -570,9 +570,7 @@ async def _heal_phase(
     the copy's payload for it, so the branch does not serve the base's chunks under its
     own head."""
     import server.code.app.index.reconcile as reconcile
-    from server.code.app.index.ingest import tombstone_file
     from server.code.app.index.reconcile import find_stale_paths
-    from server.embedding.embedder import get_embedder
 
     # The tries are the head's: a build moved to a new head heals its files afresh — and
     # so are the paths a spent try already retired.
@@ -620,9 +618,7 @@ async def _heal_phase(
             # since a retired path comes back as missing on every pass — and its callers
             # re-resolve, since the symbols they named are gone.
             await reconcile.owe_dependents(repo, cfg, record, spent)
-            model = get_embedder().model_name
-            for path in spent:
-                await tombstone_file(repo, cfg.org, cfg.namespace, path=path, embedding_model=model)
+            await _retire_payload(repo, cfg, spent)
             retired.update(spent)
             await _record()
         stale = [p for p in found.stale if p not in given_up]
@@ -663,6 +659,25 @@ async def _scope(cfg: Any, head: str) -> Any:
     return lambda path: takes_path(cfg.path_prefixes, rules, path, declared=True)
 
 
+async def _retire_payload(
+    repo: Any, cfg: Any, paths: list[str], *, keep_row: bool = False
+) -> None:
+    """Retire the branch's rows of `paths`: `ingest.tombstone_file` for the graph, the
+    facets, the served model's chunks and, unless `keep_row`, the manifest row, then the
+    chunk rows of every other model and table the copy brought (`seed_retire_chunks`). A
+    file deleted on the branch would otherwise stay searchable through a second model's
+    table, which a search that names that model reads directly."""
+    from server.code.app.index.ingest import tombstone_file
+    from server.embedding.embedder import get_embedder
+
+    model = get_embedder().model_name
+    for path in paths:
+        await tombstone_file(
+            repo, cfg.org, cfg.namespace, path=path, embedding_model=model, keep_row=keep_row
+        )
+    await repo.seed_retire_chunks(cfg.org, cfg.namespace, paths)
+
+
 async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> None:
     """The payload a build that stopped between an ingest's error row and its tombstone
     left live: a file whose row carries `index_error` above the copy's mark with the
@@ -674,8 +689,6 @@ async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> N
     it before its first batch, and the callers named in the symbols that go re-resolve.
     """
     from server.code.app.index import reconcile
-    from server.code.app.index.ingest import tombstone_file
-    from server.embedding.embedder import get_embedder
 
     state = await repo.all_state(cfg.org, cfg.namespace)
     mark = int(_value(state, MARK_KEY) or 0)
@@ -683,16 +696,7 @@ async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> N
     if not paths:
         return
     await reconcile.owe_dependents(repo, cfg, owed, paths)
-    embedder = get_embedder()
-    for path in paths:
-        await tombstone_file(
-            repo,
-            cfg.org,
-            cfg.namespace,
-            path=path,
-            embedding_model=embedder.model_name,
-            keep_row=True,
-        )
+    await _retire_payload(repo, cfg, paths, keep_row=True)
     logger.info(
         "seed: %s: %d file(s) kept an error row and lost the copy's payload", cfg.label, len(paths)
     )
@@ -716,7 +720,6 @@ async def _heal_batch(
     here and not handed on: its chunks failed, so the row names the target and no chunk
     of the branch's, and its payload goes in this call."""
     from server.code.app.index import reconcile
-    from server.code.app.index.ingest import tombstone_file
     from server.embedding.embedder import get_embedder
 
     stale, missing, gone = paths
@@ -745,21 +748,10 @@ async def _heal_batch(
         # build leaves for a file it cannot index — and the callers named in the symbols
         # that went re-resolve.
         await reconcile.owe_dependents(repo, cfg, owed, failed)
-        for path in failed:
-            await tombstone_file(
-                repo,
-                cfg.org,
-                cfg.namespace,
-                path=path,
-                embedding_model=embedder.model_name,
-                keep_row=True,
-            )
+        await _retire_payload(repo, cfg, failed, keep_row=True)
     retire = gone[: max(0, budget - took)]
     await reconcile.owe_dependents(repo, cfg, owed, retire)
-    for p in retire:
-        await tombstone_file(
-            repo, cfg.org, cfg.namespace, path=p, embedding_model=embedder.model_name
-        )
+    await _retire_payload(repo, cfg, retire)
     await reconcile.resolve_owed_dependents(
         repo,
         cfg,

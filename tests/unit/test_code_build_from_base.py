@@ -141,6 +141,11 @@ class _HealRepo(_Repo):
         self.retired: list[tuple[str, bool]] = []
         self.owed: list[list[str]] = []
         self.attempted: list[str] = []
+        self.chunk_retires: list[list[str]] = []
+
+    async def seed_retire_chunks(self, org: str, ns: str, paths: list[str]) -> int:
+        self.chunk_retires.append(list(paths))
+        return 0
 
 
 async def _heal_world(
@@ -259,6 +264,7 @@ async def test_a_spent_path_is_tombstoned_once_and_its_callers_are_owed(
     detail = {"base": "code-main", "tries": {"src/a.py": seed._HEAL_TRIES - 1}}
     assert await seed._heal_phase(repo, _cfg(), head, detail, None, None) == 0
     assert repo.retired == [("src/a.py", False)]
+    assert repo.chunk_retires == [["src/a.py"]], "every model's chunks go with the file"
     assert repo.owed == [["src/a.py"]]
     # A second call reads the detail the first one wrote, and retires nothing again.
     again = json.loads(repo.state["code-feat"][seed.CURSOR_KEY]["detail"])
@@ -1731,3 +1737,38 @@ async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up() -> N
         repo.stop_at = 0
         await seed._give_up(repo, _cfg(), "a replica that does not gate is serving")
         assert _inherited(repo) == [], stop_at
+
+
+async def test_the_retire_of_a_deleted_file_covers_every_chunk_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy brings the chunk rows of every vector table, a second model's included, and
+    `ingest.tombstone_file` retires the served model's rows of the default table alone: a
+    file deleted on the branch has to leave every table the copy filled, or a search that
+    names the second model reads it from there."""
+    from server.code.store.index import CodeRepo
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps({"second": {"table": "loom.code_chunks_prefix", "dim": 2}}),
+    )
+    code_tables.reset()
+    ran: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            return {"n": 2}
+
+        async def execute(self, sql: str, params: dict[str, Any]) -> None:
+            ran.append((sql, params))
+
+    try:
+        n = await CodeRepo(_Ch()).seed_retire_chunks(_ORG, "code-feat", ["src/old.py"])  # type: ignore[arg-type]
+    finally:
+        code_tables.reset()
+    assert n == 4
+    assert [sql.split()[2] for sql, _ in ran] == ["loom.code_chunks", "loom.code_chunks_prefix"]
+    assert all("tombstoned_at" in sql and params["paths"] == ["src/old.py"] for sql, params in ran)

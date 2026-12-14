@@ -1206,3 +1206,65 @@ async def test_the_parity_drill_on_a_real_repository(env, monkeypatch, capsys) -
     assert seen["code_test_facets"][1] <= seen["code_test_facets"][0]
     assert await _chunks(ch, seeded) == await _chunks(ch, full)
     assert await _test_map(ch, seeded) == await _test_map(ch, full)
+
+
+async def test_a_file_deleted_on_the_branch_is_retired_from_every_model_table(
+    env, monkeypatch
+) -> None:
+    """The copy fills the chunk table of every vector table, and the heal retired the
+    served model's rows alone: a file the branch deleted stayed searchable through a second
+    model, whose table a search that names it reads directly. Two models here: the served
+    one in `code_chunks`, a second in its own table, a third label in the default table."""
+    from server.core.ch import get_client
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    main_sha = _commit(work, _BASE)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _BRANCH, gone=("src/old.py",))
+    await _build_full(repo, base, main_sha)
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        '{"second": {"table": "loom.code_chunks_prefix", "dim": 0}}',
+    )
+    code_tables.reset()
+    ch = get_client()
+    params = {"org": base.org, "ns": base.namespace}
+    await ch.execute(
+        "INSERT INTO loom.code_chunks_prefix (org, namespace, embedding_model, path, chunk_id,"
+        " scope, kind, start_line, end_line, embedding, embedding_dim, indexed_commit)"
+        " SELECT org, namespace, 'second', path, chunk_id, scope, kind, start_line, end_line,"
+        " embedding, embedding_dim, indexed_commit FROM loom.code_chunks FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
+        params,
+    )
+    await ch.execute(
+        "INSERT INTO loom.code_chunks SELECT * REPLACE ('third' AS embedding_model)"
+        " FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND path = 'src/old.py' AND tombstoned_at IS NULL",
+        params,
+    )
+    try:
+        for table in ("loom.code_chunks_prefix", "loom.code_chunks"):
+            assert await _model_rows(ch, table, base, "src/old.py"), table
+
+        await _build_from_base(repo, seeded, base, feat_sha)
+
+        for table in ("loom.code_chunks_prefix", "loom.code_chunks"):
+            assert await _model_rows(ch, table, seeded, "src/old.py") == [], table
+        # the files the branch kept are still there, in every table
+        assert await _model_rows(ch, "loom.code_chunks_prefix", seeded, "src/a.py")
+    finally:
+        code_tables.reset()
+
+
+async def _model_rows(ch: Any, table: str, cfg: Any, path: str) -> list[str]:
+    rows = await ch.query_all(
+        f"SELECT embedding_model FROM {table} FINAL WHERE org = {{org:String}}"
+        " AND namespace = {ns:String} AND path = {path:String} AND tombstoned_at IS NULL",
+        {"org": cfg.org, "ns": cfg.namespace, "path": path},
+    )
+    return sorted(str(r["embedding_model"]) for r in rows)

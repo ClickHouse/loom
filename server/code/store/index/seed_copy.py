@@ -38,17 +38,22 @@ GRAPH: tuple[SeedTable, ...] = (
 )
 
 
-def seed_tables() -> list[SeedTable]:
-    """Every table a build from a base copies, in copy order: the manifest, the chunk
-    rows of every vector table (the served one and each configured second-model or
-    prefix twin table), then the fast-tier graph."""
+def chunk_tables() -> list[str]:
+    """The chunk table of every vector table: the served one and each configured
+    second-model or prefix twin table."""
     from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
 
-    chunk_tables = [DEFAULT_TABLE]
+    tables = [DEFAULT_TABLE]
     for table, _dim in mapping().values():
-        if table not in chunk_tables:
-            chunk_tables.append(table)
-    return [MANIFEST, *(SeedTable(t) for t in chunk_tables), *GRAPH]
+        if table not in tables:
+            tables.append(table)
+    return tables
+
+
+def seed_tables() -> list[SeedTable]:
+    """Every table a build from a base copies, in copy order: the manifest, the chunk
+    rows of every vector table (`chunk_tables`), then the fast-tier graph."""
+    return [MANIFEST, *(SeedTable(t) for t in chunk_tables()), *GRAPH]
 
 
 def _live_rows_sql(t: SeedTable) -> str:
@@ -134,6 +139,30 @@ class SeedCopyMixin(CodeRepoBase):
             if n:
                 await self._ch.execute(
                     f"INSERT INTO {t.table} SELECT * REPLACE "
+                    "(now() AS tombstoned_at, {v:UInt64} AS version) "
+                    f"FROM ({inner})",
+                    params,
+                )
+            total += n
+        return total
+
+    async def seed_retire_chunks(self, org: str, ns: str, paths: list[str]) -> int:
+        """Tombstone every live chunk row of `paths` in every chunk table, whatever its
+        model: the copy brought each table's rows, and `ingest.tombstone_file` retires
+        the served model's rows of the default table alone. Returns the rows tombstoned."""
+        total = 0
+        for table in chunk_tables():
+            params = {"org": org, "ns": ns, "paths": paths, "v": version_now()}
+            inner = (
+                f"SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
+                " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+                " AND tombstoned_at IS NULL"
+            )
+            row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
+            n = int(row["n"]) if row else 0
+            if n:
+                await self._ch.execute(
+                    f"INSERT INTO {table} SELECT * REPLACE "
                     "(now() AS tombstoned_at, {v:UInt64} AS version) "
                     f"FROM ({inner})",
                     params,
