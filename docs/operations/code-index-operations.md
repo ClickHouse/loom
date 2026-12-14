@@ -1719,7 +1719,10 @@ fetched the commit that changed the file. A later pass that finds the tier curre
 the stamp forward to its own start when every file row newer than the stamp was indexed at
 the commit the tier built, and those files read current again; a newer row of another
 commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
-builds again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
+builds again. That pass reads the watermark and those rows, and writes the new stamp,
+inside the namespace's file-rows fence (below), in which every uploaded batch writes its
+watermark too: a batch that publishes meanwhile keeps its commit and its batch id, and the
+Go pass leaves a watermark a batch wrote as it is. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
 stamp the watermark two seconds before their last read of the files to mark (below), so on
 those tiers a file the fast tier writes while a build runs can read current against that
 build when its row was indexed at a commit the build contains.
@@ -1751,8 +1754,8 @@ stamped before then has landed or can no longer land, before it reads the rows t
 a row the move does not read is stamped after the watermark, while the hosts' clocks agree
 within a second, and reads stale by its age. A native TypeScript or Go pass chooses its
 stamp and takes the fence before it reads its target; the C++ and Python passes, and a
-batch other than a Go one, choose theirs and take it when they move. A Go batch holds the
-fence longer (below).
+batch other than a Go one, choose theirs and take it when they move. Every batch takes the
+fence again to write its watermark, and a Go batch holds it longer (below).
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier

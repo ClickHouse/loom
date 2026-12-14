@@ -630,7 +630,14 @@ def target_stamp() -> datetime:
 
 
 async def restamp_current(
-    repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    producer: str,
+    watermark: str,
+    target: str,
+    stamp: datetime,
+    *,
+    native: bool = False,
 ) -> None:
     """A pass that finds its tier current at `target` moves the watermark's stamp forward
     to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
@@ -638,23 +645,30 @@ async def restamp_current(
     content the build compiled. So a file the fast tier wrote from the target while the
     last build ran reads current one pass later. A newer row of another commit, from a
     fast tier on another host whose mirror is ahead of this one, keeps them all stale.
-    A watermark that moved since the pass read it, or whose stamp is not before `stamp`,
-    stays as it is. The caller took and gave up the file-rows fence after it chose `stamp`
-    (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
-    them on any replica (`own_write_reads`)."""
+    The reads and the write are in the namespace's file-rows fence, taken after the caller
+    chose `stamp` (a held one raises `FileRowsHeld`): the rows stamped before it have
+    landed, and the reads see them on any replica (`own_write_reads`). An uploaded batch
+    writes the watermark in that fence too (`code_scip_apply`), so the entry the reads find
+    is the one the write replaces, and the write keeps its detail. A watermark that moved
+    since the pass read it, whose stamp is not before `stamp`, or, with `native`, that a
+    batch wrote (its detail names the batch) stays as it is."""
+    from server.code.app.index.scip_delta import holding_file_rows
     from server.core.ch import own_write_reads
 
     key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
-    with own_write_reads():
-        entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
-        stamped = entry.get("updated_at") if entry else None
-        if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
-            return
-        if not await repo.paths_written_after(*key, limit=1):
-            return
-        if await repo.paths_written_after(*key, limit=1, other_than=target):
-            return
-    await repo.set_state(cfg.org, cfg.namespace, watermark, target, updated_at=stamp)
+    async with holding_file_rows(cfg.org, cfg.namespace):
+        with own_write_reads():
+            entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
+            if not entry or entry.get("value") != target:
+                return
+            stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
+            if stamped is None or stamped >= stamp or (native and detail):
+                return
+            if not await repo.paths_written_after(*key, limit=1):
+                return
+            if await repo.paths_written_after(*key, limit=1, other_than=target):
+                return
+        await repo.set_state(cfg.org, cfg.namespace, watermark, target, detail, updated_at=stamp)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

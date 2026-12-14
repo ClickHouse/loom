@@ -19,7 +19,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Generator
+from collections.abc import AsyncIterator, Callable, Generator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
@@ -466,22 +467,30 @@ async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
         await repo.set_states(org, ns, {prefix + p: "" for p in sorted(ended)})
 
 
-async def settle_file_rows(org: str, ns: str) -> None:
-    """Every fast-tier file row of the namespace stamped before now has landed, or can no
-    longer land, once this returns: the namespace's file-rows fence (`file_rows_fence`)
-    was taken and given up. A held fence raises `FileRowsHeld`. A pass settles them after
-    it chose the stamp its watermark gets and before it reads the rows that stamp reads
-    current, so those rows are all there to tie (`mark_uncovered`, `restamp_current`)."""
+@asynccontextmanager
+async def holding_file_rows(org: str, ns: str) -> AsyncIterator[None]:
+    """The namespace's file-rows fence (`file_rows_fence`); a held one raises
+    `FileRowsHeld`."""
     from server.code.store.index.base import FileRowsHeld, file_rows_fence
     from server.core.lease_writes import FenceUnavailableError
     from server.core.leases import LeaseUnavailable
 
     try:
         async with file_rows_fence([(org, ns)]):
-            pass
+            yield
     except (FenceUnavailableError, LeaseUnavailable) as e:
         logger.warning("compiler tier: %s waits for its file-rows fence: %s", ns, e)
         raise FileRowsHeld(f"the file-rows fence of {org}/{ns} is held: {caller_text(e)}") from e
+
+
+async def settle_file_rows(org: str, ns: str) -> None:
+    """Every fast-tier file row of the namespace stamped before now has landed, or can no
+    longer land, once this returns: the namespace's file-rows fence (`file_rows_fence`)
+    was taken and given up. A held fence raises `FileRowsHeld`. A pass settles them after
+    it chose the stamp its watermark gets and before it reads the rows that stamp reads
+    current, so those rows are all there to tie (`mark_uncovered`)."""
+    async with holding_file_rows(org, ns):
+        pass
 
 
 async def mark_uncovered(

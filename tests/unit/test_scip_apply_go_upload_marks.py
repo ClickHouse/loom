@@ -320,17 +320,18 @@ async def test_another_tiers_batch_marks_nothing(
     window: a file the fast tier wrote late is in no window, so no file is marked for its
     age. The batch still ties the rows newer than its watermark to its commit before the
     watermark moves (`mark_uncovered`), stamped before that read; here every such row is
-    the batch's own. It takes and gives up the file-rows fence first, and reads and
-    writes outside it."""
+    the batch's own. It takes and gives up the file-rows fence first and reads outside it,
+    then writes the watermark and records itself applied in the fence again, where a
+    pass's restamp reads and writes the watermark (`restamp_current`)."""
     repo = _Uploads([ScipDelta(commit=C)], producer, rows={"a/x.go"})
     assert not (await _run(monkeypatch, repo)).errors
     key = scip_apply.watermark_key_for(producer)
     assert [key for key, _ in repo.writes] == [key]
     # its own rows tied to its commit first, and stamped before that read
-    assert repo.calls == [(f"read {key}", False), (key, False), ("batch applied", False)]
+    assert repo.calls == [(f"read {key}", False), (key, True), ("batch applied", True)]
     (stamp,) = repo.stamps
     assert stamp is not None and stamp.microsecond == 0
-    assert repo.fences == [[("o", "n")]]
+    assert repo.fences == [[("o", "n")], [("o", "n")]]
 
 
 @pytest.mark.asyncio

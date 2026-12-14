@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -105,14 +107,16 @@ _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("newer", "other", "entry", "restamped"),
+    ("newer", "other", "entry", "native", "restamped"),
     [
-        (True, False, {}, True),
-        (False, False, {}, False),  # nothing reads stale by age: no write
-        (True, True, {}, False),  # a newer row holds another commit
-        (True, False, {"updated_at": _STAMP}, False),  # the stamp would not move forward
-        (True, False, {"value": "u" * 40}, False),  # it moved on since the pass read it
-        (True, False, None, False),  # it was cleared since
+        (True, False, {}, True, True),
+        (False, False, {}, False, False),  # nothing reads stale by age: no write
+        (True, True, {}, False, False),  # a newer row holds another commit
+        (True, False, {"updated_at": _STAMP}, False, False),  # the stamp would not move forward
+        (True, False, {"value": "u" * 40}, False, False),  # it moved on since the pass read it
+        (True, False, None, False, False),  # it was cleared since
+        (True, False, {"detail": "batch-1"}, False, True),  # a batch's, its id kept
+        (True, False, {"detail": "batch-1"}, True, False),  # a batch's, for a native pass only
     ],
     ids=[
         "target-rows",
@@ -121,44 +125,96 @@ _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_c
         "not-forward",
         "moved",
         "gone",
+        "batch",
+        "batch-native",
     ],
 )
 async def test_a_current_pass_restamps_only_rows_its_target_holds(
-    newer: bool, other: bool, entry: dict[str, Any] | None, restamped: bool
+    monkeypatch: pytest.MonkeyPatch,
+    newer: bool,
+    other: bool,
+    entry: dict[str, Any] | None,
+    native: bool,
+    restamped: bool,
 ) -> None:
     """A row written before the pass's stamp and indexed at the target holds what the
     build compiled. A newer row indexed at another commit, which a fast tier on another
     host may write from a mirror ahead of this one, keeps the stamp where it is, and so
-    does a watermark that moved since the pass read it."""
+    does a watermark that moved since the pass read it, and, for a native pass, one a batch
+    wrote. The reads and the write are in the namespace's file-rows fence, where a batch
+    writes the watermark too, and the write keeps the entry's detail."""
     from server.code.app.index import compiler_tier
+    from server.code.store.index import base as store_base
     from server.core.ch import sequential_reads_active
 
     target = "t" * 40
     repo = _repo(target)
     written = {"value": target, "detail": "", "updated_at": _STAMP - timedelta(minutes=10)}
+    fences: list[list[tuple[str, str]]] = []
+    fenced = False
+
+    @asynccontextmanager
+    async def fence(namespaces: list[tuple[str, str]], **_: Any) -> AsyncIterator[Any]:
+        nonlocal fenced
+        fences.append(namespaces)
+        fenced = True
+        try:
+            yield lambda _uncertain: None
+        finally:
+            fenced = False
 
     async def state_entry(*a: Any) -> dict[str, Any] | None:
-        assert sequential_reads_active()  # a move on another host is seen
+        assert sequential_reads_active() and fenced  # a move on another host is seen
         return None if entry is None else {**written, **entry}
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
         assert a == ("org", "code-go", "scip_commit_go", (".go",)) and limit == 1
         assert other_than in ("", target)
-        assert sequential_reads_active()  # a row another host's fast tier inserted is seen
+        assert sequential_reads_active() and fenced  # a row another host inserted is seen
         return ["a/x.go"] if newer and (other or not other_than) else []
 
-    repo.get_state_entry.side_effect = state_entry
+    async def set_state(*a: Any, **kw: Any) -> None:
+        assert fenced
 
+    monkeypatch.setattr(store_base, "file_rows_fence", fence)
+    repo.get_state_entry.side_effect = state_entry
     repo.paths_written_after.side_effect = written_after
+    repo.set_state.side_effect = set_state
     cfg = repo_config(org="org", namespace="code-go")
-    await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)
+    await compiler_tier.restamp_current(
+        repo, cfg, "go", "scip_commit_go", target, _STAMP, native=native
+    )
+    assert fences == [[("org", "code-go")]]
     repo.get_state_entry.assert_awaited_once_with("org", "code-go", "scip_commit_go")
     if restamped:
+        detail = (entry or {}).get("detail", "")
         repo.set_state.assert_awaited_once_with(
-            "org", "code-go", "scip_commit_go", target, updated_at=_STAMP
+            "org", "code-go", "scip_commit_go", target, detail, updated_at=_STAMP
         )
     else:
         repo.set_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_restamp_that_finds_the_fence_held_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A held file-rows fence holds the restamp, unwritten (`FileRowsHeld`): the pass
+    skips the entry and the next one restamps it."""
+    from server.code.app.index import compiler_tier
+    from server.code.store.index import base as store_base
+    from server.core.lease_writes import FenceUnavailableError
+
+    @asynccontextmanager
+    async def held(*_: Any, **__: Any) -> AsyncIterator[Any]:
+        raise FenceUnavailableError("busy", kind="admission_deadline")
+        yield
+
+    monkeypatch.setattr(store_base, "file_rows_fence", held)
+    repo = _repo("t" * 40)
+    cfg = repo_config(org="org", namespace="code-go")
+    with pytest.raises(store_base.FileRowsHeld):
+        await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", "t" * 40, _STAMP)
+    repo.get_state_entry.assert_not_awaited()
+    repo.set_state.assert_not_awaited()
 
 
 def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -211,9 +267,9 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
         return "c" * 40
 
     async def restamp(
-        repo: Any, cfg: Any, producer: str, key: str, at: str, stamp: datetime
+        repo: Any, cfg: Any, producer: str, key: str, at: str, stamp: datetime, native: bool = False
     ) -> None:
-        steps.append(f"restamp {producer} {key} {at[:1]} {stamp}")
+        steps.append(f"restamp {producer} {key} {at[:1]} {stamp} native={native}")
 
     monkeypatch.setattr(w, "target_stamp", stamp)
     monkeypatch.setattr(w, "compiler_target", target)
@@ -233,5 +289,6 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
         "stamp",
         "fence [('org', 'n')]",
         "target",
-        f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP}",
+        # the Go pass restamps only a watermark no batch wrote
+        f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP} native={w.PRODUCER == 'go'}",
     ]

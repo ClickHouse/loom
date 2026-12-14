@@ -174,15 +174,16 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     does not hold (`_mark_unlisted`); then, inside the fence again, it marks both of the
     rows stamped since it first took the fence, which the first read may not have seen,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
-    False, the batch left pending, when it cannot take the fence or its work in the fence
-    runs past the fence's deadline, before or after the watermark moved: each pass applies
-    its delta again until one records it applied."""
+    Every batch writes the watermark and records itself applied inside the fence, where a
+    pass's restamp reads and writes it (`restamp_current`). False, the batch left pending,
+    when it cannot take the fence or its work in the fence runs past the fence's deadline,
+    before or after the watermark moved: each pass applies its delta again until one
+    records it applied."""
     from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
     from server.code.store.index.base import file_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
-    holds_to = None
     try:
         async with contextlib.AsyncExitStack() as stack:
             try:
@@ -191,18 +192,20 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 if tier == "go":
                     await end_tied_marks(repo, org, ns, tier)
                     await _mark_unlisted(repo, org, ns, delta)
-                    await stack.enter_async_context(file_rows_fence([(org, ns)]))
+                else:
+                    await mark_uncovered(repo, org, ns, tier, commit, until=settled)
+                # A pass's restamp reads and writes the watermark in the fence too
+                # (`restamp_current`): it cannot write over this batch's move.
+                await stack.enter_async_context(file_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
                 return False
+            holds_to = settled
             if tier == "go":
                 holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
                 # a file row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
                 await _mark_unlisted(repo, org, ns, delta, since=settled)
-            else:
-                holds_to = settled
-                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.
