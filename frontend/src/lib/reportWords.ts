@@ -36,6 +36,33 @@ export const WRITING = "Wait for the change that is being made.";
 /** What an opened report says after an update found it at another version. */
 export const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again.";
 
+// The corrections opened on a report, as the opened report lists them.
+export const CORRECTIONS_HEADING = "Corrections";
+/** The accessible name of a correction's link, whose text is the id alone. */
+export const openCorrectionLabel = (id: string) => `Open correction ${id}`;
+/** No correction, to a caller who reads the namespace's; and to one who reads only their own. */
+export const NO_CORRECTION = "No correction was opened on this report.";
+export const NO_CORRECTION_OF_MINE = "You have opened no correction on this report.";
+export const CORRECTIONS_UNREAD = "The corrections could not be read.";
+/** Beside the link that lists the rest, when the report has more corrections than are shown. */
+export const newestShown = (n: number) => `Showing the newest ${n}`;
+export const LIST_ALL = "List all";
+/** What the dismiss form and the resolve dialog say while a listed correction is open. */
+const CORRECTION_OPEN = "A correction is open on this report.";
+export const RESOLVE_LEAVES_OPEN = `${CORRECTION_OPEN} Resolving the report does not close it.`;
+export const DISMISS_LEAVES_OPEN = `${CORRECTION_OPEN} Dismissing the report does not close it.`;
+
+// The reflection kind of a report's evidence.
+export const REFLECTION = "Reflection";
+export const REFLECTION_ID = "Reflection id";
+
+// The note a resolve carries.
+export const RESOLVE_NOTE = "Note (optional)";
+export const RESOLVE_NOTE_HINT = "Shown to the reporter with the resolution.";
+
+/** The filter to the reports the caller filed. */
+export const FILED_BY_ME = "Filed by me";
+
 /** A value this build has no words for is shown as the server sends it. */
 export const kindLabel = (kind: string) => (KIND_LABEL as Record<string, string>)[kind] ?? kind;
 export const stateLabel = (state: string) => (STATE_LABEL as Record<string, string>)[state] ?? state;

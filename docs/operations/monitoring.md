@@ -810,7 +810,9 @@ described in [ClickStack](../features/integrations/clickstack.md).
 | `untagged:<module>.<function>` | anything else; a background loop should call `set_query_tag(...)` |
 
 With `LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST=true` a statement digest follows the tag, so
-match with a trailing `%`.
+match with a trailing `%`. Under the Postgres authority a read counted on an org's scan slot
+ends its `log_comment` with `scan_slot` ([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 ```sql
 -- which operations cost ClickHouse the most in the last hour

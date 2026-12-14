@@ -230,12 +230,15 @@ export type ConsolidationStatus = "written" | "skipped" | "failed";
 export interface ConsolidationRunRow {
   run_id: string;
   memory_type: string;
+  /** The memories the run deleted, in no order that matches `source_memory_keys`; empty on
+   *  a failed or skipped run. */
   source_memory_ids: string[];
   /** The original memory_keys that were merged. */
   source_memory_keys: string[];
   cluster_size: number;
   cluster_cohesion: number;
   output_memory_key: string;
+  /** `00000000-0000-0000-0000-000000000000` when the run wrote no summary. */
   output_memory_id: string;
   llm_provider: string;
   llm_model: string;
@@ -466,18 +469,20 @@ export async function deleteNamespace(
 
 // ===== Consolidations =====
 
+/** How many runs the Consolidations tab reads, the op's own default: the op has no cursor,
+ *  so a read that answers this many may leave older runs out. */
+export const CONSOLIDATION_RUNS_LIMIT = 50;
+
+/** POST /v1/consolidations.list: the namespace's newest runs, across its agents and users. */
 export async function listConsolidations(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { status?: ConsolidationStatus; limit?: number; before?: string } & RequestOpts = {},
-): Promise<{ rows: ConsolidationRunRow[]; next_before: string | null }> {
-  const body: Record<string, unknown> = {
-    org: id.org,
-    namespace: id.namespace,
-    limit: opts.limit || 50,
-  };
-  if (opts.status) body["status"] = opts.status;
-  if (opts.before) body["before"] = opts.before;
-  return post("/v1/consolidations.list", body, opts.signal);
+  opts: { limit?: number } & RequestOpts = {},
+): Promise<{ rows: ConsolidationRunRow[] }> {
+  return post(
+    "/v1/consolidations.list",
+    { org: id.org, namespace: id.namespace, limit: opts.limit ?? CONSOLIDATION_RUNS_LIMIT },
+    opts.signal,
+  );
 }
 
 // ===== Admin: ops.health (ORG_ADMIN) =====

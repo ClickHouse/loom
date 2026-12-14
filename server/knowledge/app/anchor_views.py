@@ -229,6 +229,36 @@ async def read(doc: DocumentRow) -> DocumentAnchors:
     return DocumentAnchors(rec, found.get(uri, []))
 
 
+async def documents_served(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, list[AnchorOut]]:
+    """The live anchors of each of `uris` that has a live parse record, served to the
+    caller as `outline` serves one document's, with automatic anchors on where its record
+    stored them on: no text is read for a marker that turns a section off."""
+    records = await document_parses.records(org, namespace, list(uris))
+    live = {uri: rec for uri, rec in records.items() if rec["tombstoned_at"] is None}
+    if not live:
+        return {}
+    scopes = {uri: _scope_repositories(org, rec["repo_ids"]) for uri, rec in live.items()}
+    trunks = {r.code_namespace for repos in scopes.values() for r in repos}
+    found = await document_anchors.for_documents(
+        org, namespace, list(live), code_namespaces=sorted({""} | trunks), with_tombstones=False
+    )
+    rows = [r for uri in live for r in found.get(uri, [])]
+    readers = await CodeReaders(org).reads_many({r["code_namespace"] for r in rows} | trunks)
+    readable = {cns for cns, ok in readers.items() if ok}
+    return {
+        uri: served(
+            found.get(uri, []),
+            SectionLookup(from_record(rec["sections"])),
+            readable,
+            auto_seen=_reads_scope(scopes[uri], rec["repo_ids"], readable)
+            and rec["auto_anchors"] == 1,
+        )
+        for uri, rec in live.items()
+    }
+
+
 def _scope_repositories(org: str, repo_ids: Sequence[str]) -> list[Repository]:
     """The configured repositories among `repo_ids`; the registry is not read for none."""
     if not repo_ids:

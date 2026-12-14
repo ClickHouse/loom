@@ -17930,6 +17930,14 @@ pub struct CodeRepoDocuments {
     pub auto_anchor_exclude: Vec<String>,
     #[serde(default = "default_code_repo_documents_body_marks")]
     pub body_marks: CodeRepoDocumentsBodyMarks,
+    #[serde(default = "default_code_repo_documents_repo_id")]
+    pub repo_id: String,
+    #[serde(default = "default_code_repo_documents_can_enable")]
+    pub can_enable: bool,
+    #[serde(default = "default_code_repo_documents_notice")]
+    pub notice: String,
+    #[serde(default = "default_code_repo_documents_enable_effects")]
+    pub enable_effects: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34543,6 +34551,91 @@ pub struct DocumentRevision {
     pub passages: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutChannel {
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "automatic")]
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutKind {
+    #[serde(rename = "symbol")]
+    Symbol,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "glob")]
+    Glob,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutState {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutCoverageOnly {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "glob")]
+    Glob,
+    #[serde(rename = "file_no_names")]
+    FileNoNames,
+    #[serde(rename = "auto_off")]
+    AutoOff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchorOut {
+    pub anchor_key: String,
+    pub section: String,
+    pub section_key: String,
+    pub channel: AnchorOutChannel,
+    pub kind: AnchorOutKind,
+    pub declared: String,
+    pub state: AnchorOutState,
+    #[serde(default = "default_anchor_out_reason")]
+    pub reason: String,
+    pub tracks: bool,
+    #[serde(default = "default_anchor_out_coverage_only")]
+    pub coverage_only: AnchorOutCoverageOnly,
+    #[serde(default = "default_anchor_out_code_details")]
+    pub code_details: bool,
+    #[serde(default = "default_anchor_out_repo_id")]
+    pub repo_id: String,
+    #[serde(default = "default_anchor_out_path")]
+    pub path: String,
+    #[serde(default = "default_anchor_out_name")]
+    pub name: String,
+    #[serde(default = "default_anchor_out_start_line")]
+    pub start_line: Integer,
+    #[serde(default = "default_anchor_out_end_line")]
+    pub end_line: Integer,
+    #[serde(default = "default_anchor_out_anchored_commit")]
+    pub anchored_commit: String,
+    #[serde(default = "default_anchor_out_checked_commit")]
+    pub checked_commit: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InspectDocument {
@@ -34573,6 +34666,10 @@ pub struct InspectDocument {
     pub stale_history: Option<Vec<MarkOut>>,
     #[serde(default = "default_inspect_document_stale_history_more")]
     pub stale_history_more: bool,
+    #[serde(default = "default_inspect_document_anchors")]
+    pub anchors: Option<Vec<AnchorOut>>,
+    #[serde(default = "default_inspect_document_marks")]
+    pub marks: Option<Vec<MarkOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34767,6 +34864,48 @@ pub struct MemoryFindingRef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AnchorStateCount {
+    pub state: String,
+    pub channel: String,
+    pub anchors: Integer,
+    pub tracking: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchorTotals {
+    #[serde(default = "default_anchor_totals_anchored_documents")]
+    pub anchored_documents: Option<Integer>,
+    #[serde(default = "default_anchor_totals_anchors")]
+    pub anchors: Vec<AnchorStateCount>,
+    #[serde(default = "default_anchor_totals_open_marks")]
+    pub open_marks: Option<Integer>,
+    #[serde(default = "default_anchor_totals_open_marks_by_state")]
+    pub open_marks_by_state: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MarkTrendDay {
+    pub day: String,
+    pub open: Integer,
+    pub raised: Integer,
+    pub cleared: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoAnchorTotals {
+    pub repo: String,
+    pub checked: CheckStateOut,
+    #[serde(default = "default_repo_anchor_totals_open_marks")]
+    pub open_marks: Integer,
+    #[serde(default = "default_repo_anchor_totals_trend")]
+    pub trend: Vec<MarkTrendDay>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeInspectOutput {
     pub org: String,
     pub namespace: String,
@@ -34789,6 +34928,10 @@ pub struct KnowledgeInspectOutput {
     pub ingest_findings: Vec<IngestFinding>,
     #[serde(default = "default_knowledge_inspect_output_memory_findings")]
     pub memory_findings: Vec<MemoryFindingRef>,
+    #[serde(default = "default_knowledge_inspect_output_anchors")]
+    pub anchors: AnchorTotals,
+    #[serde(default = "default_knowledge_inspect_output_repositories")]
+    pub repositories: Vec<RepoAnchorTotals>,
     #[serde(default = "default_knowledge_inspect_output_skipped")]
     pub skipped: Vec<String>,
 }
@@ -34965,6 +35108,36 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub properties: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub text_owner: Option<Option<TextOwner>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub marks: Option<Vec<MarkOut>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tracks_code_in: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub steward: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub responsible: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34983,6 +35156,10 @@ pub struct KnowledgeListOutput {
     pub prefixes: Vec<DirectoryPrefix>,
     #[serde(default = "default_knowledge_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_knowledge_list_output_checked")]
+    pub checked: Vec<CheckStateOut>,
+    #[serde(default = "default_knowledge_list_output_mine_note")]
+    pub mine_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34992,6 +35169,8 @@ pub enum KnowledgeListInputOrder {
     Ingested,
     #[serde(rename = "recent")]
     Recent,
+    #[serde(rename = "stale_since")]
+    StaleSince,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35100,6 +35279,24 @@ pub struct KnowledgeListInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stale: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mine: Option<bool>,
 }
 impl Default for KnowledgeListInput {
     fn default() -> Self {
@@ -35125,6 +35322,9 @@ impl KnowledgeListInput {
             cursor: None,
             delimiter: None,
             fields: None,
+            stale: None,
+            repo: None,
+            mine: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -35212,6 +35412,18 @@ impl KnowledgeListInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn stale(mut self, stale: bool) -> Self {
+        self.stale = Some(stale);
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
+        self
+    }
+    pub fn mine(mut self, mine: bool) -> Self {
+        self.mine = Some(mine);
         self
     }
     pub async fn send(
@@ -35305,91 +35517,6 @@ impl KnowledgeMoveInput {
     ) -> Result<crate::CallResult<KnowledgeMoveOutput>, crate::CallFailure> {
         client.call("knowledge.move", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum AnchorOutChannel {
-    #[serde(rename = "frontmatter")]
-    Frontmatter,
-    #[serde(rename = "inline")]
-    Inline,
-    #[serde(rename = "automatic")]
-    Automatic,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum AnchorOutKind {
-    #[serde(rename = "symbol")]
-    Symbol,
-    #[serde(rename = "file")]
-    File,
-    #[serde(rename = "glob")]
-    Glob,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum AnchorOutState {
-    #[serde(rename = "fresh")]
-    Fresh,
-    #[serde(rename = "moved")]
-    Moved,
-    #[serde(rename = "changed")]
-    Changed,
-    #[serde(rename = "missing")]
-    Missing,
-    #[serde(rename = "pending")]
-    Pending,
-    #[serde(rename = "unresolved")]
-    Unresolved,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum AnchorOutCoverageOnly {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "glob")]
-    Glob,
-    #[serde(rename = "file_no_names")]
-    FileNoNames,
-    #[serde(rename = "auto_off")]
-    AutoOff,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct AnchorOut {
-    pub anchor_key: String,
-    pub section: String,
-    pub section_key: String,
-    pub channel: AnchorOutChannel,
-    pub kind: AnchorOutKind,
-    pub declared: String,
-    pub state: AnchorOutState,
-    #[serde(default = "default_anchor_out_reason")]
-    pub reason: String,
-    pub tracks: bool,
-    #[serde(default = "default_anchor_out_coverage_only")]
-    pub coverage_only: AnchorOutCoverageOnly,
-    #[serde(default = "default_anchor_out_code_details")]
-    pub code_details: bool,
-    #[serde(default = "default_anchor_out_repo_id")]
-    pub repo_id: String,
-    #[serde(default = "default_anchor_out_path")]
-    pub path: String,
-    #[serde(default = "default_anchor_out_name")]
-    pub name: String,
-    #[serde(default = "default_anchor_out_start_line")]
-    pub start_line: Integer,
-    #[serde(default = "default_anchor_out_end_line")]
-    pub end_line: Integer,
-    #[serde(default = "default_anchor_out_anchored_commit")]
-    pub anchored_commit: String,
-    #[serde(default = "default_anchor_out_checked_commit")]
-    pub checked_commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80603,6 +80730,12 @@ pub struct StewardshipItem {
         deserialize_with = "present_value"
     )]
     pub rewritten_since_review: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub open_marks: Option<Option<Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89245,6 +89378,18 @@ fn default_code_repo_documents_auto_anchor_exclude() -> Vec<String> {
 fn default_code_repo_documents_body_marks() -> CodeRepoDocumentsBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
+fn default_code_repo_documents_repo_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_can_enable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_documents_notice() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_enable_effects() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -91628,6 +91773,42 @@ fn default_inspect_document_stale_history() -> Option<Vec<MarkOut>> {
 fn default_inspect_document_stale_history_more() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_anchor_out_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_coverage_only() -> AnchorOutCoverageOnly {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_code_details() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_anchor_out_repo_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_start_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_anchor_out_end_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_anchor_out_anchored_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_checked_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_inspect_document_anchors() -> Option<Vec<AnchorOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_document_marks() -> Option<Vec<MarkOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_inspect_output_listed() -> Vec<InspectDocument> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91751,6 +91932,30 @@ fn default_knowledge_inspect_output_ingest_findings() -> Vec<IngestFinding> {
 fn default_knowledge_inspect_output_memory_findings() -> Vec<MemoryFindingRef> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_anchor_totals_anchored_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_anchor_totals_anchors() -> Vec<AnchorStateCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_anchor_totals_open_marks() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_anchor_totals_open_marks_by_state() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_inspect_output_anchors() -> AnchorTotals {
+    serde_json::from_str("{\"anchored_documents\":null,\"anchors\":[],\"open_marks\":null,\"open_marks_by_state\":{}}").expect("schema default")
+}
+fn default_repo_anchor_totals_open_marks() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_repo_anchor_totals_trend() -> Vec<MarkTrendDay> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_inspect_output_repositories() -> Vec<RepoAnchorTotals> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_inspect_output_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91759,6 +91964,12 @@ fn default_knowledge_list_output_prefixes() -> Vec<DirectoryPrefix> {
 }
 fn default_knowledge_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_list_output_checked() -> Vec<CheckStateOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_list_output_mine_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_move_output_to_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -91788,36 +91999,6 @@ fn default_outline_entry_address() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_outline_entry_section_sha256() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_coverage_only() -> AnchorOutCoverageOnly {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_code_details() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_anchor_out_repo_id() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_path() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_name() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_start_line() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_anchor_out_end_line() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_anchor_out_anchored_commit() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_anchor_out_checked_commit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_outline_entry_anchors() -> Vec<AnchorOut> {

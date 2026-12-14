@@ -4931,9 +4931,10 @@ reports, facts or documents records the investigation as a
 - [Retention and erasure](./memory/retention-and-erasure.md) — what erasure removes.
 - [Stewardship](./memory/history-and-provenance.md#stewardship) — who answers for a
   document, and a person's review of the text `knowledge.get` returned.
-- [The dashboard](./dashboard.md) — the Library page lists the documents of one place or
-  of every place the person reads (`knowledge.list` with `namespaces`), uploads and
-  downloads them, and finds a passage inside them, cited by revision and place.
+- [The dashboard](./dashboard.md#the-library) — the Library page lists the documents of
+  one place or of every place the person reads (`knowledge.list` with `namespaces`),
+  uploads and downloads them, and finds a passage inside them, cited by revision and
+  place.
 - [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
   goes instead of a document.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and

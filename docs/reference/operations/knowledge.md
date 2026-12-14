@@ -625,6 +625,8 @@ Report a namespace's documents, read-only.
 | `extraction` | `ExtractionTotals` | What the extractor kept of the live ingested documents. |
 | `ingest_findings` | `list[IngestFinding]` | One per ingestion and extraction check that ran: a backlog, an extractor unavailable, missing access, content the extractor rejected, jobs that failed on the server's side, extractions that lost structure. |
 | `memory_findings` | `list[MemoryFindingRef]` | namespace.audit's `oversized_values` and `episodic_blobs`, the memory rows that may belong in documents; mentor.brief reports the same shape per agent as `documents_as_memories`. |
+| `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
+| `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.list`
@@ -646,17 +648,22 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `property_equals` | `dict[str, str]` | *(computed)* | Only documents whose frontmatter property equals the value exactly, for every pair (up to 4); reads no document text. |
-| `order` | `Literal['ingested', 'recent']` | `'ingested'` | Newest first by write time (`ingested`, the default) or by the date `since` compares (`recent`), so an import written in one hour lists by its sources' dates. |
+| `order` | `Literal['ingested', 'recent', 'stale_since']` | `'ingested'` | Newest first by write time (`ingested`, the default) or by the date `since` compares (`recent`), so an import written in one hour lists by its sources' dates. |
 | `limit` | `int` | `50` | At most this many rows per page (1-500), with `delimiter` rows and prefixes together; `next_cursor` fetches the next page. |
-| `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order`, namespaces and, with `delimiter`, `uri_prefix`; one made under the other order, or one of a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED). |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order`, namespaces (or `repo`) and, with `delimiter`, `uri_prefix`; one made under another order, or one of a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED). |
 | `delimiter` | `Literal['/'] \| None` | `None` | "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none lists the top) and, in `prefixes`, each next path segment with its document count, in path order and cursor pages. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model, as memory.list's is); unset, every field. |
+| `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
+| `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
+| `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_KnowledgeListEntry]` | Documents, newest first by the request's `order`: by `ingested_at`, or with `order: "recent"` by the date `since` compares. |
+| `rows` | `list[_KnowledgeListEntry]` | Documents in the request's `order`: newest first by `ingested_at`, or with `order: "recent"` by the date `since` compares; with `order: "stale_since"`, the oldest open mark first, and documents whose marks all sort last after the others. |
 | `prefixes` | `list[DirectoryPrefix]` | With `delimiter`: each next path segment under `uri_prefix`, in path order; empty otherwise. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this is the last page. |
+| `checked` | `list[CheckStateOut]` | The check state of each repository the rows' marks and anchors name and, with `stale`, of each one the namespaces' documents describe that you can read, or of `repo`: answered with no rows too, so an empty list never reads as nothing stale. |
+| `mine_note` | `str` | With `mine`, when nothing listed is yours to act on: why; '' otherwise. |
 
 ## `knowledge.move`
 

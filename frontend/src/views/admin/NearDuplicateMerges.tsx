@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
+import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   ApiError,
   consolidateApply,
@@ -17,6 +18,7 @@ import {
 } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
 import { humanizeError } from "../../lib/errorWords";
+import { NO_USER, USER, previewNote } from "../../lib/maintenanceWords";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
@@ -54,14 +56,16 @@ export function mergeResultWords(r: ConsolidationApplyResult): string {
 }
 
 /**
- * Near-duplicates to merge — one agent's near-duplicates, previewed with a model call per
- * cluster and nothing written, then merged cluster by cluster: only the ticked ones are
- * sent, each written as it was previewed.
+ * Near-duplicates to merge — one agent's near-duplicates, those of the user named or of
+ * no user, previewed with a model call per cluster and nothing written, then merged
+ * cluster by cluster: only the ticked ones are sent, each written as it was previewed.
  */
 export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: () => void }) {
   const [agents, setAgents] = useState<string[]>([]);
   const [agentsFailed, setAgentsFailed] = useState(false);
   const [agent, setAgent] = useState("");
+  // The user whose memories are previewed and merged, as typed; empty for those of no user.
+  const [user, setUser] = useState("");
   const [preview, setPreview] = useState<ConsolidationPreview | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<unknown>(null);
@@ -69,7 +73,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
   const [results, setResults] = useState<Record<string, ConsolidationApplyResult>>({});
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<unknown>(null);
-  // The preview in force: an answer to an earlier one, or for another agent, is dropped.
+  // The preview in force: an answer to an earlier one, or for another agent or user, is dropped.
   const run = useRef(0);
 
   const discard = () => {
@@ -86,6 +90,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
     (signal, live) => {
       setAgentsFailed(false);
       setAgent("");
+      setUser("");
       discard();
       listMemoryAgents(scope, { signal })
         .then((a) => live() && setAgents(a.filter((x) => x !== "-")))
@@ -103,12 +108,19 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
     setAgent(next);
   };
 
+  // A preview is of one user's memories: an edit of the field leaves none on screen, so
+  // the user a merge is sent under is the one its clusters were previewed for.
+  const typeUser = (next: string) => {
+    discard();
+    setUser(next);
+  };
+
   const runPreview = async () => {
     discard();
     const mine = run.current;
     setPreviewing(true);
     try {
-      const answer = await consolidateMemories(scope, agent);
+      const answer = await consolidateMemories(scope, agent, user.trim());
       if (run.current === mine) setPreview(answer);
     } catch (e) {
       if (run.current === mine) setPreviewError(e);
@@ -154,7 +166,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
       let pending = chosen;
       while (pending.length > 0) {
         const batch = pending.slice(0, CONSOLIDATE_APPLY_MAX);
-        const answer = await consolidateApply(scope, agent, batch);
+        const answer = await consolidateApply(scope, agent, batch, user.trim());
         for (const r of answer.clusters ?? []) answered[r.cluster_hash] = r;
         // The preview these clusters came from is gone (another namespace was opened):
         // nothing more of it is sent, and its answers have no card to land on.
@@ -220,15 +232,21 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
             ))}
           </Select>
         </div>
+        <div className="min-w-[200px]">
+          <TextField
+            id="consolidate-user"
+            label={USER}
+            placeholder={NO_USER}
+            value={user}
+            onChange={typeUser}
+            disabled={merging}
+          />
+        </div>
         <Button type="secondary" htmlType="button" disabled={busy || !agent} onClick={() => void runPreview()}>
           Preview merges
         </Button>
       </div>
-      <p className="mt-2 text-xs text-text-muted">
-        Previewing reads the newest {CONSOLIDATE_READ} memories of the agent that belong to no user. Memories written in
-        the last {hours === 1 ? "hour" : `${hours} hours`} are left out. Each cluster found costs one model call.
-        Nothing is written.
-      </p>
+      <p className="mt-2 text-xs text-text-muted">{previewNote(CONSOLIDATE_READ, hours, user.trim())}</p>
 
       {previewing && (
         <div className="mt-3">

@@ -4389,6 +4389,16 @@ fn knowledge_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.list:next_cursor"
     );
+    assert_eq!(
+        encoded["checked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.list:checked"
+    );
+    assert_eq!(
+        encoded["mine_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.list:mine_note"
+    );
 }
 #[test]
 fn knowledge_get() {
@@ -4659,6 +4669,12 @@ fn knowledge_inspect() {
         encoded["memory_findings"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:memory_findings"
+    );
+    assert_eq!(encoded["anchors"], serde_json::from_str::<serde_json::Value>("{\"anchored_documents\":null,\"anchors\":[],\"open_marks\":null,\"open_marks_by_state\":{}}").unwrap(), "knowledge.inspect:anchors");
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.inspect:repositories"
     );
     assert_eq!(
         encoded["skipped"],

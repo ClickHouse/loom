@@ -58,8 +58,8 @@ async def checked_write(
     from server.memory.store import refusals
 
     names = {lease_name(key) for key in fenced_keys}
-    gates: tuple[str, ...] = ()
-    slots: tuple[SlotGroup, ...] = ()
+    gates: Sequence[str] = ()
+    slots: Sequence[SlotGroup]
     if refuse_values:
         # A forget: the gate and every stripe of the scope its refusal binds, taken in
         # order and held while it waits for the writes in flight there.
@@ -67,8 +67,8 @@ async def checked_write(
         names.update(forget.names)
         gates, slots, wait_s = forget.gates, forget.slots, _deletion_wait_s()
     else:
-        names.update(refusals.fence_names(rows))
-        wait_s = _admission_wait_s()
+        # A value write: its key fences and one free stripe of each scope of its rows.
+        slots, wait_s = refusals.fence_slots(rows), _admission_wait_s()
     # Before the fences: no fence is held across the read of the review rule or the suites.
     writer = review_gate.writer()
     rules = await review_gate.rules_for(rows, writer=writer, ch=ch)

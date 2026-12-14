@@ -204,6 +204,8 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.has_call_guards(ORG, NS)
     await repo.live_edges_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.include_edges(ORG, NS)
+    # The hierarchies the backfill's edge pass rewrote
+    await repo.inherits_written_since(ORG, NS, 1, after="s1")
     await repo.symbol_fan_in(ORG, NS)
 
 

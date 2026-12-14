@@ -27,7 +27,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied.
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": "", "property_equals": ""},
+    "knowledge.list": {
+        "delimiter": "",
+        "mine": "",
+        "property_equals": "",
+        "repo": "",
+        "stale": "",
+    },
     # A server that confirms answers `confirm_results`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
