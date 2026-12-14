@@ -18,7 +18,11 @@ from typing import Any
 
 from server.auth import aliases, authz
 from server.auth.single_user import single_user_person
-from server.core.errors import AuthInsufficientError, PreconditionFailedError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    PreconditionFailedError,
+)
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import document_rules
 from server.knowledge.domain import mark_notes
@@ -75,11 +79,18 @@ async def protection_fields(
 
 async def _require_remover(doc: DocumentRow, actor: str) -> None:
     """403 `protection_owner` unless `actor` set the protection on `doc` or administers
-    its namespace."""
+    its namespace; 503 when whether they administer it cannot be read."""
     setter = trust.subject_of(doc.protected_by)
     if setter and trust.subject_of(actor) in await aliases.subject_aliases(doc.org, setter):
         return
-    if single_user_person() or await authz.row_reach(doc.org, doc.namespace, Role.ADMIN):
+    if single_user_person():
+        return
+    admin = await authz.row_reach(doc.org, doc.namespace, Role.ADMIN)
+    if admin is None:  # unread: the outage's answer, not the person's
+        raise BackendUnavailableError(
+            f"whether you administer {doc.namespace} could not be verified; retry shortly"
+        )
+    if admin:
         return
     raise AuthInsufficientError(
         mark_notes.refusal_text(

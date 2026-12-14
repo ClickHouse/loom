@@ -1201,6 +1201,7 @@ tools.
 | Case                                                                        | Answer                                                                                              |
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `protected: false` from neither the protector nor an admin of the namespace | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected: false` when the namespace's admin check cannot be read          | 503 `BACKEND_UNAVAILABLE`; nothing is written                                                       |
 | `protected: true` on a repository's document                                | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
 | Turning protection on where the server does not require sign-in             | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
 | Turning protection on before every replica runs a build that enforces it    | 503 `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s: 30`                               |
