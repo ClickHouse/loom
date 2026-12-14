@@ -416,8 +416,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   second time, in its workers when it has them, the files it parsed as Python up to three
   levels below a class whose bases it wrote. A subclass's calls then bind whatever order
   the pass ran its files in. A subclass declared in its base's own file does not by
-  itself bring that file in, since the file binds the base from its own parse; the files
-  below that subclass are still resolved again.
+  itself bring that file in, since the file takes that base's bases from its own parse,
+  not from the base's rows; the files below that subclass are still resolved again.
   The run records that it owes the pass before its first batch and clears the record
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A file that fails in the pass, or in that
