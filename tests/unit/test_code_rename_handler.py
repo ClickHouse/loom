@@ -1138,8 +1138,11 @@ def _with_importers(world: World, stars: bytes) -> None:
     ("stars", "line"),
     [
         (b"from pkg.models import *\n\nn = len([])\n", 3),
+        (b"from pkg.models import*\n\nn = len([])\n", 3),
+        (b"from pkg.models import\t*\n\nn = len([])\n", 3),
         # a backslash continues the star import onto the star's line
         (b"from pkg.models import \\\n    *\n\nn = len([])\n", 4),
+        (b"from pkg.models import \\\r\n    *\r\n\r\nn = len([])\r\n", 4),
     ],
 )
 def test_a_file_that_star_imports_the_set_and_never_names_the_target_is_read_for_shadowing(
@@ -1226,26 +1229,94 @@ def test_a_notebook_that_star_imports_the_set_is_a_site_and_never_parsed(
     assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
 
 
-@pytest.mark.parametrize("error", ["GrepTimedOut", "ArgumentsTooLong"])
-def test_a_star_grep_cut_short_answers_503(
-    world: World, monkeypatch: pytest.MonkeyPatch, error: str
-) -> None:
-    """One importer per grep, and the grep of app/stars.py, after the one of app/plain.py
-    answered, is cut short: the plan cannot tell whether it star-imports the set, so the
-    call answers the retryable 503 and keeps nothing."""
-    _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
+def _star_greps(monkeypatch: pytest.MonkeyPatch, error: str = "") -> list[dict[str, Any]]:
+    """The keyword arguments of each star grep, with its pathspecs and when it ran; each
+    raises `error`, a `gitrepo` exception, when one is named."""
     grep = build_mod.gitrepo.grep_paths
+    greps: list[dict[str, Any]] = []
 
-    async def cut(git_dir: str, rev: str, pattern: Any, paths: Any, **kwargs: Any) -> list[str]:
-        if pattern == build_mod._STAR_IMPORT and "app/stars.py" in paths:
-            raise getattr(build_mod.gitrepo, error)("git grep cut short")
+    async def spy(git_dir: str, rev: str, pattern: Any, paths: Any, **kwargs: Any) -> list[str]:
+        if pattern == build_mod._STAR_IMPORT:
+            greps.append({**kwargs, "paths": paths, "at": time.monotonic()})
+            if error:
+                raise getattr(build_mod.gitrepo, error)("git grep cut short")
         return await grep(git_dir, rev, pattern, paths, **kwargs)
 
-    monkeypatch.setattr(build_mod.gitrepo, "grep_paths", cut)
-    monkeypatch.setattr(build_mod, "_STAR_GREP_PATHS", 1)
-    with pytest.raises(OverloadedError, match="did not answer in time"):
-        _call(name="Foo", new_name="len")
-    assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+    monkeypatch.setattr(build_mod.gitrepo, "grep_paths", spy)
+    return greps
+
+
+def test_one_star_grep_answers_every_plan_at_a_commit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two targets at one commit share the grep of its Python files, a JavaScript star
+    import aside; a new commit greps again."""
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+    _add(world, {"web/app.js": b'import * as models from "./models";\n'})
+    greps = _star_greps(monkeypatch)
+    parsed = _parsed(monkeypatch)
+    assert _call(name="Foo", new_name="len").verdict == "shadowing"
+    parsed.clear()
+    _call(name="make", new_name="build")
+    assert "app/stars.py" in parsed and len(greps) == 1
+    assert build_mod._STARS.get((world.git_dir, world.head, ())) == {
+        "app/barrel.py",
+        "app/far.py",
+        "app/stars.py",
+    }
+    _add(world, {"app/more.py": b"from pkg.models import *\n"})
+    _call(name="Foo", new_name="len")
+    assert len(greps) == 2
+
+
+@pytest.mark.parametrize("prefixes", [("app/", "pkg/", "lib[1]/"), ()])
+def test_the_star_grep_reads_python_files_in_any_case_under_prefixes_as_written(
+    world: World, monkeypatch: pytest.MonkeyPatch, prefixes: tuple[str, ...]
+) -> None:
+    """Foo -> len: a star importer whose suffix is upper case, under a prefix that holds a
+    pathspec wildcard, is read for its `len`."""
+    monkeypatch.setattr(build_mod.repo_for_namespace("o", "n"), "path_prefixes", prefixes)
+    _add(world, {"lib[1]/sub/stars.PY": b"from pkg.models import *\n\nn = len([])\n"})
+    world.includes["lib[1]/sub/stars.PY"] = frozenset({"pkg/models.py"})
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("lib[1]/sub/stars.PY:3:n = len([])", "shadowing")
+    ]
+
+
+def test_the_star_grep_runs_in_what_the_build_deadline_leaves(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its timeout is what BUILD_DEADLINE_S leaves after the request's start."""
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+    monkeypatch.setattr(build_mod, "BUILD_DEADLINE_S", 100.0)
+    greps = _star_greps(monkeypatch)
+    started = time.monotonic()
+    _call(name="Foo", new_name="len")
+    (grep,) = greps
+    assert started + 100.0 - grep["at"] <= grep["timeout_s"] <= 100.0
+
+
+@pytest.mark.parametrize("error", ["GrepTimedOut", "GitError"])
+def test_a_star_grep_cut_short_counts_every_importer_and_keeps_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """Foo -> len: the plan cannot tell which importer star-imports the set, so each is
+    followed as if it did. The build does not grep again, and the plan and the grep's
+    answer are not kept: the next call greps."""
+    _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
+    greps = _star_greps(monkeypatch, error)
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/far.py:3:n = len([])", "shadowing")
+    ]
+    assert {"app/plain.py", "app/stars.py"} <= set(parsed)  # no star import, followed
+    assert len(greps) == 1 and len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+    _call(name="Foo", new_name="len")
+    assert len(greps) == 2
 
 
 def test_a_star_importer_that_is_not_utf8_is_a_site(world: World) -> None:

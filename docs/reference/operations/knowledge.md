@@ -485,6 +485,10 @@ Fetch a single document by source_uri.
 | `derived_from` | `list[DerivedFromOut] \| None` | The documents this one was built from, each with its state now, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
 | `replaced_by` | `ReplacedByOut \| None` | The live document that replaces this one, as you may know of it; also on `found: false` for a deleted address a live document replaces (a rename). |
 | `replaces` | `list[ReplacesOut] \| None` | The documents this one replaces, each with who declared it and whether it is still live, as you may know of them; [] when it replaces none, null when not read. |
+| `protected` | `bool \| None` | Whether an agent's change of the document is refused: a person protected it, or a protected prefix of its namespace covers it. |
+| `protected_by` | `str \| None` | Who protected the document and when (UTC); '' and null when only a prefix covers it. |
+| `protected_at` | `datetime \| None` |  |
+| `protected_prefix` | `str \| None` | The protected prefix of its namespace that covers it; null when none does. |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
@@ -2138,6 +2142,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 | `note` | `str` | `''` | Why the sections still hold; required from an agent when `confirm` is sent. |
 | `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` | The client the person confirms through; over MCP the channel recorded is `mcp`. |
 | `hidden_visible` | `list[str] \| Literal['all_current'] \| None` | `None` | Hidden passages every reader is served, still labelled: passage hashes from knowledge.get include_hidden's hidden_passages, or "all_current" for every passage the document holds now; [] serves none again. |
+| `protected` | `bool \| None` | `None` | True protects the document: an agent's change of it is refused until a person removes the protection (false), which its setter or an admin of the namespace may do. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2148,13 +2153,16 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
-| `updated` | `bool` | True when the title, description, tags, automatic-anchor switch, content-check switch, the documents it replaces or the hidden passages served changed; a reindex's rewrite shows in chunks_reindexed. |
+| `updated` | `bool` | True when the title, description, tags, automatic-anchor switch, content-check switch, the documents it replaces, the hidden passages served or protection changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
 | `tags` | `list[str]` | The document's tags after the call. |
 | `auto_anchors` | `bool` | The document's automatic-anchor switch after the call. |
 | `check` | `bool` | The document's content-check switch after the call: false keeps it out of the content checks. |
 | `chunks_reindexed` | `int` | Count of chunks re-embedded when reindex=True; 0 otherwise. |
+| `protected` | `bool` | The document's own protection after the call, who protected it and when (UTC); a protected prefix may still cover it (knowledge.get's `protected_prefix`). |
+| `protected_by` | `str` |  |
+| `protected_at` | `datetime \| None` |  |
 | `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
 | `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |
 | `hidden_visible` | `list[str] \| None` | The hidden passages served after the call, when it set `hidden_visible`; else null. |

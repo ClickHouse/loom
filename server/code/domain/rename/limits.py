@@ -26,7 +26,8 @@ FAMILY_DEPTH = 3  # inherits edges followed from the owner
 MAX_FOLLOW = 50  # not a setting: each is one more blob read and parse of one build
 # Rounds of reading the files module sets follow and planning again, each a blob read and
 # an include-edge read in the build deadline, and for a module target a read of the edges
-# into its set and a mirror grep of their files; module_set's own loop runs to its fixpoint.
+# into its set, whose files one mirror grep per commit answers for; module_set's own loop
+# runs to its fixpoint.
 MODULE_ROUNDS = 4
 MAX_CANDIDATES = 20  # not a setting: bounds one ambiguous reply; a caller picks one symbol_id
 MAX_CONFLICTS = 20  # not a setting: one conflict refuses the plan; more only lengthen the reply

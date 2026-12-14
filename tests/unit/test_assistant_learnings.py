@@ -452,7 +452,7 @@ async def test_a_restated_rule_keeps_its_first_wording(
             }
         ]
 
-    async def fake_upsert(doc: Any) -> None:
+    async def fake_upsert(doc: Any, **_: Any) -> None:
         written.append(doc)
 
     monkeypatch.setattr(learnings_repo, "list_by_status", fake_list)
@@ -1210,7 +1210,7 @@ async def test_promoting_a_rule_publishes_it_where_every_users_reads_find_it(
     async def fake_set(set_input: Any) -> None:
         calls.append(set_input)
 
-    async def fake_upsert(doc: Any) -> None:
+    async def fake_upsert(doc: Any, **_: Any) -> None:
         calls.append(doc)
 
     monkeypatch.setattr("server.knowledge.app.writes.handle_knowledge_upsert", fake_upsert)
@@ -1314,7 +1314,7 @@ async def test_a_rule_for_every_agent_is_promoted_with_no_agent_tag(
 
     docs: list[Any] = []
 
-    async def fake_upsert(doc: Any) -> None:
+    async def fake_upsert(doc: Any, **_: Any) -> None:
         docs.append(doc)
 
     monkeypatch.setattr("server.knowledge.app.writes.handle_knowledge_upsert", fake_upsert)

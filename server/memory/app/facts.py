@@ -208,7 +208,11 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     page = rows[: input.limit]
 
     types = await _types_of(
-        ch, input, {str(r[side]) for r in page for side in ("subject", "object")}, op="facts.list"
+        ch,
+        input,
+        {str(r[side]) for r in page for side in ("subject", "object")},
+        identity,
+        op="facts.list",
     )
     sources: dict[tuple[str, str, str], list[str]] = {}
     if (input.include_sources or input.include_source_status) and page:
@@ -444,8 +448,9 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         for r in rows
     ]
 
-    # The type of the entity returned: another spelling can be another entity ("mar").
-    types = await _types_of(ch, input, spellings[:1], op="facts.related")
+    # The type of the entity returned, from its cluster's votes: another spelling can be
+    # another entity ("mar").
+    types = await _types_of(ch, input, spellings[:1], identity, op="facts.related")
     return FactsRelatedOutput(
         entity=spellings[0],
         entity_type=types.get(spellings[0], ""),
@@ -454,9 +459,12 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     )
 
 
-async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) -> dict[str, str]:
-    """The type of each of `entities` that has one (`entity_type_rows.entity_types`); no
-    read when the namespace accepts no entity type, and none when a read fails."""
+async def _types_of(
+    ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity, *, op: str
+) -> dict[str, str]:
+    """The type of each of `entities` that has one (`entity_type_rows.entity_types`), from
+    the votes of every name of its cluster that `identity` gathered; no read when the
+    namespace accepts no entity type, and none when a read fails."""
     from server.identity.app.namespace_ontology import load_ontology
 
     if not entities:
@@ -466,7 +474,11 @@ async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) 
         if not any(e.kind == "entity_type" for e in ontology):
             return {}
         return await entity_type_rows.entity_types(
-            ch, org=input.org, namespace=input.namespace, entities=entities
+            ch,
+            org=input.org,
+            namespace=input.namespace,
+            entities=entities,
+            clusters={e: identity.names_for(e) for e in entities},
         )
     except Exception as e:  # noqa: BLE001 — a type labels a fact; the read answers without it
         degradations.partial(op, "entity_types_unread", e)

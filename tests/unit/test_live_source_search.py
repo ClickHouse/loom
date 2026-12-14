@@ -319,10 +319,12 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     from loom.transport import Transport
 
     from server.memory.app.served_reads import search_query_keys
+    from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
 
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["search.query"],
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
         mcp_session_id="",

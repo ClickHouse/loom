@@ -235,9 +235,9 @@ class _Rules:
         from server.knowledge.app import document_rules as app
 
         named = {"document_repo": None, "document_auto_anchors": None} | change
-        rules = await app.rules_change("acme", **named)
+        rules = await app.rules_change("acme", **named, protected_prefixes=None)
         assert rules is not None
-        return await app.set_anchor_rules(
+        return await app.set_namespace_rules(
             "acme", "docs", rules, actor="human:bea", channel="dashboard"
         )
 
@@ -274,7 +274,8 @@ async def test_the_rules_refuse_an_unreadable_repository_and_wait_on_a_busy_leas
     with pytest.raises(ValidationError, match="document_repo: acme/secret is unknown") as e:
         await rules.set(document_repo="acme/secret")
     assert e.value.to_detail()["reason"] == "repository_unknown"
-    assert await app.rules_change("acme", document_repo=None, document_auto_anchors=None) is None
+    unnamed = {"document_repo": None, "document_auto_anchors": None, "protected_prefixes": None}
+    assert await app.rules_change("acme", **unnamed) is None
     rules.held = False
     with pytest.raises(OverloadedError) as busy:
         await rules.set(document_auto_anchors=False)

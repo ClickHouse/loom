@@ -22,6 +22,7 @@ from server.knowledge.app import (
     code_readers,
     copy_freshness,
     document_reads,
+    document_rules,
     list_living,
     marks_read,
     source_access,
@@ -31,6 +32,7 @@ from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import StaleKey
@@ -71,6 +73,8 @@ def _row(uri: str, namespace: str = NS) -> dict[str, Any]:
         "ingestion_id": "",
         "source_name": "",
         "repo_path": "",
+        "protected_by": "",
+        "protected_at": None,
         "chunk_count": 1,
         "version": 1,
         "content_sha256": "",
@@ -640,6 +644,31 @@ async def test_new_row_fields_ride_without_fields_naming_them(world: World) -> N
     assert set(plain) == {"namespace", "source_uri", "title", "text_owner"}
     assert marked["marks"][0]["state"] == "changed" and marked["text_owner"]["kind"] == "loom"
     assert [c.repo for c in out.checked] == ["r1"]
+
+
+@pytest.mark.parametrize(
+    ("actor", "fix"),
+    [("process:ci-bot", "protected: tell the user what should change"), ("human:ada", "upsert")],
+)
+async def test_mark_notes_on_a_protected_row_are_worded_for_the_callers_verdict(
+    world: World, monkeypatch: pytest.MonkeyPatch, actor: str, fix: str
+) -> None:
+    """Fails when a row's mark notes tell an agent to fix a protected document, or one
+    under a protected prefix, with knowledge.upsert, which refuses it, or tell a person,
+    whose write passes, that it is protected."""
+    locked = "doc://locked/b.md"
+    world.rows = [_row(URI) | {"protected_by": "human:ada"}, _row(locked)]
+    world.marked = {(NS, URI): [_mark()], (NS, locked): [_mark()]}
+    prefix = ReviewRules((ProtectedPrefix("doc://locked/", "human:ada", AT),))
+
+    async def rules(org: str, namespaces: Any, **_: Any) -> dict[str, ReviewRules]:
+        return {ns: prefix for ns in namespaces}
+
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: actor)
+    out = await document_reads.handle_knowledge_list(_input())
+    assert [r.protected for r in out.rows] == [True, True]
+    assert all(r.marks and r.marks[0].note.endswith(fix) for r in out.rows)
 
 
 async def test_a_copy_reads_its_marks_at_the_address_it_is_stored_at(

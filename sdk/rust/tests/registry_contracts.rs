@@ -4459,6 +4459,21 @@ fn knowledge_update_metadata() {
         "knowledge.update_metadata:chunks_reindexed"
     );
     assert_eq!(
+        encoded["protected"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.update_metadata:protected"
+    );
+    assert_eq!(
+        encoded["protected_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.update_metadata:protected_by"
+    );
+    assert_eq!(
+        encoded["protected_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.update_metadata:protected_at"
+    );
+    assert_eq!(
         encoded["confirm_results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.update_metadata:confirm_results"
@@ -4631,6 +4646,26 @@ fn knowledge_get() {
         encoded["replaces"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:replaces"
+    );
+    assert_eq!(
+        encoded["protected"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:protected"
+    );
+    assert_eq!(
+        encoded["protected_by"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:protected_by"
+    );
+    assert_eq!(
+        encoded["protected_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:protected_at"
+    );
+    assert_eq!(
+        encoded["protected_prefix"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:protected_prefix"
     );
     assert_eq!(
         encoded["as_recorded"],
@@ -8750,6 +8785,11 @@ fn namespace_get() {
         encoded["document_rules"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:document_rules"
+    );
+    assert_eq!(
+        encoded["document_rules_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.get:document_rules_note"
     );
     assert_eq!(
         encoded["created_at"],

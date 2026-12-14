@@ -46,7 +46,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
 )
-from server.knowledge.app import copy_freshness, source_claims
+from server.knowledge.app import copy_freshness, document_rules, source_claims
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain.extract.artifact import Artifact, Table
 from server.knowledge.store import datasets as datasets_repo
@@ -331,6 +331,15 @@ async def handle_knowledge_dataset_approve(
         )
         if doc is None or not found:
             return KnowledgeDatasetApproveOutput(found=False)
+        # An agent's approval on a protected document is refused (423).
+        await document_rules.judge(
+            "knowledge.dataset_approve",
+            org=org,
+            namespace=ns,
+            uri=uri,
+            actor=document_rules.review_actor(),
+            prior=doc,
+        )
         row = found[0]
         if str(row["snapshot_id"]) != input.snapshot_id:
             raise _no_longer_served(input.snapshot_id)

@@ -866,7 +866,7 @@ def test_a_commit_that_is_not_a_sha_is_never_passed_to_git(
     as an option) marks nothing: the copy is only different, and git is not run."""
     _marked_repository(tmp_path / "trunk")
     copies = CheckoutCopies(str(tmp_path / "trunk"))
-    monkeypatch.setattr(_checkout, "_run", Mock(side_effect=AssertionError("git was run")))
+    monkeypatch.setattr(_checkout, "run_git", Mock(side_effect=AssertionError("git was run")))
     kw: dict[str, Any] = {"trunk_sha": "f" * 64, "gone_names": []}
     assert copies.verdict(SPEC, SECTION, 1, commit="--output=x", **kw) == "different"
     assert copies.verdict(SPEC, SECTION, 1, commit="HEAD~1", **kw) == "different"

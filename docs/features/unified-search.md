@@ -74,7 +74,9 @@ publication and content boundaries.
 
 ### Which namespaces it reads
 
-The tool has no `namespace` argument; the server picks.
+The tool has no `namespace` argument; the server picks. A call that sends one anyway searches the namespaces below,
+and its result names `namespace` in `ignored_args`, beside any other argument the op has no field for, and on an
+`Ignored arguments:` line of the text summary.
 
 - **Fan-out:** the caller's namespaces of the kinds in `LOOM_MEMORY_SEARCH_FANOUT_KINDS` (default `memory`). Code and
   tracker namespaces have separate legs. Tracker search reads up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`

@@ -5,14 +5,18 @@ escaping of every line an agent reads."""
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 
 from server.code.app import memory_links
 from server.code.domain.anchor import Definition
 from server.code.store.index import CodeRepo
 from server.core import pg
-from server.knowledge.app import covering
+from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
+from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE, ServedMark, ServedPlace
 from server.knowledge.domain.section_split import body_sha256, hashed_sections
@@ -309,6 +313,72 @@ async def test_anchored_symbols_carry_their_lines_and_edit_lines(
         "{n} more sections describe code in this file: loom_op knowledge.covering "
         f'{{path: "{PATH}", repo: "{TRUNK}"}}'
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actor", "mode", "fix", "edit"),
+    [
+        (
+            "process:ci-bot",
+            "protected",
+            "protected: tell the user what should change",
+            "it is protected, so tell the user what should change.",
+        ),
+        (
+            "human:dana",
+            "publish",
+            "fix it with knowledge.upsert",
+            "update it then with knowledge.upsert.",
+        ),
+    ],
+    ids=["agent", "person"],
+)
+async def test_rows_on_a_protected_document_word_the_callers_write_mode(
+    monkeypatch: pytest.MonkeyPatch, actor: str, mode: str, fix: str, edit: str
+) -> None:
+    """Fails when an agent's row, mark note or edit line on a document a person protected
+    tells it to update the section with knowledge.upsert, which refuses it 423, or when a
+    person's says the document is protected."""
+    world = hook_world(monkeypatch, marked=False)
+    symbol = {"kind": "symbol", "declared": "#validateToken", "path": PATH, "glob_rank": 0}
+    world.anchors[:] = [world.anchors[1] | symbol | {"qualified_name": "validateToken"}]
+    world.documents[1] = page_document(BILLING, title="Billing spec", protected_by="human:ada")
+    rounding = mark(section_key="rd", section="Rounding", section_path=("Rounding",))
+    world.marks[(SESSION, BILLING)] = (rounding,)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: actor)
+    got = await _hook()
+    (row,) = got.rows
+    assert f"; {fix})" in row.note
+    (section,) = got.anchored[0].sections
+    assert (section.source_uri, section.write_mode) == (BILLING, mode)
+    assert section.mark is not None and section.mark.note.endswith(f"; {fix}")
+    assert section.edit_line.endswith(edit)
+
+
+@pytest.mark.asyncio
+async def test_an_agents_rows_read_the_review_rules_beside_the_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the review rules an agent's rows are worded for are read only after the
+    documents: one more round trip inside the file hook's documents deadline."""
+    hook_world(monkeypatch, marked=False)
+    rules_asked = asyncio.Event()
+    rows = covering.page_rows
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        rules_asked.set()
+        return dict.fromkeys(namespaces, NO_RULES)
+
+    async def page_rows(org: str, keys: list[tuple[str, str]]) -> list[Any]:
+        await rules_asked.wait()
+        return await rows(org, keys)
+
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    monkeypatch.setattr(covering, "page_rows", page_rows)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    got = await asyncio.wait_for(_hook(), timeout=5)
+    assert len(got.rows) == 2
 
 
 @pytest.mark.asyncio
