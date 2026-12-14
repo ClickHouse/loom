@@ -1305,7 +1305,8 @@ describe("LibraryPassages", () => {
     const button = await screen.findByRole("button", { name: ENTRY });
     act(() => button.focus());
     expect(document.activeElement).toBe(button);
-    // The search of the next places does not land: the entry left when it was asked for.
+    // No answer lands after this: the entry leaves when the search is asked for, and a
+    // search of places still being read sends nothing.
     vi.mocked(searchKnowledge).mockImplementationOnce(() => new Promise(() => {}));
     rerender(panel(next));
     await waitFor(() => expect(entry()).toBeNull());
