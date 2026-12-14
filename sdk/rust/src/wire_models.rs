@@ -18608,6 +18608,15 @@ pub enum CodeReviewBriefOutputLedger {
     Absent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeReviewBriefOutputOrder {
+    #[serde(rename = "stored")]
+    Stored,
+    #[serde(rename = "reading")]
+    Reading,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeReviewBriefOutput {
@@ -18655,6 +18664,8 @@ pub struct CodeReviewBriefOutput {
     pub sections: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_review_brief_output_trace_run_id")]
     pub trace_run_id: String,
+    #[serde(default = "default_code_review_brief_output_order")]
+    pub order: CodeReviewBriefOutputOrder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18691,6 +18702,15 @@ pub enum CodeReviewBriefInputTier {
     Standard,
     #[serde(rename = "full")]
     Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeReviewBriefInputOrder {
+    #[serde(rename = "stored")]
+    Stored,
+    #[serde(rename = "reading")]
+    Reading,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18798,6 +18818,12 @@ pub struct CodeReviewBriefInput {
         deserialize_with = "present_value"
     )]
     pub history_at_merge: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub order: Option<CodeReviewBriefInputOrder>,
 }
 impl Default for CodeReviewBriefInput {
     fn default() -> Self {
@@ -18824,6 +18850,7 @@ impl CodeReviewBriefInput {
             store: None,
             open: None,
             history_at_merge: None,
+            order: None,
         }
     }
     pub fn pr_files(mut self, pr_files: std::collections::HashMap<String, String>) -> Self {
@@ -18892,6 +18919,10 @@ impl CodeReviewBriefInput {
     }
     pub fn history_at_merge(mut self, history_at_merge: bool) -> Self {
         self.history_at_merge = Some(history_at_merge);
+        self
+    }
+    pub fn order(mut self, order: CodeReviewBriefInputOrder) -> Self {
+        self.order = Some(order);
         self
     }
     pub async fn send(
@@ -90017,6 +90048,9 @@ fn default_code_review_brief_output_sections(
 }
 fn default_code_review_brief_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_review_brief_output_order() -> CodeReviewBriefOutputOrder {
+    serde_json::from_str("\"stored\"").expect("schema default")
 }
 fn default_code_scip_status_output_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")

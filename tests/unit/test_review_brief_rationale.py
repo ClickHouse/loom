@@ -527,6 +527,38 @@ def test_a_left_out_row_with_something_to_check_keeps_the_section_from_clear() -
 
 
 @pytest.mark.asyncio
+async def test_decisions_for_paths_names_every_path_whose_read_returned_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A review brief's reading order attaches each row to the steps of the files it was
+    found on: `found_on` lists each path once, in the order given, served or left out."""
+    from server.memory.app import code_link_reads, for_file
+
+    async def _readable(org: str, nss: set[str]) -> set[str]:
+        return nss
+
+    async def _for_file(inp: Any) -> MemoryForFileOutput:
+        hits = {
+            "src/a.cpp": [_hit("design/both", confidence=0.9)],
+            "src/b.cpp": [_hit("design/b", confidence=0.5), _hit("design/both", confidence=0.9)],
+            "src/c.cpp": [_hit("design/both", confidence=0.9)],
+        }[inp.path]
+        return MemoryForFileOutput(path=inp.path, total=len(hits), hits=hits)
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable)
+    monkeypatch.setattr(for_file, "listing_rows", _listing(_for_file))
+    rows, left, *_ = await code_plane_reads.decisions_for_paths(
+        "acme", "code-widgets", ["src/c.cpp", "src/a.cpp", "src/b.cpp", "src/c.cpp"], limit=1
+    )
+    assert [(r["memory_key"], r["found_on"]) for r in rows] == [
+        ("design/both", ["src/c.cpp", "src/a.cpp", "src/b.cpp"])
+    ]
+    assert [(r["memory_key"], r["found_on"]) for r in left] == [("design/b", ["src/b.cpp"])]
+    # the rationale section's rows do not carry it
+    assert "found_on" not in _section(rows, DIFF)["rows"][0]
+
+
+@pytest.mark.asyncio
 async def test_decisions_for_paths_reads_nothing_from_a_trunk_the_caller_cannot_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

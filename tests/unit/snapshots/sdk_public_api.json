@@ -2687,7 +2687,8 @@
           "sections",
           "token_budget",
           "store",
-          "open"
+          "open",
+          "order"
         ],
         "search": [
           "query",
