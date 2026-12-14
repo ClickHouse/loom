@@ -220,9 +220,7 @@ def _blocked(lines: list[str]) -> tuple[set[int], set[int], list[tuple[int, int]
                 span, fence, comment = None, "", None
                 continue
         elif not fence and (SETUP_START in line or stripped.startswith(SYNC_START)):
-            # The client reads the block, and the command that wrote it finds it, even
-            # where a comment left open above ends at the marker. Starting the block at
-            # that comment keeps a new section out of it.
+            # Starting at the open comment keeps a new learned section out of it.
             start = i if comment is None else comment
             end, into = (SETUP_END, blocked) if SETUP_START in line else (SYNC_END, generated)
             into.update(range(start, i + 1))

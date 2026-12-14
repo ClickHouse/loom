@@ -269,8 +269,9 @@ instruction file, such as a page under `.claude/rules/`, as an orphan to delete,
 `--check` does not look for. A copy's references are its source's, so a run that lints the
 source reports a stale one once, there; a run that does not, such as one whose source is a
 page outside `--glob` or a file over `code_ingest_max_file_bytes`, reports it on each copy.
-A source over that cap is not read, so the lint reports no drift of a configured copy but
-markers that do not form one whole block.
+A source over that cap is not read: the lint lists it as not linted even when it is none
+of the run's files, and a configured copy of it has no drift other than markers that do
+not form one whole block.
 
 The copy keeps relative links as written, and a link resolves from the copy's folder: a
 link in `.github/copilot-instructions.md` resolves from `.github/`.

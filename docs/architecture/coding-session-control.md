@@ -57,10 +57,11 @@ configured target that is a link or lies in a linked folder is drift `link` on t
 with the command's line (`link_refused`), and no other drift is reported. Where the config names
 no client it renders no source, so only an orphaned block drifts. A generated block in an
 instruction file that is no client's target is an orphan too, which the command does not
-look for; a file the lint reads only through `--glob` holds no copy. A file over `code_ingest_max_file_bytes` is
-reported as not linted, with no drift, and a source over it leaves a configured copy no
-drift but a malformed block. Before it extracts references it empties the lines of a
-generated block whose source the run read (`blanked`), so a copy does not repeat the
+look for; a file the lint reads only through `--glob` holds no copy. A file over
+`code_ingest_max_file_bytes` is reported as not linted, with no drift, and so is a source
+over it that is none of the run's files. A configured copy of a source over the cap has no
+drift other than a malformed block. Before it extracts references it empties the lines of
+a generated block whose source the run read (`blanked`), so a copy does not repeat the
 source's stale references.
 
 **One format, four readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
