@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.index.repo_documents import BodyMarks
 from server.operations.read_projection import ProjectedRow
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -84,7 +85,7 @@ class CodeRepoDocuments(BaseModel):
     auto_anchor_exclude: list[str] = Field(default_factory=list)
     # How a body-only change of the code marks a section: `demote` ranks it below fresh
     # ones, `label` lists and labels it and sorts it last.
-    body_marks: str = "demote"
+    body_marks: BodyMarks = "demote"
 
 
 class CodeRepoSummary(ProjectedRow):
@@ -435,7 +436,7 @@ class CodeRepoSetDocumentsInput(BaseModel):
     auto_anchor_exclude: list[str] | None = Field(default=None, max_length=20)
     # How a body-only change of the code marks a section: `demote` ranks it below fresh
     # ones, `label` lists and labels it and sorts it last. None keeps the stored value.
-    body_marks: Literal["demote", "label"] | None = None
+    body_marks: BodyMarks | None = None
 
 
 class CodeRepoSetDocumentsOutput(BaseModel):
@@ -460,8 +461,8 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     auto_anchor_exclude: list[str] = Field(default_factory=list)
     previous_auto_anchor_exclude: list[str] = Field(default_factory=list)
     # How a body-only change marks a section, as stored and before this call.
-    body_marks: str = "demote"
-    previous_body_marks: str = "demote"
+    body_marks: BodyMarks = "demote"
+    previous_body_marks: BodyMarks = "demote"
 
 
 class CodeRepoRemoveOutput(BaseModel):

@@ -10031,8 +10031,8 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
     previous_auto_anchors: NotRequired[bool]
     auto_anchor_exclude: NotRequired[list[str]]
     previous_auto_anchor_exclude: NotRequired[list[str]]
-    body_marks: NotRequired[str]
-    previous_body_marks: NotRequired[str]
+    body_marks: NotRequired[Literal["demote", "label"]]
+    previous_body_marks: NotRequired[Literal["demote", "label"]]
 
 
 class CodeRepoSetSourceInput(TypedDict, total=False):
@@ -10224,7 +10224,7 @@ class CodeRepoDocuments(TypedDict, total=False):
     left_out: NotRequired[int]
     auto_anchors: NotRequired[bool]
     auto_anchor_exclude: NotRequired[list[str]]
-    body_marks: NotRequired[str]
+    body_marks: NotRequired[Literal["demote", "label"]]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):

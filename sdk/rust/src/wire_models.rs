@@ -17111,6 +17111,24 @@ impl CodeRepoSetAccessInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetDocumentsOutputBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetDocumentsOutputPreviousBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoSetDocumentsOutput {
@@ -17136,9 +17154,9 @@ pub struct CodeRepoSetDocumentsOutput {
     #[serde(default = "default_code_repo_set_documents_output_previous_auto_anchor_exclude")]
     pub previous_auto_anchor_exclude: Vec<String>,
     #[serde(default = "default_code_repo_set_documents_output_body_marks")]
-    pub body_marks: String,
+    pub body_marks: CodeRepoSetDocumentsOutputBodyMarks,
     #[serde(default = "default_code_repo_set_documents_output_previous_body_marks")]
-    pub previous_body_marks: String,
+    pub previous_body_marks: CodeRepoSetDocumentsOutputPreviousBodyMarks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17507,6 +17525,15 @@ impl CodeRepoGroupSetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoDocumentsBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoDocuments {
@@ -17529,7 +17556,7 @@ pub struct CodeRepoDocuments {
     #[serde(default = "default_code_repo_documents_auto_anchor_exclude")]
     pub auto_anchor_exclude: Vec<String>,
     #[serde(default = "default_code_repo_documents_body_marks")]
-    pub body_marks: String,
+    pub body_marks: CodeRepoDocumentsBodyMarks,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87855,10 +87882,11 @@ fn default_code_repo_set_documents_output_auto_anchor_exclude() -> Vec<String> {
 fn default_code_repo_set_documents_output_previous_auto_anchor_exclude() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_code_repo_set_documents_output_body_marks() -> String {
+fn default_code_repo_set_documents_output_body_marks() -> CodeRepoSetDocumentsOutputBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
-fn default_code_repo_set_documents_output_previous_body_marks() -> String {
+fn default_code_repo_set_documents_output_previous_body_marks(
+) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
 fn default_code_repo_set_source_output_tracker_namespaces() -> Vec<String> {
@@ -87927,7 +87955,7 @@ fn default_code_repo_documents_auto_anchors() -> bool {
 fn default_code_repo_documents_auto_anchor_exclude() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_code_repo_documents_body_marks() -> String {
+fn default_code_repo_documents_body_marks() -> CodeRepoDocumentsBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {

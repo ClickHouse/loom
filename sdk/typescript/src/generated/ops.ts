@@ -2078,8 +2078,8 @@ export interface CodeRepoSetDocumentsOutput {
   previous_auto_anchors?: boolean;
   auto_anchor_exclude?: string[];
   previous_auto_anchor_exclude?: string[];
-  body_marks?: string;
-  previous_body_marks?: string;
+  body_marks?: "demote" | "label";
+  previous_body_marks?: "demote" | "label";
 }
 
 export interface CodeRepoSetSourceInput {
@@ -2210,7 +2210,7 @@ export interface CodeRepoDocuments {
   left_out?: number;
   auto_anchors?: boolean;
   auto_anchor_exclude?: string[];
-  body_marks?: string;
+  body_marks?: "demote" | "label";
 }
 
 export interface CodeReposOutput {

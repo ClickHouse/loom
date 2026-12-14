@@ -1585,8 +1585,8 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_auto_anchors` | `bool` |  |
 | `auto_anchor_exclude` | `list[str]` | The exclusion globs as stored, and before this call. |
 | `previous_auto_anchor_exclude` | `list[str]` |  |
-| `body_marks` | `str` | How a body-only change marks a section, as stored and before this call. |
-| `previous_body_marks` | `str` |  |
+| `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
+| `previous_body_marks` | `Literal['demote', 'label']` |  |
 
 ## `code.repo.set_source`
 
