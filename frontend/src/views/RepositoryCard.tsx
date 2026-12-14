@@ -394,8 +394,9 @@ export interface CodeActions {
   onRemove?: (b: CodeRepoSummary) => void;
   /** A maintainer retires every branch of the repository they maintain (`code.repo.remove_all`). */
   onRemoveAll?: (facet: CodeFacet) => void;
-  /** False where the page cannot retire a configured branch (`code.repos`' `self_service` off). */
-  retiresConfigured?: boolean;
+  /** `code.repos`' `self_service`: false where the page manages no repository, and the
+   *  server refuses to retire a configured branch (REPO_FROM_CONFIG). */
+  selfService?: boolean;
   /** A maintainer sets the repository's access (every branch it maintains). */
   onSetAccess?: (
     facet: CodeFacet,
@@ -467,7 +468,7 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean, del
   if (reindex && st === "member" && b.my_role === "admin")
     items.push({ label: "Re-index after a commit…", icon: "history", onSelect: () => reindex(b) });
   const remove = actions.onRemove;
-  if (remove && b.my_role === "admin" && actions.retiresConfigured !== false)
+  if (remove && b.my_role === "admin" && actions.selfService !== false)
     items.push({ label: "Remove branch", icon: "trash", danger: true, onSelect: () => remove(b) });
   return items.map((item) => ({ ...item, disabled: busy }));
 }
@@ -813,7 +814,7 @@ function actionMenu(
       all.push({ label: `Leave all ${leaving.length} branches`, onSelect: () => code.onLeaveAll(c.branches) });
     if (c.branches.length > 1) all.push({ label: "Choose branches…", onSelect: () => code.onManage(c) });
     const removeAll = code.onRemoveAll;
-    if (removeAll && retireAllTargets(c.branches, code.retiresConfigured !== false).length > 0)
+    if (removeAll && retireAllTargets(c.branches, code.selfService !== false).length > 0)
       // No icon: the split button's menu reads an icon's label into the item's name.
       all.push({ label: "Remove repository…", onSelect: () => removeAll(c) });
     // A delegated token's own admin grant counts only on a restricted repository and within

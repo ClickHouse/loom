@@ -126,6 +126,7 @@ import {
   buildCards,
   CONFIGURED_NOTE,
   leavable,
+  maintainsOutOfScope,
   retireAllMessage,
   retireAllSummary,
   retireAllTargets,
@@ -739,7 +740,7 @@ function RepositoriesHome({
       onReindex: setReindexing,
       onRemove: (b) => void handlers.current.removeBranch(b),
       onRemoveAll: (g) => void handlers.current.removeRepository(g),
-      retiresConfigured: selfService,
+      selfService,
       onSetAccess: (g, classification, join_policy, opening) =>
         void handlers.current.setAccess(g, classification, join_policy, opening),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
@@ -3396,9 +3397,12 @@ export function AccessTab({
   const me = whoami?.subject;
   const myGrant = grants?.find((g) => g.subject === me);
   // The branches a "Retire every branch" retires: this one and the others the caller
-  // maintains, each one the page can retire.
+  // maintains through this token, each one the page can retire.
   const retirable = siblings.filter(
-    (b) => selfService && (b.namespace === id.namespace || b.my_role === "admin"),
+    (b) =>
+      selfService &&
+      !maintainsOutOfScope(b) &&
+      (b.namespace === id.namespace || b.my_role === "admin"),
   );
   // A configured index where the page manages no repository is the deployment's alone.
   const retiresThis = !!repoRow && selfService;

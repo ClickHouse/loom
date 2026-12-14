@@ -437,4 +437,12 @@ describe("retireAllMessage and retireAllSummary", () => {
     expect(retireAllTargets(branches, false)).toEqual([]);
     expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w", "code-w-1-2"]);
   });
+
+  it("leaves out a branch this token does not name, which the server refuses", () => {
+    const branches = [
+      { namespace: "code-w", repo: "acme/w", my_role: "admin", unreadable_reason: "token_scope" },
+      { namespace: "code-w-1-2", repo: "acme/w", my_role: "admin" },
+    ];
+    expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w-1-2"]);
+  });
 });

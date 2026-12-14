@@ -238,6 +238,9 @@ async def test_a_removal_near_its_write_deadline_answers_504_before_the_registry
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
     sources_off = _spy_sources(monkeypatch)
+    from server.tracker.app import binding
+
+    plane.stored[(ORG, "code-widgets", binding.OVERRIDE_KEY)] = "tracker-widgets"
     remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     write_deadline.start()
     clock.advance(write_deadline.DEADLINE_S - write_deadline.HANDOFF_BEFORE_DEADLINE_S)

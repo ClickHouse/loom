@@ -401,17 +401,19 @@ export function retireAllMessage(repo: string, branches: readonly RetiredBranch[
     : base;
 }
 
-/** The branches **Remove repository…** retires: those the caller administers and the page
- *  can retire, under the name the first of them is written with, which is the call's
- *  anchor. The server matches the repository's name exactly; a card groups names
- *  case-blind. */
-export function retireAllTargets<T extends { repo: string; my_role?: string; source?: string }>(
-  branches: readonly T[],
-  selfService = true,
-): T[] {
+/** The branches **Remove repository…** retires: those the caller administers through this
+ *  token and the page can retire, under the name the first of them is written with, which
+ *  is the call's anchor. The server matches the repository's name exactly; a card groups
+ *  names case-blind. */
+export function retireAllTargets<
+  T extends { repo: string; my_role?: string; unreadable_reason?: string | null },
+>(branches: readonly T[], selfService = true): T[] {
   // With `self_service` off `code.repos` lists only configured branches, which the server
-  // refuses to retire (REPO_FROM_CONFIG).
-  const mine = selfService ? branches.filter((b) => b.my_role === "admin") : [];
+  // refuses to retire (REPO_FROM_CONFIG). A branch this token does not name is refused too
+  // (`maintainsOutOfScope`).
+  const mine = selfService
+    ? branches.filter((b) => b.my_role === "admin" && b.unreadable_reason !== "token_scope")
+    : [];
   const anchor = mine[0];
   return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];
 }

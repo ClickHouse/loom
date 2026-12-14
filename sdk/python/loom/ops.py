@@ -1705,7 +1705,7 @@ OPS: dict[str, OpSpec] = {
         "CodeRepoRemoveAllOutput",
         True,
         "admin",
-        "stable",
+        "experimental",
         120000,
         True,
         False,

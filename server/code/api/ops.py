@@ -604,6 +604,7 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoRemoveAllInput,
         output_model=CodeRepoRemoveAllOutput,
         handler=handle_code_repo_remove_all,
+        maturity="experimental",
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

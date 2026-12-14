@@ -935,7 +935,7 @@ describe("RepositoryCard: the branch table", () => {
       <RepositoryCard
         card={card}
         busy={null}
-        code={{ ...a.code, onRemoveAll, retiresConfigured: false }}
+        code={{ ...a.code, onRemoveAll, selfService: false }}
         record={a.record}
         defaultOpen
       />,
