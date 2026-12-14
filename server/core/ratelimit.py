@@ -119,6 +119,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",
         "knowledge.corrections.list",
+        "knowledge.covering",
         "knowledge.dataset_get",
         "knowledge.formats",
         "knowledge.gaps.list",
