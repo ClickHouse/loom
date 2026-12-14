@@ -108,9 +108,9 @@ async def fetch_derived_aggregate(
     (org, namespace, subject, predicate, category); any of
     subject/predicate/category/object_like/date-window may be omitted.
 
-    `*_canonical_expanded` are the query mention run through
-    `lookup_canonical_entities` (self-canonical floor + namespace-local
-    aliases); when supplied they replace equality with a canonical `IN (...)`
+    `*_canonical_expanded` are the query mention's names as the search legs bind
+    them (`identity.search_names`: its canonical form first, then its cluster in the
+    namespace's identity); when supplied they replace equality with a canonical `IN (...)`
     so "bike" matches stored "bike gear". The object IN-list replaces the
     substring match only when the map contributed a REAL alias — the self-form
     floor alone would silently narrow the substring match to exact and drop

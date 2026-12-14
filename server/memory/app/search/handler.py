@@ -331,6 +331,8 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             namespaces=run.namespaces,
             namespace_order_authoritative=run.order_authoritative,
             effective_entity_filter=run.effective_entity_filter,
+            identity_by_ns=run.identity_by_ns,
+            entity_filter_by_ns=run.entity_filter_by_ns,
             query_anchor_iso=query_anchor_iso,
             pool_top_k=pool_top_k,
             endpoint=endpoint,

@@ -427,9 +427,10 @@ async def test_memory_search_scope_seeds_an_error_name_at_its_edge_node(
     import asyncio
 
     from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import identity as identity_app
     from server.memory.app.search import scope
 
-    monkeypatch.setattr(scope, "get_client", lambda: _StubCH())
+    monkeypatch.setattr(identity_app, "get_client", lambda: _StubCH())
     done: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     done.set_result(None)
     run = scope._SearchRun(

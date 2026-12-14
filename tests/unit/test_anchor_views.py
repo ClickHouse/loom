@@ -21,7 +21,7 @@ from server.knowledge.app import anchor_views, anchoring, code_readers, document
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
-from server.knowledge.domain import anchor_grammar, hidden_text
+from server.knowledge.domain import anchor_grammar, check_rules, hidden_text
 from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
     AnchorRules,
@@ -89,7 +89,7 @@ def _recorded(text: str = TEXT, hidden_json: str = "") -> DocumentAnchors:
         at=T0,
         rec=None,
         auto_anchors=anchoring.automatic_allowed(parsed),
-        links=TextLinks([]),
+        text=anchoring.TextFacts(TextLinks([]), *check_rules.sizes(doc.content, parsed.sections)),
     )
     rows = [_row(d.anchor_key, d.section_key, d.kind, d.declared) for d in parsed.explicit]
     return DocumentAnchors(rec, rows)

@@ -209,7 +209,7 @@ that moves it.
 | `loom.knowledge_heads`                  | `(org, namespace, source_uri)`                             | the head of each knowledge source: the complete `loom.documents` row ([knowledge documents](#knowledge-documents)), and the revision and version of the chunks it serves ([knowledge search](#knowledge-search))                                                                                                                                                                        |
 | `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                          |
 | `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                     |
-| `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                             |
+| `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, the lease that holds it, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                    |
 | `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                   |
 | `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                            |
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                      |
@@ -2269,7 +2269,15 @@ in place, and beside it the columns the queue reads
 (`schemas/pg_migrations/005_knowledge_jobs.sql`, `server/knowledge/store/pg_jobs.py`).
 `knowledge.ingest` commits the job, `knowledge.ingest_status` and
 `knowledge.ingest_cancel` read it, and the ingest worker's queue reads the table with
-the rules `ingestions.due` describes.
+the rules `ingestions.due` describes, one org a statement and the orgs in turn: each pass
+reads the first org with a job to offer past the one the process read last, wrapping to the
+first. A pass reads the open jobs of every org from the cursor to the org it picks, in org
+order, and probes `knowledge_jobs_open` for each due job, for an earlier open job of its
+source, and again for each of the picked org's due jobs. When one org has a job to offer, or
+none does, that is every open job of the cell, and each probe of a due job waiting behind
+its source's oldest open job (leased or waiting out a retry) also reads the oldest job's
+row. The due jobs ClickHouse's queue reads that Postgres holds open come after this queue's
+org, so a worker that loses a take to another process still has other orgs' jobs to try.
 
 - **Projection.** Once a version commits it is also inserted into
   `loom.knowledge_ingestions`, which reports and `knowledge.inspect` read. The insert is
@@ -2294,23 +2302,27 @@ the rules `ingestions.due` describes.
   originals sweep and a user erasure's shared-originals check also read the open jobs'
   originals from Postgres (`owed_originals`), so a job whose projection has not landed
   keeps its original.
-- **Fencing.** A run takes its job under the deployment-wide lease on its id, as under
-  ClickHouse, and the take raises the job's `lease_token`. Each read of the job the run
-  acts on, and each save, names that token: one that finds another token stops the run
-  (`LeaseLost`), and one that finds no row stops it as erased (`JobGone`). A run whose
-  lease lapsed while it ran therefore saves nothing more and retires no chunk version of
-  a later taker of this build; between those reads, its chunk and document inserts are
-  guarded by the lease (`lease.held`), as under ClickHouse. A build that predates the
-  table takes the job under the lease alone.
+- **Fencing.** A run holds its job by the row alone, with no KeeperMap lease on its id
+  (`pg_jobs.JobLease`): the take claims the job only once its `lease_until` has passed,
+  raises its `lease_token` and sets `lease_until` a lease's TTL ahead on the Postgres
+  clock; the run renews it while it runs and clears it when it ends, and the queue offers
+  no job whose lease is ahead. Each read of the job the run acts on, and each save, names
+  that token: one that finds another token stops the run (`LeaseLost`), and one that finds
+  no row stops it as erased (`JobGone`). A run whose lease lapsed while it ran therefore
+  saves nothing more and retires no chunk version of a later taker; between those reads,
+  its chunk and document inserts are guarded by the lease (`lease.held`), as under
+  ClickHouse. A job only ClickHouse holds runs under a lease row on its id
+  (`loom.leases`).
 - **Cancel.** A cancel sets `cancel_requested_at` on the job, and is also written to
   `loom.knowledge_ingest_cancels` with who asked; a run reads both.
 - **Erasure.** `pg_knowledge.delete` deletes the scope's jobs with its heads and
-  deliveries; a run's next read or save finds no row and stops. Until
+  deliveries; a run's next read, save or lease renewal finds no row and stops. Until
   `documents.tombstone` deletes the ingestion rows, a run finds the job in ClickHouse
   alone and runs it there, as under the ClickHouse authority; Postgres never holds a job
-  again once it is deleted. A projection that lands after `documents.tombstone` (an
-  insert that timed out and landed late) is found by the residue census, and the saga
-  runs again.
+  again once it is deleted. Nothing then holds a job whose run the erasure overtook, so
+  until that run's next renewal or save stops it, a run of ClickHouse's copy can run beside
+  it. A projection that lands after `documents.tombstone` (an insert that timed out and
+  landed late) is found by the residue census, and the saga runs again.
 - **Expiry.** The knowledge delivery pass deletes a job no run has saved for 30 days,
   as `loom.knowledge_ingestions`' TTL drops it, whether or not the ingest worker runs.
   Until the pass reaches it, no read of either store offers or waits on such a job

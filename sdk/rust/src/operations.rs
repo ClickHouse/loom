@@ -6409,6 +6409,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::RunCompleteOutput>, crate::CallFailure> {
         self.call("run.complete", &request, options).await
     }
+    /// Call `run.progress`.
+    pub async fn run_progress(
+        &self,
+        request: crate::RunProgressInput,
+    ) -> Result<crate::RunProgressOutput, crate::Error> {
+        self.run_progress_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.progress` with per-request options and metadata.
+    pub async fn run_progress_with_options(
+        &self,
+        request: crate::RunProgressInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunProgressOutput>, crate::CallFailure> {
+        self.call("run.progress", &request, options).await
+    }
     /// Call `run.get`.
     pub async fn run_get(
         &self,

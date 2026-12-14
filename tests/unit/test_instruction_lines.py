@@ -187,6 +187,35 @@ def test_a_generated_block_keeps_its_fences_and_comments_blocked() -> None:
     assert startup_paths(texts, "claude-code", "CLAUDE.md") == {"CLAUDE.md"}
 
 
+_SETUP = f"<!-- loom:start -->\n- Use the index. <!-- {M2} -->\n<!-- loom:end -->\n"
+
+
+@pytest.mark.parametrize(
+    ("block", "lines", "copy"),
+    [(_COPY, 10, True), (_SETUP, 3, False)],
+    ids=["generated", "setup"],
+)
+def test_a_comment_left_open_above_a_block_ends_at_its_marker(
+    block: str, lines: int, copy: bool
+) -> None:
+    """The `-->` of a block's marker line ends a comment block left open above it, so the
+    client reads the block and the command that wrote it finds it there. The block starts
+    at the comment's first line: no line of it is edited, and a new section that would go
+    above the block goes above the comment, where the client reads it and the next plan
+    finds it."""
+    head = "# Mine\n\n<!-- draft notes\n"
+    doc = parse(head + block)
+    span = set(range(2, 3 + lines))
+    assert (doc.generated, doc.blocked) == ((span, {2}) if copy else (set(), span))
+    assert (doc.section, doc.generated_start, doc.trailing_setup) == (
+        (None, 2, None) if copy else (None, None, 2)
+    )
+    new, edits = apply(doc, Edits(add=[_ADD]))
+    assert edits == [LineEdit("insert", 3, (LEARNED, HEADING, "", _ADD, ""))]
+    assert new == f"# Mine\n\n{LEARNED}\n{HEADING}\n\n{_ADD}\n\n<!-- draft notes\n{block}"
+    assert parse(new).section == (2, 7)
+
+
 def test_learned_section_bounds() -> None:
     doc = parse(f"# App\n\n{LEARNED}\n{HEADING}\n\n- a <!-- {M1} -->\n\n## Next\nprose\n")
     assert doc.section == (2, 7)

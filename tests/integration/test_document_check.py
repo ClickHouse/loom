@@ -4,8 +4,11 @@ document link and gone source by document and section; a confirm mutes the ancho
 repository scope clears the declaration, writing the missing document clears the link and
 a rebuild clears the source, so a re-run after the fixes finds none; a moved page's
 knowledge: link still points where it did; `finding` with `sample_cursor` pages every
-place; and a repository whose marks were mostly confirmed is low in that kind, naming its
-switch."""
+place; a repository whose marks were mostly confirmed is low in that kind, naming its
+switch; a section repeated in another document is found until `check: false` keeps one
+out, through later writes, and one a word apart is found by its embeddings; and a
+document and a section over their budgets are found, unless `loom-check: false` keeps the
+document out."""
 
 from __future__ import annotations
 
@@ -239,3 +242,82 @@ async def test_a_repository_mostly_confirmed_is_low_in_that_kind(
     assert totals.precision is not None
     shares = totals.precision.confirms
     assert (shares.confirms, shares.by_person, shares.by_agent) == (10, 10, 0)
+
+
+# a section long enough to compare (400 characters or more)
+DEPLOY = (
+    "The deployment pipeline builds every image, signs it, pushes it to the registry and "
+    "rolls it out region by region with a health gate between each region. "
+) * 4
+
+
+async def _check_switch(env: _Repo, uri: str, *, check: bool) -> Any:
+    from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+    from server.knowledge.app.writes import handle_knowledge_update_metadata
+
+    with as_writer(env.ns, env.trunk):
+        return await handle_knowledge_update_metadata(
+            KnowledgeUpdateMetadataInput(org=ORG, namespace=env.ns, source_uri=uri, check=check)
+        )
+
+
+def _ours(out: Any, code: str) -> list[Any]:
+    return [s for s in _finding(out, code).sections if s.source_uri.startswith("guide/")]
+
+
+async def test_a_repeated_section_is_found_until_check_false_keeps_one_out(
+    repo: _Repo,
+) -> None:
+    await repo.write("guide/deploy.md", f"# Deploy\n\n## Rollout\n\n{DEPLOY}\n")
+    await repo.write(
+        "guide/ops.md", f"# Ops\n\n## Rollout\n\n{DEPLOY}\n\n## Paging\n\nCall the on-call.\n"
+    )
+    found = _ours(await _inspect(repo), "near_duplicate_sections")
+    assert [(s.source_uri, s.section) for s in found] == [
+        ("guide/deploy.md", "Rollout"),
+        ("guide/ops.md", "Rollout"),
+    ]
+    assert found[0].group == found[1].group and not found[0].boilerplate
+    assert "`guide/ops.md` › Rollout" in found[0].detail
+    one = _finding(await _inspect(repo, source_uri="guide/ops.md"), "near_duplicate_sections")
+    assert [s.source_uri for s in one.sections] == ["guide/ops.md"] and one.count == 1
+    assert (await _check_switch(repo, "guide/ops.md", check=False)).check is False
+    # a later text write keeps the switch
+    await repo.write(
+        "guide/ops.md", f"# Ops\n\n## Rollout\n\n{DEPLOY}\n\n## Paging\n\nCall twice.\n"
+    )
+    assert _ours(await _inspect(repo), "near_duplicate_sections") == []
+    assert (await _check_switch(repo, "guide/ops.md", check=True)).check is True
+    assert len(_ours(await _inspect(repo), "near_duplicate_sections")) == 2
+
+
+async def test_near_identical_text_is_found_by_its_embeddings(repo: _Repo) -> None:
+    """Sections one word apart hold different text, so only their stored embeddings pair
+    them, at or above the uncalibrated threshold: each names the other with the cosine."""
+    await repo.write("guide/deploy.md", f"# Deploy\n\n## Rollout\n\n{DEPLOY}\n")
+    edited = DEPLOY.replace("signs", "stamps", 1)
+    await repo.write("guide/ops.md", f"# Ops\n\n## Rollout\n\n{edited}\n")
+    found = _ours(await _inspect(repo), "near_duplicate_sections")
+    assert [(s.source_uri, s.section) for s in found] == [
+        ("guide/deploy.md", "Rollout"),
+        ("guide/ops.md", "Rollout"),
+    ]
+    assert found[0].detail.startswith("near-identical to `guide/ops.md` › Rollout (cosine ")
+    assert found[1].detail.startswith("near-identical to `guide/deploy.md` › Rollout (cosine ")
+    # one word in 600 characters: the cosine rounds to 1.00 at two decimals
+    assert float(found[0].detail.rsplit(" ", 1)[1].rstrip(")")) >= 0.95
+
+
+async def test_a_document_and_a_section_over_budget_are_found(repo: _Repo) -> None:
+    words = "word " * 300  # 1,500 bytes
+    await repo.write("guide/big.md", f"# Big\n\n## Part\n\n{words}\n\n## Small\n\nx\n")
+    await repo.write("guide/off.md", f"---\nloom-check: false\n---\n# Off\n\n## Part\n\n{words}\n")
+    out = await _inspect(repo, document_budget_bytes=1_024, section_budget_bytes=1_024)
+    (doc,) = _ours(out, "document_over_budget")
+    assert (doc.source_uri, doc.section) == ("guide/big.md", "")
+    assert doc.detail.endswith("bytes; the budget is 1024")
+    (sec,) = _ours(out, "section_over_budget")
+    assert (sec.source_uri, sec.section) == ("guide/big.md", "Part")
+    # the default budgets find neither
+    default = await _inspect(repo)
+    assert _ours(default, "document_over_budget") == _ours(default, "section_over_budget") == []
