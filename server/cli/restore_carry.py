@@ -398,7 +398,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         help="apply although the point is older than the erasures the record holds (its "
         "export less the ledger's 89 days), or than its session erasures (less "
         "LOOM_RETENTION_AUDIT_LOG_DAYS, and from the last run of a build that wrote their "
-        "audit rows best effort): every other kind is carried, and an erasure "
+        "audit rows best effort; each then with a session saga's 7 days after it): every "
+        "other kind is carried, and an erasure "
         "requested before then is not. The apply names the line of the record that holds "
         "the refusals of each, says when session erasures may be missing, and exits 3: "
         "send `erasure.request` for its user, namespace or session again",
@@ -683,10 +684,12 @@ async def _receipts_from(ch: Any) -> datetime:
     """From when every process that ran wrote a session saga's audit rows strictly: the
     last beat of one that may not have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
     beat of each schema version for good, `instances._prune`), plus how long it may have
-    run a saga after it, a live window while its beats failed, then its shutdown drain. A
-    session such a build erased may have neither row once the ledger drops the saga."""
+    run a saga after it, a live window while its beats failed, then its shutdown drain,
+    and a session saga's 7 days. A session such a build erased may have neither row once
+    the ledger drops the saga."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 
     # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
@@ -700,8 +703,12 @@ async def _receipts_from(ch: Any) -> datetime:
     row = await ch.query_one(_BEST_EFFORT_BEAT, params)
     if row is None:
         raise ValueError("loom.instances returned no row")
+    # A saga such a build requested and wrote no start row for may run on under this build
+    # until the ledger's TTL drops its rows, 7 days after its request: the recovery worker
+    # resumes it with no start row of its own.
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
+    saga = timedelta(days=SESSION_ROW_DAYS + 1)
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after) + saga
 
 
 async def _server_time(ch: Any) -> datetime:
@@ -932,8 +939,9 @@ async def _apply_refusal(
     if point < receipts_from and not past_window:
         return (
             f"the point {point.isoformat()} is older than the last run of a build that "
-            f"wrote a session erasure's audit rows best effort ({receipts_from.isoformat()}): "
-            "a session it erased may have neither row. Pass --past-erasure-window to carry "
+            f"wrote a session erasure's audit rows best effort ({receipts_from.isoformat()}, "
+            "with the 7 days a session saga it requested may run on): a session it erased "
+            "may have neither row. Pass --past-erasure-window to carry "
             "every other kind, then send `erasure.request` again for each session erased "
             "since the point"
         )
@@ -1176,9 +1184,10 @@ def _uncarried_sessions(run: _Apply) -> bool:
     lines = []
     if run.sessions_from is not None and run.point < run.sessions_from:
         lines.append(
-            f"  the session erasures completed before {run.sessions_from.isoformat()} are "
-            "carried only where the ledger still held them: the store's audit log, which "
-            "LOOM_RETENTION_AUDIT_LOG_DAYS bounds, may no longer hold their audit rows"
+            f"  the session erasures that deleted before {run.sessions_from.isoformat()} are "
+            "carried only where the ledger or a receipt still held them: the store's audit "
+            "log, which LOOM_RETENTION_AUDIT_LOG_DAYS bounds, may have dropped the start row "
+            "of one whose receipt never landed"
         )
     if run.point < run.receipts_from:
         lines.append(

@@ -5091,8 +5091,8 @@ full stop covers it.
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
-     when that write fails, which the recovery worker runs again. `loom restore-carry
-     export` refuses while the ledger no longer holds a session saga whose
+     when that write fails, which the recovery worker runs again.
+     `loom restore-carry export` refuses while the ledger no longer holds a session saga whose
      `erasure.started` row no `erasure.completed` row of its session follows. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
@@ -5100,7 +5100,9 @@ full stop covers it.
      session scope, to 225: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
-     rollback past it), plus a live window and the shutdown drain (`receipts_from`), and
+     rollback past it), plus a live window, the shutdown drain and the 7 days a session
+     saga N-1 requested may run on under N, whose recovery worker resumes it with no start
+     row of its own (`receipts_from`), and
      the apply refuses a point before then. With
      `--past-erasure-window` it carries the rest and exits 3: send `erasure.request` again
      for each session N-1 erased since the point

@@ -66,6 +66,14 @@ def _ms(at: datetime) -> int:
     return (at - EPOCH) // timedelta(milliseconds=1)
 
 
+def _after_beat(instances: Any) -> timedelta:
+    """How long after an older build's last beat `receipts_from` falls: a live window while
+    its beats failed, its shutdown drain, and the 7 days a session saga it requested may
+    run on under this build, which resumes it with no start row."""
+    window = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
+    return timedelta(seconds=window, days=7)
+
+
 def _instances(
     ch: RecordingCH, older_build: timedelta | None = None, clock: list[datetime] | None = None
 ) -> RecordingCH:
@@ -1806,8 +1814,8 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
-    assert "the session erasures completed before " in captured.out
-    assert "carried only where the ledger still held them" in captured.out
+    assert "the session erasures that deleted before " in captured.out
+    assert "carried only where the ledger or a receipt still held them" in captured.out
     # No erasure is named: the summary says so, and counts none.
     assert "the record may lack session erasures since the point" in captured.err
     assert "erasures are not carried" not in captured.err
@@ -1819,30 +1827,34 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     """A build from migration 205 to 225 wrote a session erasure's audit rows best
     effort, so one it ran may have neither once the ledger drops the saga, whatever the
     audit log keeps. The record holds session erasures from that build's last beat,
-    and the time it may have run on after it; a point before then is refused."""
+    the time it may have run on after it and a session saga's 7 days; a point before
+    then is refused."""
     from server.core import instances
 
     out = tmp_path / "carry.jsonl"
-    store = _store(older_build=timedelta(days=2))  # the audit log kept for good
+    store = _store(older_build=timedelta(days=10))  # the audit log kept for good
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     assert header["sessions_from"] is None
-    after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
-    cutover = NOW - timedelta(days=2) + after
+    after = _after_beat(instances)
+    cutover = NOW - timedelta(days=10) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
     assert len(store.statements("WHERE schema_version <")) == 1
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"
     assert asyncio.run(restore_carry.export(_store(), fresh)) == 0
     since = json.loads(fresh.read_text().splitlines()[0])["receipts_from"]
-    assert datetime.fromisoformat(since) - EPOCH < timedelta(minutes=5)
+    assert datetime.fromisoformat(since) == EPOCH + after
 
     copy = _Copy(monkeypatch, _copy())
     before = cutover - timedelta(seconds=1)
     assert _run(out, apply=True, ch=copy.ch, point=before) == 2
     err = capsys.readouterr().err
     assert "older than the last run of a build that wrote a session erasure's audit" in err
-    assert f"best effort ({cutover.isoformat()})" in err and "--past-erasure-window" in err
+    assert (
+        f"best effort ({cutover.isoformat()}, with the 7 days" in err
+        and "--past-erasure-window" in err
+    )
     assert copy.issued == []
     rc = asyncio.run(
         restore_carry.apply_record(out, before, apply=False, ch=copy.ch, past_window=True)
@@ -1872,12 +1884,16 @@ def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> 
 
     out = tmp_path / "carry.jsonl"
     store = _store(
-        older_build=timedelta(days=2), started=scanned, sessions=scanned, audit_days=30, clock=clock
+        older_build=timedelta(days=10),
+        started=scanned,
+        sessions=scanned,
+        audit_days=30,
+        clock=clock,
     )
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
-    after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
-    assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=2) + after
+    after = _after_beat(instances)
+    assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=10) + after
     read = NOW + timedelta(seconds=180)  # the open starts' scan, then the receipts'
     sessions_from = datetime.fromisoformat(header["sessions_from"])
     assert sessions_from == read - timedelta(days=23)
@@ -2677,7 +2693,7 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
         "_migrations",
         json.dumps({"filename": "205_session_erasure.sql", "applied_at": "2026-01-02 00:00:00"}),
     )
-    after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
+    after = _after_beat(instances)
 
     def beat(instance: str, schema: int, at: str) -> str:
         row = {"instance_id": instance, "schema_version": schema, "heartbeat_at": at}

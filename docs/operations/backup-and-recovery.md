@@ -648,7 +648,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   removes the turns written to the session since. A session saga deletes for up to 7 days
   after its request, so the file holds session erasures from 7 days after the audit log's
   retention bound (`sessions_from`): one whose start row the retention dropped may have
-  deleted until then. It names each, with its org's state when the org is
+  deleted until then. At a retention of 7 days or less it holds none the ledger has
+  dropped, and the apply refuses every point unless `--past-erasure-window` is passed. It
+  names each, with its org's state when the org is
   suspended: start the deployment, resume a suspended org, send `erasure.request` for the
   session until it completes, then stop the deployment and export again. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
@@ -656,7 +658,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   both audit rows after the ledger's and passed a failed write, so a session it erased may
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
-  the time it may have run on after it (`receipts_from`). A build before 205, 1.4's among
+  the time it may have run on after it and the 7 days a session saga it requested may
+  run on under this build, whose recovery worker resumes it with no start row of its own
+  (`receipts_from`). A build before 205, 1.4's among
   them, erased no session: its beats set that bound only after migration 205 was applied,
   as after a rollback past it. Any other erasure requested
   before those 89 days is not in it:
