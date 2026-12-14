@@ -1,6 +1,6 @@
 """The document check's codes, bounds and pure rules: how a finding's places page, how a
-repository's closed marks fold into its flag precision, and what a parse measures of a
-text's size.
+repository's closed marks fold into its flag precision, what a parse measures of a
+text's size, and what a checkout's text may be checked as.
 
 Pure: no I/O.
 """
@@ -10,7 +10,8 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Iterable, Sequence
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -27,11 +28,33 @@ CODES: tuple[str, ...] = (
     "document_over_budget",
     "section_over_budget",
 )
+# The codes a check counts unless told otherwise: what a writer can fix in a declaration
+# or a link. The content codes are judgements a team tunes.
+LINK_AND_ANCHOR_CODES = (
+    "anchor_broken",
+    "anchor_invalid",
+    "derived_from_gone",
+    "document_link_broken",
+)
+# The codes a checkout's texts are checked for (`check_texts`): a text sent from a branch
+# has no built-from edges, marks or embeddings stored.
+CHECKOUT_CODES = ("anchor_invalid", "anchor_broken", "document_link_broken")
 # The stored write warnings anchor_invalid reports; a glob or symbol that resolves to
 # nothing is anchor_broken's, from the anchor's current state.
 INVALID_WARNINGS = frozenset(
     {"bad_syntax", "no_repository_scope", "limit_exceeded", "repository_unknown"}
 )
+# The reasons that leave a missing or unresolved anchor out of anchor_broken: no indexed
+# head to resolve at (a scope with no repository, or one not indexed yet), or a repository
+# its writer cannot read, which anchor_invalid reports from the write's warning.
+NOT_BROKEN_REASONS = ("repository_unknown", "not_indexed", "no_repository_scope")
+CHECK_TEXTS_MAX = 50  # not a setting: the wire's bound on one call's texts
+CHECK_TEXTS_BYTES_MAX = 1_048_576  # not a setting: UTF-8 bytes of one call's texts
+REPO_PATH_CHARS_MAX = 1_024  # not a setting: the wire's bound on one text's path
+# The Unicode categories no repo_path holds: control characters, lone surrogates, and the
+# line and paragraph separators, which would split the line that prints the path. A
+# no-break space or a joiner can be part of a file name.
+_REFUSED_IN_PATH = frozenset({"Cc", "Cs", "Zl", "Zp"})
 # The parse version from which a parse record holds its links (`md_links`): an older record
 # is not checked for them, never read as clean.
 LINKS_SINCE_PARSE_VERSION = 4
@@ -152,12 +175,36 @@ def page(
     return listed, listed[-1].key if len(ordered) > len(listed) and listed else None
 
 
+def broken(anchor: Mapping[str, object]) -> bool:
+    """Whether a live anchor row is anchor_broken's: missing or unresolved at the indexed
+    head, unmuted, and for none of `NOT_BROKEN_REASONS`. A pending name is neither."""
+    return (
+        anchor["state"] in ("missing", "unresolved")
+        and anchor["reason"] not in NOT_BROKEN_REASONS
+        and anchor["muted_at"] is None
+    )
+
+
+def repo_path_problem(path: str) -> str:
+    """Why `path` is not a file's path from a repository's root, written with /; '' when
+    it is one. `CheckTextIn` bounds its length."""
+    if any(unicodedata.category(c) in _REFUSED_IN_PATH for c in path):
+        return "repo_path holds a control character, a line separator or a lone surrogate"
+    parts = path.split("/")
+    if path.startswith("/") or "\\" in path or ".." in parts or "" in parts or "." in parts:
+        return "repo_path is a path from the repository root, written with / and without .."
+    return ""
+
+
+def utf8_bytes(text: str) -> int:
+    """The UTF-8 bytes of `text`. A lone surrogate counts as the 3 bytes it encodes to."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 def sizes(text: str, sections: Sequence[DocSection]) -> tuple[int, list[int]]:
     """The UTF-8 bytes of `text`, and of each section's body (`text[start:end]`), in the
-    order of `sections`. A lone surrogate counts as the 3 bytes it encodes to."""
-    return len(text.encode("utf-8", "surrogatepass")), [
-        len(text[s.start : s.end].encode("utf-8", "surrogatepass")) for s in sections
-    ]
+    order of `sections` (`utf8_bytes`)."""
+    return utf8_bytes(text), [utf8_bytes(text[s.start : s.end]) for s in sections]
 
 
 @dataclass(frozen=True)

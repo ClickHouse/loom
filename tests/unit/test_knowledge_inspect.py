@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -36,6 +37,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, hono
 from server.knowledge.api.models_anchors import CheckStateOut
 from server.knowledge.api.models_inspect import (
     AnchorTotals,
+    CheckTextResult,
     ConfirmShares,
     DocumentFinding,
     FindingSection,
@@ -44,7 +46,7 @@ from server.knowledge.api.models_inspect import (
     RepoPrecision,
 )
 from server.knowledge.app import inspect as ki
-from server.knowledge.app.document_checks import DocumentChecks
+from server.knowledge.app.document_checks import DocumentChecks, TextChecks
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
@@ -64,6 +66,8 @@ INGESTIONS = [
 ]
 RETIREMENTS = {("docs/b.md", V_FIRST): T1}
 MODEL = "embed-a"
+# What the stubbed check_texts did not check.
+TEXTS_CUT = "document_link_broken: links past the bound were not checked"
 
 
 def _group(fmt: str, scheme: str, live: int, deleted: int, newest: datetime, **kw: int):
@@ -453,6 +457,15 @@ class Stubs:
             return DocumentChecks(rules_run=[c for c in CODES if c in kw["codes"]])
 
         monkeypatch.setattr(ki.document_checks, "run_checks", run_checks)
+
+        async def check_texts(org: str, texts: Any) -> Any:
+            self.calls.setdefault("check_texts", []).append((org, texts))
+            results = [
+                CheckTextResult(repo=t.repo, repo_path=t.repo_path, known=False) for t in texts
+            ]
+            return TextChecks(results, [TEXTS_CUT])
+
+        monkeypatch.setattr(ki.document_checks, "check_texts", check_texts)
 
     @staticmethod
     def _living(value: Any) -> Any:
@@ -2175,4 +2188,88 @@ async def test_a_finding_or_cursor_the_check_cannot_answer_is_a_422(
         await ki.handle_knowledge_inspect(_inp(**fields))
     assert caught.value.status_code == 422
     assert caught.value.extra == {"reason": reason, **extra}
+    assert stubs.calls == {}
+
+
+def _text(
+    path: str = "docs/a.md", content: str = "# A\n", repo: str = "acme/app"
+) -> dict[str, str]:
+    return {"repo": repo, "repo_path": path, "content": content}
+
+
+@pytest.mark.asyncio
+async def test_check_texts_answer_alone(stubs: Stubs) -> None:
+    """Fails when a check of a checkout's texts reads a section of the namespace, answers
+    out of the order the texts were sent in, or drops what the check did not check."""
+    texts = [_text("docs/b.md"), _text("README.md", repo="other")]
+    out = await ki.handle_knowledge_inspect(_inp(check_texts=texts))
+    assert set(stubs.calls) == {"check_texts"}
+    assert [(r.repo, r.repo_path) for r in out.check_results] == [
+        ("acme/app", "docs/b.md"),
+        ("other", "README.md"),
+    ]
+    assert out.findings == [] and out.listed == []
+    assert out.skipped[0] == TEXTS_CUT
+    assert "listed: not read with check_texts" in out.skipped
+    assert all(line.endswith(": not read with check_texts") for line in out.skipped[1:])
+
+
+@pytest.mark.parametrize(
+    ("fields", "extra"),
+    [
+        ({"source_uri": "docs/a.md"}, {"fields": ["check_texts", "source_uri"]}),
+        (
+            {"finding": "anchor_broken", "sample_cursor": "abc"},
+            {"fields": ["check_texts", "finding", "sample_cursor"]},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_check_texts_with_another_modes_field_are_refused(
+    stubs: Stubs, fields: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(check_texts=[_text()], **fields))
+    assert caught.value.extra == {"reason": "field_combination", **extra}
+    assert "answered alone" in caught.value.message
+    assert stubs.calls == {}
+
+
+@pytest.mark.asyncio
+async def test_check_texts_over_one_mib_are_refused(stubs: Stubs) -> None:
+    """Fails when one call parses more than 1 MiB of text: the bound is on the UTF-8
+    bytes of all the texts, so 50 texts each under it can pass it together."""
+    half = "é" * (check_rules.CHECK_TEXTS_BYTES_MAX // 4)  # 2 bytes a character
+    at_bound = [_text("a.md", half), _text("b.md", half)]
+    await ki.handle_knowledge_inspect(_inp(check_texts=at_bound))
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(check_texts=[*at_bound, _text("c.md", "x")]))
+    total = check_rules.CHECK_TEXTS_BYTES_MAX + 1
+    assert caught.value.extra == {
+        "reason": "check_texts_too_large",
+        "limit_bytes": check_rules.CHECK_TEXTS_BYTES_MAX,
+        "total_bytes": total,
+    }
+    assert caught.value.message == (
+        f"check_texts hold {total} bytes of text; one call takes at most 1048576: send them "
+        "in batches"
+    )
+    assert len(stubs.calls["check_texts"]) == 1
+
+
+def test_a_repo_path_over_1024_characters_is_refused_by_the_wire_model() -> None:
+    _inp(check_texts=[_text("x" * check_rules.REPO_PATH_CHARS_MAX)])
+    with pytest.raises(pydantic.ValidationError):
+        _inp(check_texts=[_text("x" * (check_rules.REPO_PATH_CHARS_MAX + 1))])
+
+
+@pytest.mark.parametrize(
+    "path", ["/abs.md", "a/../b.md", "a//b.md", "./a.md", "a\\b.md", "a\tb.md"]
+)
+@pytest.mark.asyncio
+async def test_a_bad_repo_path_is_refused_with_its_index(stubs: Stubs, path: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(check_texts=[_text(), _text(path)]))
+    assert caught.value.extra == {"reason": "bad_repo_path", "index": 1}
+    assert caught.value.message.startswith("check_texts[1]: repo_path ")
     assert stubs.calls == {}

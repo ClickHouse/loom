@@ -135,12 +135,15 @@ when an admitted send may have landed, and its holders stay until sends expire.
 A busy fence or an unavailable
 Keeper refuses the write with a retryable 503. A forget that meets a fence another write
 left to expire, which frees later than its wait allows, answers 503 `BACKEND_UNAVAILABLE`,
-"another write in this scope may still land; the deletion waits for its hold to expire",
-with `retry_after_s` the seconds until that fence frees (1 to 60). The forget has not run,
-so resending it after that wait is safe. The check covers version inserts, not
-in-place counter updates or redaction mutations. A serving build without these fences
-does not participate; during a rolling upgrade, the guarantee requires every writer to
-run a build that takes them and every older writer's admitted send to have settled.
+"another write in this scope may still land, so the deletion stopped this time; it is safe
+to retry once that write's hold expires", with `retry_after_s` the seconds until that fence
+frees (1 to 60). A `memory.clear` admits each block of 16 keys on its own, so one refused
+part-way keeps the blocks it already tombstoned, and resending it finishes the rest. An
+erasure step that meets such a fence fails with the same text in its `failure_reason`, and
+the saga runs the step again. The check covers version inserts, not in-place counter
+updates or redaction mutations. A serving build without these fences does not participate;
+during a rolling upgrade, the guarantee requires every writer to run a build that takes
+them and every older writer's admitted send to have settled.
 The [memory writer fence cutover](../operations/upgrades.md#memory-writer-fence-cutover)
 stops serving and background writers, waits out bounded sends, and states when the
 guarantee and optional settings apply. Both builds serve the same schema.
@@ -643,13 +646,14 @@ sequenceDiagram
      503 `ADMISSION_CONTENDED`;
    - with these rechecks, the compare-and-set orders a conditional `memory.set`, a pin and
      a `memory.delete_version` (its tombstone, and a row it copies back above it only over
-     that tombstone) against the other writes of the key. They also hold the key's lock,
-     which an older build relies on during a rolling upgrade ([rolling-upgrade rule
+     that tombstone) against the other writes of the key. A writer that takes the key's
+     write lock holds it in its own process alone: none takes a Keeper lease for its key,
+     and the head's row lock orders the writes of two replicas ([rolling-upgrade rule
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row, which a write takes only at
      the generation its commit judged (below). A delete of `memory.apply` is a
      `memory.delete` held to the version the call resolved: the recheck is its whole
-     check, so it takes no key lease and owes no `memory.delete_version` check;
+     check, so it takes no key lock and owes no `memory.delete_version` check;
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's review rule
      read before the transaction, which refuses new shared content from a writer who is
@@ -843,11 +847,58 @@ to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
 compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
 `["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
 `printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
-organization `acme`'s user `'-'` scope. On `side=publish`, `kind=admission_deadline` with a
-`/gate` id is a write that waited out a deletion, and with a stripe of the organization's
-or user `'-'` scope it is a scope whose 32 stripes were all held. `kind=left_to_expire`
-names the fence that an earlier send's `lease_writes: fences left to expire: … ids=` line
-left.
+organization `acme`'s user `'-'` scope. A `side=publish` line always reads
+`kind=admission_deadline`: the write waited the whole write limit, 60 s at the defaults,
+and sent nothing. What the rest of a line tells:
+
+- A `/gate` id on `side=publish` is a write that a deletion of that scope held back for
+  the whole wait. Resending it once the deletion ends is safe.
+- A stripe of the organization's or user `'-'` scope on `side=publish` is a scope whose
+  32 stripes were all held: by writes in flight, by stripes that earlier sends left to
+  expire, whose `fences left to expire` lines name ids with the same 8 hex characters, or
+  by stripes of a process that stopped while it held them. A full scope is always named by
+  its stripe 0. The organization's write rate, or those sends' `cause=`, is what to look
+  at.
+- A stripe of a namespace's or a named user's scope on `side=publish`: on the ClickHouse
+  authority it is usually a forget whose send was left uncertain. A forget holds all 32
+  stripes of the scope its refusal binds (its namespace's at user `'-'`, its user's
+  otherwise), and an uncertain send leaves them all to expire, so every write of that
+  scope is refused until they do, about 142 s after the forget took them at the defaults.
+  The forget's `fences left to expire` line lists those stripes, and its `cause=` says why
+  the send was uncertain. Writes of the scope go through again once the stripes expire,
+  and nothing needs repair. With no such line on any replica, the scope's own writes in
+  flight filled it, and their stripes free as they finish, or a process stopped while it
+  held stripes of the scope, and those free at their TTL. Under Postgres a forget takes no
+  stripes, so the line reads as for the organization's scope.
+- `fence=-` names no stripe or gate. The fence was a memory key's
+  (`memory_insert/<sha256>`, taken on the ClickHouse authority only), whose id no line
+  prints, held by another write of the same key or left to expire by an earlier send of
+  it; that send's `fences left to expire` line counts it in `fences=` and leaves it out of
+  `ids=`. Or the admission's last refusal named no fence: that take raced another taker,
+  or no take had answered when the wait ended. Writes of one key sent at once, or a slow
+  lease store, are what to look at.
+- On `side=delete`, `kind=admission_deadline` is a deletion whose wait, 60 s at the
+  defaults, ran out while it waited for `<id>`: a stripe a write in flight held, a `/gate`
+  another deletion of the scope held, or `-` for a write of one of its keys. A forget is
+  safe to resend; an erasure runs the step again, and that attempt counts.
+- `kind=left_to_expire` names the fence that an earlier send left, which its
+  `lease_writes: fences left to expire: … ids=` line lists with its `cause=`, or that a
+  process left when it stopped, which logs no line. The deletion stopped: a forget is safe
+  to resend after `retry_after_s`, and an erasure runs the step again without counting the
+  attempt.
+- `restarts=` lists each time a deletion released what it held and took it again, in
+  order, as `<cause>:<id>`, with `-` for a memory key's fence. `restarts=none`, on a
+  refused line only, is a deletion refused in its first pass.
+- A `cap` restart is a pass that had reached `<id>` when the first lease it took had used
+  half its work time, about 28 s at the defaults: it released everything and took it again
+  at once. On a `deletion waited again` line nothing needs doing. On a refused line with
+  `kind=admission_deadline`, what held `<id>` kept the deletion out for its whole wait:
+  writes of the scope for a stripe or `-`, another deletion of the scope for a `/gate`.
+  Their rate, or slow sends, is what to look at.
+- A `left_to_expire` restart is a fence left to expire that expired within the wait: the
+  deletion released everything, slept until it expired, which `slept_s` counts, and took
+  everything again. An earlier send's `fences left to expire` line names `<id>` and why,
+  or a process that stopped left it, which logs no line.
 
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity

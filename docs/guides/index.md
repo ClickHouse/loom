@@ -45,6 +45,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   handler or a protobuf message in the others.
 - [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).
   Draw what a pull request or a diff touches, with its callers and callees, as Mermaid.
+- [Rename a symbol with a plan from the code index](rename-a-symbol.md).
+  Apply one diff that renames a definition and its references, then finish the sites it lists.
 - [Offer Loom in an agent platform or factory](agent-platforms.md). Add shared memory
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).

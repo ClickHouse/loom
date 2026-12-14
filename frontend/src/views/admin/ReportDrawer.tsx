@@ -151,13 +151,6 @@ export function ReportDrawer({ org, namespace, reportId, onClose, onOpen, onMiss
       className="w-full max-w-[720px]"
       // The reader starts at the report, not on its first link.
       initialFocus="dialog"
-      // Closing returns the focus to the row that opened the report. Opened from the address,
-      // no row did: once the dialog has had its turn, focus left on the page goes to its heading.
-      onCloseAutoFocus={() =>
-        queueMicrotask(() => {
-          if (!document.activeElement || document.activeElement === document.body) focusViewHeading();
-        })
-      }
     >
       {error ? (
         <div role="alert" className="space-y-3">

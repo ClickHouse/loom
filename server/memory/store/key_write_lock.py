@@ -1,12 +1,12 @@
 """Per-key lock for memory writes whose check runs before their insert.
 
 The check runs before the insert (for a set, before the embed too), so two writers could
-both pass it. Writers of one key are serialized per process, and across processes by a
-lease (`server.core.leases`); a Keeper that fails refuses the write (503) rather than lock
-this process alone. Under the Postgres authority these writers also commit only over the
-head they read, and still take the lock, which the build before this one relies on
-(rolling-upgrades rule 151). `lease` holds a lock of any name across hosts for as long as a
-job runs.
+both pass it. Writers of one key are serialized per process. Under the ClickHouse authority
+they are serialized across processes by a lease (`server.core.leases`), and a Keeper that
+fails refuses the write (503) rather than lock this process alone. Under the Postgres
+authority they take no lease: each commits only over the head it read, which the commit
+locks, so a writer on another replica that moved the head sends it back (rolling-upgrades
+rule 151). `lease` holds a lock of any name across hosts for as long as a job runs.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
-from server.core import leases
+from server.core import leases, pg
 from server.core.errors import PreconditionFailedError
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.repo_base import _CHClient, _default_client
@@ -82,10 +82,14 @@ class KeyWriteLocks:
         wait_s: float | None = None,
     ) -> AsyncIterator[None]:
         """Hold the key's lock while the body runs, waiting `wait_s` for it (the instance's
-        wait by default). KeyBusy when another holder keeps it past the wait."""
+        wait by default). KeyBusy when another holder keeps it past the wait. Under the
+        Postgres authority it takes no lease: the commit holds the write to its head."""
         name = lock_name(org, namespace, agent, user_id, session_id, memory_key)
         until = time.monotonic() + (self._wait_s if wait_s is None else wait_s)
         async with self._process_lock(name, until):
+            if pg.enabled():
+                yield
+                return
             lease = await self._take(name, until)
             try:
                 yield
@@ -171,7 +175,8 @@ async def key_lock_for(
 ) -> AsyncIterator[None]:
     """The key's write lock for `what` (an Undo, a pin, an unpin). When it cannot be
     taken, the answer keeps its status (409 while another write holds the key, 503 while
-    the lease store is down) but says to retry `what`, not a conditional write."""
+    the lease store is down under the ClickHouse authority) but says to retry `what`, not
+    a conditional write."""
     held = False
     try:
         async with key_write_locks.hold(org, namespace, agent, user_id, session_id, memory_key):

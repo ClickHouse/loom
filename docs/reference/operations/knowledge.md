@@ -625,6 +625,7 @@ Report a namespace's documents, read-only.
 | `sample_cursor` | `str \| None` | `None` | Where the places of `finding` resume: a finding's `next_sample_cursor`. |
 | `document_budget_bytes` | `int` | `32768` | document_over_budget: a document written as text or a repository's document larger than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768). |
 | `section_budget_bytes` | `int` | `8192` | section_over_budget: a section of such a document larger than this, in UTF-8 bytes, is reported; 256 to 4,194,304 (default 8,192). |
+| `check_texts` | `list[CheckTextIn]` | *(computed)* | Check these Markdown files of a checkout as the repository mirror would parse them, against the trunk code index, storing nothing: at most 50, 1 MiB of text in all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -646,6 +647,7 @@ Report a namespace's documents, read-only.
 | `hidden_text` | `HiddenTextTotals` | Text the originals hid (white text, hidden runs, invisible PDF text). |
 | `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
+| `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.list`

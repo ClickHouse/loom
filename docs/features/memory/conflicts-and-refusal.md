@@ -639,8 +639,11 @@ conditional revision or a resolver write made meanwhile lands first and the Undo
 "Changed since", or waits for the Undo. An unconditional write takes no lock, and the
 later of the two wins. When another conditional write holds the lock past its wait, the
 Undo answers 409 PRECONDITION_FAILED ("this memory is being written right now; retry the
-Undo"), and while the lease store (Keeper) does not answer, 503 BACKEND_UNAVAILABLE.
-Retry either.
+Undo"), and under the ClickHouse authority, while the lease store (Keeper) does not
+answer, 503 BACKEND_UNAVAILABLE. Under the Postgres authority the lock holds within one
+process: a write on another replica does not wait for the Undo, which commits only over
+the row it read and answers 503 ADMISSION_CONTENDED when another write landed on the key
+after that read. Retry any of them.
 
 An Undo opens again the graph facts the restored row still holds (see the
 [entity graph](../entity-graph.md)). The resolver does not retire the row behind the same
