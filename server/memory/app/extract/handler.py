@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
+from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.memory.api.models_bulk import (
     REFUSED,
@@ -308,6 +309,7 @@ async def _set_record_from_messages(
                 value=record.record,
                 memory_type="semantic",
                 source_trace="extract:messages+schema",
+                source_class=input.source_class,
                 tags=list(input.extra_tags or []),
                 entities=list(record.entities or []),
                 relations=list(record.relations or []),
@@ -591,9 +593,23 @@ async def handle_memory_set_from_messages(
     (`_without_capture_review`); a deferred replay (`replayed`) has no token and
     carries what was settled when it was queued. `rule_agent` is the agent a filed
     rule is for: None resolves it from the request's token, a deferred replay passes
-    the one stored when it was queued ('' files nothing)."""
+    the one stored when it was queued ('' files nothing). A declared `source_class` is
+    refused on the request path while memory_extract_declared_source_class is off: a
+    build without the field would extract the request, or replay its queued payload, as
+    `extracted`. A replay runs with the class it was queued with."""
     from server.settings import settings as _settings
 
+    if (
+        input.source_class is not None
+        and not replayed
+        and not _settings.memory_extract_declared_source_class
+    ):
+        raise ValidationError(
+            "source_class is refused while memory_extract_declared_source_class is off; an "
+            "operator turns it on once every replica runs a build that takes it",
+            field="source_class",
+            reason="declared_source_class_off",
+        )
     ignored: list[str] = []
     setting_on = _settings.memory_extract_agent_learnings
     learnings_on = setting_on and input.agent_learnings is not False
@@ -726,6 +742,7 @@ async def _set_from_messages(
         operator_policy=operator_policy,
         max_tokens=input.max_tokens,
         extra_tags=list(input.extra_tags or []),
+        source_class=input.source_class,
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,

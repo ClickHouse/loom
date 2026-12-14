@@ -11967,6 +11967,7 @@ export interface MemorySetFromMessagesInput {
   run_id?: string;
   messages: Message[];
   extra_tags?: string[];
+  source_class?: "derived" | "external" | "imported" | null;
   session_values?: string[];
   changed_files?: ChangedFile[] | null;
   count_user_corrections?: boolean;

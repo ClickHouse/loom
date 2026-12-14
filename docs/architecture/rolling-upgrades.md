@@ -5007,6 +5007,20 @@ full stop covers it.
      `living_documents.delete` step runs for that scope again. A rollback leaves the
      table and the column, which N-1 ignores.
 
+256. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
+     setting `memory_extract_declared_source_class`, default off; no migration): N stores
+     every fact the request extracts with the declared downgrade, and its queued payload
+     carries the field. N-1 does not know it: a request N-1 serves, and a payload an N-1
+     worker replays, store the facts `extracted`, a promotion over the `imported` that
+     `loom ingest-transcript` declares. So N answers a request that declares one with 422
+     `VALIDATION_FAILED` (`detail.reason` `declared_source_class_off`) while the setting
+     is off, and the import then writes the turns without extraction. Turn the setting on
+     once no N-1 replica or worker runs, and off before a rollback; a payload queued
+     while it was on replays on N with its class whatever the setting says. A rollback
+     with such payloads still queued lets an N-1 worker store them `extracted`.
+     `tests/unit/test_observation_provenance.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

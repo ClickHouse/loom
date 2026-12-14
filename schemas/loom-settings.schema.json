@@ -5380,6 +5380,11 @@
           "type": "integer",
           "description": "Shortest turn, in characters, the coverage sweep reads; shorter \"thanks!\"-sized turns are skipped."
         },
+        "memory_extract_declared_source_class": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`, which `loom ingest-transcript` sends); false refuses it. Turn on once every replica and worker runs a build that takes it."
+        },
         "memory_extract_existing_short_limit": {
           "default": 8,
           "type": "integer",
