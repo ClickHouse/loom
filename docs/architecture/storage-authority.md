@@ -1282,7 +1282,7 @@ its own wait covers every row its transaction read.
 - `decision.record` checks its writers this way after its record lands, and a delete of a
   decision retires its record this way in its flush, so each waits for one more standby
   round trip.
-- Three checks before a ClickHouse write read the heads this way: whether a row a write left
+- Checks before a ClickHouse write read the heads this way: whether a row a write left
   `high` still is, before its links to entities it no longer declares are deleted (after the
   response), whether a copied vector's key is `high` or deleted, before the copy is
   tombstoned, and whether one writer still holds the two texts an allowed pair records,

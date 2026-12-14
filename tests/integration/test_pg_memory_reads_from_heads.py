@@ -70,6 +70,7 @@ async def _head(
     memory_id: uuid.UUID,
     agent: str = "a",
     user: str = "u1",
+    session: str = "s1",
     ns: str = "n",
     **over: Any,
 ) -> None:
@@ -79,7 +80,7 @@ async def _head(
         "namespace": ns,
         "agent": agent,
         "user_id": user,
-        "session_id": "s1",
+        "session_id": session,
         "memory_key": key,
         "memory_id": str(memory_id),
         "memory_type": "semantic",
@@ -95,10 +96,11 @@ async def _head(
     await conn.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_id, version, seq, content_sha256, row) "
-        "VALUES ('o', $1, $2, $3, 's1', $4, $5, $6, $6, $7, $8)",
+        "VALUES ('o', $1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
         ns,
         agent,
         user,
+        session,
         key,
         memory_id,
         version,
@@ -211,6 +213,9 @@ async def test_the_pair_check_finds_one_writer_holding_both_texts(
         return await pg_memory.pair_still_held("o", "n", "A", texts[0], "B", texts[1])
 
     assert not await held(("A", one, "u1", {}), ("B", two, "u2", {}))
+    # The user holds B only under another session or another agent.
+    elsewhere = (("B", two, "u1", {"session": "s2"}), ("B", two, "u1", {"agent": "b"}))
+    assert not await held(("A", one, "u1", {}), *elsewhere)
     both = (("A", one, "u1", {}), ("B", two, "u1", {}), ("B", one, "u2", {}))
     assert await held(*both)
     assert not await held(*both, texts=(two, one))
@@ -220,4 +225,4 @@ async def test_the_pair_check_finds_one_writer_holding_both_texts(
     assert not await held(("A", one, "u1", {}), ("B", two, "u1", {"ns": "m"}))
     flagged = {"status": "conflicted"}
     assert await held(("A", one, "u1", flagged), ("B", two, "u1", flagged))
-    assert durable == [True] * 8
+    assert durable == [True] * 9

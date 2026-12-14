@@ -632,6 +632,7 @@ async def test_the_pair_check_reads_both_keys_heads_and_never_unstorable_text(
     assert args == ("o", "n", "a", "b", one, two)
     assert "FROM loom.memory_current WHERE org = $1 AND namespace = $2" in sql
     assert "GROUP BY agent, user_id, session_id" in sql
+    assert "AND content_sha256 IN ($5, $6)" in sql  # no other head's row is read
     fake.calls.clear()
     assert not await pg_memory.pair_still_held("o", "n", NUL, one, "b", two)
     assert fake.calls == []

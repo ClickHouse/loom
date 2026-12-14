@@ -622,8 +622,8 @@ async def test_a_pair_written_without_the_hash_columns_lists_as_not_bound() -> N
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_the_probe_finds_one_writer_that_still_holds_both_recorded_texts() -> None:
-    """Fails when the probe matches two texts held by different writers, a row stored
-    without a content hash, or a row that is not live."""
+    """Fails when the probe matches two texts held by different writers (another user,
+    session or agent), a row stored without a content hash, or a row that is not live."""
 
     def row(key: str, sha: str, user: str, **over: str) -> str:
         cols = {
@@ -645,6 +645,10 @@ async def test_the_probe_finds_one_writer_that_still_holds_both_recorded_texts()
     one, two = "1" * 64, "2" * 64
     split = LocalCH(ddl("memory"), row(A, one, "u1"), row(B, two, "u2"))
     assert not await repo.pair_still_held("o", "n", A, one, B, two, ch=split)
+    # The user holds B only under another session or another agent.
+    elsewhere = (row(B, two, "u1", session_id="s2"), row(B, two, "u1", agent="b"))
+    apart = LocalCH(ddl("memory"), row(A, one, "u1"), *elsewhere)
+    assert not await repo.pair_still_held("o", "n", A, one, B, two, ch=apart)
     held = LocalCH(ddl("memory"), row(A, one, "u1"), row(B, two, "u1"), row(B, one, "u2"))
     assert await repo.pair_still_held("o", "n", A, one, B, two, ch=held)
     assert not await repo.pair_still_held("o", "n", A, two, B, one, ch=held)

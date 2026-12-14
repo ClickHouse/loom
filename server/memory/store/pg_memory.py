@@ -2436,9 +2436,11 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
+# Only a head holding one of the two texts can answer, so no other head's row is read.
 _PAIR_HELD = (
     "SELECT 1 FROM loom.memory_current "
     "WHERE org = $1 AND namespace = $2 AND memory_key IN ($3, $4) "
+    "AND content_sha256 IN ($5, $6) "
     "AND row->>'tombstoned_at' IS NULL "
     "AND coalesce(row->>'status', 'active') IN ('active', 'conflicted') "
     "GROUP BY agent, user_id, session_id "
