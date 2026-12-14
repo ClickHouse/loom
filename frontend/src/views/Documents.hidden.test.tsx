@@ -124,14 +124,25 @@ describe("The Library and hidden text", () => {
     expect(screen.queryByText("Hidden text")).toBeNull();
   });
 
-  it("draws no filter while no loaded document holds hidden text", async () => {
-    api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], holds_hidden_text: false }], next_cursor: null });
+  it("draws the filter while no loaded document holds hidden text, and keeps it when the filter lists none", async () => {
+    // The server filters the whole library: a document holding hidden text may be past the
+    // loaded page, and a filtered read that lists none still needs the filter to turn it off.
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { holdsHiddenText?: boolean }) => ({
+      rows: opts.holdsHiddenText ? [] : [{ ...ROWS[0], holds_hidden_text: false }],
+      next_cursor: null,
+    }));
     history.replaceState(null, "", "/library");
     render(<Documents />);
     await settle();
-
     expect(screen.getByRole("button", { name: "Preview Guide" })).toBeTruthy();
-    expect(screen.queryByRole("checkbox", { name: "Holds hidden text" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Holds hidden text" }));
+    await settle();
+
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ holdsHiddenText: true });
+    expect(screen.queryByRole("button", { name: "Preview Guide" })).toBeNull();
+    const filter = screen.getByRole("checkbox", { name: "Holds hidden text" });
+    expect(filter.getAttribute("aria-checked")).toBe("true");
   });
 
   it("tells a screen reader what each row's hidden-text badge shows", async () => {
