@@ -7446,9 +7446,9 @@ async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_agai
     reads the generation again, under the head's lock, and writes at the newer one; a
     head at seq 5 or below needs no new read. A guard key with no head is not locked, so
     a newer generation could hide a commit that created it: the commit writes at the
-    generation judged, and misses if one did. Fails when the commit writes at the
-    generation its judgement's snapshot read with every key locked, which then always
-    misses, or reads it again with a key it does not hold."""
+    generation judged, which on Postgres misses and judges again. Fails when the commit
+    writes at the generation its judgement's snapshot read with every key locked, which then
+    always misses, or reads it again with a key it does not hold."""
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1}
     head = {**row, "memory_type": "semantic", "content_sha256": "", "seq": seq}

@@ -1356,7 +1356,7 @@ async def commit_versions(
         await conn.execute(_SAVEPOINT)
         kept = False  # whether this try holds what the last try's write locked
         while True:
-            # Judge: the generations, read with no row lock, and each written key's head,
+            # Judge: the generations, read with no row lock, and each checked key's head,
             # locked, without waiting while the commit holds its locks (`_judge_again`):
             # checked against what the write read, and a row not embedded over one that
             # was owes its vectors' retirement (`_replaces_vectors`).
