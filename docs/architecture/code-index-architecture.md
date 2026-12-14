@@ -1178,8 +1178,11 @@ nothing but its cache rows; the agent applies the diff.
   `conftest.py` files among them declare (`py_layouts`, the manifests read from the
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
-  in up to four rounds. An import whose module cannot be traced is unresolved, never
-  guessed.
+  in up to four rounds. So, for a module-level target, is each file whose include edges
+  reach a file of the set and whose text at `as_of` holds a star import (`git grep -E`
+  over those files), whether or not it names the old name: the star import would hand it
+  the new name, which it is parsed for. One the plan cannot read is a `star_import` site.
+  An import whose module cannot be traced is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
@@ -1191,8 +1194,9 @@ nothing but its cache rows; the agent applies the diff.
   definition files count against the caps. Its other files give mentions at most: one
   outside the index is parsed for them as the rest are, and one left unread caps them
   (`mentions_capped`). A parse that places it in a class the index does not hold refuses
-  the plan. Shadowing is checked on the edited files: a new name
-  that would capture another binding, or be captured, refuses the plan.
+  the plan. Shadowing is checked on the edited files and on the files that star-import a
+  file of the module set: a new name that would capture another binding, or be captured,
+  refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
   unresolved, and no plan cause says evidence was cut short. A repository without a

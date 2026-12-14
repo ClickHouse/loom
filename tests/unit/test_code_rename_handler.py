@@ -21,6 +21,7 @@ from server.code.app.rename import build as build_mod
 from server.code.app.rename import handler as handler_mod
 from server.code.app.rename import index_reads, parse_pool
 from server.code.app.rename import reply as reply_mod
+from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.rename import assemble, limits
 from server.code.domain.rename.index_facts import Def, Family
@@ -229,6 +230,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     async def includes(repo: Any, org: str, ns: str, paths: Any) -> dict[str, frozenset[str]]:
         return {p: w.includes[p] for p in paths if p in w.includes}
 
+    async def importers(repo: Any, org: str, ns: str, paths: Any) -> frozenset[str]:
+        return frozenset(p for p, inc in w.includes.items() if inc.intersection(paths))
+
     real_grep = build_mod.gitrepo.grep_paths
 
     async def grep_paths(*args: Any, **kwargs: Any) -> list[str]:
@@ -249,6 +253,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_reads, "use_edges", use_edges)
     monkeypatch.setattr(index_reads, "family", family)
     monkeypatch.setattr(index_reads, "includes", includes)
+    monkeypatch.setattr(index_reads, "importers", importers)
     monkeypatch.setattr(handler_mod, "CodeRepo", FakeRepo)
     monkeypatch.setattr(commit_cache, "CodeRepo", FakeRepo)
     monkeypatch.setattr(handler_mod, "schedule_code_trace", traced)
@@ -625,6 +630,29 @@ def test_an_unsupported_language_is_unavailable(world: World) -> None:
     ]
     assert set(out.next_steps) == {"language_unsupported"}
     assert world.traces[0]["route"] == "rename_plan_refused"
+
+
+def test_a_grammar_whose_parser_does_not_load_is_unavailable(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(grammar: str) -> Any:
+        raise ImportError("tree_sitter_python")
+
+    monkeypatch.setattr(build_mod.declaration, "parser_for", missing)
+    out = _call(name="Foo")
+    assert out.verdict == "unavailable" and out.causes == ["parser_unavailable"]
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("pkg/models.py:1:", "parser_unavailable")
+    ]
+    assert world.greps == 0 and world.traces[0]["route"] == "rename_plan_refused"
+
+
+def test_a_kind_the_plan_does_not_rename_is_unavailable(world: World) -> None:
+    world.rows["models"] = [_row("pkg::models", "module", "pkg/models.py", 1, 10)]
+    out = _call(name="models")
+    assert out.verdict == "unavailable" and out.causes == ["kind_unsupported"]
+    assert [(u.site, u.cause) for u in out.unresolved] == [("pkg/models.py:1:", "kind_unsupported")]
+    assert world.greps == 0 and world.traces[0]["route"] == "rename_plan_refused"
 
 
 def test_an_invalid_new_name_is_refused(world: World) -> None:
@@ -1059,6 +1087,19 @@ def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
     _apply(world, out.diff)
 
 
+def _parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The paths every Pass A of the test parses, in order."""
+    parsed: list[str] = []
+    real = parse_pool.facts_for
+
+    async def spy(items: Any, *, deadline: float) -> Any:
+        parsed.extend(item.path for item in items)
+        return await real(items, deadline=deadline)
+
+    monkeypatch.setattr(parse_pool, "facts_for", spy)
+    return parsed
+
+
 @pytest.mark.parametrize(("cap", "read"), [(2, True), (1, False)])
 def test_every_followed_read_of_a_plan_counts_against_one_cap(
     world: World, monkeypatch: pytest.MonkeyPatch, cap: int, read: bool
@@ -1068,18 +1109,101 @@ def test_every_followed_read_of_a_plan_counts_against_one_cap(
     _with_subclasses(world, monkeypatch)
     _add(world, {"app/run.py": b"from pkg import Foo\n\n\ndef run():\n    return Foo().size()\n"})
     world.includes["app/run.py"] = frozenset({"pkg/__init__.py"})
-    parsed: list[str] = []
-    real = parse_pool.facts_for
-
-    async def spy(items: Any, *, deadline: float) -> Any:
-        parsed.extend(item.path for item in items)
-        return await real(items, deadline=deadline)
-
-    monkeypatch.setattr(parse_pool, "facts_for", spy)
+    parsed = _parsed(monkeypatch)
     monkeypatch.setattr(build_mod, "MAX_FOLLOW", cap)
     _call(name="pkg/models.py:5", new_name="length")
     assert "pkg/sub.py" in parsed
     assert ("pkg/__init__.py" in parsed) is read
+
+
+# the files that import pkg/models.py and never name Foo: one star-imports it, one imports a
+# name of it, and one star-imports a barrel that star-imports it
+IMPORTERS = {
+    "app/plain.py": b"from pkg.models import make\n\nn = len(make())\n",
+    "app/barrel.py": b"from pkg.models import *\n",
+    "app/far.py": b"from app.barrel import *\n\nn = len([])\n",
+}
+
+
+def _with_importers(world: World, stars: bytes) -> None:
+    """IMPORTERS and app/stars.py, `stars`, with their include edges."""
+    _add(world, {**IMPORTERS, "app/stars.py": stars})
+    world.includes.update(
+        {p: frozenset({"pkg/models.py"}) for p in ("app/plain.py", "app/barrel.py", "app/stars.py")}
+    )
+    world.includes["app/far.py"] = frozenset({"app/barrel.py"})
+
+
+@pytest.mark.parametrize(
+    ("stars", "line"),
+    [
+        (b"from pkg.models import *\n\nn = len([])\n", 3),
+        # a backslash continues the star import onto the star's line
+        (b"from pkg.models import \\\n    *\n\nn = len([])\n", 4),
+    ],
+)
+def test_a_file_that_star_imports_the_set_and_never_names_the_target_is_read_for_shadowing(
+    world: World, monkeypatch: pytest.MonkeyPatch, stars: bytes, line: int
+) -> None:
+    """Foo -> len: the star imports of pkg/models.py, and of a barrel of it, would hand
+    the class to the `len` reads of files the old name's search does not find."""
+    _with_importers(world, stars)
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/far.py:3:n = len([])", "shadowing"),
+        (f"app/stars.py:{line}:n = len([])", "shadowing"),
+    ]
+    assert {"app/barrel.py", "app/far.py", "app/stars.py"} <= set(parsed)
+    assert "app/plain.py" not in parsed  # no star import: its `len` stays the builtin
+
+
+def test_a_star_importer_past_the_follow_cap_is_a_site(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+    monkeypatch.setattr(build_mod, "MAX_FOLLOW", 0)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/barrel.py:0:", "star_import"),
+        ("app/stars.py:0:", "star_import"),
+    ]
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
+def test_a_member_rename_reads_no_importers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+
+    async def importers(*args: Any) -> frozenset[str]:
+        raise AssertionError("only a module target's shadowing reads star importers")
+
+    monkeypatch.setattr(index_reads, "importers", importers)
+    out = _call(name="pkg/models.py:5", new_name="length")
+    assert out.verdict == "complete", (out.causes, out.unresolved)
+
+
+def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them() -> None:
+    class Repo:
+        def __init__(self) -> None:
+            self.asked: list[tuple[list[str], dict[str, Any]]] = []
+
+        async def edges_for_symbols(
+            self, org: str, ns: str, ids: list[str], **kwargs: Any
+        ) -> list[dict[str, Any]]:
+            self.asked.append((list(ids), kwargs))
+            return [{"path": "app/a.py"}, {"path": "app/b.py"}, {"path": "app/a.py"}]
+
+    repo = Repo()
+    got = asyncio.run(index_reads.importers(repo, "o", "n", ["pkg/m.py", "pkg/m.py"]))  # type: ignore[arg-type]
+    assert got == {"app/a.py", "app/b.py"}
+    assert repo.asked == [
+        (
+            [file_symbol_id("pkg/m.py")],
+            {"direction": "callers", "edge_kinds": ["includes"], "limit": 50_000},
+        )
+    ]
 
 
 class _EdgeReads:

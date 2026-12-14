@@ -123,10 +123,8 @@ NEXT_STEP: dict[str, str] = {
     " check it.",
     "rebound_name": "The name is bound here other than by the target's declaration, or as"
     " both a type and a value; rename it in your editor.",
-    "dynamic_scope": "A JavaScript `with`, or `eval`, `exec`, `setattr`, `globals()`, `locals()`,"
-    " `vars()` (bare or through `builtins`), `__dict__`, a frame's `f_globals` or `f_locals`,"
-    " or the module looked up by `__name__` in `sys.modules` may bind names by computed ones"
-    " in this file; rename it in your editor.",
+    "dynamic_scope": "Code in this file may bind names by computed ones (`exec`, `setattr`,"
+    " `globals()`, a JavaScript `with`); rename it in your editor.",
     "structural_member": "An object literal may implement the type; rename the key if it does.",
     "keyword_argument": "A keyword argument may set this field;"
     " rename it if the call builds the owner.",

@@ -102,7 +102,8 @@ class Reads:
     sources: Mapping[str, tuple[str, bytes]]  # every file read -> (blob id, content)
     texts: Mapping[str, bytes]  # other files that hold the name: their lines are mentions
     # family files the plan does not read as code -> (cause, content): one site each, at
-    # the first occurrence, or line 0 when unread (`outside_index`, `unsupported_file`)
+    # the first occurrence, or line 0 when unread (`outside_index`, `unsupported_file`,
+    # and `star_import` for a star importer of the module set the build did not parse)
     unparsed: Mapping[str, tuple[str, bytes]]
     # files outside the index its denylist refuses -> (reason, content): mentions
     denied: Mapping[str, tuple[str, bytes]]
@@ -247,8 +248,7 @@ def _scan(data: bytes, old: str, grammar: str) -> list[int]:
 
 def _unread(r: Reads, old: str) -> list[Unresolved]:
     """A whole-file site of each file the build could not parse, for `bind` to keep or
-    drop: each late one, and each family file the plan does not read as code, at its
-    first occurrence."""
+    drop: each late one, and each file of `unparsed`, at its first occurrence."""
     out = [Unresolved(path, 0, "parse_deadline") for path in r.late]
     for path, (cause, data) in r.unparsed.items():
         lines = _scan(data, old, r.grammar)
