@@ -546,15 +546,16 @@ The attestation writes a version that names who confirmed it in `verified_by`, w
 `memory.history` lists, and moves the time a week on from then. A restatement of the
 same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new value on
 `memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way. A
-batch leaves the time of a conflicted row, of a row past its expiry or its `valid_to`, and
-of every row while the review rule or a writer's review decides the batch. On a row with
-a one-off `recheck_at` and no cadence, a confirmation clears a date that has passed and
-keeps one still ahead. If the limit changed, write the new value: it supersedes the old one as any
-revision does, and the cadence starts again from it. A touch, a lock, a status change
-and a tags-only update leave the time as it is. A `read_only` lock refuses a recheck
-field that would change the row's time: `memory.set` and `memory.pin` answer 423 with
-`refused_action` `expire`, as for an expiry, and `memory.update` refuses every revision
-of such a row.
+batch's restatement leaves the time of a conflicted row, of a row past its expiry or its
+`valid_to`, and of every row while the review rule or a writer's review decides the
+batch; a batch entry that writes a version over such a row confirms it, as `memory.set`
+does. On a row with a one-off `recheck_at` and no cadence, a confirmation clears a date
+that has passed and keeps one still ahead. If the limit changed, write the new value: it
+supersedes the old one as any revision does, and the cadence starts again from it. A
+touch, a lock, a status change and a tags-only update leave the time as it is. A
+`read_only` lock refuses a recheck field that would change the row's time: `memory.set`
+and `memory.pin` answer 423 with `refused_action` `expire`, as for an expiry, and
+`memory.update` refuses every revision of such a row.
 
 A recheck time never takes a row out of service. A row past its `valid_to` drops from
 search, and one past its expiry from `memory.get` and search (`memory.list` and
@@ -1752,9 +1753,10 @@ sends none; the same value with any of those changed is `memory.revised`. A retr
 same fields is a restatement and sends nothing; a retry that recomputes a relative expiry
 (`ttl_seconds`, a type's retention, the sensitive-data retention) moves `expires_at` and
 is `memory.revised`. `memory.bulk_set` skips any entry whose value equals the live row's:
-it writes no version and sends no event, even when the entry's tags, expiry or confidence
-differ, unless the entry confirms the row's recheck time
-([facts to recheck](#facts-to-recheck)): that writes a version, which is `memory.revised`.
+it writes no version and sends no event, even when the entry's tags or confidence differ.
+An entry that sets `ttl_seconds`, names another sensitivity, adds a pin, carries tags
+that change its scope, or confirms the row's recheck time
+([facts to recheck](#facts-to-recheck)) writes a version, which is `memory.revised`.
 In one `memory.bulk_set`, a key that an earlier entry of the batch wrote is
 `memory.revised`; if the batch's lookup of live keys fails, its revisions are announced as
 `memory.written`. A merge (`merged_into_key`) writes no version at your key and sends no
