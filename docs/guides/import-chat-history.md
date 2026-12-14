@@ -248,7 +248,7 @@ with the cause `a server replica that does not take source_class on
 memory.set_from_messages queued a call`. It exits with code 4 even when that was the last
 window, or when recording then turned out to be off, after a line that names the queue ids
 of those calls and the batch's tag, which their memories carry. A run that stops on an
-error keeps that error's exit code and prints the same line.
+error or on Ctrl-C keeps its own exit code and prints the same line.
 
 ### Undo an import
 
@@ -410,8 +410,8 @@ Ranking and the excerpt length are in
   stops it at the first turn refused, the same way, and exits 4 when a replica that
   ignores `source_class` had queued a call (above). With `--extract` the server refuses
   a window's extraction while logging is off, and the run stops before it writes that
-  window's turns. A window already queued when logging was turned off is extracted
-  whole, and the second run extracts its refused turns again.
+  window's turns. A window queued as logging was turned off, before the server saw the
+  change, is extracted whole, and the second run extracts its refused turns again.
 - **A zip turn is redacted and cut on the client** before the request. The client
   redacts private keys, tokens, secret assignments, and the caller's own token, then
   cuts the text to

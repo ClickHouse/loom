@@ -599,10 +599,10 @@ async def handle_memory_set_from_messages(
     memory_extract_declared_source_class is off: a build without the field would
     extract the request, or replay its queued payload, as `extracted`. A replay runs
     with the class it was queued with. A request that declares one extracts no turn
-    its caller removed from its session's thread (`_without_removed_turns`), and is
-    refused on the request path while its namespace does not record conversations: the
-    importer that sends it stops before it writes the window's turns, so a later run
-    sends the window again."""
+    its caller removed from its session's thread (`_without_removed_turns`). One that
+    declares `imported` is refused on the request path while its namespace does not
+    record conversations: the importer that sends it stops before it writes the
+    window's turns, which would be refused too, so a later run sends the window again."""
     from server.settings import settings as _settings
 
     if (
@@ -617,15 +617,15 @@ async def handle_memory_set_from_messages(
             field="source_class",
             reason="declared_source_class_off",
         )
-    if input.source_class is not None and not replayed:
+    if input.source_class == "imported" and not replayed:
         from server.knowledge.app.conversations import namespace_recording_enabled
 
         # A replay still runs: its window's turns may be stored.
         if not await namespace_recording_enabled(input.org, input.namespace):
             raise ValidationError(
-                "source_class is refused while the namespace does not record "
-                "conversations: an import stops before it writes the window's turns, and "
-                "sends the window again once recording is on",
+                "source_class imported is refused while the namespace does not record "
+                "conversations, since the imported turns would be refused too; a namespace "
+                "admin turns recording on with conversation.set_logging",
                 field="source_class",
                 reason="logging_disabled",
             )
