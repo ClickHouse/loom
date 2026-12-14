@@ -18,6 +18,30 @@ from server.settings import settings
 from tests.unit.test_code_extractor_stamp import CUR, _cfg, _Repo, _state
 
 
+@pytest.mark.parametrize("chained", [False, True])
+def test_definition_rewind_replays_earlier_collision_owners(chained):
+    paths = ["a.cpp", "b.cpp", "c.cpp", "d.cpp"]
+    detail = {
+        "phase": "edges",
+        "completed": True,
+        "definition_versions": dict.fromkeys(paths, 1),
+        "definition_through": paths[-1],
+        "definition_outputs": {"last": ["d.cpp", "digest", "1"]},
+        "definition_origins": {"last": "b.cpp"},
+        "through": "c.cpp",
+    }
+    if chained:
+        detail["definition_outputs"]["earlier"] = ["c.cpp", "digest", "1"]
+        detail["definition_origins"]["earlier"] = "a.cpp"
+    repair._rewind_to(detail, paths, "d.cpp")
+    assert detail["definition_through"] == ("" if chained else "a.cpp")
+    assert detail["definition_versions"] == ({} if chained else {"a.cpp": 1})
+    assert detail["definition_outputs"] == {}
+    assert detail["definition_origins"] == {}
+    assert detail["phase"] == "definitions" and not detail["completed"]
+    assert detail["through"] == ""
+
+
 @pytest.fixture
 def walk(monkeypatch: pytest.MonkeyPatch) -> Any:
     from unittest.mock import AsyncMock

@@ -368,6 +368,89 @@ async def test_definition_outputs_follow_global_winner_and_tombstone(corpus):
     )
 
 
+async def test_removed_collision_winner_replays_its_earlier_owner(corpus, monkeypatch):
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.ingest_reconcile import write_symbol_diff
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.extract.treesitter import parse_cpp
+
+    repo, cfg = corpus
+    cfg.git_dir = ""
+    cfg.label = "code"
+    paths = ["a.cpp", "b.cpp"]
+    bodies = dict.fromkeys(paths, b"int main() { return 0; }\n")
+    for path in paths:
+        await repo.insert_rows(
+            "code_files", [build_row("code_files", org=cfg.org, namespace=cfg.namespace, path=path)]
+        )
+
+    async def heal(_repo, _cfg, head, batch, **_kw):
+        stats = []
+        for path in batch:
+            result = FileIngestStats(path)
+            parsed = parse_cpp(path, bodies[path])
+            await write_symbol_diff(
+                repo, cfg.org, cfg.namespace, path, parsed.symbols, head, result
+            )
+            stats.append(result)
+        return SimpleNamespace(
+            files=len(batch), attempted=len(batch), errors=0, identical=0, file_stats=stats
+        )
+
+    monkeypatch.setattr("server.code.app.index.reconcile.heal", heal)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: None)
+    detail = {
+        "phase": "definitions",
+        "definition_versions": {},
+        "definition_outputs": {},
+        "definition_origins": {},
+        "definition_languages": ["cpp"],
+        "definition_through": "",
+        "definition_stages": ["symbol"],
+    }
+
+    async def page(path, head):
+        versions = await repo.live_file_publications(cfg.org, cfg.namespace)
+        await ingest_pass._rechunk_batch(
+            repo,
+            cfg,
+            head,
+            [path],
+            frozenset({"symbol"}),
+            {},
+            CodeIngestResult(),
+            None,
+            cursor=0,
+            total=2,
+            publications=versions,
+            definitions=detail["definition_outputs"],
+            origins=detail["definition_origins"],
+        )
+        detail["definition_versions"][path] = versions[path]
+        detail["definition_through"] = path
+
+    for path in paths:
+        await page(path, "head")
+    key = next(iter(detail["definition_outputs"]))
+    assert detail["definition_outputs"][key][0] == "b.cpp"
+    assert detail["definition_origins"][key] == "a.cpp"
+    bodies["b.cpp"] = b"// no definition\n"
+    await write_symbol_diff(
+        repo, cfg.org, cfg.namespace, "b.cpp", [], "next", FileIngestStats("b.cpp")
+    )
+    assert await repo.live_definition_outputs(cfg.org, cfg.namespace, paths, [key]) == {}
+    detail["phase"] = "edges"
+    assert await repair.validate_definitions(repo, cfg, detail, force=True)
+    assert detail["definition_through"] == ""
+    for path in paths:
+        await page(path, "next")
+    detail["phase"] = "edges"
+    assert not await repair.validate_definitions(repo, cfg, detail, force=True)
+    winner = await repo.live_definition_outputs(cfg.org, cfg.namespace, paths, [key])
+    assert winner[key][0] == "a.cpp"
+
+
 async def test_symbol_revision_counts_both_tiers_independent_of_publication_order(corpus):
     repo, cfg = corpus
     rows = [

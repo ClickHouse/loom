@@ -776,7 +776,9 @@ Names, kinds, signatures, return types and paths must match after writes flush.
 The highest symbol row version supplies the expectation for a shared key, independently
 of file-ingest completion order. This detects an
 old symbol writer followed by the heal's own file publication without requiring
-colliding files to hold the same key simultaneously. Definition pages check their
+colliding files to hold the same key simultaneously. Rewinding a winning path also
+replays each affected key's earliest contributing path, including collisions exposed
+by that rewind, so removing a winner can restore an earlier definition. Definition pages check their
 own paths; symbol publication hints bound reuse of the full inventory check during
 dependency repair. The last dependency page validates it again before completion.
 When a completed walk's captured head changes, its primary and consulted external Git paths

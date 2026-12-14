@@ -44,7 +44,7 @@ import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
-import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
+import { noteHookRan, notePromptUnrecorded, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -1658,8 +1658,10 @@ export function attributeHook(payload) {
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
   armSendGate(payload);
-  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  // The status check compares Codex's tool hold with the Loom tool calls that
+  // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
+  notePromptUnrecorded(process.argv[2] || "", payload.session_id, hookClient());
   return payload;
 }
 

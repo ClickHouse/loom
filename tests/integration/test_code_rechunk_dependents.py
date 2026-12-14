@@ -25,6 +25,41 @@ from tests.integration.test_code_reconcile_dependents import (
 pytestmark = pytest.mark.asyncio
 
 
+async def _completed_definition_walk(repo: Any, cfg: Any, target: str) -> None:
+    from server.code.app.index import rechunk_dependents
+    from server.code.domain.extract import extractor_stamp
+
+    versions = await repo.live_file_publications(cfg.org, cfg.namespace)
+    paths = sorted(versions)
+    outputs = await repo.live_definition_outputs(cfg.org, cfg.namespace, paths, [])
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        "extractor_stamp",
+        target,
+        detail=json.dumps({"completed": True, "stages": ["symbol"], "languages": []}),
+    )
+    for stage, stamp in extractor_stamp.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    for lang, stamp in extractor_stamp.language_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_lang_{lang}", stamp)
+    await rechunk_dependents.write(
+        repo,
+        cfg,
+        {
+            "target": target,
+            "phase": "edges",
+            "through": "",
+            "definition_versions": versions,
+            "definition_outputs": outputs,
+            "definition_origins": {key: output[0] for key, output in outputs.items()},
+            "definition_through": paths[-1] if paths else "",
+            "definition_stages": ["symbol"],
+            "definition_languages": [],
+        },
+    )
+
+
 @pytest.mark.parametrize("ancestor", [False, True], ids=["deleted", "live-ancestor"])
 async def test_deleted_header_with_live_index_rows_cannot_complete_a_stale_caller(
     env, monkeypatch, ancestor
@@ -56,12 +91,7 @@ async def test_deleted_header_with_live_index_rows_cannot_complete_a_stale_calle
     (work / header).unlink()
     head = _commit(work, {})
     target = es.extractor_stamp()
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
-    )
-    for stage, stamp in es.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
-    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    await _completed_definition_walk(repo, cfg, target)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     result = CodeIngestResult()
@@ -114,12 +144,7 @@ async def test_captured_header_write_and_deletion_refresh_ordinary_readers(env, 
     head = _commit(work, {header: new})
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     target = es.extractor_stamp()
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
-    )
-    for stage, stamp in es.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
-    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    await _completed_definition_walk(repo, cfg, target)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     result = CodeIngestResult()
@@ -170,12 +195,7 @@ async def test_old_pinned_repair_restores_new_primary_edges_with_unchanged_corpu
     new_head = _commit(work, {path: new})
     await _index(repo, cfg, embedder, new_head, [path])
     target = es.extractor_stamp()
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
-    )
-    for stage, stamp in es.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
-    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    await _completed_definition_walk(repo, cfg, target)
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
@@ -232,12 +252,7 @@ async def test_compiler_definition_restore_during_lookup_replays_the_page(
     digest = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
     publications = await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
     target = es.extractor_stamp()
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
-    )
-    for stage, stamp in es.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
-    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    await _completed_definition_walk(repo, cfg, target)
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
@@ -296,25 +311,27 @@ async def test_completed_receipt_without_symbol_digest_retires_a_removed_target(
     from server.code.app.index import rechunk_dependents as repair
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.code.domain.extract import extractor_stamp as es
+    from server.code.store.index.rows import build_row
     from server.settings import settings
 
     repo, cfg, work, embedder = env
     caller, definer = "src/a.cpp", "src/b.cpp"
-    head = _commit(
-        work,
-        {
-            caller: b"int caller() { return left(); }\n",
-            definer: b"int left() { return 1; }\n",
-        },
+    head = _commit(work, {caller: b"int caller() { return left(); }\n"})
+    symbol = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path=definer,
+        tier="scip",
+        qualified_name="left",
+        symbol_id="compiler-left",
+        name="left",
+        kind="function",
     )
-    await _index(repo, cfg, embedder, head, [definer, caller])
+    await repo.insert_rows("code_symbols", [symbol])
+    await _index(repo, cfg, embedder, head, [caller])
     target = es.extractor_stamp()
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
-    )
-    for stage, stamp in es.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
-    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    await _completed_definition_walk(repo, cfg, target)
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
@@ -327,9 +344,10 @@ async def test_completed_receipt_without_symbol_digest_retires_a_removed_target(
     assert saved["completed"]
     calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
     assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["left"]
+    assert [e["to_symbol_id"] for e in calls if e["edge_kind"] == "calls"] == ["compiler-left"]
     saved.pop("symbol_revision")
     await repair.write(repo, cfg, saved)
-    rows = await repo.live_symbols_for_path(cfg.org, cfg.namespace, definer, "treesitter")
+    rows = await repo.live_symbols_for_path(cfg.org, cfg.namespace, definer, "scip")
     assert [r["name"] for r in rows] == ["left"]
     await repo.insert_rows("code_symbols", [repo.tombstone_of("code_symbols", r) for r in rows])
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
@@ -437,15 +455,7 @@ async def test_a_primary_read_failure_retries_before_publishing_completion(
     helper = await _helper_id(repo, cfg)
     assert await _declined(repo, cfg, caller)
     assert not await _edges_to(repo, cfg, caller, helper)
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        "extractor_stamp",
-        extractor_stamp.extractor_stamp(),
-        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await _completed_definition_walk(repo, cfg, extractor_stamp.extractor_stamp())
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
@@ -507,15 +517,7 @@ async def test_suffix_reexport_edit_rebinds_an_already_repaired_importer(
     with git_text_source(cfg.git_dir, head):
         await _index(repo, cfg, embedder, head, paths[::-1])
     current = extractor_stamp.extractor_stamp()
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        "extractor_stamp",
-        current,
-        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await _completed_definition_walk(repo, cfg, current)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
@@ -597,15 +599,7 @@ async def test_successive_partial_dependency_pages_bind_every_caller(
         assert await _declined(repo, cfg, path)
         assert not await _edges_to(repo, cfg, path, helper)
     current = extractor_stamp.extractor_stamp()
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        "extractor_stamp",
-        current,
-        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await _completed_definition_walk(repo, cfg, current)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 3)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
@@ -679,15 +673,7 @@ async def test_ordinary_definition_edits_reopen_the_completed_prefix(env, monkey
     await _index(repo, cfg, embedder, head, [caller, definer])
     helper = await _helper_id(repo, cfg)
     current = extractor_stamp.extractor_stamp()
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        "extractor_stamp",
-        current,
-        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await _completed_definition_walk(repo, cfg, current)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
@@ -719,7 +705,10 @@ async def test_ordinary_definition_edits_reopen_the_completed_prefix(env, monkey
     assert visited == [caller] + ([definer] if completed else []) + [caller]
     assert await _edges_to(repo, cfg, caller, helper) == []
     assert await _declined(repo, cfg, caller)
-    await step()
+    for _ in range(4):
+        await step()
+        if not rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace)):
+            break
     assert not rechunk_dependents.pending(await repo.all_state(cfg.org, cfg.namespace))
 
 
@@ -874,15 +863,7 @@ async def test_required_header_limit_preserves_graph_and_classifies_page_progres
         for path in callers
     }
     current = extractor_stamp.extractor_stamp()
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        "extractor_stamp",
-        current,
-        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await _completed_definition_walk(repo, cfg, current)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
@@ -939,7 +920,7 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
     legacy_completed: bool,
     transient_failure: bool,
 ) -> None:
-    from server.code.app.index import ingest_parse, ingest_pass
+    from server.code.app.index import ingest_parse, ingest_pass, rechunk_dependents
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.code.domain.extract import extractor_stamp
     from server.settings import settings
@@ -1044,6 +1025,7 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
     if legacy_completed:
         from server.code.app.index.reconcile import heal
 
+        # The legacy marker certifies definitions, not the untouched caller outputs.
         with git_text_source(cfg.git_dir, head):
             for path in [caller, definer]:
                 healed = await heal(
@@ -1052,7 +1034,7 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
                     head,
                     [path],
                     embedder=embedder,
-                    stages=frozenset(stages),
+                    stages=frozenset({"symbol"}),
                     live_hashes=await repo.live_file_hashes(cfg.org, cfg.namespace),
                 )
                 assert healed.errors == 0
@@ -1061,7 +1043,7 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
             cfg.namespace,
             "extractor_stamp",
             "new-extractor",
-            detail=json.dumps({"completed": True, "stages": sorted(stages)}),
+            detail=json.dumps({"completed": True, "stages": ["symbol"]}),
         )
         for stage, stamp in stages.items():
             await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
@@ -1071,11 +1053,12 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
         state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
-        detail = json.loads(state["extractor_stamp"]["detail"])
+        detail = rechunk_dependents.read(state)
         if detail.get("completed"):
             break
     else:
         pytest.fail("migration never completed")
+    assert json.loads(state["extractor_stamp"]["detail"])["completed"]
     assert len(result.errors) == int(transient_failure)
     assert repairs == ([[caller]] if transient_failure else []) + [[caller], [definer]]
     assert _commit_id(work) == head, "the source repository did not change"
@@ -1117,15 +1100,7 @@ async def test_a_definition_added_after_the_last_revision_check_rebinds_the_call
     current = extractor_stamp.extractor_stamp()
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        "extractor_stamp",
-        current,
-        detail=json.dumps({"completed": True, "stages": ["symbol"]}),
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await _completed_definition_walk(repo, cfg, current)
     original = repo.set_state
     changed = False
 
