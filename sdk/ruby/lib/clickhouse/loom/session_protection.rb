@@ -46,10 +46,10 @@ module ClickHouse
       NODE_LIMIT = 10_000
       TEXT_BYTE_LIMIT = 4 * 1024 * 1024
 
-      # A character of a text block that is not padding. Padding is every character the
-      # walk of another client trims from a block before it looks for the brace (Unicode
-      # white space, U+001C to U+001F, U+FEFF), and NUL.
-      UNPADDED = /[^[:space:]\u0000\u001c-\u001f\ufeff]/
+      # A character of a text block that is not padding. Padding is what a text block may
+      # carry around the object it holds: Unicode white space, U+001C to U+001F, U+FEFF and
+      # NUL, written out as the 31 characters every client's walk drops.
+      UNPADDED = /[^\u0000\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/
       private_constant :UNPADDED
 
       module_function

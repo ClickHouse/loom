@@ -878,9 +878,10 @@ async def _still_held(
 ) -> bool:
     """Whether one writer's live rows under the two keys still hold the two texts a pair
     recorded. A probe that fails reads as held: the wider exception already granted
-    stays, never a rebinding the server could not prove. The read is sequential, since
-    a replica that has not applied an edit still holds the recorded text; a projection
-    of the memory authority that is behind the edit still reads as held."""
+    stays, never a rebinding the server could not prove. Under ClickHouse the read is
+    sequential, since a replica that has not applied an edit still holds the recorded
+    text; under Postgres the heads answer, so an edit loom.memory has not received yet
+    counts."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:

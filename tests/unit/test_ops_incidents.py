@@ -481,10 +481,10 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
     monkeypatch,
 ) -> None:
     """The rollup keeps no namespace or user: a member's `*` token, an org admin narrowed
-    to some namespaces or pinned to one user, a token an org admin delegated (capped at
-    admin, since `org_admin` is never delegated, flat or per namespace), an org-wide token
-    that names no org, and no token where one is required read no counts, and each answer
-    says so in `requests`."""
+    to some namespaces or pinned to one user, an org admin's token that carries a role per
+    namespace, a token an org admin delegated (capped at admin, since `org_admin` is never
+    delegated, flat or per namespace), an org-wide token that names no org, and no token
+    where one is required read no counts, and each answer says so in `requests`."""
     import time
 
     from server.auth.delegation import delegate
@@ -521,6 +521,7 @@ async def test_only_a_caller_that_reads_the_org_whole_reads_its_request_counts(
         await _incidents(auth=child),
         await _incidents(auth=per_namespace),
         await _incidents(auth=_token(namespaces=("team",), roles=admin)),
+        await _incidents(auth=_token(roles=admin, ns_roles=(("team", "viewer"),))),
         await _incidents(auth=_token(roles=admin, read_scope="own_user", read_user_id="ada")),
         await _incidents(org="*", auth=_token(org="*", roles=admin)),
         await _incidents(org="", auth=_token(org="*", roles=admin)),

@@ -11,6 +11,9 @@ TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
 `entries[].<name>` and must name a proof."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    # A read that asked for the reading order: an older server answers the stored order,
+    # and names `order` in `ignored_args`.
+    "code.review_brief": {"order": ""},
     # The switches of automatic anchors; a server that stores a namespace's rules answers
     # them in `document_rules`.
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
@@ -35,6 +38,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # hidden passages answers alike with or without `include_hidden`.
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
+    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
     "knowledge.list": {
         "delimiter": "",
         "mine": "",

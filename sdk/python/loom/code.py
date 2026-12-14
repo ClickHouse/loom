@@ -18,7 +18,7 @@ you did with the results via `outcome(...)` — it feeds ranking quality.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
@@ -667,6 +667,7 @@ class CodeClient:
         token_budget: int = 0,
         store: bool = True,
         open: bool = False,
+        order: Literal["stored", "reading"] = "stored",
     ) -> dict[str, Any]:
         """A merged PR's review brief: the point read of the
         sectioned facts the ingest built at merge — paths, symbols, tests,
@@ -682,7 +683,12 @@ class CodeClient:
         caches).
         `open=True` briefs an OPEN PR's head on the mirror
         against its merge-base, the functions it adds seeded through the
-        post-image overlay; `overlay` / `overlay_head_sha` on the answer."""
+        post-image overlay; `overlay` / `overlay_head_sha` on the answer.
+        `order="reading"` adds `sections.symbols.steps`: the served symbol rows in call
+        order (entry points, their callees depth first, then the PR's test files), the
+        first step on each file with the decisions and conventions on it; the answer's
+        `order` says which order was served. Raises `NotAppliedError` when the server
+        names `order` in `ignored_args` (a server that does not serve it)."""
         body: dict[str, Any] = {"pr_number": pr_number, "tier": tier, "sections": sections or []}
         for key, value in (
             ("merge_sha", merge_sha),
@@ -694,6 +700,8 @@ class CodeClient:
             body["store"] = False
         if open:
             body["open"] = True
+        if order != "stored":  # sent only when asked: an older server names it ignored
+            body["order"] = order
         return await self._agent.transport.post("/v1/code.review_brief", body)
 
     async def examples(

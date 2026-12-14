@@ -782,6 +782,9 @@ type ConfirmIn = wire.ConfirmIn
 // ConfirmResultOut is a model used by Loom operations.
 type ConfirmResultOut = wire.ConfirmResultOut
 
+// ConfirmShares is a model used by Loom operations.
+type ConfirmShares = wire.ConfirmShares
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
 
@@ -1486,6 +1489,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
+
+// FindingSection is a model used by Loom operations.
+type FindingSection = wire.FindingSection
 
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
@@ -2497,6 +2503,9 @@ type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
+
+// LowPrecision is a model used by Loom operations.
+type LowPrecision = wire.LowPrecision
 
 // MCPUse is a model used by Loom operations.
 type MCPUse = wire.MCPUse
@@ -3737,6 +3746,9 @@ type PostingsState = wire.PostingsState
 // Precision is a model used by Loom operations.
 type Precision = wire.Precision
 
+// PrecisionBucket is a model used by Loom operations.
+type PrecisionBucket = wire.PrecisionBucket
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -4003,6 +4015,9 @@ type RepoAnchorTotals = wire.RepoAnchorTotals
 
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
+
+// RepoPrecision is a model used by Loom operations.
+type RepoPrecision = wire.RepoPrecision
 
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
