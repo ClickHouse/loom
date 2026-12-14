@@ -147,6 +147,8 @@ operation list. A command that did not declare and is refused for it says so on 
 error. A command that declares withholds an answer it cannot check (a body that is not a
 JSON object, such as a proxy's error page): it ends with
 `Session protection state could not be confirmed` and exit code 1, and does not retry.
+`loom call <op> --help` prints the installed SDK's fields for the op instead, with that
+reason on standard error, and exits 0.
 
 `Session.resume()` and `history()` are automatic reads. The first marked recall can
 return after durable observation; a marked pack skips the optional history request.
