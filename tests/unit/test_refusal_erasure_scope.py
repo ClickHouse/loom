@@ -58,8 +58,9 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
 ) -> None:
     conn = _Ledger(*erasures)
     if waits:
+        # Its own class: a sender holds back only that scope and counts no attempt.
         with pytest.raises(
-            BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
+            refusals.ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
         ):
             await refusals.check_postgres(conn, [_ROW])
     else:
@@ -333,7 +334,7 @@ async def test_the_clickhouse_policy_read_waits_only_for_an_erasure_that_may_rea
     )
     if waits:
         with pytest.raises(
-            BackendUnavailableError, match="waits for an unfinished erasure that may reach it"
+            refusals.ErasureUnfinished, match="waits for an unfinished erasure that may reach it"
         ):
             await refusals.check_clickhouse(ch, [_ROW])
     else:

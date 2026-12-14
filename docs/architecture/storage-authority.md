@@ -1337,18 +1337,19 @@ Erasure pages order among themselves on the organization's refusal lock, which n
 takes: a namespace page shares it and a user page holds it exclusively, so no other
 erasure removes rows of a user page's cut between its read and its namespace locks.
 Between pages the erasure holds no lock: publishers and a migration's lock wait for at
-most one page. The open ledger row of the erasure refuses every commit it may reach, on
-a page and between pages: a user erasure's, every memory write of the organization
-([memory consent](memory-consent.md)). A commit that has not taken
-its refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
-erasure refuses a write of a memory the erasure removed, and a verdict in flight that
-links one is reached again. A ClickHouse send is refused at once the same way: a flush
-whose send an erasure refuses sends each commit alone, so only the erased scope's are
-left to the delivery worker; a delivery pass releases that namespace's claims and goes
-on to the next; and the embedding worker leaves that namespace's stubs for its next
-pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is answered the
-same way: the flush sends each commit alone, and a delivery pass releases that
-namespace's claims with no attempt counted.
+most one page. The open ledger row of the erasure refuses every commit it may reach, on a
+page and between pages: a user erasure's, every memory write of the organization
+([memory consent](memory-consent.md)). A commit that has not taken its refusal locks yet
+answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuses a write
+of a memory the erasure removed, and a verdict in flight that links one is reached again.
+A ClickHouse send is refused at once the same way: a flush whose send an erasure refuses
+sends each commit alone, so only the erased scope's are left to the delivery worker; a
+delivery pass releases that namespace's claims and goes on to the next; and the embedding
+worker leaves that namespace's stubs for its next pass. A send the open ledger row refuses
+(`refusals.ErasureUnfinished`) is held back with no attempt counted: the flush sends each
+commit alone; a delivery pass releases each claim the row refuses, so a session erasure
+holds back only its own session's, and publishes the others; and the embedding worker
+leaves that namespace's stubs for its next pass.
 A commit that holds the locks makes the erasure wait, and the erasure removes what
 that commit wrote in the erased scope. A user's page takes, before the user's own rows,
 the consolidated rows those rows fed in their own namespace, so a user row leaves in the

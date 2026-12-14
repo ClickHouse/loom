@@ -4483,39 +4483,29 @@ async def test_a_postgres_error_in_the_last_stub_ends_the_pass_uncounted(
     assert seen["counted"] == [] and seen["released"] == [1]
 
 
-@pytest.mark.parametrize("held", ["RefusalLocked", "ErasureUnfinished"])
 @pytest.mark.parametrize("where", ["batch", "alone", "stub"])
 @pytest.mark.asyncio
 async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
-    monkeypatch: pytest.MonkeyPatch, where: str, held: str
+    monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
-    """An erasure holding namespace a's refusal lock, or an unfinished erasure that may
-    reach a, answers its publishes at once, from a's batch, from a claim sent alone
-    after the batch was refused, or from a spent claim's stub: with ClickHouse up, a's
-    claims are released uncounted and b's are published."""
-    from server.core import ch_errors
+    """An erasure holding namespace a's refusal lock answers its publishes at once, from
+    a's batch, from a claim sent alone after the batch was refused, or from a spent
+    claim's stub: a's claims are released uncounted and b's are published."""
     from server.memory.app import pg_delivery
     from server.memory.store import refusals
     from server.settings import settings
-
-    refusal = getattr(refusals, held)
-
-    async def _answers() -> bool:
-        return True
-
-    monkeypatch.setattr(ch_errors, "clickhouse_answers", _answers)
 
     async def _publish(batch: list[Any]) -> None:
         if batch[0].namespace != "a":
             return
         if where == "alone" and len(batch) > 1:
             raise RuntimeError("ClickHouse refused a row")
-        raise refusal("an erasure holds the namespace")
+        raise refusals.RefusalLocked("an erasure holds the namespace")
 
     seen = _delivery_pass(monkeypatch, _publish)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusal("an erasure holds the namespace")
+        raise refusals.RefusalLocked("an erasure holds the namespace")
 
     attempts = 0
     if where == "stub":
@@ -4529,6 +4519,39 @@ async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
     assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
     assert seen["released"] == [1, 2] and seen["counted"] == []
     assert seen["published"][-1] == [3]
+
+
+@pytest.mark.parametrize("where", ["batch", "alone", "stub"])
+@pytest.mark.asyncio
+async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A session erasure's ledger row refuses only its own session's claim (1), whether
+    that claim comes in the namespace's batch, alone, or as a spent claim's stub: it is
+    released uncounted, and the other sessions' claims in the namespace are published in
+    the same pass."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import refusals
+    from server.settings import settings
+
+    async def _publish(batch: list[Any]) -> None:
+        if any(c.seq == 1 for c in batch):
+            raise refusals.ErasureUnfinished("an erasure may reach session s1")
+
+    seen = _delivery_pass(monkeypatch, _publish)
+
+    async def _stub(c: Any, run: Any) -> bool:
+        raise refusals.ErasureUnfinished("an erasure may reach session s1")
+
+    erased = _pass_claim(1, ns="a", taken_over=where == "alone")
+    if where == "stub":
+        monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
+        erased = _pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts)
+    claims = [erased, _pass_claim(2, ns="a"), _pass_claim(3, ns="a")]
+    assert await pg_delivery.publish_claims(claims, refused=[]) == (2, 0)
+    assert seen["released"] == [1] and seen["counted"] == []
+    published = {"batch": [[1, 2, 3], [1], [2], [3]], "alone": [[2, 3], [1]], "stub": [[2, 3]]}
+    assert seen["published"] == published[where]
 
 
 @pytest.mark.asyncio

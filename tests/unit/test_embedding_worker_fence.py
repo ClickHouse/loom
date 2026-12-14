@@ -175,13 +175,14 @@ async def test_a_stub_naming_no_customer_is_given_up_on_without_a_model_call(
     assert [r["memory_key"] for r in rows if r["embedding_dim"] == 3] == ["k2"]
 
 
+@pytest.mark.parametrize("held", ["RefusalLocked", "ErasureUnfinished"])
 @pytest.mark.asyncio
 async def test_an_erasure_holding_one_org_holds_back_only_its_vectors(
-    worker_env, monkeypatch
+    worker_env, monkeypatch, held: str
 ) -> None:
-    """A pass sends every org's vectors together. When an erasure holds one org's refusal
-    lock, the others' vectors are sent again a namespace at a time and land, and the held
-    org's stub waits for the next pass."""
+    """A pass sends every org's vectors together. When an erasure holds one org, by its
+    refusal lock or its unfinished ledger row, the others' vectors are sent again a
+    namespace at a time and land, and the held org's stub waits for the next pass."""
     from server.memory import store as memory_repo
     from server.memory.store import refusals
 
@@ -191,7 +192,7 @@ async def test_an_erasure_holding_one_org_holds_back_only_its_vectors(
     async def insert_rows(rows, *a, **kw):
         sent.append({r["org"] for r in rows})
         if any(r["org"] == "held" for r in rows):
-            raise refusals.RefusalLocked("an erasure holds the organization")
+            raise getattr(refusals, held)("an erasure holds the organization")
         return rows
 
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
