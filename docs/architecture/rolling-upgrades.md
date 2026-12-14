@@ -5267,8 +5267,9 @@ full stop covers it.
      and a page N-1 deletes or moves keeps its edges, inert, since effects skip a page
      that is not live and a move by N-1 carries none. N's delete closes a page's source
      mark `document_deleted` whether or not the page holds anchors, and N-1's restore
-     reopens what a delete closed only when that delete tombstoned anchor rows: a page
-     without anchors that N deleted and N-1 restores comes back with no open source mark
+     reopens what a delete closed only when that delete tombstoned anchor rows less than
+     six days before (N's reopens the source mark after any delete): a page without
+     anchors that N deleted and N-1 restores comes back with no open source mark
      while its edges keep their `revised` or `deleted` state, and the links leg raises a
      part only on a change it observes in a source. Until one of its sources changes
      again, or the page is rebuilt from its sources' live text, N serves it with

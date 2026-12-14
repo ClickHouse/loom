@@ -1678,37 +1678,35 @@ async def carry_code_state(
 
 
 async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: datetime) -> None:
-    """A restored document's code state as its delete left it (under the claim, after the
+    """A restored document's state as its delete left it (under the claim, after the
     restore's publish and before its effects): the anchor rows and the parse record that
     delete tombstoned live again, and the episodes it closed `document_deleted` open again.
 
     The delete's effects wrote every tombstone and close at one instant, which the parse
     record's tombstone keeps to the millisecond. The document's own tombstone
     (`doc.superseded_at`) is stored to the second and taken before its effects ran, so a
-    record tombstoned before it is an older delete's, and nothing is revived. Nor is a
-    delete within a day of the tombstone purge: the purge pages each table on its own, so
-    it may have taken the anchors and left the record, and a record revived without them
-    would read current. The restore's effects parse the text again instead."""
+    record tombstoned before it is an older delete's, and no code state is revived. Nor
+    is it for a delete within a day of the tombstone purge: the purge pages each table on
+    its own, so it may have taken the anchors and left the record, and a record revived
+    without them would read current. The restore's effects parse the text again instead.
+    A page's source mark opens again in every case: the purge takes no episode, and the
+    restore's effects raise a part only on a source change they observe."""
     deleted_at = doc.superseded_at
     if deleted_at is None:
         return
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     rec, rows = await _held_record(org, ns, uri, with_tombstones=True)
-    if rec is None or rec["tombstoned_at"] is None or rec["tombstoned_at"] < deleted_at:
-        return
-    gone_at = rec["tombstoned_at"]
-    if gone_at <= at - _REVIVE_WITHIN:
-        return
-    gone = [r for r in rows if r["tombstoned_at"] == gone_at]
-    # read whatever the delete tombstoned: a source mark it closed holds no row's part
+    gone_at = _code_gone_at(rec, deleted_at, at)
     with sequential_reads():
-        episodes = await document_marks.closed_by_delete(org, ns, uri, gone_at)
-    wave = WavePlan(
-        anchors=[
+        closed = await document_marks.closed_by_delete(org, ns, uri, gone_at or deleted_at)
+    wave = WavePlan()
+    if rec is not None and gone_at is not None:
+        gone = [r for r in rows if r["tombstoned_at"] == gone_at]
+        wave.anchors = [
             anchor_row(r, version=version_after(r["version"], at), actor=actor, tombstoned_at=None)
             for r in gone
-        ],
-        parses=[
+        ]
+        wave.parses = [
             cast(
                 ParseRow,
                 {
@@ -1719,12 +1717,24 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
                     "version": version_after(rec["version"], at),
                 },
             )
-        ],
-        touched={(org, r["code_namespace"]) for r in gone if r["code_namespace"]},
-    )
-    for m in episodes:
-        wave.marks.add(org, _identity(restored), before=None, after=reopened(m, at=at), actor=actor)
-    await write_wave(wave, at=at)
+        ]
+        wave.touched = {(org, r["code_namespace"]) for r in gone if r["code_namespace"]}
+    for m in closed:
+        if gone_at is not None or m.cause == "source":
+            reopen = reopened(m, at=at)
+            wave.marks.add(org, _identity(restored), before=None, after=reopen, actor=actor)
+    if wave.parses or wave.marks:
+        await write_wave(wave, at=at)
+
+
+def _code_gone_at(rec: ParseRow | None, deleted_at: datetime, at: datetime) -> datetime | None:
+    """The instant the delete a restore at `at` undoes tombstoned `rec`, when its code
+    state comes back: None for no record, one an older delete tombstoned (before
+    `deleted_at`, the document's own tombstone) and one `_REVIVE_WITHIN` or more old."""
+    gone_at = rec["tombstoned_at"] if rec is not None else None
+    if gone_at is None or gone_at < deleted_at or gone_at <= at - _REVIVE_WITHIN:
+        return None
+    return gone_at
 
 
 # a day inside the tombstone purge's horizon, so no table's purge has run on a younger

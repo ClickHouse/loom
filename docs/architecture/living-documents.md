@@ -410,7 +410,8 @@ document's file and its author, and the client channel
 A move carries the open marks and the anchors to where the document went. A restore less
 than six days after its delete brings back what the delete closed and tombstoned; a later
 one parses the text again, since the tombstone purge, which pages each table on its own,
-may have taken part of it.
+may have taken part of it. A page's source mark opens again after any restore, since the
+purge takes no episode (`anchoring.revive`).
 
 Marks are user state, not derived state: a re-parse of unchanged text closes no part and
 opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
@@ -827,8 +828,9 @@ write stored. A wave reads the open marks of all its documents at once, beside t
 parse records (`WaveReads`), whatever a record holds, since a page built from sources
 holds its source mark without any anchor. So a metadata write whose parse record is
 still current, which inserts nothing, answers a current `marks_open` too, and a delete
-or a move closes a source mark as it closes a code mark. A restore opens again every
-mark its delete closed, whether or not that delete tombstoned an anchor row. A write
+or a move closes a source mark as it closes a code mark. A restore opens again the
+source mark its delete closed, whatever the record holds and however long ago the delete
+ran, and its code marks only when it brings back what the delete tombstoned. A write
 whose effects were deferred (`AnchorOutcome.deferred`) answers neither list from them.
 
 **Close precedence.** A part one write closes for several reasons records one: the first
@@ -1471,7 +1473,8 @@ address and a heads read per form field's worth of its addresses; a parse-record
 field's worth of the sources found; and the declaring pages' live edges, a form field's
 worth of pages a read. Every unusable entry is refused with one text, and an unverified
 permission answers 503. Under the page's claim,
-`link_effects.plan_links` reads the page's edges and its source mark once and plans
+`link_effects.plan_links` reads the page's edges, takes its source mark from the
+wave's open-marks read (`WaveReads`) and plans
 `document_links.plan_derived`'s diff into the wave: new edges, carried ones, a rebuild
 at the live revision (its part closes `rebuilt`), an older revision (revised, a part
 opened at once), dropped sources (ended, their parts closed `source_dropped`). The edge
