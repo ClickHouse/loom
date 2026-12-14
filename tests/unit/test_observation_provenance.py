@@ -216,3 +216,46 @@ async def test_a_declared_request_extracts_no_turn_removed_from_its_thread(
     no_session = _set_from_messages_input(source_class="imported", messages=turns("m1", "m2"))
     await handler.handle_memory_set_from_messages(no_session)
     assert asked == [] and ran[1:] == [(["m1", "m2"], []), (["m1", "m2"], [])]
+
+
+@pytest.mark.asyncio
+async def test_the_removed_turn_read_answers_for_the_callers_own_turns_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the tombstone read behind a declared request counts a turn another
+    writer removed from the thread: msg ids are hashes of a turn's text, and a request
+    left with no message answers without a queue id, so any writer in the namespace
+    could confirm guessed text in a turn another person imported and then undid."""
+    import server.knowledge.app.conversations as conversations
+
+    me = ("human:a@x.io", "process:a-token")
+    tombstones = [
+        {"msg_id": "m1", "writer": "human:b@x.io"},
+        {"msg_id": "m2", "writer": me[1]},
+    ]
+    reads: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> Any:
+            assert "AND writer IN {writers:Array(String)}" in sql
+            reads.append(params)
+            return [
+                {"msg_id": r["msg_id"]}
+                for r in tombstones
+                if r["msg_id"] in params["mids"] and r["writer"] in params["writers"]
+            ]
+
+    writers: tuple[str, ...] = me
+
+    async def writer_list(org: str, owner: str) -> tuple[str, ...]:
+        assert (org, owner) == ("o", me[0])
+        return writers
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(conversations, "session_owner", lambda: me[0])
+    monkeypatch.setattr(conversations, "my_writer_list", writer_list)
+    assert await conversations.removed_turns("o", "n", "a", "s", ["m1", "m2", "m3"]) == {"m2"}
+    assert reads[0]["writers"] == sorted(me)
+    writers = ()
+    assert await conversations.removed_turns("o", "n", "a", "s", ["m1", "m2"]) == set()
+    assert len(reads) == 1  # no writer: nothing is read

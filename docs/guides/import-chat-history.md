@@ -173,7 +173,8 @@ only the last turn's time counts. Run the import again once the session is close
 For each Claude Code, Codex or Cursor session, `--apply` queues a
 `memory.set_from_messages` call per window of turns, as the plugins do: up to 200 turns
 and 120,000 characters a window, each message cut to 6,000 characters, with up to 20
-earlier turns of the session as context. A window shorter than two turns, without a user
+earlier turns of the session as context, none of them older than the namespace's
+conversation retention. A window shorter than two turns, without a user
 turn, or under 40 bytes of text is not sent. When the last window of a long session would
 be one of those (its 201st turn alone, or the turns after its last prompt), the window
 before it gives up as few turns as make it one the plugins send. The other clients'
@@ -433,6 +434,11 @@ Ranking and the excerpt length are in
 - **Extraction runs on the server's model** for every window `--apply` queues. A turn
   older than the namespace's conversation retention is neither stored nor sent for
   extraction. See [extraction](../features/memory/extraction.md).
+- **What the session's own Loom calls wrote can be stored again.** The plugins send the
+  text a session's Loom tool calls wrote or were served with each window, and the server
+  drops a fact that restates it. The import reads turns, not tool calls, so it sends
+  none: a fact a session wrote with `memory.set`, or read back from Loom, can be stored
+  again as `imported`. Find it by the batch's tag and delete it with `memory.delete`.
 - **A retried window is extracted after the later ones.** When the server's extraction
   of a window fails, it tries again after a wait, and meanwhile extracts the session's
   later windows. A request to forget in one of those finds nothing of the failed window

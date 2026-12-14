@@ -2,7 +2,10 @@
 not hold yet, cut into windows the size the coding-agent plugins send, and the
 `memory.set_from_messages` body of each, built as `sessionMemoryBody` in the plugins'
 lib/session-memory.mjs builds one, less what only a live session knows (its run, its
-branch and lineage) and the capture review fields. No I/O."""
+branch and lineage), the capture review fields and `session_values`. The plugins read
+`session_values` from the transcript rows of the session's own Loom tool calls, and the
+server drops a fact that restates one; an import reads turns, not tool calls, so a fact
+those calls wrote or were served can be stored again as `imported`. No I/O."""
 
 from __future__ import annotations
 
@@ -71,6 +74,11 @@ class Window:
     last: int
 
 
+def _past(t: ExportTurn, cutoff: datetime | None) -> bool:
+    """Whether turn `t` is older than the namespace's retention `cutoff`."""
+    return cutoff is not None and t.ts is not None and t.ts < cutoff
+
+
 def windows(
     turns: Sequence[ExportTurn], stored: Collection[str], cutoff: datetime | None
 ) -> list[Window]:
@@ -82,7 +90,7 @@ def windows(
     groups: list[list[tuple[int, ExportTurn]]] = []
     chars = 0
     for i, t in enumerate(turns):
-        if t.msg_id in stored or (cutoff is not None and t.ts is not None and t.ts < cutoff):
+        if t.msg_id in stored or _past(t, cutoff):
             continue
         size = len(clip(t.content))
         if groups and len(groups[-1]) < MAX_TURNS and chars + size <= MAX_TOTAL_CHARS:
@@ -134,16 +142,19 @@ def window_body(
     turns: Sequence[ExportTurn],
     window: Window,
     tags: Sequence[str],
+    cutoff: datetime | None,
 ) -> dict[str, Any]:
     """The `memory.set_from_messages` body of `window` of a session's `turns`: queued
     (`defer`), its facts declared `imported`, the turns before it riding as
-    `last_messages`, and dated by its last turn. Never `proposed`, whatever the
+    `last_messages` (none older than the retention `cutoff`, which are neither stored
+    nor sent), and dated by its last turn. Never `proposed`, whatever the
     person's capture review switch says: before a held batch writes, the server rejects
     the writer's oldest waiting captures past its ceiling, and an import of many windows
     would push out the plugin's captures still waiting for review. The person ran the
     import after its dry run, and the facts are stored `imported`, below what the
     plugins' extraction stores."""
-    before = turns[max(0, window.first - MAX_CONTEXT_TURNS) : window.first]
+    context = turns[max(0, window.first - MAX_CONTEXT_TURNS) : window.first]
+    before = [t for t in context if not _past(t, cutoff)]
     last = window.turns[-1].ts
     body: dict[str, Any] = {
         **identity,

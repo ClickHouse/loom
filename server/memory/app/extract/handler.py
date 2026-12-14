@@ -587,19 +587,19 @@ async def handle_memory_set_from_messages(
     then extract.
 
     Only the deployment setting turns assistant-turn learnings on; a request can
-    only turn them off, so its `agent_learnings=true` while the setting is off is
-    dropped and named in `ignored_args`. The setting is read once here, so the
-    extraction and `ignored_args` agree even when it changes mid-call; a deferred
-    replay reads it again. Capture review is settled on the request path alone
-    (`_without_capture_review`); a deferred replay (`replayed`) has no token and
-    carries what was settled when it was queued. `rule_agent` is the agent a filed
-    rule is for: None resolves it from the request's token, a deferred replay passes
-    the one stored when it was queued ('' files nothing). A declared `source_class` is
-    refused on the request path while memory_extract_declared_source_class is off: a
-    build without the field would extract the request, or replay its queued payload, as
-    `extracted`. A replay runs with the class it was queued with. A request that
-    declares one extracts no turn removed from its session's thread
-    (`_without_removed_turns`)."""
+    only turn them off, so its `agent_learnings=true` while the setting is off, or
+    while it declares a `source_class`, is dropped and named in `ignored_args`. The
+    setting is read once here, so the extraction and `ignored_args` agree even when it
+    changes mid-call; a deferred replay reads it again. Capture review is settled on
+    the request path alone (`_without_capture_review`); a deferred replay (`replayed`)
+    has no token and carries what was settled when it was queued. `rule_agent` is the
+    agent a filed rule is for: None resolves it from the request's token, a deferred
+    replay passes the one stored when it was queued ('' files nothing). A declared
+    `source_class` is refused on the request path while
+    memory_extract_declared_source_class is off: a build without the field would
+    extract the request, or replay its queued payload, as `extracted`. A replay runs
+    with the class it was queued with. A request that declares one extracts no turn
+    its caller removed from its session's thread (`_without_removed_turns`)."""
     from server.settings import settings as _settings
 
     if (
@@ -609,14 +609,17 @@ async def handle_memory_set_from_messages(
     ):
         raise ValidationError(
             "source_class is refused while memory_extract_declared_source_class is off; an "
-            "operator turns it on once every replica runs a build that takes it",
+            "operator turns it on once every replica and extraction worker runs a build that "
+            "takes it",
             field="source_class",
             reason="declared_source_class_off",
         )
     ignored: list[str] = []
-    setting_on = _settings.memory_extract_agent_learnings
-    learnings_on = setting_on and input.agent_learnings is not False
-    if input.agent_learnings and not setting_on:
+    # A declared class turns learnings off: an approved rule is stored `extracted`, a
+    # promotion over the class the request declared.
+    allowed = _settings.memory_extract_agent_learnings and input.source_class is None
+    learnings_on = allowed and input.agent_learnings is not False
+    if input.agent_learnings and not allowed:
         # Dropped, so a deferred replay does not carry the ask either.
         input = input.model_copy(update={"agent_learnings": None})
         ignored.append("agent_learnings")
@@ -637,12 +640,14 @@ async def _without_removed_turns(
     input: MemorySetFromMessagesInput,
 ) -> MemorySetFromMessagesInput | None:
     """`input` without the messages, and the earlier turns riding as context, whose
-    `msg_id` names a turn removed from the session's thread under the request's agent
-    (its tombstone stays); None when no message is left, so nothing is queued or
-    extracted. An importer queues a window before it writes the window's turns, and a
-    turn its undo removed reads to it as one not stored yet: a later import of the
-    session sends that turn again, and the person's removal holds. Read on the request
-    path and again on a replay, for a turn removed in between."""
+    `msg_id` names a turn the caller wrote and removed from the session's thread under
+    the request's agent (its tombstone stays); None when no message is left, so nothing
+    is queued or extracted. An importer queues a window before it writes the window's
+    turns, and a turn its undo removed reads to it as one not stored yet: a later import
+    of the session sends that turn again, and the person's removal holds. Another
+    writer's removed turn is not read: the answer would tell whether that writer's turn
+    held a given text. Read on the request path and again on a replay, for a turn
+    removed in between."""
     if input.session_id in ("", SENTINEL):
         return input
     ids = [m.msg_id for m in (*input.messages, *input.last_messages) if m.msg_id]

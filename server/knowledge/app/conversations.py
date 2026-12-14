@@ -204,11 +204,15 @@ async def namespace_recording_enabled(org: str, namespace: str) -> bool:
 async def removed_turns(
     org: str, namespace: str, agent: str, thread_id: str, msg_ids: list[str]
 ) -> set[str]:
-    """Those of `msg_ids` whose turn in `agent`'s thread `thread_id` was removed and
-    left its tombstone, so conversation.import stores it no more."""
+    """Those of `msg_ids` whose turn in `agent`'s thread `thread_id`, written by the
+    caller (`my_writer_list` of `session_owner()`, the owner a replay carries), was
+    removed and left its tombstone, so conversation.import stores it no more."""
     from server.knowledge.store import conversations as conversation_repo
 
-    return await conversation_repo.removed_msg_ids(org, namespace, agent, thread_id, msg_ids)
+    writers = await my_writer_list(org, session_owner())
+    return await conversation_repo.removed_msg_ids(
+        org, namespace, agent, thread_id, msg_ids, writers
+    )
 
 
 async def handle_conversation_create(

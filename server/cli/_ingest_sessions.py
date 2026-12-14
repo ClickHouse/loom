@@ -129,11 +129,15 @@ class Hold:
     fix: str  # what makes a rerun extract them
 
 
-_UPGRADE = f"Once every replica runs a build that takes the field, an operator turns on {_SETTING}."
+_UPGRADE = (
+    "Once every replica and extraction worker runs a build that takes the field, an "
+    f"operator turns on {_SETTING}."
+)
 # The server refused the declared class: its build takes it, with the setting off.
 OFF: Final = Hold(
     "extraction is off on this server",
-    f"An operator turns on {_SETTING} once every replica runs a build that takes it.",
+    f"An operator turns on {_SETTING} once every replica and extraction worker runs a build "
+    "that takes it.",
 )
 # ops.capabilities lists no such field.
 UNSUPPORTED: Final = Hold(
@@ -1021,6 +1025,7 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
         turns=p.turns,
         window=window,
         tags=[f"source:{info.client}", *run.scope_tags(info), f"import-batch:{t.batch}"],
+        cutoff=run.cutoff,
     )
     r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
     if r.status == 422 and r.reason == "declared_source_class_off":
@@ -1049,33 +1054,41 @@ def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) ->
     The turns after the last window, which no window extracts, go last. A window the
     server cannot extract as `imported` sets `run.hold` and leaves the session's later
     windows unwritten (`held`): a refused one with its own turns, an ignored one, which
-    is queued, after its turns."""
-    done, ignored = 0, False
-    for window in [*p.windows, None]:
-        if ignored and window is not None:
-            return "held"
-        queued: _Queued = _queue(run, info, p, window, tally) if window else "queued"
+    is queued, after its turns. An ignored last window leaves nothing to hold back."""
+    done = 0
+    for n, window in enumerate(p.windows, 1):
+        queued = _queue(run, info, p, window, tally)
         if queued == "failed":
             return "stopped"
         if queued == "refused":
             run.hold = OFF
             return "held"
-        if queued == "ignored":
-            run.hold, ignored = IGNORED, True
-        end = window.last + 1 if window else len(p.turns)
-        import_turns(
-            run.target,
-            thread_id=info.session_id,
-            turns=p.turns[done:end],
-            source=info.client,
-            use_import=True,
-            tally=tally,
-            start=done,
-        )
-        done = end
-        if tally.rc or tally.logging_off:
+        if not _write_turns(run, info, p, tally, done, window.last + 1):
             return "stopped"
+        done = window.last + 1
+        if queued == "ignored":
+            run.hold = IGNORED
+            if n < len(p.windows):
+                return "held"
+    if not _write_turns(run, info, p, tally, done, len(p.turns)):
+        return "stopped"
     return "imported"
+
+
+def _write_turns(
+    run: _Run, info: SessionInfo, p: _Prepared, tally: Tally, start: int, end: int
+) -> bool:
+    """Post the session's turns `start` to `end`; whether the run goes on."""
+    import_turns(
+        run.target,
+        thread_id=info.session_id,
+        turns=p.turns[start:end],
+        source=info.client,
+        use_import=True,
+        tally=tally,
+        start=start,
+    )
+    return not (tally.rc or tally.logging_off)
 
 
 def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:

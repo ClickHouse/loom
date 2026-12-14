@@ -16,6 +16,7 @@ import pytest
 import server.memory.app.handlers as memory_handlers
 import server.memory.app.pipeline as mp
 import server.memory.store as memory_store
+from server.core.errors import PreconditionFailedError
 from server.memory.app import bulk_set as bulk_set_mod
 from server.memory.app import pipeline_state as pipeline_state
 from server.memory.domain import extracted_facts as extracted
@@ -38,11 +39,14 @@ async def _write(
     session_id: str = "-",
     store: dict[str, Any] | None = None,
     agent: str = "a",
+    revised: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     """One window's write. `store` holds the rows a window wrote by key (their
     identity, class and version), read back by key under an exact identity, or under
     any with agent `*`, and removed by a delete, so a later window sees what an
-    earlier one stored."""
+    earlier one stored. A delete at a version other than the stored one is refused
+    with 409, as the store refuses it; `revised` moves a row's version right after it
+    is read."""
     written: dict[str, str] = {}
     deleted: list[str] = []
     rows = store if store is not None else {}
@@ -59,23 +63,28 @@ async def _write(
         return type("O", (), {"written": [], "skipped_blacklisted": [], "stage_ms": {}})()
 
     async def _delete(inp: Any, *, expected_version: int | None = None) -> Any:
-        deleted.append(inp.memory_key)
         row = rows.get(inp.memory_key)
         if expected_version is not None:
             # A delete at a version reads the key under the call's exact identity.
             exact = row is not None and (row.agent, row.session_id) == (inp.agent, inp.session_id)
-            held = row is not None and (inp.agent == "*" or exact)
-            assert held and row.version == expected_version
+            assert row is not None and (inp.agent == "*" or exact)
+            if row.version != expected_version:
+                raise PreconditionFailedError("the row changed since it was read")
+        deleted.append(inp.memory_key)
         rows.pop(inp.memory_key, None)
         return _Out()
 
     async def _get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
         row = rows.get(key)
-        if identity.agent == "*":
-            return row
-        if row is None or (row.agent, row.session_id) != (identity.agent, identity.session_id):
+        held = identity.agent == "*" or (
+            row is not None and (row.agent, row.session_id) == (identity.agent, identity.session_id)
+        )
+        if row is None or not held:
             return None
-        return row
+        read = SimpleNamespace(**vars(row))
+        if revised:
+            row.version += 1
+        return read
 
     async def _fetch(state: Any, requests: Any, *, limit: int = 10) -> list:
         if fetched is not None:
@@ -236,6 +245,34 @@ async def test_an_imported_request_to_forget_retires_what_its_session_stored(mon
     )
     assert second == ({}, ["user_salary"]) and store == {}
     assert (states[0].forgotten, states[0].forgotten_keys) == (1, ["user_salary"])
+
+
+@pytest.mark.asyncio
+async def test_an_imported_request_to_forget_leaves_a_row_revised_since_its_read(
+    monkeypatch,
+) -> None:
+    """Fails when the 409 of a delete at a version that moved since the read escapes
+    and fails the extraction, or the key is counted as forgotten: the row no longer
+    holds what the session stored before the request."""
+    store: dict[str, Any] = {}
+    said = [("user", "I earn $120k a year")]
+    await _write(
+        monkeypatch, said, [], [SAID_SALARY], source_class="imported", session_id="s1", store=store
+    )
+    states: list[Any] = []
+    second = await _write(
+        monkeypatch,
+        [("user", "please forget my salary")],
+        [SALARY],
+        [dict(FORGET_SALARY)],
+        states=states,
+        source_class="imported",
+        session_id="s1",
+        store=store,
+        revised=True,
+    )
+    assert second == ({}, []) and set(store) == {"user_salary"}
+    assert (states[0].forgotten, states[0].forgotten_keys) == (0, [])
 
 
 @pytest.mark.asyncio

@@ -695,11 +695,13 @@ matching rows (`_retire_forgotten`). A request that declares a `source_class` re
 only the rows its own session stored under that class (`_retire_own_session_rows`): its
 turns are imported history, said after what the session's earlier windows stored but
 before the rows other sessions stored since, and Loom deletes only what its writer asked
-to delete. Such a request also extracts no message whose `msg_id` names a turn removed
-from the session's thread under its agent (`_without_removed_turns`, on the request path
-and again on a replay): an importer queues a window before it writes the window's turns,
-so a turn an undo removed reads to it as one not stored yet, and it sends that turn
-again.
+to delete. Such a request also extracts no message whose `msg_id` names a turn its
+caller wrote and removed from the session's thread under its agent
+(`_without_removed_turns`, on the request path and again on a replay, with the writer
+list of the owner the payload carries): an importer queues a window before it writes the
+window's turns, so a turn an undo removed reads to it as one not stored yet, and it sends
+that turn again. Another writer's removed turn is not read, since msg ids are hashes of a
+turn's text and the answer would confirm what that writer's turn said.
 
 ### Same key, another session
 

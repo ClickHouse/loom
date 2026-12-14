@@ -1484,7 +1484,8 @@ def test_a_rerun_after_a_failed_queue_queues_the_window_again(
 
 def test_turns_past_retention_are_not_extracted(home: Path, srv: Server) -> None:
     """Fails when the import extracts turns the namespace's retention keeps it from
-    writing: a session past it, and the turns of a session older than it."""
+    writing, or sends them as context: a session past it, and the turns of a session
+    older than it."""
     srv.retention_days = srv.effective = 30
     now = datetime.now(UTC)
     write_claude_session(home, "old", _said(4), start=now - timedelta(days=40))
@@ -1498,6 +1499,7 @@ def test_turns_past_retention_are_not_extracted(home: Path, srv: Server) -> None
     [body] = _queued(srv)
     assert body["session_id"] == "spans"
     assert [m["content"] for m in body["messages"]] == [t for _, t in _said(4, start=4)]
+    assert "last_messages" not in body
 
 
 def test_extraction_off_on_the_server_holds_back_the_sessions_it_would_extract(

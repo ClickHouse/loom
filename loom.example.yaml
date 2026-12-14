@@ -2960,8 +2960,8 @@ settings:
   # memory_extract_agent_learnings: false
 
   # Whether memory.set_from_messages takes a declared `source_class` downgrade
-  # (`imported`, which `loom ingest-transcript` sends); false refuses it. Turn on once
-  # every replica and worker runs a build that takes it. [live]
+  # (`imported`); false refuses it. Turn on once every replica and worker runs a build
+  # that takes it. [live]
   # memory_extract_declared_source_class: false
 
   # Whether a model reads a coding plugin's session capture (a `source:` tag). false:

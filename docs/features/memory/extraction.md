@@ -709,9 +709,11 @@ restart, see [runtime settings](../../operations/runtime-settings.md)), the extr
 call also returns these, marked `"about": "agent"`, at no extra model call. The setting
 is the only way on: a request's `agent_learnings=false` turns it off for that call, and
 `agent_learnings=true` while the setting is off is ignored and named in `ignored_args`
-(and the `X-Loom-Ignored-Args` header). It adds a block to the extraction prompt. Turn
-it on, and review `assistant_turn` candidates, only once no replica runs a build
-without it: an older build does not erase `loom.learnings_supporters`, and on promote
+(and the `X-Loom-Ignored-Args` header). A request that declares a `source_class` files
+none, and its `agent_learnings=true` is ignored the same way: an approved rule is stored
+`extracted`, above the class the request declared. It adds a block to the extraction
+prompt. Turn it on, and review `assistant_turn` candidates, only once no replica runs a
+build without it: an older build does not erase `loom.learnings_supporters`, and on promote
 it writes the bot's rule as the approver's own memory
 ([rolling upgrades](../../architecture/rolling-upgrades.md)). Before rolling back to
 such a build, turn it off, then delete the rows of `loom.learnings_supporters`, where
@@ -1402,7 +1404,7 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 | `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                           |
 | `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                    |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                               |
-| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica runs a build that takes it.        |
+| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica and extraction worker takes it.    |
 | `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime. |
 | `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                      |
 | `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                          |
