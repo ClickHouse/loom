@@ -1034,6 +1034,10 @@
               "body",
               "options"
             ],
+            "covering": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"
@@ -3360,7 +3364,10 @@
           "until",
           "order",
           "delimiter",
-          "tags_none"
+          "tags_none",
+          "stale",
+          "repo",
+          "mine"
         ],
         "outline": [
           "source_uri",

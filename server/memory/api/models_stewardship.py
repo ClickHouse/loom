@@ -98,6 +98,9 @@ class StewardshipItem(ProjectedRow):
     # hash is the reviewed one: the words are the same and the review stands. Always
     # false for a memory, and for a review that stored no revision.
     rewritten_since_review: bool = False
+    # Open marks on a document target's sections; null for a memory target and when the
+    # count was not read (a review's answer reads none).
+    open_marks: int | None = None
 
 
 class StewardshipAssignOutput(BaseModel):

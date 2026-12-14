@@ -32,7 +32,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditSummary,
 )
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, honours_read_scope
-from server.knowledge.api.models_inspect import KnowledgeInspectInput
+from server.knowledge.api.models_inspect import AnchorTotals, KnowledgeInspectInput
 from server.knowledge.app import inspect as ki
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.store import inspect as store
@@ -387,8 +387,20 @@ class Stubs:
         monkeypatch.setattr(ki, "document_decision_tally", decisions)
         monkeypatch.setattr(ki, "handle_namespace_audit", audit)
         monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+        # The living sections read stores of their own (test_inspect_living_totals.py).
+        monkeypatch.setattr(ki.document_parses, "repos_of_namespaces", self._living([]))
+        monkeypatch.setattr(ki.inspect_living, "anchor_totals", self._living(AnchorTotals()))
+        monkeypatch.setattr(ki.inspect_living, "repositories", self._living([]))
+        monkeypatch.setattr(ki.inspect_living, "document_living", self._living(None))
         monkeypatch.setattr(ki, "request_scope", lambda: self.scope)
         monkeypatch.setattr(ki, "_embedder_model", model)
+
+    @staticmethod
+    def _living(value: Any) -> Any:
+        async def read(*_args: Any) -> Any:
+            return value
+
+        return read
 
     @staticmethod
     def _answer(value: Any) -> Any:

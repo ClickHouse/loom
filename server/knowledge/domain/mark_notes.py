@@ -166,6 +166,11 @@ TEMPLATES: dict[str, str] = {
     "reason.behind": "checks trail the indexed code",
     "reason.failing": "the last checks failed",
     "reason.backfilling": "existing documents are still being anchored",
+    # A `mine` list with nothing to list (`mine_none`).
+    "mine_none": (
+        "Nothing listed is yours to act on: no document of {namespaces} names you as its "
+        "steward or fallback steward."
+    ),
     # What is wrong with an anchor a write could not track (`warning_text`).
     "warning.bad_syntax": "`{declared}` is not an anchor: {detail}",
     "warning.bad_loom_repo": (
@@ -366,6 +371,11 @@ REFUSALS: dict[str, str] = {
     "confirm_seen_commit_required": (
         "confirm[{index}]: send seen_commit, the commit you read the change at."
     ),
+    # knowledge.list `repo` or `order: "stale_since"` without `stale: true` (422).
+    "repo_needs_stale": "repo lists a repository's stale sections: send it with stale: true.",
+    "stale_since_needs_stale": (
+        "order stale_since lists stale sections: send it with stale: true."
+    ),
 }
 
 _WORKER_PREFIX = "worker:"
@@ -542,6 +552,11 @@ class CheckView:
     anchored: bool  # the trunk holds a live anchor
     repo_id: str
     readable: bool
+    # owner/name, trunk code namespace and indexed head; '' for a caller who cannot read
+    # the repository
+    name: str = ""
+    code_namespace: str = ""
+    indexed_head: str = ""
 
 
 # ---- Where a section is ----
@@ -935,6 +950,11 @@ def check_line(check: CheckView) -> str:
         repo=check.repo_label, repo_arg=shlex.quote(check.repo_label)
     )
     return f"{_state_line(check)}; {off}" if check.anchored else off
+
+
+def mine_none(namespaces: Sequence[str]) -> str:
+    """Why a `mine` list lists nothing."""
+    return TEMPLATES["mine_none"].format(namespaces=", ".join(namespaces))
 
 
 # ---- Anchor warnings ----

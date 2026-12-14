@@ -18,6 +18,8 @@ describes how the extractor marks it. [Sections and section keys](#sections-and-
 and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
 document's sections and the code its text says it describes, and [properties](#properties)
 how its frontmatter's values are served and filtered.
+[The stale list](#the-stale-list-and-check-state) describes how a reader lists the
+marked documents with each repository's check state.
 
 | Term         | Meaning                                                                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -285,10 +287,11 @@ but leaves its text and hash, so the record stays current (most such writes writ
 and the document keeps its properties and stays in the filter. A document whose text no
 record holds yet lists `properties: null` and matches no filter.
 
-`property_equals` (up to 4 pairs) is a semi-join inside the list's statement over
-`loom.documents`: the `(namespace, source_uri, content_sha256)` keys of the listed
-namespaces' current records that hold every pair (`mapContains` first, so a key the
-record lacks never matches). It reads the records' key ranges and their
+`property_equals` (up to 4 pairs) is a semi-join over `loom.documents`
+(`documents.property_equals_sql`), inside the list's statement by time and inside a
+stale list's document term: the `(namespace, source_uri, content_sha256)` keys of the
+listed namespaces' current records that hold every pair (`mapContains` first, so a key
+the record lacks never matches). It reads the records' key ranges and their
 `content_sha256`, `doc_version` and `properties` columns, never a document's text. A
 source's mirrored copies are kept by their own records, read in the selection's batches
 (`source_listing`). It selects rather than lists a folder, so it does not combine with
@@ -896,6 +899,79 @@ closed episode with `closed` taken from the last part its close closed, and no n
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 
+## The stale list and check state
+
+Every open-mark read below reads `loom.document_open_marks`, whose size is the open set
+whatever the history, and only the trend reads `loom.document_mark_events`. No statement
+reads document text.
+
+**The list.** `list_living.select` decides a stale or `mine` list's selection before
+its rows are read. With `stale` in the `ingested` or `recent` order, the ordinary list
+statement keeps its order and cursor and gains one term: the documents with an open mark
+(`document_marks.open_documents_term`, a semi-join on the open table under `FINAL`). The
+`stale_since` order reads the open table first (`document_marks.stale_page`): one row per
+document, grouped under `FINAL`, its oldest alarm (or opening), whether every open mark
+sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
+page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
+document with no live row is dropped, so a page can hold fewer rows than `limit` while a
+cursor follows it. The tag, date, `property_equals` and withhold filters reach that
+statement as a term over the two key columns (`documents.documents_term`), built only
+when one is set, from the clauses the list by time uses, so each keeps the same documents
+in either order. A list's cursor is bound to the org, its order and its namespaces
+(`encode_bound_cursor`), and a `repo` list's to the repository alone: its namespaces
+are derived and gated again on every page, so one that gains its first open mark in the
+repository or loses its last between two pages leaves the keyset valid. A stale or
+`mine` list never reads the mirrored leg: it pages a namespace's own documents by their
+open marks or stewardship items, and a source's copy carries its marks where it is read
+(hits, `knowledge.get`, `knowledge.outline`, a plain list's row), keyed by the address it
+is stored at (`list_living.stored_at` on a list row). `mine` keeps the documents whose
+stewardship item the caller is responsible for, by the derivation `stewardship.list`
+uses, and fails the list when a namespace's items cannot be derived, never serving a cut
+list as whole. A stale list derives the same items after its rows are read, for the
+namespaces on the page alone, to fill `steward` and `responsible`, which degrade
+(`stewards_unread`) when a namespace's items cannot be derived or it holds more than one
+read derives.
+
+**`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
+the caller cannot read are both `None`: the list reads nothing and answers one check
+state with reason `unknown`. A readable one is listed in the namespaces that may hold an
+open mark in it (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces at a
+time without `FINAL`), each kept only when the caller reads it, before the cap of 200,
+so unreadable namespaces never crowd out readable ones; a cut list notes
+`repo_namespaces_capped`. Every repository filter is `has(repo_ids, {repo})`, so a
+section open in two repositories lists under both.
+
+**`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
+check states of the repositories a stale list names whatever its rows: those the
+namespaces' live parse records are scoped to (`document_parses.repos_of_namespaces`, at
+most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
+every field, and one they cannot read only when a served row's open code marks or
+tracking sections name it, with its state and reason alone. A scope alone never puts an
+unreadable repository in `checked`, so it answers as an unknown one does
+(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with no
+rows answers `checked` too: a server that cannot check a repository never reads as one
+with nothing stale. A marks read that fails serves the rows with empty `marks` and
+`tracks_code_in` and notes `marks_unread`; it never fails the list.
+
+**Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
+by state and channel in every trunk its records are scoped to and in `''` (one statement
+with `GROUPING SETS`), whether or not the caller reads those repositories: the totals
+name none. Its `repositories` lists only the scope repositories the caller reads (the
+two sections share one read of the scope), each with its open code marks in the
+namespaces the caller reads that hold one and a 30-day trend: the open count now, worked
+back day by day through that repository's own `opened` and `closed` event rows. The
+trend reads those namespaces and the ones in which a mark opened or closed during the 30
+days (`document_marks.event_namespaces_page`, one key range of the events), gated and
+capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
+closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
+(`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
+no code detail, so every viewer is answered the same. Both statements leave the withheld
+copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the count or
+the page.
+`stewardship.list` counts each document item's open marks in one statement. The weekly
+reminder counts every open mark and the age of the oldest alarm, which leaves marks
+whose open parts are all `returned` out; only that age causes a post.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
@@ -932,8 +1008,10 @@ entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P�
 bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
 includes it. Every page starts at an entry's boundary, so a prefix's count is never split
 across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
-a cursor of another folder is refused, and the cursor of a list by time sent with
-`delimiter` answers `CURSOR_ORDER_CHANGED`.
+a cursor of another folder is refused, and the cursor of a list of the same namespaces in
+another order (by time or `stale_since`) sent with `delimiter` answers
+`CURSOR_ORDER_CHANGED`. A `repo` list's cursor is bound to its repository, so it is
+refused as one of another list.
 
 ### What a folder reads
 
@@ -1295,6 +1373,10 @@ worded by whether the caller administers the trunk code namespace, the gate
   `server/knowledge/app/hit_marks.py`: `read`, `apply`, `mark_passages`;
   `server/knowledge/domain/mark_notes.py`: `TEMPLATES`, `hit_note`, `get_line`,
   `once_per_reply`; `server/knowledge/domain/text_owner.py`: `text_owner`.
+- `server/knowledge/app/list_living.py`: `select`, `Selection`, `stale_since_page`,
+  `read_living`, `Living`; `server/knowledge/app/marks_read.py`: `page_checks`,
+  `repo_namespaces`; `server/knowledge/app/inspect_living.py`: `anchor_totals`,
+  `repositories`, `trend`; `server/knowledge/app/worklist.py`: `stale_sections`.
 - `server/knowledge/domain/document_review.py`: `ROUTES`, `decide`;
   `server/knowledge/app/document_rules.py`: `judge`, `refusal`.
 - `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:

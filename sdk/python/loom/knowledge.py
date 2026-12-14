@@ -549,18 +549,21 @@ class KnowledgeClient:
         fields: list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
-        order: Literal["ingested", "recent"] = "ingested",
+        order: Literal["ingested", "recent", "stale_since"] = "ingested",
         delimiter: Literal["/"] | None = None,
         tags_none: list[str] | None = None,
+        stale: bool = False,
+        repo: str = "",
+        mine: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
-        Returns {"rows": [...], "next_cursor": str | None}; each row names its
-        namespace. Walk pages by threading next_cursor back in, with the same
-        `order`: the default lists newest first by write time, and
-        `order="recent"` by the document's date (the one `since` compares). A
-        server that does not know `order` names it in the answer's `ignored_args`
-        and lists by write time. `namespaces`
+        Returns {"rows": [...], "next_cursor": str | None, "checked": [...],
+        "mine_note": str}; each row names its namespace. Walk pages by threading
+        next_cursor back in, with the same `order`: the default lists newest first by
+        write time, and `order="recent"` by the document's date (the one `since`
+        compares). A server that does not know `order` names it in the answer's
+        `ignored_args` and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
         documents whose `source_uri` starts with one of them (up to 8), and
@@ -574,8 +577,22 @@ class KnowledgeClient:
         `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
         path order: `rows` holds the documents directly under it and `prefixes` each
         next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
-        does not combine with `order`. Raises `NotAppliedError` when the server that
-        answered does not know `delimiter`."""
+        does not combine with `order`, `stale` or `mine`.
+
+        `stale=True` keeps the documents with a section that may be stale (its code
+        changed, moved or went, or a document it was built from changed); with it,
+        `order="stale_since"` lists the oldest open mark first, and a page can then hold
+        fewer rows than `limit` while a cursor follows. `repo` (a repository's id,
+        owner/name or code namespace; only with `stale`) lists that repository's stale
+        sections in every namespace you can read, in place of `namespaces`. `mine=True`
+        keeps the documents you are responsible for under stewardship; when none is,
+        `mine_note` says why. Every row carries its `text_owner` (where its text is
+        changed) and open `marks`, and with `stale` or `mine` its `steward` and
+        `responsible`. `checked` holds the check state of each repository the rows name
+        and, with `stale`, of each one the namespaces' documents describe that you can
+        read, or of `repo`: answered with no rows too, so an empty list never reads as
+        nothing stale. Raises `NotAppliedError` when the server that answered does not
+        know `delimiter`, `stale`, `repo` or `mine`."""
         payload = self._scope()
         payload.update(
             {
@@ -600,6 +617,12 @@ class KnowledgeClient:
             payload["delimiter"] = delimiter
         if tags_none:
             payload["tags_none"] = list(tags_none)
+        if stale:
+            payload["stale"] = True
+        if repo:
+            payload["repo"] = repo
+        if mine:
+            payload["mine"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 
