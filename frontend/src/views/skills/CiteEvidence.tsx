@@ -60,12 +60,15 @@ export function CiteEvidence({
   const word = kindLabel(kind);
   const helpId = `${row}-help`;
   const errorId = `${row}-error`;
+  // The refusal is drawn only while the list holds the entry: removing it there takes it away.
+  const refused = already && cites(kind, id);
 
   const add = () => {
     if (!id || full || busy) return;
     if (cites(kind, id)) return setAlready(true);
     onAdd({ kind, namespace, id });
     onTyped("");
+    setAlready(false);
     setSaid(citedLine(word, id));
     // Add is disabled again on an empty field, so it cannot keep the focus.
     field.current?.focus();
@@ -121,8 +124,8 @@ export function CiteEvidence({
                 maxLength={SKILL_EVIDENCE_ID_MAX}
                 autoComplete="off"
                 spellCheck={false}
-                {...fieldError(errorId, already ? CITE_ALREADY : null)}
-                aria-describedby={already ? `${errorId} ${helpId}` : helpId}
+                {...fieldError(errorId, refused ? CITE_ALREADY : null)}
+                aria-describedby={refused ? `${errorId} ${helpId}` : helpId}
               />
             </div>
             <Unavailable reason={full ? CITE_FULL : null}>

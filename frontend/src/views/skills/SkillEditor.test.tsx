@@ -1165,6 +1165,38 @@ describe("The skill editor", () => {
     expect(within(group(dialog)).getByRole("button", { name: `Remove memory ${MEMORY.id}` })).toBeInTheDocument();
   });
 
+  /** Adds run-9, has a second Add of it refused, then removes the entry from the list. */
+  const refuseThenRemove = async () => {
+    const dialog = await openEditor();
+    await userEvent.click(citeButton());
+    await citeById("run-9");
+    await citeById("run-9");
+    expect(idField()).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove run run-9" }));
+    return dialog;
+  };
+
+  // Fails if the field goes on saying the draft cites an id once the entry that held it
+  // was removed from the list, with no keystroke in the field.
+  it("takes the refusal off the field when the entry it names is removed", async () => {
+    const dialog = await refuseThenRemove();
+    expect(idField().value).toBe("run-9");
+    expect(idField()).not.toHaveAttribute("aria-invalid");
+    expect(idField()).toHaveAccessibleDescription("The id of a run in team.");
+    expect(within(dialog).queryByText("This draft already cites it.")).toBeNull();
+  });
+
+  // Fails if an Add that adds the entry leaves an earlier refusal on the field it emptied.
+  it("shows no refusal on the field an Add emptied", async () => {
+    const dialog = await refuseThenRemove();
+    await userEvent.click(addButton());
+    expect(within(group(dialog)).getByRole("button", { name: "Remove run run-9" })).toBeInTheDocument();
+    expect(idField().value).toBe("");
+    expect(idField()).not.toHaveAttribute("aria-invalid");
+    expect(idField()).toHaveAccessibleDescription("The id of a run in team.");
+    expect(within(dialog).queryByText("This draft already cites it.")).toBeNull();
+  });
+
   // Fails if a draft can be given more entries than a save takes, by Add or by Enter, or
   // if a box checked again after an Add lets the save send more than the bound.
   it("offers no Add at 50 entries", async () => {
