@@ -441,36 +441,90 @@ async def test_a_save_indexes_the_users_and_memories_of_its_payload_again(dsn: s
 
 async def test_the_sweep_deletes_a_kinds_jobs_finished_before_their_retention(dsn: str) -> None:
     old = await jobs.enqueue("o", KIND, {})
+    cancelled = await jobs.enqueue("o", KIND, {})
     waiting = await jobs.enqueue("o", KIND, {}, delay_s=3600)
-    _, (run,) = await jobs.claim(KIND, limit=1, lease_s=60)
-    await jobs.fail(run, "for good")
+    _, runs = await jobs.claim(KIND, limit=2, lease_s=60)
+    await jobs.fail(next(j for j in runs if j.id == old), "for good")
+    assert await jobs.cancel("o", cancelled)  # its run may still send until its lease ends
     await pg.execute(
-        "UPDATE loom.jobs SET finished_at = now() - interval '2 days' WHERE id = $1", old
+        "UPDATE loom.jobs SET finished_at = now() - interval '2 days', "
+        "lease_until = now() - interval '2 days' WHERE id = $1",
+        old,
+    )
+    await pg.execute(
+        "UPDATE loom.jobs SET finished_at = now() - interval '2 days' WHERE id = $1", cancelled
     )
     assert await jobs.sweep(KIND, 86400, limit=10, states=("done",)) == 0  # failed kept
     assert await jobs.sweep(KIND, 86400, limit=10) == 1
     assert await _row("o", old) is None and await _row("o", waiting) is not None
+    assert await _row("o", cancelled) is not None
+    await pg.execute(
+        "UPDATE loom.jobs SET lease_until = now() - interval '1 day' WHERE id = $1", cancelled
+    )
+    assert await jobs.sweep(KIND, 86400, limit=10) == 1
 
 
-async def test_the_enqueue_sweep_deletes_a_kinds_old_jobs_whatever_their_state(dsn: str) -> None:
-    """A kind kept for a time after its enqueue: a job that never finished goes too."""
+async def test_the_enqueue_sweep_deletes_a_kinds_old_jobs_once_no_run_can_send(dsn: str) -> None:
+    """A kind kept for a time after its enqueue: a job that never finished goes too, once no
+    run of it can still send. Until then its row holds that run's lease, which an erasure
+    waits out, and a running job's serial key."""
     retrying = await jobs.enqueue("o", KIND, {"users": {"u1": {}}})
-    held = await jobs.enqueue("o", KIND, {})
-    young = await jobs.enqueue("o", KIND, {})
-    _, (first, second) = await jobs.claim(KIND, limit=2, lease_s=60)
-    run = next(j for j in (first, second) if j.id == retrying)
-    await jobs.fail(run, "transient", retry_after_s=60)
+    held = await jobs.enqueue("o", KIND, {}, serial_key="s")
+    _, runs = await jobs.claim(KIND, limit=2, lease_s=60)
+    await jobs.fail(next(j for j in runs if j.id == retrying), "transient", retry_after_s=3600)
+    never_run = await jobs.enqueue("o", KIND, {"users": {"u1": {}}})
+    behind = await jobs.enqueue("o", KIND, {}, serial_key="s")
     await pg.execute(
         "UPDATE loom.jobs SET created_at = now() - interval '2 days' WHERE id = ANY($1)",
-        [retrying, held],
+        [retrying, held, never_run],
+    )
+    assert await jobs.sweep_enqueued(KIND, 86400, limit=10) == 1
+    assert await _row("o", never_run) is None and await _users("o", never_run) == []
+    # The job behind the running one of its key still waits.
+    assert await jobs.claim(KIND, limit=1, lease_s=60) == (None, [])
+
+    # The failed run stopped sending, and the running one's lease ended, a day ago.
+    await pg.execute(
+        "UPDATE loom.jobs SET fenced_until = now() - interval '1 day' WHERE id = $1", retrying
+    )
+    await pg.execute(
+        "UPDATE loom.jobs SET lease_until = now() - interval '1 day' WHERE id = $1", held
     )
     assert await jobs.sweep_enqueued(KIND, 86400, limit=10) == 2
     assert await _row("o", retrying) is None and await _row("o", held) is None
-    assert await _users("o", retrying) == []
-    assert await _row("o", young) is not None
+    assert await _row("o", behind) is not None
     # The run of a swept job writes nothing more.
     with pytest.raises(jobs.JobLost):
-        await jobs.complete(next(j for j in (first, second) if j.id == held))
+        await jobs.complete(next(j for j in runs if j.id == held))
+
+
+async def test_the_second_transaction_locks_the_fenced_jobs_in_id_order(dsn: str) -> None:
+    """A fence or a redaction holding the first job, then taking the second, does not
+    deadlock with the step: the step locks both in id order before it deletes either."""
+    low, high = sorted([await jobs.enqueue("o", KIND, {}), await jobs.enqueue("o", KIND, {})])
+    fenced = jobs.Fenced(dropped=[high], kept=[low], leases=[])
+    lock = "SELECT 1 FROM loom.jobs WHERE org = 'o' AND id = $1 FOR UPDATE"
+
+    async def erase() -> int:
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
+            return await jobs.erase_fenced(conn, "o", fenced, user_id="u1")
+
+    async with pg.transaction() as other:
+        await other.execute(lock, low)
+        erasing = asyncio.create_task(erase())
+        pid = await other.fetchval("SELECT pg_backend_pid()")
+        for _ in range(200):  # until the step waits on the first job
+            if await pg.fetchval(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
+            ):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the step does not wait on the first job's lock")
+        await other.execute("SET LOCAL lock_timeout = '5s'")
+        await other.execute(lock, high)  # the step holds neither yet
+    assert await erasing == 1
+    assert await _row("o", high) is None and await _row("o", low) is not None
 
 
 async def test_an_orgs_deletion_walks_its_jobs_in_batches(dsn: str) -> None:

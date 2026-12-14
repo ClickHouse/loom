@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
 from server.core import org_registry, pg, pg_lease
@@ -149,20 +149,6 @@ _CANCEL = (
     f"UPDATE loom.jobs j SET {_CANCEL_SET} "
     "WHERE j.org = $1 AND j.id = $2 AND j.state IN ('ready', 'running') RETURNING 1"
 )
-_SWEEP_FINISHED = """
-WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
-    SELECT ctid FROM loom.jobs WHERE kind = $1 AND state = ANY($2::text[])
-      AND finished_at < now() - make_interval(secs => $3)
-    ORDER BY finished_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING 1)
-SELECT count(*) FROM gone
-"""
-_SWEEP_ENQUEUED = """
-WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
-    SELECT ctid FROM loom.jobs WHERE kind = $1 AND created_at < now() - make_interval(secs => $2)
-    ORDER BY created_at LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING 1)
-SELECT count(*) FROM gone
-"""
-
 # Seconds a run may still send once its job is fenced: a running job's lease, a cancelled
 # one's, whose run may not have seen the cancel, or a ready job's `fenced_until`, set when
 # its last run failed with a retry; none for a ready job no run has held, and less than none
@@ -171,6 +157,24 @@ _LEFT_S = (
     "extract(epoch FROM CASE WHEN j.state = 'ready' THEN j.fenced_until "
     "ELSE j.lease_until END - now())"
 )
+# The sweeps leave a job to a later pass while a run of it may still send, as an erasure
+# would wait it out (`_LEFT_S` plus the insert bound, $2): its row is the only record of
+# that run's lease, and a running job's row holds its serial key.
+_QUIET = f"coalesce({_LEFT_S} + $2::float8, 0) <= 0"
+_SWEEP_FINISHED = f"""
+WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
+    SELECT ctid FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])
+      AND j.finished_at < now() - make_interval(secs => $4) AND {_QUIET}
+    ORDER BY j.finished_at LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING 1)
+SELECT count(*) FROM gone
+"""
+_SWEEP_ENQUEUED = f"""
+WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
+    SELECT ctid FROM loom.jobs j WHERE j.kind = $1
+      AND j.created_at < now() - make_interval(secs => $3) AND {_QUIET}
+    ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING 1)
+SELECT count(*) FROM gone
+"""
 # The jobs a namespace erasure reaches, locked in id order, with whether it deletes each
 # (`dropped`) and its lease left: the namespace's own jobs are dropped, and the jobs of
 # other namespaces naming its memories are scrubbed.
@@ -213,17 +217,19 @@ UPDATE loom.jobs j SET token = j.token + 1, updated_at = clock_timestamp(),
         ELSE j.payload #- ARRAY['users', $3::text] END
 WHERE j.org = $1 AND j.id = ANY($2::uuid[])
 """
+# The second transaction locks every job the fence reached in id order, as the fences and a
+# redaction do, so two erasures or an erasure and a redaction never deadlock. A scrubbed job
+# is claimable while the step waits, and its run may save the scope's content again: the
+# step deletes an index row only once the locked payload no longer holds what it names. One
+# that does stays, which the residue census counts.
+_LOCK_FENCED = (
+    "SELECT 1 FROM loom.jobs WHERE org = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE"
+)
 # No claim takes a cancelled job, and no run saves one, so the fence's cancelled jobs are
 # deleted as they are.
 _DELETE_DROPPED = (
     "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND id = ANY($2::uuid[]) RETURNING 1) "
     "SELECT count(*) FROM gone"
-)
-# A scrubbed job is claimable while the step waits, and its run may save the scope's content
-# again: the step locks the scrubbed jobs, and deletes an index row only once the payload no
-# longer holds what it names. One that does stays, which the residue census counts.
-_LOCK_KEPT = (
-    "SELECT 1 FROM loom.jobs WHERE org = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE"
 )
 _MEMORY_GONE = "j.payload #> ARRAY['memories', m.namespace, m.user_id, m.memory_id::text] IS NULL"
 _UNINDEX_NAMESPACES = f"""
@@ -307,14 +313,29 @@ class Fenced:
     leases: list[float]
 
 
-def _indexed(
-    payload: Mapping[str, Any],
-) -> tuple[dict[str, Any], list[str], list[str], list[str], list[UUID]]:
-    """The payload with each memory id spelled as `scrub_memory` matches it, and its index
-    rows: the user ids of its `users`, then each memory's namespace, user id and id."""
+class _Indexed(NamedTuple):
+    """A payload as stored, each memory id spelled as `scrub_memory` matches it, and its
+    index rows: the user ids of its `users`, then each memory's namespace, user and id."""
+
+    payload: dict[str, Any]
+    users: list[str]
+    memory_namespaces: list[str]
+    memory_users: list[str]
+    memory_ids: list[UUID]
+
+
+def _indexed(payload: Mapping[str, Any]) -> _Indexed:
     users = payload.get("users", {})
     memories = payload.get("memories", {})
-    if not isinstance(users, Mapping) or not _nested(memories, 2):
+    shaped = (
+        isinstance(users, Mapping)
+        and isinstance(memories, Mapping)
+        and all(isinstance(by_user, Mapping) for by_user in memories.values())
+        and all(
+            isinstance(ids, Mapping) for by_user in memories.values() for ids in by_user.values()
+        )
+    )
+    if not shaped:
         raise ValueError(
             "a job's users map user ids to content, and its memories map namespaces to user "
             "ids to memory ids to content"
@@ -322,34 +343,26 @@ def _indexed(
     spelled = {
         ns: {
             user: {str(UUID(str(mid))): part for mid, part in ids.items()}
-            for user, ids in owners.items()
+            for user, ids in by_user.items()
         }
-        for ns, owners in memories.items()
+        for ns, by_user in memories.items()
     }
     named = [
         (ns, user, UUID(mid))
-        for ns, owners in spelled.items()
-        for user, ids in owners.items()
+        for ns, by_user in spelled.items()
+        for user, ids in by_user.items()
         for mid in ids
     ]
     # A memory has one user: under two, a redaction would scrub only one copy.
     if len({(ns, mid) for ns, _, mid in named}) < len(named):
         raise ValueError("a job names a memory under two users")
-    stored = {**payload, "memories": spelled} if "memories" in payload else dict(payload)
-    return (
-        stored,
-        sorted(users),
-        [ns for ns, _, _ in named],
-        [user for _, user, _ in named],
-        [mid for _, _, mid in named],
+    return _Indexed(
+        payload={**payload, "memories": spelled} if "memories" in payload else dict(payload),
+        users=sorted(users),
+        memory_namespaces=[ns for ns, _, _ in named],
+        memory_users=[user for _, user, _ in named],
+        memory_ids=[mid for _, _, mid in named],
     )
-
-
-def _nested(value: Any, depth: int) -> bool:
-    """Whether `value` is a mapping whose values are mappings `depth` levels down."""
-    if not isinstance(value, Mapping):
-        return False
-    return depth == 0 or all(_nested(v, depth - 1) for v in value.values())
 
 
 async def enqueue(
@@ -368,7 +381,7 @@ async def enqueue(
     (the commit that causes it), else in one of its own. Returns its id, or with a
     `dedup_key` the id of the kind's job of that key no run has started, if one exists: that
     job does the work, and the caller's commit holds it until it ends."""
-    stored, users, namespaces, owners, memory_ids = _indexed(payload)
+    index = _indexed(payload)
     args = (
         org,
         uuid4(),
@@ -377,12 +390,12 @@ async def enqueue(
         fair_key,
         serial_key,
         dedup_key,
-        stored,
+        index.payload,
         float(delay_s),
-        users,
-        namespaces,
-        owners,
-        memory_ids,
+        index.users,
+        index.memory_namespaces,
+        index.memory_users,
+        index.memory_ids,
     )
     if conn is not None:
         return UUID(str(await conn.fetchval(_INSERT, *args)))
@@ -453,10 +466,19 @@ async def renew(job: Job, lease_s: float, *, conn: Any = None) -> Job:
 
 async def save(job: Job, payload: Mapping[str, Any], *, conn: Any = None) -> Job:
     """The run's new payload, its users and memories indexed again."""
-    stored, users, namespaces, owners, memory_ids = _indexed(payload)
-    args = (job.org, job.id, job.token, stored, users, namespaces, owners, memory_ids)
+    index = _indexed(payload)
+    args = (
+        job.org,
+        job.id,
+        job.token,
+        index.payload,
+        index.users,
+        index.memory_namespaces,
+        index.memory_users,
+        index.memory_ids,
+    )
     await _fenced(_SAVE, args, conn)
-    return dataclasses.replace(job, payload=stored)
+    return dataclasses.replace(job, payload=index.payload)
 
 
 async def complete(job: Job, *, conn: Any = None) -> None:
@@ -485,19 +507,20 @@ async def cancel(org: str, job_id: UUID) -> bool:
 
 async def sweep(kind: str, keep_s: float, *, limit: int, states: Collection[str] = FINISHED) -> int:
     """Delete up to `limit` jobs of `kind` in `states`, finished states only, that finished
-    more than `keep_s` ago, oldest first; returns how many."""
+    more than `keep_s` ago, oldest first, except one a run may still send under; returns how
+    many."""
     if not set(states) <= set(FINISHED):
         raise ValueError(f"only finished jobs are swept by when they finished: {sorted(states)}")
-    n = await pg.fetchval(_SWEEP_FINISHED, kind, list(states), float(keep_s), int(limit))
-    return int(n or 0)
+    args = (kind, pg.insert_bound_s(), list(states), float(keep_s), int(limit))
+    return int(await pg.fetchval(_SWEEP_FINISHED, *args) or 0)
 
 
 async def sweep_enqueued(kind: str, keep_s: float, *, limit: int) -> int:
     """Delete up to `limit` jobs of `kind` enqueued more than `keep_s` ago, whatever their
     state, oldest first, for a kind kept for a time after its enqueue; returns how many. A
-    run still holding one loses it (JobLost)."""
-    n = await pg.fetchval(_SWEEP_ENQUEUED, kind, float(keep_s), int(limit))
-    return int(n or 0)
+    job a run may still send under is left to a later pass."""
+    args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
+    return int(await pg.fetchval(_SWEEP_ENQUEUED, *args) or 0)
 
 
 async def _fence(conn: Any, org: str, locked: Sequence[Any], scrub: str, part: Any) -> Fenced:
@@ -540,10 +563,10 @@ async def erase_fenced(
     the fence cancelled deleted, and the index rows of the namespaces or the user deleted
     from the jobs it scrubbed whose payloads no longer hold what they name. Returns the
     rows deleted."""
+    await conn.execute(_LOCK_FENCED, org, fenced.dropped + fenced.kept)
     deleted = await conn.fetchval(_DELETE_DROPPED, org, fenced.dropped)
     if not fenced.kept:
         return int(deleted)
-    await conn.execute(_LOCK_KEPT, org, fenced.kept)
     if user_id is None:
         unindexed = await conn.fetchval(
             _UNINDEX_NAMESPACES, org, fenced.kept, list(namespaces or [])

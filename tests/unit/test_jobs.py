@@ -26,11 +26,16 @@ def test_a_payload_is_indexed_by_its_users_and_its_memories() -> None:
         "memories": {"ns": {"u3": {str(MEMORY_ID).upper(): "text"}}},
         "step": 1,
     }
-    stored, users, namespaces, owners, memory_ids = jobs._indexed(payload)
+    index = jobs._indexed(payload)
     # The id spelled as a redaction matches it.
-    assert stored == {**payload, "memories": {"ns": {"u3": {str(MEMORY_ID): "text"}}}}
-    assert (users, namespaces, owners, memory_ids) == (["u1", "u2"], ["ns"], ["u3"], [MEMORY_ID])
-    assert jobs._indexed({"step": 1}) == ({"step": 1}, [], [], [], [])
+    assert index.payload == {**payload, "memories": {"ns": {"u3": {str(MEMORY_ID): "text"}}}}
+    assert index.users == ["u1", "u2"]
+    assert (index.memory_namespaces, index.memory_users, index.memory_ids) == (
+        ["ns"],
+        ["u3"],
+        [MEMORY_ID],
+    )
+    assert jobs._indexed({"step": 1}) == jobs._Indexed({"step": 1}, [], [], [], [])
 
 
 @pytest.mark.parametrize(

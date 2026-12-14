@@ -325,37 +325,44 @@ them:
   raised token raises `JobLost`; a cancel raises the token too.
 - **Transactional outbox.** A job a commit causes (a webhook event, a delete's
   follow-up) is inserted in that commit: `enqueue` takes the commit's connection.
-- **Erasure and redaction.** `job_users (org, user_id, job_id)` and
-  `job_memories (org, namespace, memory_id, job_id)`, each `ON DELETE CASCADE`, index the
-  users and memories a job carries: a payload's `users` maps each user id to that user's
-  content and its `memories` maps each namespace to each user's memories by id, and
-  `enqueue` and `save` write the index rows from them, a memory's with its user. A user's
-  erasure deletes a job that names only that user and, from one that names several, removes
-  the user and scrubs the user's content (an extraction job's messages) and memories from
-  its payload; a namespace's erasure deletes the namespace's own jobs and scrubs its
-  memories from the jobs of other namespaces; a redaction scrubs the redacted text from the
-  jobs that name the memory, matched by namespace and id, since a memory id is not unique
-  within an org. A scrub raises the token, and the fenced runs' leases are waited out before
-  the saga's ClickHouse steps: a running or cancelled job's `lease_until`, or, for a ready
-  job whose last run failed with a retry, `fenced_until`, when that run stopped. The step
-  `pg_cell_jobs.delete` waits between two transactions: the first cancels the jobs it
-  deletes and scrubs the rest; the second deletes the cancelled jobs and, from the scrubbed
-  ones, locked, the index rows of what their payloads no longer hold, and marks the step. A
-  run after a crash between them fences and waits again. A scrubbed job stays claimable
-  during the wait, so a run may save the scope's content again: its index row stays, the
-  residue census counts it, and the saga runs the step again. A redaction scrubs in
-  `pg_memory.redact`'s transaction, waits with its deliveries' leases and keeps the index
-  rows, so a retry after a crash before its ClickHouse scrub finds the same jobs. A job
-  holds its namespace in use, and an org's deletion deletes its jobs with its other rows. A
-  kind whose jobs a memory commit causes deletes them in the memory step's own transaction
-  under the scope's lock, and keeps today's exclusion of the saga's own `memory.erased`
-  events (`server/erasure/store/census.py`).
-- **Retention.** A kind keeps what its table keeps today: a finished job keeps its row
-  for its kind's status op, then the sweep for its kind deletes it on its table's TTL
-  today (an extraction job 30 days after enqueue, a `projection_repair` job 30 days
-  after it is resolved, one that failed kept until resolved); each attempt is also an
-  `events` row. `sweep` deletes a kind's jobs in the finished states it names by when they
-  finished, and `sweep_enqueued` its jobs in every state by when they were enqueued.
+- **Erasure and redaction.** A job's payload may hold memory content:
+  - _Payload and index._ `job_users (org, user_id, job_id)` and
+    `job_memories (org, namespace, memory_id, job_id)`, each `ON DELETE CASCADE`, index the
+    users and memories a job carries. A payload's `users` maps each user id to that user's
+    content and its `memories` maps each namespace to each user's memories by id; `enqueue`
+    and `save` write the index rows from them, a memory's with its user.
+  - _User erasure._ Deletes a job that names only that user and, from one that names
+    several, removes the user and scrubs the user's content (an extraction job's messages)
+    and memories from its payload.
+  - _Namespace erasure._ Deletes the namespace's own jobs and scrubs its memories from the
+    jobs of other namespaces.
+  - _Waits and the two transactions._ A scrub raises the token, and the fenced runs' leases
+    are waited out before the saga's ClickHouse steps: a running or cancelled job's
+    `lease_until`, or, for a ready job whose last run failed with a retry, `fenced_until`,
+    when that run stopped. The step `pg_cell_jobs.delete` waits between two transactions.
+    The first cancels the jobs it deletes and scrubs the rest. The second locks them all in
+    id order, as a fence and a redaction do, deletes the cancelled jobs and, from the
+    scrubbed ones, the index rows of what their payloads no longer hold, and marks the step.
+    A run after a crash between them fences and waits again. A scrubbed job stays claimable
+    during the wait, so a run may save the scope's content again: its index row stays, the
+    residue census counts it, and the saga runs the step again.
+  - _Redaction._ Scrubs the redacted text from the jobs that name the memory, matched by
+    namespace and id, since a memory id is not unique within an org, in `pg_memory.redact`'s
+    transaction. It waits with its deliveries' leases and keeps the index rows, so a retry
+    after a crash before its ClickHouse scrub finds the same jobs.
+  - _In use and org deletion._ A job holds its namespace in use, and an org's deletion
+    deletes its jobs with its other rows.
+  - _Jobs a memory commit causes._ Their kind deletes them in the memory step's own
+    transaction under the scope's lock, and keeps today's exclusion of the saga's own
+    `memory.erased` events (`server/erasure/store/census.py`).
+- **Retention.** A kind keeps what its table keeps today: a finished job keeps its row for
+  its kind's status op, then the sweep for its kind deletes it on its table's TTL today (an
+  extraction job 30 days after enqueue, a `projection_repair` job 30 days after it is
+  resolved, one that failed kept until resolved); each attempt is also an `events` row.
+  `sweep` deletes a kind's jobs in the finished states it names by when they finished, and
+  `sweep_enqueued` its jobs in every state by when they were enqueued. Both leave a job to a
+  later pass while a run of it may still send, as an erasure would wait it out: its row is
+  the only record of that run's lease, and a running job's row holds its serial key.
 
 `memory_code_link_queue` is not merged: the journal already orders every write, so the
 code-link worker reads `memory_revisions` from its [cursor](#cursors).
