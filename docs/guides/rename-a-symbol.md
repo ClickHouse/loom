@@ -52,9 +52,10 @@ loom rename-plan pkg/models.py:12 Account --namespace code-api --patch \
   | git -C "$(git rev-parse --show-toplevel)" apply --3way
 ```
 
-The command first lists the files that differ from `as_of` in the checkout, tracked or
-untracked, and sends them as `changed_paths`. The patch is read from standard input, so
-`git -C` does not change where it is found.
+Once the first reply names `as_of`, the command lists the files that differ from it in
+the checkout, tracked or untracked, and when there are any asks again with them as
+`changed_paths`. The patch is read from standard input, so `git -C` does not change where
+it is found.
 
 `--3way` applies the diff to the index too, so the renamed files are staged. When a file
 the diff touches has staged changes that differ from your working tree, `git apply`
@@ -64,22 +65,26 @@ pipeline again.
 Without `--patch`, the command prints one page of the plan as JSON, the reply an agent
 reads; pass the page's `next_offset` as `--offset` for the next one.
 
-In a script, keep the command's exit code before applying the patch:
+In a script, keep the command's exit code before applying the patch, and write the patch
+outside the checkout: a file inside it is an untracked change, which the command sends as
+a changed path and you could commit by mistake.
 
 ```bash
-loom rename-plan Foo Account --namespace code-api --patch > rename.diff
+patch=$(mktemp)
+loom rename-plan Foo Account --namespace code-api --patch > "$patch"
 status=$?
-[ "$status" -le 1 ] && git -C "$(git rev-parse --show-toplevel)" apply --3way < rename.diff
+[ "$status" -le 1 ] && git -C "$(git rev-parse --show-toplevel)" apply --3way < "$patch"
+rm -f "$patch"
 ```
 
-| Exit | What happened                                                                             | What to do                                                                                           |
-| ---- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 0    | `complete`: every reference in the code at `as_of` is in the diff                         | apply it, run `local_check`, commit                                                                  |
-| 1    | `review_unresolved`: the diff is printed, and some sites are left to you                  | apply it, then rename the sites the report lists                                                     |
-| 2    | a usage error, a request the server refuses as invalid, or `--patch` outside a checkout   | fix the command, or run it inside the checkout                                                       |
-| 3    | the server refuses the rename, or it is over a plan's caps; nothing is printed            | read the reason on standard error: another name, `--symbol-id` for an ambiguous name, or your editor |
-| 4    | `as_of` is not in this clone, or git could not list the files that differ from it         | `git fetch`, then run the command again                                                              |
-| 5    | the server needs a session and none is stored, or it answered an error or was not reached | `loom login`, or retry once the server answers                                                       |
+| Exit | What happened                                                                                                                                           | What to do                                                                                                                                      |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `complete`: every reference in the code at `as_of` is in the diff                                                                                       | apply it, run `local_check`, commit                                                                                                             |
+| 1    | `review_unresolved`: the diff is printed, and some sites are left to you                                                                                | apply it, then rename the sites the report lists                                                                                                |
+| 2    | a usage error, a request the server refuses as invalid, or `--patch` outside a checkout                                                                 | fix the command, or run it inside the checkout                                                                                                  |
+| 3    | the server refuses the rename, or it is over a plan's caps; nothing is printed                                                                          | read the reason on standard error: another name, `--symbol-id` for an ambiguous name, or your editor                                            |
+| 4    | `as_of` is not in this clone, or git could not list the files that differ from it                                                                       | `git fetch`, then run the command again                                                                                                         |
+| 5    | the server needs a session and none is stored, answered an error or was not reached, or the index or the checkout kept changing while the plan was made | `loom login`; after `SESSION_PROTECTION_REQUIRED`, a host that enforces session protection sets `LOOM_SESSION_PROTECTION=v1`; else run it again |
 
 ## Finish the sites the plan left
 

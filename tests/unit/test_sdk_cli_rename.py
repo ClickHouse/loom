@@ -13,15 +13,17 @@ outcomes share an exit code.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_rename
+from loom import cli, cli_declaration, cli_rename
 
 from server.cli.login import SDK_COMMANDS
 from server.code.api.models_rename import CodeRenamePlanInput
@@ -212,6 +214,8 @@ def test_patch_sends_the_paths_that_differ_from_as_of(
     (repo / "sub/f.py").write_bytes(b"changed in a subdirectory\n")
     (repo / "sub/new.py").write_bytes(b"untracked\n")
     (repo / "debug.log").write_bytes(b"ignored\n")
+    # A name that is not UTF-8 cannot be sent; the others still are.
+    (repo / os.fsdecode(b"sub/caf\xe9.py")).write_bytes(b"latin-1 name\n")
     sites = [{"site": "app.py:1:from pkg.models import Foo", "cause": "changed_since_index"}]
     second = _plan(
         "review_unresolved", as_of=head, diff="second\n", unresolved=sites, unresolved_count=1
@@ -243,15 +247,37 @@ def test_a_plan_made_against_a_moved_index_is_made_again(repo, wired, capsysbina
     server.replies += [_plan(as_of=sha) for sha in (before, after, before)]
     code, out, err = _run(capsysbinary, "--patch")
     assert (code, out, len(server.sent)) == (5, b"", 6)
-    assert "the index moved to another commit while the plan was made; run it again" in err
+    assert err == (
+        "loom rename-plan: the index's commit or the files changed in this checkout kept "
+        "moving while the plan was made; run it again\n"
+    )
 
 
-def test_past_the_servers_limit_the_edited_files_are_sent_first(monkeypatch) -> None:
-    monkeypatch.setattr(cli_rename, "CHANGED_PATHS_MAX", 3)
-    changed = ["a", "b", "c", "d", "e"]
-    reply = {"files": [{"path": "e"}, {"path": "c"}, {"path": "z"}]}
-    assert cli_rename._sent(changed, reply) == ["c", "e", "a"]
-    assert cli_rename._sent(changed[:3], reply) == ["a", "b", "c"]
+def test_past_the_servers_limit_the_edited_files_are_sent_first(
+    repo, wired, capsysbinary, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli_rename, "CHANGED_PATHS_MAX", 2)
+    before = _head(repo)
+    after = _commit(repo, {"app.py": b"moved\n"})
+    for name in ("a.py", "c.py", "d.py"):
+        (repo / name).write_bytes(b"untracked\n")
+
+    def edits(path: str) -> list[dict[str, Any]]:
+        return [{"path": path, "old_blob": "a", "new_blob": "b", "edits": 1}]
+
+    # The second plan, made without c.py, leaves it out of its files; it is still sent first.
+    server = wired(
+        _plan(as_of=before, files=edits("c.py")),
+        _plan(as_of=after, files=edits("d.py")),
+        _plan(as_of=after, diff="at the new commit\n"),
+    )
+    code, out, _err = _run(capsysbinary, "--patch")
+    assert (code, out) == (0, b"at the new commit\n")
+    assert [body.get("changed_paths") for body in server.sent] == [
+        None,
+        ["c.py", "a.py"],
+        ["c.py", "d.py"],
+    ]
 
 
 def test_each_cause_prints_its_step_once_above_its_sites(repo, wired, capsysbinary) -> None:
@@ -368,6 +394,21 @@ def test_an_as_of_missing_from_the_clone_exits_4(repo, wired, capsysbinary) -> N
     assert len(server.sent) == 2
 
 
+def test_a_refusal_for_want_of_session_protection_says_how_to_declare(
+    repo, wired, capsysbinary, monkeypatch
+) -> None:
+    # Piped, the command declares no session protection; the host decides with the variable.
+    monkeypatch.delenv("LOOM_SESSION_PROTECTION", raising=False)
+    refused = {"detail": {"code": "SESSION_PROTECTION_REQUIRED", "message": "not declared"}}
+    wired((409, refused))
+    code, out, err = _run(capsysbinary, "--patch")
+    assert (code, out) == (5, b"")
+    assert err.splitlines() == [
+        "loom rename-plan: [SESSION_PROTECTION_REQUIRED] not declared",
+        cli_declaration.HINT,
+    ]
+
+
 def test_a_server_error_exits_5(repo, wired, capsys) -> None:
     busy = {"detail": {"code": "OVERLOADED", "message": "retry shortly", "retry_after_s": 0}}
     wired(*[(503, busy)] * 3, (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "x"}}))
@@ -379,7 +420,7 @@ def test_a_server_error_exits_5(repo, wired, capsys) -> None:
 
 def test_a_refused_call_without_a_session_says_to_sign_in(repo, wired, capsys, monkeypatch):
     refused = (401, {"detail": {"code": "AUTH_INVALID", "message": "no token"}})
-    server = wired(_plan(as_of=_head(repo)), refused, refused, (401, refused[1]))
+    server = wired(_plan(as_of=_head(repo)), *[refused] * 3)
     monkeypatch.delenv("LOOM_API_KEY")
     # A single-user server answers a call that carries no session.
     assert _run(capsys, "--patch")[0] == 0
@@ -408,6 +449,15 @@ def test_usage_errors_exit_2(repo, wired, capsys, tmp_path, monkeypatch) -> None
     # A request the server refuses as invalid.
     code, out, err = _run(capsys)
     assert (code, out, err) == (2, "", "loom rename-plan: [VALIDATION_FAILED] bad new_name\n")
+    # A profile's session names its own server, so another --server is a conflict.
+    login = {"server": "https://loom.example", "access_token": "t", "expires_at": time.time() + 60}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"p": login}}))
+    code, out, err = _run(capsys, "--profile", "p", "--server", "https://elsewhere.example")
+    assert (code, out) == (2, "")
+    assert err == (
+        "loom rename-plan: profile 'p' is a session for https://loom.example; "
+        "pass one or the other\n"
+    )
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)

@@ -182,8 +182,6 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
-import httpx
-
 from loom import (
     cli_agent_use,
     cli_copy_rule,
@@ -212,18 +210,11 @@ from loom import (
     cli_worklist,
     credentials,
 )
-from loom.cli_declaration import (
-    WITHHELD_HINT,
-    agent_options,
-    answer_hint,
-    refusal_hint,
-    scope,
-)
+from loom.cli_declaration import agent_options, answer_hint, scope
 from loom.cli_docs import _escaped
-from loom.errors import BackendUnavailable, LoomError
+from loom.errors import BackendUnavailable
 from loom.ops import OPS
 from loom.run import run_header
-from loom.session_protection import SessionProtectionUnavailable
 
 
 class _Family(Protocol):
@@ -276,8 +267,6 @@ COMMANDS = (
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
-# What a request that fails raises, a declared command's withheld answer included.
-_FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 # The most `help.get` reads one `loom call <op> --help` sends.
 _REFERENCE_READS = 5
 
@@ -841,7 +830,7 @@ def _op_help(args: argparse.Namespace) -> int:
     op = args.target
     try:
         reference = asyncio.run(_read_reference(args, op))
-    except _FAILURES as e:
+    except cli_output.FAILURES as e:
         reference = _Reference(why=_escaped(e))
     # The name as typed, safe to print on standard error.
     name = _escaped(op)
@@ -917,7 +906,7 @@ def _list_ops(args: argparse.Namespace) -> int:
     why = ""
     try:
         answer = asyncio.run(_operations(args))
-    except _FAILURES as e:
+    except cli_output.FAILURES as e:
         answer, why = None, _escaped(e)
     roles = _served_roles(answer)
     notes = []
@@ -986,8 +975,15 @@ def _run(args: argparse.Namespace) -> int:
         else:
             return _run_call(args)
     # A declared command's capsule withholds an answer it cannot observe.
-    except _FAILURES as e:
-        _report(args.cmd, e)
+    except cli_output.FAILURES as e:
+        if args.cmd == "connect":
+            print(
+                "loom connect: could not read your provider dashboard link. "
+                "Check your server and sign-in with `loom login`.",
+                file=sys.stderr,
+            )
+        else:
+            cli_output.report(args.cmd, e)
         return 1
     return 0
 
@@ -1016,31 +1012,6 @@ def _run_call(args: argparse.Namespace) -> int:
     if hint := answer_hint(target, result):
         print(hint, file=sys.stderr)
     return 0
-
-
-def _report(cmd: str, e: Exception) -> None:
-    """Why a command failed, on standard error: one line, then what the refusal's detail
-    adds, then the hint of a call refused for want of a declaration."""
-    if cmd == "connect":
-        print(
-            "loom connect: could not read your provider dashboard link. "
-            "Check your server and sign-in with `loom login`.",
-            file=sys.stderr,
-        )
-        return
-    print(f"loom {cmd}: {e}", file=sys.stderr)
-    if isinstance(e, SessionProtectionUnavailable):
-        print(WITHHELD_HINT, file=sys.stderr)
-    detail = getattr(e, "detail", {})
-    reason = detail.get("reason")
-    if isinstance(reason, str) and reason:
-        # The detail's `reason`: on a refused resolve the code a script reads.
-        print(f"  reason: {reason}", file=sys.stderr)
-    for err in detail.get("errors") or []:
-        where = ".".join(str(part) for part in err.get("loc", []))
-        print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
-    if hint := refusal_hint(str(getattr(e, "code", ""))):
-        print(hint, file=sys.stderr)
 
 
 def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

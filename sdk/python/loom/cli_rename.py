@@ -29,40 +29,39 @@ invalid, and `--patch` outside a checkout. Exit 3 when the server refuses the re
 the rename is over a plan's caps; with `--patch` nothing is printed on standard output
 and standard error says why. Exit 4 when `as_of` is not in this clone (`git fetch`, then
 run it again) or git cannot list the files that differ from it. Exit 5 when the server
-needs a session and none is stored (`loom login`), and when the server answers an error
-or cannot be reached.
+needs a session and none is stored (`loom login`), when the server answers an error or
+cannot be reached, and when the index's commit or the files changed in the checkout keep
+moving while the plan is made.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import re
 import sys
 from collections.abc import Mapping
 from typing import Any
 
-import httpx
-
-from loom._checkout import COMMIT, git, toplevel
+from loom import _checkout, cli_output
 from loom.cli_curator import _line, _plural, _session_options
 from loom.cli_repo_groups import _agent
-from loom.errors import AuthInvalid, LoomError, ValidationError
-from loom.session_protection import SessionProtectionUnavailable
+from loom.errors import AuthInvalid, ValidationError
 from loom.transport import _without_userinfo
 
 OP = "code.rename_plan"
 # The server's limit on `changed_paths` (CodeRenamePlanInput); a test holds them equal.
 CHANGED_PATHS_MAX = 5_000
 # Calls one --patch run makes: the plan, the plan without the checkout's changed files,
-# and once more when the index moved to another commit between those two.
+# and once more when the index's commit or the files changed in the checkout moved
+# between those two.
 _CALLS = 3
 # Listing the checkout's changes reads every file's metadata; a hung git still ends.
 _LIST_TIMEOUT_S = 60.0
 _EXIT = {"complete": 0, "review_unresolved": 1}  # any other verdict exits 3
 _SITE = re.compile(r"(.*?):(\d+):(.*)", re.DOTALL)  # path:line:text
-_FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 
 
 def _offset(text: str) -> int:
@@ -114,18 +113,14 @@ def add_parser(sub: Any) -> None:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom rename-plan`; the exit code, one per outcome."""
-    top = toplevel() if args.patch else None
+    top = _checkout.toplevel() if args.patch else None
     if args.patch and top is None:
         print("loom rename-plan: --patch runs inside a checkout of the repository", file=sys.stderr)
         return 2
     try:
         return asyncio.run(_run(args, base_url, top))
-    except _FAILURES as e:
-        print(f"loom rename-plan: {_line(e)}", file=sys.stderr)
-        detail = getattr(e, "detail", None) or {}
-        for err in detail.get("errors") or []:
-            where = ".".join(str(part) for part in err.get("loc", []))
-            print(f"  {_line(where)}: {_line(err.get('msg', err))}", file=sys.stderr)
+    except cli_output.FAILURES as e:
+        cli_output.report("rename-plan", e)
         return 2 if isinstance(e, ValidationError) else 5
 
 
@@ -137,7 +132,13 @@ async def _run(args: argparse.Namespace, base_url: str | None, top: str | None) 
         "new_name": args.new_name,
         "include_mentions": args.include_mentions,
     }
-    async with _agent(args, base_url) as agent:
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            agent = await stack.enter_async_context(_agent(args, base_url))
+        except ValueError as e:
+            # Options that contradict each other, such as --profile and another --server.
+            cli_output.report("rename-plan", e)
+            return 2
         try:
             if top is not None:
                 return await _patch(agent, {**body, "format": "patch"}, top, args)
@@ -158,6 +159,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
     """The whole plan, made without the files that differ from its `as_of` in the
     checkout at `top`: its diff on standard output, its report on standard error."""
     changed: list[str] = []
+    edited: set[object] = set()  # the files every reply's plan edited
     for _ in range(_CALLS):
         reply = await agent.call(OP, body)
         verdict = str(reply.get("verdict"))
@@ -185,9 +187,11 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
             print(report(reply, args), file=sys.stderr)
             return _EXIT[verdict]
         changed = now
-        body = {**body, "changed_paths": _sent(changed, reply)}
+        edited |= {f.get("path") for f in _rows(reply.get("files"))}
+        body = {**body, "changed_paths": _sent(changed, edited)}
     print(
-        "loom rename-plan: the index moved to another commit while the plan was made; run it again",
+        "loom rename-plan: the index's commit or the files changed in this checkout kept "
+        "moving while the plan was made; run it again",
         file=sys.stderr,
     )
     return 5
@@ -197,33 +201,35 @@ def _in_clone(top: str, as_of: str) -> bool:
     """Whether `as_of` is a commit of the clone at `top`. A value that is not a commit id
     never reaches git, which could read it as an option."""
     return (
-        bool(COMMIT.fullmatch(as_of))
-        and git(["cat-file", "-e", f"{as_of}^{{commit}}"], top) is not None
+        bool(_checkout.COMMIT.fullmatch(as_of))
+        and _checkout.git(["cat-file", "-e", f"{as_of}^{{commit}}"], top) is not None
     )
 
 
 def _changed(top: str, as_of: str) -> list[str] | None:
     """The paths of the checkout at `top` that differ from `as_of`: tracked ones, a
     deleted or renamed file under its old name too, then untracked ones git does not
-    ignore; repository-relative, sorted. None when git cannot list them."""
-    listed = [
-        git(args, top, _LIST_TIMEOUT_S)
-        for args in (
-            ["diff", "-z", "--name-only", "--no-renames", as_of, "--"],
-            ["ls-files", "-z", "-o", "--exclude-standard"],
-        )
-    ]
-    if None in listed:
-        return None
-    return sorted({path for out in listed if out for path in out.split("\0") if path})
+    ignore; repository-relative, sorted. A path that is not UTF-8 is left out, since a
+    request cannot carry it. None when git fails or does not finish."""
+    paths: set[str] = set()
+    for args in (
+        ["diff", "-z", "--name-only", "--no-renames", as_of, "--"],
+        ["ls-files", "-z", "-o", "--exclude-standard"],
+    ):
+        done = _checkout._run(args, top, _LIST_TIMEOUT_S)
+        if done is None or done[0] != 0:
+            return None
+        for raw in filter(None, done[1].split(b"\0")):
+            with contextlib.suppress(UnicodeDecodeError):
+                paths.add(raw.decode("utf-8"))
+    return sorted(paths)
 
 
-def _sent(changed: list[str], reply: Mapping[str, Any]) -> list[str]:
-    """The changed paths a call sends: all of them, or past the server's limit the files
-    the last plan edited first, which are the ones a diff could touch."""
+def _sent(changed: list[str], edited: set[object]) -> list[str]:
+    """The changed paths a call sends: all of them, or past the server's limit first the
+    files a plan edited, which are the ones a diff could touch."""
     if len(changed) <= CHANGED_PATHS_MAX:
         return changed
-    edited = {f.get("path") for f in _rows(reply.get("files"))}
     return sorted(changed, key=lambda path: path not in edited)[:CHANGED_PATHS_MAX]
 
 
