@@ -506,7 +506,9 @@ host alone, and the org host's cookies are host-only, so:
 1. The org host's start (`/oauth/sso`, the device page, `/oauth/authorize`, an owner
    claim's redeem) seals the sign-in's kind and data, a random binder and an expiry in a
    host-only cookie of its own (`loom_handoff_*`, path `/oauth/handoff`, `PENDING_TTL`),
-   and answers 303 to the cell host's `/oauth/platform?org=<org>&b=<hash of the binder>`.
+   and answers 303 to the cell host's `/oauth/platform?org=<org>&s=<one-time setup>`.
+   The platform URL names that setup token. The setup record, stored once, holds the
+   binder's hash. A second request of that URL starts nothing.
 2. The cell host, for an org whose host it serves, runs the provider's round trip as any
    sign-in, asking with `prompt=none` first and once more without it when the provider
    needs the person. Its callback resolves no account: it saves what the provider vouched
@@ -549,10 +551,12 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   router answers it, but makes no org: with no row there it resolves the accounts of that
   cell's orgs, as under `fixed`.
 - **Admission.** A member or invited row only routes. The org host makes an account only
-  for the owner of a personal org that holds no account yet (the router's `check`), who
-  also becomes its admin, or for an email a live grant of the org is stored under, in any
-  case, as an invitation under the OIDC provider is. A sign-in nothing admits removes its
-  row, so a stale row misroutes once.
+  for the owner of a personal org (the router's `check`) — the first account there is
+  also that org's admin; a later one, once the org already holds an account, is a member
+  — or for an email a live grant of the org is stored under, in any case, as an invitation
+  under the OIDC provider is. A sign-in nothing admits removes its row, so a stale row
+  misroutes once. An owner row is not removed: it is the route back to that org. An org's
+  own sign-in connection still provisions anyone it admits, with no index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where

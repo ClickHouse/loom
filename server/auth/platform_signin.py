@@ -42,10 +42,12 @@ router = APIRouter()
 # The org-host hand-off (docs/architecture/cells.md, "Platform sign-in"). The deployment's
 # IdP calls back on the cell host only (`_oidc_callback_url`), so a sign-in an org host
 # starts runs its round trip there: the org host seals the sign-in in its own cookie with a
-# random binder, the cell host's round trip carries only the binder's hash, and its verified
-# email comes back to the org host under a ticket that only the starting browser's cookie
-# redeems.
+# random binder, and the cell host learns the binder's hash from a one-time setup record,
+# never from the URL. A copied platform URL cannot start a second round trip for that
+# binder. The verified email comes back under a ticket that only the starting browser's
+# cookie redeems.
 _HANDOFF_PURPOSE = "org host sign-in hand-off"
+_SETUP_KIND = "platform_setup"
 _BINDER_HASH = re.compile(r"[0-9a-f]{64}")
 # Answers of an IdP asked with prompt=none that it needs the person: start once more.
 NEEDS_THE_PERSON = frozenset(
@@ -58,9 +60,25 @@ def _handoff_cookie(b: str) -> str:
     return f"loom_handoff_{b[:16]}"
 
 
-def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
+async def _setup_query(org: str, b: str, offline: str) -> str | None:
+    """A one-time `/oauth/platform` query for `org`. The record holds the binder's hash;
+    the query names only the setup token. None when the store cannot take the record."""
+    setup = secrets.token_urlsafe(32)
+    try:
+        await oauth.store.save_pending(
+            token_id(setup),
+            {"kind": _SETUP_KIND, "org": org, "b": b, "offline": offline},
+        )
+    except claims.Busy:
+        return None
+    return urlencode({"org": org, "s": setup})
+
+
+async def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
     """The org host's start: its sign-in sealed in a cookie here, then the cell host's
-    `/oauth/platform` with the binder's hash."""
+    `/oauth/platform` with a one-time setup token. The binder's hash is not in the URL:
+    anyone who copied it could finish their own IdP round trip and send the ticket back
+    for this browser's cookie to redeem."""
     binder = secrets.token_urlsafe(32)
     b = token_id(binder)
     record = {
@@ -74,10 +92,13 @@ def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
     if len(cookie) > oauth.COOKIE_MAX:
         raise oauth.OAuthError("invalid_request", description="sign-in parameters too long")
     offline = "1" if oauth.refreshes(kind, data) else "0"
-    query = urlencode({"org": org, "b": b, "offline": offline})
+    query = await _setup_query(org, b, offline)
+    if query is None:
+        return oauth.sign_in_unavailable("/oauth/sso")
     response = RedirectResponse(
         f"{settings.oauth_issuer.rstrip('/')}/oauth/platform?{query}", status_code=303
     )
+    response.headers["Referrer-Policy"] = "no-referrer"
     response.set_cookie(
         _handoff_cookie(b),
         cookie,
@@ -85,29 +106,61 @@ def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
         path="/oauth/handoff",
         secure=org_host.origin(org).startswith("https://"),
         httponly=True,
-        samesite="lax",  # sent on the cell host's top-level redirect back
+        # Lax, not Strict: the cell host's redirect back is a cross-site top-level GET,
+        # and Strict would not be sent. The setup token, not the cookie's site, is what
+        # stops a copied URL from minting a ticket this cookie redeems.
+        samesite="lax",
     )
     return response
 
 
+async def resume_platform(pending: dict[str, Any]) -> str:
+    """A one-time cell-host URL that starts the same hand-off's round trip again. The
+    binder's hash stays in the stored record. When that record cannot be saved, the org
+    host's sign-in starts a fresh hand-off."""
+    query = await _setup_query(pending["org"], pending["b"], pending.get("offline", "0"))
+    if query is None:
+        return f"{org_host.origin(pending['org'])}/oauth/sso"
+    return f"/oauth/platform?{query}"
+
+
+def _no_platform() -> oauth.OAuthError:
+    return oauth.OAuthError("invalid_request", 404, description="no such sign-in")
+
+
 @router.get("/oauth/platform")
 async def platform_sign_in(request: Request) -> Response:
-    """The cell host's half of an org host's hand-off: the IdP round trip for `org`, whose
-    host holds the binder hashed as `b`. It asks the IdP not to show anything first
-    (prompt=none), since the person usually signed in there a moment ago."""
+    """The cell host's half of an org host's hand-off: the IdP round trip for the org
+    named by a one-time setup token. A binder hash in the query starts nothing. It asks
+    the IdP not to show anything first (prompt=none), since the person usually signed in
+    there a moment ago."""
     org = request.query_params.get("org", "")
-    b = request.query_params.get("b", "")
+    setup = request.query_params.get("s", "")
     if (
         settings.oauth_login_provider != "oidc"
         or org_host.current()
-        or not _BINDER_HASH.fullmatch(b)
+        or not setup
+        or request.query_params.get("b")
         or not org_host.serves(org)
     ):
-        raise oauth.OAuthError("invalid_request", 404, description="no such sign-in")
-    offline = "1" if request.query_params.get("offline") == "1" else "0"
-    return await oauth.start_oidc_login(
+        raise _no_platform()
+    held = await oauth.store.take_pending(token_id(setup))
+    b = str(held.get("b") or "") if held else ""
+    if (
+        held is None
+        or held.get("kind") != _SETUP_KIND
+        or held.get("org") != org
+        or not _BINDER_HASH.fullmatch(b)
+    ):
+        raise _no_platform()
+    offline = "1" if held.get("offline") == "1" else "0"
+    response = await oauth.start_oidc_login(
         "org_host", client_address(request), prompt="none", org=org, b=b, offline=offline
     )
+    # The request URL carries the setup token. The next navigation is the IdP, and a
+    # referrer would hand it that token after this request has already spent it.
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 async def hand_to_org_host(
@@ -237,7 +290,8 @@ async def _land_new(
     from server.auth.self_signup import human_signups
 
     allowed = settings.oidc_jit_email_domains_set
-    if allowed and email.rsplit("@", 1)[1] not in allowed:
+    domain = email.rsplit("@", 1)[-1].strip().lower()
+    if allowed and domain not in allowed:
         return await oauth.no_account(pending, None, email, vouched, upstream, oidc.env())
     if not await human_signups.allow(address):
         await oidc.revoke(upstream)
@@ -256,6 +310,20 @@ async def _land_new(
     if row.get("created"):
         metrics.record_jit_org_created()
     return await _land(pending, row, email, vouched, upstream)
+
+
+def _sso_url(pending: dict[str, Any], row: dict[str, Any], *, hosted: bool) -> str:
+    """Where a dashboard sign-in continues, carrying the tab's `n` mark when it has one.
+    The next host starts its own round trip; without the mark the token comes back
+    unmarked and the dashboard asks the person to confirm."""
+    query: dict[str, str] = {}
+    if not hosted:
+        query["org"] = row["org"]
+    nonce = oauth.checked_tab_nonce(pending.get("tab_nonce"))
+    if nonce:
+        query["n"] = nonce
+    base = org_host.origin(row["org"]) if hosted else _cell_origin(row["host"])
+    return f"{base}/oauth/sso" + (f"?{urlencode(query)}" if query else "")
 
 
 def _cell_origin(host: str) -> str:
@@ -282,10 +350,7 @@ async def _land(
     here = row["cell"] == settings.cell
     if pending["kind"] == "dashboard" and (hosted or not here):
         await oidc.revoke(upstream)
-        if hosted:
-            return RedirectResponse(f"{org_host.origin(org)}/oauth/sso", status_code=303)
-        query = urlencode({"org": org})
-        return RedirectResponse(f"{_cell_origin(row['host'])}/oauth/sso?{query}", status_code=303)
+        return RedirectResponse(_sso_url(pending, row, hosted=hosted), status_code=303)
     if not here:
         return await _signs_in_elsewhere(pending, row, upstream)
     return await oauth.finish_sign_in({**pending, "org": org}, email, vouched, upstream)

@@ -150,6 +150,42 @@ async def test_an_account_gone_keeps_the_row_another_account_still_names(
     assert router == [("remove", {"email": "a@x.com", "org": "acme"})]
 
 
+@pytest.mark.usefixtures("router")
+async def test_an_account_gone_keeps_a_personal_orgs_owner_row(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
+    monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
+    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(return_value=True))
+    await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
+    await shielded.drain()
+    assert router == []
+    monkeypatch.setattr(
+        identity_index, "owner_admitted", AsyncMock(side_effect=BackendUnavailableError("away"))
+    )
+    await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
+    await shielded.drain()
+    assert router == []  # an unanswered check does not drop the row
+
+
+async def test_a_linked_password_account_is_a_verified_index_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sso_links
+
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=[("acme", "bob")]))
+    linked = {
+        "org": "acme",
+        "namespace": "bob",
+        "contact_email": "Bob@x.com",
+        "password_hash": "hash",
+    }
+    assert await identity_index.email_is_verified(linked) is True
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=[]))
+    assert await identity_index.email_is_verified(linked) is False
+    assert await identity_index.email_is_verified({**linked, "password_hash": ""}) is True
+
+
 async def test_an_unlink_lowers_the_row_while_an_account_names_the_email(
     monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
 ) -> None:
@@ -246,6 +282,28 @@ async def test_a_personal_orgs_owner_gets_its_first_account_and_admin_row(
     assert account["contact_email"] == "bob@acme.com" and account["tags"] == [jit.JIT_TAG]
     assert personal_jit["granted"] == [("u-abcdefghijkl", account["namespace"])]
     assert personal_jit["resolved_in"] == "u-abcdefghijkl"
+
+
+async def test_a_returning_owner_gets_a_member_account_and_keeps_its_row(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    _admits(monkeypatch, owner=True, held=True, granted=False)
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
+    assert personal_jit["account"]["index_role"] == "member"
+    assert personal_jit["granted"] == [] and personal_jit["removed"] == []
+
+
+async def test_an_org_connection_provisions_under_personal_without_index_admission(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    from tests.unit.org_connection_fake import connection
+
+    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(side_effect=AssertionError))
+    made = connection("acme", email_domains=("acme.com",))
+    out = await jit.jit_provision_for_email("Bob@Acme.com", connection=made)
+    assert out is not None and personal_jit["account"]["org"] == "acme"
+    assert personal_jit["account"]["index_role"] == "member"
+    assert personal_jit["removed"] == [] and personal_jit["granted"] == []
 
 
 async def test_an_invitation_admits_a_member_with_no_admin_row(

@@ -594,7 +594,7 @@ async def start_oidc_login(
     if org_host.current() and connection is None:
         from server.auth import platform_signin
 
-        return platform_signin.start_hand_off(org_host.current(), kind, data)
+        return await platform_signin.start_hand_off(org_host.current(), kind, data)
     oidc_state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
@@ -668,7 +668,7 @@ def _warn_once_a_minute(kind: str, message: str, *args: object) -> None:
 _TAB_NONCE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
-def _tab_nonce(value: object) -> str:
+def checked_tab_nonce(value: object) -> str:
     """`value` when it is a well-formed tab mark, else empty."""
     return value if isinstance(value, str) and _TAB_NONCE.fullmatch(value) else ""
 
@@ -684,23 +684,36 @@ async def dashboard_sso(request: Request) -> Response:
     connection = await host_connection()
     if connection is None and settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
-    tab_nonce = _tab_nonce(request.query_params.get("n", ""))
+    tab_nonce = checked_tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
     named = request.query_params.get("org", "")
     if named and not org_host.current() and identity_index.personal():
-        if not await _held_here(named):
-            raise OAuthError("invalid_request", 404, description="no such org here")
+        waiting = await _org_not_active_here(named)
+        if waiting is not None:
+            return waiting
         data["org"] = named
     return await start_oidc_login(
         "dashboard", client_address(request), connection=connection, **data
     )
 
 
-async def _held_here(org: str) -> bool:
-    """Whether this cell holds `org` active, from its registry replica."""
+async def _org_not_active_here(org: str) -> Response | None:
+    """None when this cell holds `org` active. A registry with no row yet waits and
+    reloads: a personal org can be placed on this cell before the replica has it. Any
+    other state is not this cell's org."""
     from server.core import org_registry
 
-    return (await org_registry.lookup(org)).state == "active"
+    state = (await org_registry.lookup(org)).state
+    if state == "active":
+        return None
+    if state is None:
+        return html_page(
+            "Sign in to Loom",
+            "<h2>Your org is being set up</h2><p>This page reloads in a moment.</p>",
+            503,
+            headers={"Retry-After": "2", "Refresh": "2"},
+        )
+    raise OAuthError("invalid_request", 404, description="no such org here")
 
 
 async def signin_denied(email: str, reason: str) -> None:
@@ -750,9 +763,11 @@ def restart_url(pending: dict[str, Any]) -> str:
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
     if pending["kind"] == "org_claim":
         return "/org/claim"  # the claim is posted again, never put in a link
-    if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
-        keys = ("org", "b", "offline")
-        return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
+    if pending["kind"] == "org_host":
+        # A fresh start on the org host. The binder hash is not a URL: a copy of it
+        # would let someone else's IdP round trip redeem this browser's cookie.
+        # `platform_signin.resume_platform` keeps the same binder when the store can.
+        return f"{org_host.origin(pending['org'])}/oauth/sso"
     return "/oauth/authorize?" + urlencode(
         {
             "response_type": "code",
@@ -763,6 +778,16 @@ def restart_url(pending: dict[str, Any]) -> str:
             "state": pending["mcp_state"],
         }
     )
+
+
+async def _sign_in_to_retry(pending: dict[str, Any]) -> Response:
+    """The page that starts `pending` again. An org-host round trip keeps its binder,
+    so the cookie the org host already set still redeems the ticket."""
+    if pending.get("kind") == "org_host":
+        from server.auth import platform_signin
+
+        return sign_in_unavailable(await platform_signin.resume_platform(pending))
+    return sign_in_unavailable(restart_url(pending))
 
 
 @router.get("/oauth/callback")
@@ -928,7 +953,7 @@ async def _finish_oidc_login(request: Request) -> Response:
     except _StartAgain:
         return expired_sign_in()
     except _Spent:
-        return sign_in_unavailable(restart_url(pending))
+        return await _sign_in_to_retry(pending)
     finally:
         _exchanging.discard(state)
     _note_vouched_roles(pending, connection, id_claims)
@@ -939,7 +964,7 @@ async def _finish_oidc_login(request: Request) -> Response:
         first = await store.use_once(f"callback:{state}", pending["exp"])
     except claims.Busy:  # Keeper cannot answer right now
         await oidc.revoke(upstream, provider=provider)
-        return sign_in_unavailable(restart_url(pending))
+        return await _sign_in_to_retry(pending)
     if not first:
         await oidc.revoke(upstream, provider=provider)
         return expired_sign_in()
@@ -1606,7 +1631,7 @@ async def _dashboard_signed_in(
         subject={"client": "dashboard", "family": family, "namespaces": namespaces, "roles": roles},
     )
     # Checked again on the way out, so nothing but a well-formed mark is ever put in the URL.
-    tab_nonce = _tab_nonce(pending.get("tab_nonce"))
+    tab_nonce = checked_tab_nonce(pending.get("tab_nonce"))
     # In the query, where a dashboard that predates the mark ignores it: the fragment stays
     # the token alone.
     query = f"?n={tab_nonce}" if tab_nonce else ""

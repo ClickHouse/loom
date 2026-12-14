@@ -153,9 +153,24 @@ async def named(org: str, email: str) -> bool:
     return row is not None
 
 
+async def keeps_personal_owner(email: str, org: str) -> bool:
+    """Whether `email`'s row of `org` is the owner row of a personal org. That row is the
+    only route back to the org: dropping it makes the next sign-in mint another org and
+    leaves the first one unreachable. A check the router does not answer keeps the row;
+    the reconcile drops a member row this leaves."""
+    if not personal() or not email:
+        return False
+    try:
+        return await owner_admitted(email, org)
+    except Exception as e:  # noqa: BLE001 — deleting the row could orphan the org
+        _skipped("index remove", e)
+        return True
+
+
 async def account_gone(email: str, org: str) -> None:
     """After an account write that took `email` off an active account of `org` (a release,
-    a delete, a relink): its row goes unless another active account still names it."""
+    a delete, a relink): its row goes unless another active account still names it, or it
+    is the owner row of a personal org."""
     if not on() or not email:
         return
     try:
@@ -163,8 +178,24 @@ async def account_gone(email: str, org: str) -> None:
     except Exception as e:  # noqa: BLE001 — the account write stands; the reconcile repairs
         _skipped("index remove", e)
         return
-    if not still:
+    if not still and not await keeps_personal_owner(email, org):
         await removed(email, org)
+
+
+async def email_is_verified(row: dict[str, Any]) -> bool:
+    """Whether an account row is verified for the index: it has no password, or the
+    password account is linked to its email. A password account that is also linked is
+    still a password account; treating it as unverified makes the next platform sign-in
+    skip the org."""
+    if not row.get("password_hash"):
+        return True
+    email = str(row.get("contact_email") or "")
+    org, namespace = str(row.get("org") or ""), str(row.get("namespace") or "")
+    if not email or not org or not namespace:
+        return False
+    from server.auth.sso_links import linked
+
+    return (org, namespace) in await linked(email)
 
 
 async def unlinked(email: str, org: str) -> None:

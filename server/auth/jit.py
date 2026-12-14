@@ -142,7 +142,8 @@ async def jit_provision_for_email(
     active account there does not resolve (the cross-org guard), or when no
     free name is found, or when an org host's sign-in names an org (`platform_org`) other
     than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
-    only on an admission (the module docstring).
+    only on an admission (the module docstring), except an org's own connection, which
+    provisions in its org for anyone it admits.
     """
     from server.auth import identity_index, org_connections
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
@@ -246,10 +247,16 @@ async def _provision_jit(
         return None
     from server.auth import identity_index
 
-    admission = await _admission(org, ident) if identity_index.personal() else "member"
+    # An org's own connection already admitted the email. Personal-mode admission is for
+    # the deployment IdP, whose index only routes: it must not refuse that connection.
+    if identity_index.personal() and not connection_org:
+        admission = await _admission(org, ident)
+    else:
+        admission = "member"
     if not admission:
         log.info("oidc jit: nothing admits a new account of %r in %s", ident, org)
-        await identity_index.removed(ident, org)
+        if not await identity_index.keeps_personal_owner(ident, org):
+            await identity_index.removed(ident, org)
         return None
     found, name = await free_name(org, ident, base)
     if found is Name.THEIRS:
@@ -299,9 +306,11 @@ async def _provision_jit(
 
 async def _admission(org: str, ident: str) -> str:
     """What lets `ident` have a new account in `org` under `personal`: `owner` (it owns the
-    org, a personal org that holds no account yet), `grant` (a live grant of the org is
-    stored under it, in any case, as aliases match) or '' (nothing). A member or an invited
-    row of the router's index alone never admits: the cell's own rows decide."""
+    org, a personal org that holds no account yet, and the account is that org's admin),
+    `member` (it owns the org and the org already holds an account, so the new account is
+    not granted admin again), `grant` (a live grant of the org is stored under it, in any
+    case, as aliases match) or '' (nothing). A member or an invited row of the router's
+    index alone never admits: the cell's own rows decide."""
     from server.auth import identity_index
     from server.core.ch import own_write_reads
     from server.core.grant_sql import LIVE_GRANT
@@ -315,6 +324,7 @@ async def _admission(org: str, ident: str) -> str:
             )
             if held is None:
                 return "owner"
+            return "member"
         granted = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
             f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",

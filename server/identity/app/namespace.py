@@ -767,12 +767,14 @@ async def handle_namespace_register(
         revived = _activated_email(existing, row)
         indexed = identity_index.bounded() if revived else nullcontext()
         async with retention_admitted(row, existing, lengthens, ch), indexed:
-            if revived:
+            if revived and existing is not None:
+                verified = (
+                    await identity_index.email_is_verified(existing)
+                    if identity_index.on()
+                    else False
+                )
                 await identity_index.account_added(
-                    revived,
-                    input.org,
-                    role="member",
-                    verified=not (existing or {}).get("password_hash"),
+                    revived, input.org, role="member", verified=verified
                 )
             with identity_write(input.org):
                 # A changed rule is in the table before the call answers: the next

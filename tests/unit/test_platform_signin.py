@@ -133,12 +133,13 @@ def test_an_org_host_start_seals_its_sign_in_and_sends_the_round_trip_to_the_cel
     url = urlsplit(r.headers["location"])
     assert f"{url.scheme}://{url.netloc}{url.path}" == f"{OWN}/oauth/platform"
     query = parse_qs(url.query)
-    assert query["org"] == ["acme"] and query["offline"] == ["0"]
-    assert re.fullmatch(r"[0-9a-f]{64}", query["b"][0])
+    assert query["org"] == ["acme"] and "b" not in query and "s" in query
+    assert re.fullmatch(r"[0-9a-f]{64}", query["s"][0]) is None  # the setup token, not a hash
     cookie = r.headers["set-cookie"]
-    assert cookie.startswith(f"loom_handoff_{query['b'][0][:16]}=")
-    assert "Path=/oauth/handoff" in cookie and "HttpOnly" in cookie
+    assert re.match(r"loom_handoff_[0-9a-f]{16}=", cookie)
+    assert "Path=/oauth/handoff" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie
     assert "bob" not in r.headers["location"]  # nothing of the person in a URL
+    assert query["s"][0] not in cookie
     assert deployment["asked"] == []  # the org host itself calls no IdP
 
 
@@ -171,6 +172,32 @@ def test_the_cell_host_starts_a_round_trip_only_for_an_org_host_it_serves(
 ) -> None:
     assert _client(OWN).get("/oauth/platform", params=query).status_code == 404
     assert deployment["asked"] == []
+
+
+def test_a_binder_hash_or_a_spent_setup_starts_no_round_trip(
+    deployment: dict[str, Any],
+) -> None:
+    """A copied platform URL, or a binder hash in the query, cannot mint a ticket the
+    org host's cookie would redeem."""
+    own = _client(OWN)
+    start = _client(ACME).get("/oauth/sso")
+    first = own.get(start.headers["location"])
+    assert first.status_code == 302 and deployment["asked"] == ["none"]
+    again = own.get(start.headers["location"])
+    assert again.status_code == 404 and deployment["asked"] == ["none"]
+    hashed = {"org": "acme", "b": "a" * 64}
+    assert own.get("/oauth/platform", params=hashed).status_code == 404
+    assert deployment["asked"] == ["none"]
+
+
+def test_an_org_host_restart_puts_no_binder_hash_in_the_url() -> None:
+    pending = {"kind": "org_host", "org": "acme", "b": "ab" * 32, "offline": "0"}
+    url = oauth.restart_url(pending)
+    assert url == f"{ACME}/oauth/sso" and "ab" * 32 not in url
+    resumed = _run(platform_signin.resume_platform(pending))
+    query = parse_qs(urlsplit(resumed).query)
+    assert query["org"] == ["acme"] and "b" not in query and pending["b"] not in resumed
+    assert _client(OWN).get(resumed).status_code == 302  # the same binder, once
 
 
 def test_a_cell_starts_no_round_trip_for_an_org_its_registry_does_not_hold(
@@ -298,7 +325,7 @@ def test_one_verified_org_sends_a_dashboard_to_its_host(
     personal["rows"] = [_row("acme"), _row("beta", verified=False)]  # a password-only row
     asked = _signs_in_as(monkeypatch, "acme")
     r = _shared_sign_in(_client(OWN))
-    assert r.status_code == 303 and r.headers["location"] == f"{ACME}/oauth/sso"
+    assert r.status_code == 303 and r.headers["location"] == f"{ACME}/oauth/sso?n={NONCE}"
     assert deployment["revoked"] == ["upstream"] and asked == []  # the org host signs in
 
 
@@ -320,7 +347,7 @@ def test_a_legacy_org_on_another_cell_signs_in_at_that_cells_host(
     personal["rows"] = [_row("Old_Org", legacy_name=True, cell="eu-2", host="eu-2.example.test")]
     r = _shared_sign_in(_client(OWN))
     assert r.status_code == 303
-    assert r.headers["location"] == "https://eu-2.example.test/oauth/sso?org=Old_Org"
+    assert r.headers["location"] == f"https://eu-2.example.test/oauth/sso?org=Old_Org&n={NONCE}"
 
 
 @pytest.mark.usefixtures("personal")
@@ -332,13 +359,22 @@ def test_no_org_makes_one_of_the_persons_own(
     own = _client(OWN)
     r = _shared_sign_in(own)
     assert r.status_code == 303
-    assert r.headers["location"] == f"https://u-abcdefghijkl.{SUFFIX}/oauth/sso"
+    assert r.headers["location"] == f"https://u-abcdefghijkl.{SUFFIX}/oauth/sso?n={NONCE}"
     assert personal["made"] == ["bob@acme.com"] and made == [1]
     _shared_sign_in(own)  # the router answers the same org: nothing counted
     assert made == [1]
 
 
 @pytest.mark.usefixtures("personal")
+def test_a_mixed_case_domain_matches_the_jit_allowlist(
+    personal: dict[str, Any], deployment: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "oidc_jit_email_domains", "acme.com")
+    deployment["email"] = "Bob@Acme.com"
+    r = _shared_sign_in(_client(OWN))
+    assert r.status_code == 303 and personal["made"] == ["Bob@Acme.com"]
+
+
 def test_new_orgs_keep_the_jit_domains_and_the_per_address_limit(
     personal: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -417,7 +453,7 @@ def test_a_choice_must_be_listed_bound_and_posted_once(personal: dict[str, Any])
     )
     assert stranger.status_code == 400  # no binding cookie
     chosen = own.post("/oauth/choose", data={"ticket": ticket, "org": "acme"}, headers=headers)
-    assert chosen.status_code == 303 and chosen.headers["location"] == f"{ACME}/oauth/sso"
+    assert chosen.status_code == 303 and chosen.headers["location"] == f"{ACME}/oauth/sso?n={NONCE}"
     again = own.post("/oauth/choose", data={"ticket": ticket, "org": "acme"}, headers=headers)
     assert again.status_code == 400
 
@@ -524,6 +560,9 @@ def test_the_sso_start_names_an_org_only_under_personal(monkeypatch: pytest.Monk
     _callback(own, own.get("/oauth/sso", params={"org": "acme"}).headers["location"], code="c")
     assert asked[-1]["org"] == "acme"
     monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer(None)))
+    waiting = own.get("/oauth/sso", params={"org": "zeta"})
+    assert waiting.status_code == 503 and waiting.headers["refresh"] == "2"
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("suspended")))
     assert own.get("/oauth/sso", params={"org": "zeta"}).status_code == 404
 
 
