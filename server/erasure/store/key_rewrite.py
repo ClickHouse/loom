@@ -15,9 +15,9 @@ cannot take within `--wait-timeout` rather than cancel a session that holds the 
 Given up at its start, it exits 0 having changed nothing; given up at its swap, it exits
 1 and leaves its trigger and tables on the partition, and given up at its drop, its
 tables, the copy holding the old file. So a run has rewritten the partition when the
-partition's file changed, whatever its exit code; what a run left is dropped before the
-partition's lock goes, and a rewrite tries a few times before it raises: the erasure is
-not done until it has run.
+partition's file changed, whatever its exit code. What a run left is dropped, under the
+partition's lock only while its trigger is still on it, and a rewrite tries a few times
+before it raises: the erasure is not done until it has run.
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ _LOCK_RETRY_S = 0.5
 _REPACK_WAIT_S = 1
 # not a setting: the pg_repack runs a rewrite tries before it raises
 _REPACK_RUNS = 3
-# not a setting: the tries of the partition's exclusive lock, `_REPACK_WAIT_S` each, in one
-# drop of what a run left; a rewrite drops before each run and after its last
+# not a setting: the tries, `_REPACK_WAIT_S` each, of one drop of what a run left; a rewrite
+# drops before each run and after its last
 _DROP_TRIES = 3
 # not a setting: the jittered pause before a retry, in seconds, for a reader to finish
 _REPACK_PAUSE_S = (1.0, 4.0)
@@ -70,9 +70,11 @@ _REPACK_UNLOCK = "SELECT pg_advisory_unlock(16185446, ($1::bigint - 2147483648):
 # interrupted (SIGINT): a run killed outright, or one that could not take its swap or drop
 # lock, leaves them. The swap drops the trigger, and repack.table_<oid> then holds the old
 # file.
+_TRIGGER = (
+    "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = $1::oid AND tgname = 'repack_trigger')"
+)
 _LEFT_BEHIND = (
-    "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = $1::oid "
-    "AND tgname = 'repack_trigger') "
+    f"{_TRIGGER} "
     "OR to_regclass('repack.log_' || $1::oid::text) IS NOT NULL "
     "OR to_regclass('repack.table_' || $1::oid::text) IS NOT NULL "
     "OR to_regtype('repack.pk_' || $1::oid::text) IS NOT NULL"
@@ -111,7 +113,8 @@ async def rewrite(org: str) -> None:
             failure = await _pg_repack(table)
             if await conn.fetchval(_FILENODE, table) != before:
                 # Swapped in. A run that then could not take its drop lock exits 1, and its
-                # copy table holds the old file, the erased keys' dead rows with it.
+                # copy table holds the old file, the erased keys' dead rows with it. The
+                # swap dropped the trigger, so this drop needs no lock on the partition.
                 await _drop_left_behind(conn, table, oid)
                 break
             failure = failure or "pg_repack could not lock the table at its start"
@@ -137,8 +140,8 @@ async def rewrite(org: str) -> None:
 async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:
     """Drop the trigger and tables a pg_repack of `table` left. Until they go, every key
     write in the partition copies its row into the log table, the copy table keeps the
-    keys it took, and the next run refuses to start beside them. The table's lock is
-    tried a few times; raises when it stays held, or while a pg_repack still runs on the
+    keys it took, and the next run refuses to start beside them. The drop is tried a few
+    times; raises when it cannot take its locks, or while a pg_repack still runs on the
     table."""
     import asyncpg
 
@@ -147,14 +150,19 @@ async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:
     try:
         if not await conn.fetchval(_LEFT_BEHIND, oid):
             return
+        # pg_repack's own lock, held, keeps a run from putting its trigger on meanwhile.
+        trigger = await conn.fetchval(_TRIGGER, oid)
         for attempt in range(1, _DROP_TRIES + 1):
             try:
                 async with conn.transaction():
-                    # The table first, as pg_repack's cleanup does: a write holds it and
-                    # then the log table its trigger inserts into.
                     await conn.execute(f"SET LOCAL lock_timeout = {_REPACK_WAIT_S * 1000}")
-                    await conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
-                    await conn.execute(f"DROP TRIGGER IF EXISTS repack_trigger ON {table}")
+                    if trigger:
+                        # The table first, as pg_repack's cleanup does: a write holds it and
+                        # then the log table its trigger inserts into. With no trigger
+                        # nothing on the table touches the tables left, so they go without
+                        # the lock every key read in the cell would queue behind.
+                        await conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+                        await conn.execute(f"DROP TRIGGER IF EXISTS repack_trigger ON {table}")
                     await conn.execute(f"DROP TABLE IF EXISTS repack.log_{oid}, repack.table_{oid}")
                     await conn.execute(f"DROP TYPE IF EXISTS repack.pk_{oid}")
                 log.warning("content keys: dropped what a failed pg_repack of %s left", table)

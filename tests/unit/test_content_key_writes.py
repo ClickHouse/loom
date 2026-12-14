@@ -125,12 +125,14 @@ class _Session:
         self.clock = (self.asked + timedelta(seconds=5 * n) for n in itertools.count())
         self.recorded: list[tuple[Any, ...]] = []
         self.statements: list[str] = []
-        # Whether a pg_repack still runs on the partition, what one left on it at each
-        # look (nothing once the list runs out), and how many tries of the partition's
-        # exclusive lock time out.
+        # Whether a pg_repack still runs on the partition, what one left on it at each look
+        # (nothing once the list runs out), whether that includes its trigger, and how many
+        # tries of a drop's first lock (the partition's, or the left tables') time out.
         self.repacking = False
         self.left: list[bool] = []
+        self.trigger = True
         self.locked = 0
+        self.blocked = "LOCK TABLE"
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.statements.append(sql)
@@ -151,6 +153,9 @@ class _Session:
         if sql == key_rewrite._LEFT_BEHIND:
             assert args == (700,)
             return self.left.pop(0) if self.left else False
+        if sql == key_rewrite._TRIGGER:
+            assert args == (700,)
+            return self.trigger
         if "::regclass::oid" in sql:
             return 700
         if "content_key_rewrites" in sql:
@@ -164,7 +169,7 @@ class _Session:
         self.statements.append(sql)
         if "content_key_rewrites" in sql:
             self.recorded.append(args)
-        if sql.startswith("LOCK TABLE") and self.locked:
+        if sql.startswith(self.blocked) and self.locked:
             self.locked -= 1
             raise asyncpg.exceptions.LockNotAvailableError("canceling statement")
 
@@ -361,13 +366,17 @@ async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partit
 ) -> None:
     """A read that queued behind the swap holds the partition when pg_repack comes to drop
     the old file: it exits 1, its copy table holding the old file. The new file shows the
-    rewrite ran: what it left is dropped, and no other run starts."""
+    rewrite ran: what it left is dropped, and no other run starts. The swap dropped the
+    trigger, so the drop does not ask for the partition the read still holds."""
     session = _Session(None, [10, 11])
     session.left = [False, True]
+    session.trigger = False
+    session.locked = key_rewrite._DROP_TRIES
     _on(monkeypatch, session)
     ran = _runs(monkeypatch, [_EXITED_1])
     await key_rewrite.rewrite("o")
     assert ran == ["loom.content_keys_7"]
+    assert not any(s.startswith(("LOCK TABLE", "DROP TRIGGER")) for s in session.statements)
     assert session.dropped() == 1 and session.left == []
     assert session.recorded == [(7, session.asked + timedelta(seconds=5))]
 
@@ -381,6 +390,8 @@ async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewri
 
     session = _Session(None, [10, 11])
     session.left = [False, True]
+    session.trigger = False
+    session.blocked = "DROP TABLE"
     session.locked = key_rewrite._DROP_TRIES
     _on(monkeypatch, session)
     _runs(monkeypatch, [_EXITED_1])
