@@ -46,6 +46,7 @@ import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { NameBadge } from "../components/AgentBadge";
 import { confirmAction } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
+import { HeldCases } from "../components/SuiteHoldNotice";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
@@ -104,9 +105,11 @@ function buttonKey(action: ExclusionAction, uri: string): string {
 /** One document source as knowledge.source.inspect answers it: its settings, who reads
  *  its copies as the server states it, its last sync, the documents it wrote and the
  *  documents its exclusion list keeps out. A source assigned to a worker subject shows
- *  who syncs it, what it reads and where its copies are stored. Where the source keeps an
- *  exclusion list, a listed document is excluded and an excluded one let back in: each
- *  change is confirmed, sent once, and moves the row in place without a second read. */
+ *  who syncs it, what it reads and where its copies are stored. Under a file a required
+ *  regression suite holds, the place's administrator opens the cases of its text. Where
+ *  the source keeps an exclusion list, a listed document is excluded and an excluded one
+ *  let back in: each change is confirmed, sent once, and moves the row in place without a
+ *  second read. */
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -179,6 +182,16 @@ export function SourceDetailsDialog({
   // a source whose copies are in a mirror, and an older server, answer none.
   const held = detail?.sync.checks_held ?? [];
   const heldTotal = detail?.sync.checks_held_total ?? 0;
+  // The held files whose cases are open, by address. While one is, the list is not a
+  // scroll box of its own: a table never sits in a second one.
+  const [casesOpen, setCasesOpen] = useState<ReadonlySet<string>>(new Set());
+  const showCases = (uri: string, open: boolean) =>
+    setCasesOpen((was) => {
+      const next = new Set(was);
+      if (open) next.add(uri);
+      else next.delete(uri);
+      return next;
+    });
   // A mirrored source and a source worker's registration keep no exclusion list, and an
   // older server answers none: no exclusion control is drawn for any of them.
   const exclusions = detail && hasExclusionList(detail) ? detail.exclusions : undefined;
@@ -380,7 +393,7 @@ export function SourceDetailsDialog({
                 These files changed at the source and wait for passing results. The stored revision of each stays
                 served.
               </p>
-              <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
+              <ul className={`mt-1 divide-y divide-border ${casesOpen.size === 0 ? "max-h-64 overflow-y-auto" : ""}`}>
                 {held.map((h) => {
                   const words = heldWords(h);
                   return (
@@ -401,6 +414,16 @@ export function SourceDetailsDialog({
                           className="shrink-0"
                         />
                       </div>
+                      {/* The read is the administrator's: the server refuses any other role. */}
+                      {caller.admin && h.content_sha256 && (
+                        <HeldCases
+                          scope={{ org, namespace }}
+                          target={{ sourceUri: h.source_uri }}
+                          contentSha256={h.content_sha256}
+                          of={h.source_uri}
+                          onOpenChange={(open) => showCases(h.source_uri, open)}
+                        />
+                      )}
                     </li>
                   );
                 })}

@@ -1930,6 +1930,8 @@ export function Documents() {
       }}
       identity={{ org: identity.org, namespace: identity.namespace }}
       place={addsTo ? distinctTitle(addsTo, repeated) : identity.namespace}
+      // The collection's row as this page lists it, which holds the role there.
+      placeRole={addsTo ?? undefined}
       tree={folderTree}
       initialDrop={initialDrop}
       // Folders wait for a list still being read (or read again after it failed), or one too
@@ -2360,6 +2362,7 @@ export function Documents() {
             if (!v) setReplacing(null);
           }}
           identity={placeOf(replacing.entry)}
+          placeRole={byName.get(placeOf(replacing.entry).namespace)}
           onAdded={reloadAfterWrite}
           replaceMode={{
             sourceUri: replacing.entry.source_uri,

@@ -146,8 +146,10 @@ export const ADMIN_GROUPS: NavGroup[] = [
       // Policies: history rules over what an agent may do next — forbid /
       // require an action based on the caller's own recent trace.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
-      // Regression suites: the cases a change to the namespace's memory must not break.
-      // `adminItems` lists it for a memory namespace alone.
+      // Regression suites: the cases a change to the namespace's memory keys and document
+      // addresses must not break. The entry opens the picked namespace's suites, and
+      // `adminItems` lists it for a memory namespace alone. A shared collection's suites
+      // open from the collection's menu in the Library.
       { id: "admin:suites", label: "Regression suites", icon: "double-check", scope: "namespace" },
     ],
   },
@@ -231,7 +233,8 @@ export function adminItems(
   // Over cap on Usage is a warning dot; Agents counts the clients new in the last 24 h.
   return (
     [...ADMIN_BASE, ...operatorItems(whoami)]
-      // A suite covers memory keys: a code index or a tracker namespace has no entry for it.
+      // A suite covers memory keys and document addresses, and the entry opens the picked
+      // namespace's: a code index or a tracker namespace has no entry for it.
       .filter((item) => memory || item.id !== "admin:suites")
       .map((item): NavItem => {
         if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
