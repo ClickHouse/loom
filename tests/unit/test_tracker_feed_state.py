@@ -177,8 +177,8 @@ async def test_a_key_linear_refuses_reports_credential(monkeypatch: pytest.Monke
 async def test_another_linear_failure_reports_provider(
     monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
-    """Only the refused key is `credential`: a 403, a rate limit, a missing team, an
-    oversized answer and the request's time limit stay the provider failure."""
+    """Only the refused key is `credential`: a 403, a rate limit, Linear's not-found
+    error, an oversized answer and the request's time limit stay the provider failure."""
 
     async def fail(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise failure
