@@ -21,9 +21,11 @@ from typing import Any
 
 import pytest
 
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
+    DocumentLockedError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -705,6 +707,64 @@ def test_an_expected_revision_of_0_refuses_a_live_document_numbered_0(world: Wor
     job = world.job(job_id)
     assert job is not None and job["error_code"] == "revision_conflict"
     assert "revision 0" in job["error_message"] and len(world.documents) == 1
+
+
+REPO_DOC = "repo-doc:r1:docs/retention.md"
+
+
+def _mirrored(world: World) -> dict[str, Any]:
+    """The document at REPO_DOC, published by an ingest, then tagged as the repository's
+    own document, as its mirror writes it."""
+    assert _run(world, _ingest(world, _upload(world), source_uri=REPO_DOC)) == "ready"
+    world.documents[-1]["tags"] = [KIND_TAG, "repo:r1"]
+    return world.documents[-1]
+
+
+def test_an_ingest_of_a_repositorys_document_is_refused_at_submit(world: World) -> None:
+    """Fails when new text for a repository's document is queued: it is edited in its
+    file, so the call answers 423 and no job is written."""
+    _mirrored(world)
+    jobs = len(world.jobs)
+    with pytest.raises(DocumentLockedError) as e:
+        _ingest(world, _upload(world), source_uri=REPO_DOC)
+    assert (e.value.status_code, e.value.extra["reason"]) == (423, "mirrored_from_repository")
+    assert len(world.jobs) == jobs
+
+
+def test_a_job_whose_source_became_a_repositorys_document_fails_before_it_is_parsed(
+    world: World,
+) -> None:
+    """Fails when a job queued before the repository mirrored its source is extracted or
+    embedded: it ends at the parse stage with the review's refusal."""
+    _run(world, _ingest(world, _upload(world), source_uri=REPO_DOC))
+    job_id = _ingest(world, _upload(world), source_uri=REPO_DOC)
+    world.documents[-1]["tags"] = [KIND_TAG, "repo:r1"]
+    world.embedded.clear()
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "mirrored_from_repository"
+    assert job["stage"] == ingestions.PARSE and world.embedded == []
+
+
+def test_a_source_mirrored_while_the_job_ran_is_refused_under_the_claim(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source the repository mirrored after the job's early review is
+    published over: the publish judges the head again under the claim."""
+    _run(world, _ingest(world, _upload(world), source_uri=REPO_DOC))
+    job_id = _ingest(world, _upload(world), source_uri=REPO_DOC)
+    parse = ingest_run._parse
+
+    async def mirrored_meanwhile(job: dict[str, Any]) -> Any:
+        parsed = await parse(job)
+        world.documents[-1]["tags"] = [KIND_TAG, "repo:r1"]
+        return parsed
+
+    monkeypatch.setattr(ingest_run, "_parse", mirrored_meanwhile)
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "mirrored_from_repository"
+    assert world.embedded and len(world.documents) == 1
 
 
 def test_a_missing_original_fails_original_gone(world: World) -> None:

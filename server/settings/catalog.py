@@ -4317,8 +4317,9 @@ class MemorySearchSettings(BaseModel):
     # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
     # search keeps its input order and says so in `degraded`.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
-    # Places a search hit moves down within the served results when its linked code
-    # changed, was not found again or is gone (0 moves nothing).
+    # Places a memory or knowledge search hit moves down within the served results when
+    # its linked code (or a knowledge hit's section's described code) changed, was not
+    # found again or is gone (0 moves nothing).
     memory_search_code_changed_places: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Key-embedding axis on the fact leg: "on" scores least(value_dist,
     # key_dist) and reads both vector columns (measured 399 vs 203 MB/query on
@@ -6107,6 +6108,10 @@ class RateLimitSettings(BaseModel):
     # watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a
     # request and a stream gets 429 RATE_LIMITED. 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
+    # Share of each per-process pool (request and held slots, body bytes, uploads,
+    # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
+    # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+    tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
 
 
 # ===== Runtime ================================================================
@@ -6508,15 +6513,17 @@ class StorageSettings(BaseModel):
     # ClickHouse send, an intake check, a shared-row write, the digest) or a
     # `memory.redact` waits for any one lock before answering a retryable 503, so a long
     # knowledge erasure, a forget or a slow commit does not hold every pooled connection
-    # it blocks. A memory write does not wait for its organization's or namespace's
-    # refusal lock: an erasure holding one answers it 503 at once. It is also how long a
-    # read that judges a head once it settles (a write whose commit answer was lost, a
-    # sensitivity relabel's close of its owed facts, by the sweep or the projection
-    # repair) waits on each head's lock.
+    # it blocks. A memory write does not wait for its namespace's refusal lock or its
+    # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
+    # long a read that judges a head once it settles (a write whose commit answer was
+    # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
+    # projection repair) waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
     # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
+    # Its wait to measure the gap on ClickHouse's copy ends there too (503
+    # PROJECTION_BEHIND).
     pg_admission_deadline_ms: int = Field(default=3000, ge=100)
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
@@ -6531,9 +6538,10 @@ class StorageSettings(BaseModel):
     # Revisions a waiting admission publishes itself for a writer that stopped before
     # publishing them; the delivery worker publishes the rest.
     pg_admission_help_rows: int = Field(default=20, ge=1)
-    # Milliseconds an admission waits for earlier commits in its scope to reach
+    # Milliseconds a read or a check waits for earlier commits in its scope to reach
     # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
-    # then reads on and names `projection` in `skipped`.
+    # then reads on and names `projection` in `skipped`. A write's wait to measure its
+    # gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead.
     pg_projection_wait_ms: int = Field(default=2000, ge=0)
     # The most deliveries one backlog reading counts per source (`loom.pg.backlog`, health's
     # `postgres.backlog`); past it the reading stops counting and says so (`capped`).
@@ -6598,10 +6606,11 @@ class StorageSettings(BaseModel):
     # evidence per insert: what one page of a large scope holds in memory.
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
     # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
-    # holds the scope's refusal locks, and a user erasure the organization's, so a page
-    # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
-    # migration's ALTER waits. A memory with more revisions is a page of its own, and a
-    # user page also scans the consolidated heads of the namespaces it removes rows from.
+    # holds the scope's refusal locks, and a user page those of the namespaces it removes
+    # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
+    # commit queued behind a migration's ALTER waits. A memory with more revisions is a
+    # page of its own, and a user page also scans the consolidated heads of those
+    # namespaces.
     pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----
@@ -7475,7 +7484,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one row for each.
     "knowledge.suites.add_draft": 400,
     "knowledge.suites.dismiss_drafts": 400,
+    # The row read, with the document's open marks and parse record read beside it; a
+    # document with an open code mark then reads its repositories' code reads and check
+    # states, never its tracking sections.
     "knowledge.get": 30,
+    # One read of the anchors on a path's point ranges, then four keyed reads of the page.
+    "knowledge.covering": 150,
     # A page: key and text reads of up to 512 MiB, none started after 2 s, and a line scan
     # of at most 64 MiB of matching text.
     "knowledge.grep": 3000,
@@ -8158,9 +8172,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
-    # "review_policy": a call that changes the namespace's review rule, which reads the
-    # fleet's schema versions and waits for its insert to be committed. Not measured.
-    "namespace.register": {"review_policy": 150},
+    # "document_rules": a call that sets the namespace's document rules, which takes the
+    # rules lease, reads the stored rules, waits for its insert to be committed and
+    # queues a reconcile focus item. "review_policy": a call that changes the namespace's
+    # review rule, which reads the fleet's schema versions and waits for its insert to be
+    # committed. Neither is measured.
+    "namespace.register": {"document_rules": 150, "review_policy": 150},
     # "model": `draft_entity_types` waited for the model, up to
     # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
     "namespace.tune": {"model": 28000},

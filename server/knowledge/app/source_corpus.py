@@ -155,11 +155,12 @@ async def _mirror(plan: ReadPlan, namespace: str, uri: str, model: str) -> _Docu
         raise LostCorpus()
     if not chunks:
         return _Document([])
+    stored = (checked.row.namespace, checked.row.source_uri)
     out = []
     for chunk in chunks:
         if (
             checked.row.org != plan.org
-            or _key(chunk.admitted) != (checked.row.namespace, checked.row.source_uri)
+            or _key(chunk.admitted) != stored
             or _identity(chunk.admitted) != _identity(checked.admitted)
         ):
             raise LostCorpus()
@@ -173,6 +174,7 @@ async def _mirror(plan: ReadPlan, namespace: str, uri: str, model: str) -> _Docu
                 section_path=meta.section_path,
                 revision=meta.revision,
                 locator=meta.locator,
+                stored_at=stored,
             )
         )
     return _Document(out, checked.admitted)

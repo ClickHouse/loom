@@ -25,7 +25,7 @@ from __future__ import annotations
 import contextvars
 import secrets
 import time
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,6 +33,8 @@ from typing import Any
 from server.core.diagnostics import codes_only
 
 _MAX_SKIPPED = 16
+_MAX_MARKED = 10  # not a setting: marked sections one ledger row names
+_MARKED_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
 
 
 @dataclass
@@ -77,6 +79,14 @@ class RequestWork:
     # Schema guard: tables a pending migration creates that a
     # leg of this request tried to read; the leg continued without them.
     schema_skipped: list[str] = field(default_factory=list)
+    # Each hit a knowledge search render ranked, by its (namespace, source_uri,
+    # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
+    # section whose open mark ranked it lower (the URI cut at _MARKED_URI_CHARS), None
+    # when no mark did. A later render of a hit replaces an earlier one's.
+    lowered_hits: dict[tuple[str, str, int], str | None] = field(default_factory=dict)
+    # Those of them the reply served, at most _MAX_MARKED: the stale-hit joins read them
+    # from the ledger.
+    marked_sections: list[str] = field(default_factory=list)
     # The request answered as if refused because a read the check needed
     # failed (`row_in_scope`'s found=False; server.auth.fail_closed): its
     # row is the server's.
@@ -456,6 +466,39 @@ def note_schema_skipped(table: str) -> None:
         bag.schema_skipped.append(name)
 
 
+def note_lowered_hit(
+    served: tuple[str, str, int], stored: tuple[str, str], section_key: str | None
+) -> None:
+    """A knowledge search render ranked the hit `served` (namespace, source_uri,
+    chunk_idx), whose document is stored at `stored`, lower for an open mark on
+    `section_key`; None when no mark did. The reply names it only if it serves it
+    (`note_served_hits`): a render can be discarded or trimmed."""
+    bag = current()
+    if bag is None:
+        return
+    namespace, source_uri = stored
+    bag.lowered_hits[served] = (
+        None
+        if section_key is None
+        else f"{namespace}|{source_uri[:_MARKED_URI_CHARS]}#{section_key}"
+    )
+
+
+def note_served_hits(served: Iterable[tuple[str, str, int]]) -> None:
+    """The hits a knowledge reply serves, by (namespace, source_uri, chunk_idx): each one
+    its last render ranked lower for an open mark is named once on the request's row."""
+    bag = current()
+    if bag is None:
+        return
+    for key in served:
+        entry = bag.lowered_hits.get(key)
+        if entry is None or entry in bag.marked_sections:
+            continue
+        if len(bag.marked_sections) == _MAX_MARKED:
+            return
+        bag.marked_sections.append(entry)
+
+
 def _int(v: Any) -> int | None:
     if v is None or isinstance(v, bool):
         return None
@@ -475,9 +518,11 @@ __all__ = [
     "note_ch_refused",
     "note_ch_summary",
     "note_injected",
+    "note_lowered_hit",
     "note_pg_statement",
     "note_pg_wait",
     "note_schema_skipped",
+    "note_served_hits",
     "note_share_held",
     "note_share_wait",
 ]

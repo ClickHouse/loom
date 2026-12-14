@@ -82,6 +82,7 @@ READS: dict[str, frozenset[str]] = {
             "publications_owed",
             "reconcile_page",
             "reconcile_rows",
+            "retag_candidates",
             "revision_by_ingestion",
             "revision_heads",
             "shared_document_exists",
@@ -161,6 +162,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
             "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
+            "carry_sticky",
             "check_storable",
             "drop_committed",
             "excluded_sql",
@@ -223,6 +225,7 @@ APPLIES = frozenset(
     {
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.covering._read_page",
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
@@ -236,7 +239,9 @@ APPLIES = frozenset(
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.grep.run_grep",
+        "knowledge.app.hit_documents._withheld",
         "knowledge.app.hit_documents.fill",
+        "knowledge.app.hit_documents.page_rows",
         "knowledge.app.hit_documents.source_states",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
@@ -278,10 +283,14 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_pass._cited_names": "writer",
     # the anchor reconcile re-parses stored documents to keep their derived rows current;
     # a focus from an erasure names only documents with a live head
+    "knowledge.app.anchor_reconcile._focused": "writer",
     "knowledge.app.anchor_reconcile._live": "erasure",
     "knowledge.app.anchor_reconcile._org": "writer",
     "knowledge.app.anchor_reconcile._probe_if_due": "writer",
+    "knowledge.app.anchor_reconcile._scope_page": "writer",
     "knowledge.app.anchor_reconcile._wave": "writer",
+    # the heads of a covering page only drop the rows `page_rows` read
+    "knowledge.app.covering._deleted_at_head": ("inner", "knowledge.app.covering._read_page"),
     "knowledge.app.datasets._switch": "writer",
     "knowledge.app.document_gate.admit": "writer",
     "knowledge.app.document_reads.document_counts": "count",
@@ -293,7 +302,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
-    "knowledge.app.ingest_run._refuse_past_quota": "writer",
+    "knowledge.app.ingest_run._refuse_early": "writer",
     "knowledge.app.ingest_run._vectors": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
@@ -315,6 +324,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_retag._retag_one": "retirement and sync",
+    "knowledge.app.source_retag.retag_repository": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",

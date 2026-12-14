@@ -1,6 +1,10 @@
-"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
-namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
-principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
+"""`loom knowledge source list|inspect|check|add|update|sync-now|assign|exclude|push|remove`
+and its `worker-*` commands: a namespace's document sources over a running server's
+`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
+and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
+starts, confirms and ends the change notifications a source's provider sends; its
+commands are in `server.cli.knowledge_source_push`. Items are
+given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts; `list` names on stderr each source whose turn held a
@@ -57,9 +61,7 @@ _NO_MINING = "Do not mine decisions from this source's documents."
 def register_knowledge_source_cli(ksub: Any) -> None:
     p = ksub.add_parser("source", help="A namespace's document sources, over a running server.")
     ssub = p.add_subparsers(dest="source_command", required=True)
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
-    _common(p_list)
-    p_list.set_defaults(func=_cmd_list)
+    _register_reads(ssub)
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
@@ -170,6 +172,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     )
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
+    _register_push(ssub)
     _register_worker_setup(ssub)
     _register_worker_resources(ssub)
     _register_worker_capabilities(ssub)
@@ -178,12 +181,23 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_search(ssub)
 
 
+def _register_reads(ssub: Any) -> None:
+    """`list`, then `inspect` and `check`."""
+    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    _common(p_list)
+    p_list.set_defaults(func=_cmd_list)
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
+
+    register_knowledge_source_inspect_cli(ssub)
+
+
 def _register_exclude(ssub: Any) -> None:
     text = (
         "Keep documents of this source out of search: each copy is retired, and the source's "
         "turns store the document no more. --id is a "
-        "document's address, its source_uri as knowledge.source.inspect and a search hit "
-        "show it. With --remove the documents return at the next full turn "
+        "document's address, its source_uri as `loom knowledge source inspect` and a search "
+        "hit show it. With --remove the documents return at the next full turn "
         "(knowledge.source.exclude)."
     )
     p_exclude = ssub.add_parser("exclude", help=text, description=text)
@@ -200,6 +214,13 @@ def _register_exclude(ssub: Any) -> None:
         "--remove", action="store_true", help="Let the named documents back into the source"
     )
     p_exclude.set_defaults(func=_cmd_exclude)
+
+
+def _register_push(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_push import register_knowledge_source_push_cli
+
+    register_knowledge_source_push_cli(ssub)
 
 
 def _register_update(ssub: Any) -> None:
@@ -580,6 +601,19 @@ def _json_file(path: str, flag: str, kind: type, wrong: str) -> Any:
     return value
 
 
+def _text_file(path: str, flag: str) -> str | None:
+    """The file's text with the space around it stripped, standard input's for `-`, or
+    None with the reason printed: the file's read error, or that it is not UTF-8 text.
+    The one reader of a file that holds a secret."""
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        why = "not UTF-8 text" if isinstance(e, UnicodeDecodeError) else e.strerror
+        print(f"{flag}: cannot read {path} ({why})", file=sys.stderr)
+        return None
+    return text.strip()
+
+
 def _phrase(status: int) -> str:
     try:
         return HTTPStatus(status).phrase
@@ -747,17 +781,13 @@ def _cmd_add(args: argparse.Namespace) -> int:
     items = _item_objects(args.item_json)
     if items is None:
         return 2
-    path = args.credential_file
-    try:
-        credential = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        why = "not UTF-8 text" if isinstance(e, UnicodeDecodeError) else e.strerror
-        print(f"--credential-file: cannot read {path} ({why})", file=sys.stderr)
+    credential = _text_file(args.credential_file, "--credential-file")
+    if credential is None:
         return 2
     body: dict[str, Any] = {
         "name": args.name,
         "kind": args.kind,
-        "credential": credential.strip(),
+        "credential": credential,
         "dry_run": args.dry_run,
     }
     if items:

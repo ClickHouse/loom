@@ -376,6 +376,9 @@ class TenantInflightSetOutput(BaseModel):
     per_process: int | None
     # The org's own cap before; null when the formula applied.
     previous: int | None
+    # The request cap the answering process applies to the org now: its own cap held to
+    # the request pool less the tenant reserve, or the formula's share; 0 = no cap.
+    applied: int
 
 
 class SettingRow(BaseModel):

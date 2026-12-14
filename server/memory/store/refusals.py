@@ -21,7 +21,7 @@ from datetime import UTC
 from functools import partial
 from typing import Any
 
-from server.core import lease_writes, pg
+from server.core import lease_writes, leases, pg
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -35,9 +35,10 @@ from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
 
-# Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
-# organization's too); a publisher one stripe of each of its scopes.
+# Protocol constant: a deletion takes every stripe of its scopes, a write a stripe of each
+# of its scopes; every build must use the same number.
 _STRIPES = 32
+_GATE = "memory_gate/"
 # The most unfinished erasures one policy read lists, erasures of other single namespaces
 # and other namespaces' sessions left out; a full page holds back intake
 # (`_wait_for_erasures`).
@@ -50,9 +51,21 @@ _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
 
 
 class RefusalLocked(pg.PostgresUnavailableError):
-    """An erasure holds, or waits for, the organization's or the namespace's refusal lock
-    (`lock_postgres`). Raised before any statement that writes, so nothing was sent; the
-    answer stays the retryable 503 of a Postgres outage."""
+    """An erasure holds, or waits for, a namespace's or a user's `user_erasure` refusal
+    lock (`lock_postgres`). Raised before any statement that writes, so nothing was sent;
+    the answer stays the retryable 503 of a Postgres outage."""
+
+
+class ErasureUnfinished(BackendUnavailableError):
+    """An unfinished erasure may reach the rows a write checks (`_wait_for_erasures`).
+    Raised before anything is sent: the write was not tried, so a sender counts no attempt
+    for it and holds back only that scope. `whole_namespace` is false only when session
+    erasures refuse it, which reach their own sessions' rows: a send of the namespace's
+    other sessions may land."""
+
+    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
+        super().__init__(message)
+        self.whole_namespace = whole_namespace
 
 
 _CH_SCOPE = (
@@ -86,7 +99,26 @@ def _name(scope: str, stripe: int) -> str:
     return "memory_refusal/" + hashlib.sha256(scope.encode()).hexdigest() + f"/{stripe}"
 
 
-def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) -> list[str]:
+def _gate(scope: str) -> str:
+    return _GATE + hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _stripes(scope: str) -> tuple[str, ...]:
+    return tuple(_name(scope, n) for n in range(_STRIPES))
+
+
+def _group(scope: str) -> leases.SlotGroup:
+    return leases.SlotGroup(gate=_gate(scope), slots=_stripes(scope))
+
+
+def _row_scopes(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The organization, namespace and user scopes of a row."""
+    org, ns, uid = str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-")
+    return _scope("org", org, ""), _scope("namespace", org, ns), _scope("user_id", org, uid)
+
+
+def fence_names(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A write's refusal fence: the stripe its identity hashes to, in each of its scopes."""
     names: set[str] = set()
     for row in rows:
         org, ns, uid = str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-")
@@ -99,24 +131,44 @@ def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) 
         names.add(_name(_scope("org", org, ""), stripe))
         names.add(_name(_scope("namespace", org, ns), stripe))
         names.add(_name(_scope("user_id", org, uid), stripe))
-        if forgetting:
-            # A forget's refusal binds the writes of its namespace and user id, and each of
-            # them takes a stripe of both scopes. User id '-' is the default agents share
-            # across namespaces, so a '-' forget takes its namespace: narrower when an
-            # org's '-' writes span namespaces, wider in one that also has named-user
-            # writes, which then queue behind the forget though its refusal binds none.
-            whole = _scope("namespace", org, ns) if uid == "-" else _scope("user_id", org, uid)
-            names.update(_name(whole, n) for n in range(_STRIPES))
     return sorted(names)
 
 
-def erasure_fence_names(org: str, kind: str, value: str) -> list[str]:
-    """Every stripe of the erased scope. A user erasure takes the organization's too: its
-    `erased_identity` refusals bind writers its capture finds only as it runs."""
+def forget_fence(rows: Sequence[Mapping[str, Any]]) -> lease_writes.Exclusive:
+    """A forget takes the gate and every stripe of its user's scope, or of its
+    namespace's at user id '-', and one free stripe of each other scope its rows are in,
+    chosen when the take reaches that scope.
+
+    A forget's refusal binds the writes of its namespace and user id, and each of them
+    holds a stripe of both scopes. User id '-' is the default agents share across
+    namespaces, so a '-' forget takes its namespace: narrower when an org's '-' writes
+    span namespaces, wider in one that also has named-user writes, which then wait for the
+    forget though its refusal binds none."""
+    whole: set[str] = set()
+    other: set[str] = set()
+    for row in rows:
+        org, ns, user = _row_scopes(row)
+        whole.add(ns if str(row.get("user_id") or "-") == "-" else user)
+        other.update((org, ns, user))
+    other -= whole
+    return lease_writes.Exclusive(
+        gates=tuple(sorted(_gate(scope) for scope in whole)),
+        names=tuple(sorted(name for scope in whole for name in _stripes(scope))),
+        slots=tuple(_group(scope) for scope in sorted(other)),
+    )
+
+
+def erasure_fence(org: str, kind: str, value: str) -> lease_writes.Exclusive:
+    """The gate and every stripe of the erased scope. A user erasure takes the
+    organization's too: its `erased_identity` refusals bind writers its capture finds only
+    as it runs."""
     scopes = [_scope(kind, org, value)]
     if kind == "user_id":
         scopes.append(_scope("org", org, ""))
-    return sorted(_name(scope, n) for scope in scopes for n in range(_STRIPES))
+    return lease_writes.Exclusive(
+        gates=tuple(sorted(_gate(scope) for scope in scopes)),
+        names=tuple(sorted(name for scope in scopes for name in _stripes(scope))),
+    )
 
 
 def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -> None:
@@ -406,14 +458,19 @@ def _wait_for_erasures(
 ) -> None:
     """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
     reach rows of `namespace` whose session ids are `sessions` (`scopes.may_cover_intake`),
-    or a full page of them."""
-    erasures = [r for r in rows if int(r["units"]) < 0]
-    if len(erasures) >= _ERASURE_ROWS or any(
-        may_cover_intake(str(r["erasure_type"]), str(r["erasure_value"]), namespace, sessions)
-        for r in erasures
-    ):
-        raise BackendUnavailableError(
-            "Memory intake waits for an unfinished erasure that may reach it"
+    or a full page of them. The refusal holds the whole namespace unless only readable
+    session scopes reach the rows."""
+    erasures = [
+        (str(r["erasure_type"]), str(r["erasure_value"])) for r in rows if int(r["units"]) < 0
+    ]
+    full = len(erasures) >= _ERASURE_ROWS
+    if full or any(may_cover_intake(*e, namespace, sessions) for e in erasures):
+        # Asked about no session, an erasure answers yes only if it reaches every row of
+        # the namespace; a readable session scope reaches only its own session's rows.
+        whole = full or any(may_cover_intake(*e, namespace, ()) for e in erasures)
+        raise ErasureUnfinished(
+            "Memory intake waits for an unfinished erasure that may reach it",
+            whole_namespace=whole,
         )
 
 
@@ -650,59 +707,63 @@ async def record_clickhouse(
         )
 
 
-async def lock_postgres(
-    conn: Any,
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    forgetting: bool = False,
-    erasure: tuple[str, str, str] | None = None,
-) -> None:
-    """Lock scope admission before generation rows, including empty/new namespaces. An
-    erasure locks its scope exclusively; a user erasure also locks the organization
-    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
+# Every name tried, in one round trip: false when an erasure holds or waits for any of
+# them. The refused writer's transaction ends, releasing the ones it took.
+_TRY_SHARED = (
+    "SELECT bool_and(pg_try_advisory_xact_lock_shared(hashtextextended(n, 0))) "
+    "FROM unnest($1::text[]) AS n"
+)
 
-    A writer does not queue for its organization and namespace locks: only an erasure
-    takes them exclusively, and a try-lock fails while one holds or waits for them, so
-    the writer answers `RefusalLocked` rather than holding a pooled connection for the
-    erasure's whole run. Its user locks, which a forget takes exclusively, and every later
-    lock of the transaction wait up to `pg_commit_lock_timeout_ms`. An erasure waits on
-    its own connection, unbounded."""
-    orgs = {str(row["org"]) for row in rows}
-    namespaces: dict[str, bool] = {}
+
+async def lock_postgres(
+    conn: Any, rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False
+) -> None:
+    """A writer's refusal locks, before its generation rows, including empty or new
+    namespaces.
+
+    It tries each row's namespace lock and `user_erasure` lock shared, in one statement,
+    and does not queue for them: only an erasure page takes them exclusively
+    (`lock_erasure`, `lock_namespaces`), and a try-lock fails while one holds or waits for
+    them, so the writer answers `RefusalLocked` rather than holding a pooled connection
+    for the page. Its user locks, which a forget takes exclusively, and every later lock
+    of the transaction wait up to `pg_commit_lock_timeout_ms`."""
+    tried: set[str] = set()
     users: dict[str, bool] = {}
     for row in rows:
-        org = str(row["org"])
-        namespaces[_scope("namespace", org, str(row["namespace"]))] = False
-        users[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
-    if erasure is not None:
-        orgs.add(erasure[1])
-        if erasure[0] == "user_id":
-            users[_scope(*erasure)] = True
-        else:
-            namespaces[_scope(*erasure)] = True
-    exclusive_org = erasure is not None and erasure[0] == "user_id"
-    org_locks = {_scope("org", org, ""): exclusive_org for org in orgs}
-    # Every transaction takes organization locks first, including multi-namespace
-    # erasure, then namespace locks, then user locks.
-    for name, exclusive in [*sorted(org_locks.items()), *sorted(namespaces.items())]:
-        if erasure is not None:
-            await _advisory_lock(conn, name, exclusive=exclusive)
-        elif not await _try_shared_lock(conn, name):
-            raise RefusalLocked("an erasure holds this scope's writes; retry")
-    if erasure is None:
-        await pg.bound_lock_waits(conn)
+        org, user = str(row["org"]), str(row.get("user_id") or "-")
+        tried.add(_scope("namespace", org, str(row["namespace"])))
+        tried.add(_scope("user_erasure", org, user))
+        users[_scope("user_id", org, user)] = forgetting
+    if tried and not await conn.fetchval(_TRY_SHARED, sorted(tried)):
+        raise RefusalLocked("an erasure holds this scope's writes; retry")
+    await pg.bound_lock_waits(conn)
     for name, exclusive in sorted(users.items()):
         await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
+    """The locks an erasure page takes before it reads its cut, waited for on its own
+    connection with no bound. Erasure pages order among themselves on the organization's
+    lock, which no writer takes: a namespace erasure's page shares it, and a user
+    erasure's page holds it exclusively, so no other erasure removes rows of its cut
+    before it holds the cut's namespaces (`lock_namespaces`). A user erasure's page also
+    holds the user's `user_erasure` lock, which refuses every write of the user's rows."""
+    await _advisory_lock(conn, _scope("org", org, ""), exclusive=user_id is not None)
+    if user_id is not None:
+        await _advisory_lock(conn, _scope("user_erasure", org, user_id), exclusive=True)
+
+
+async def lock_namespaces(conn: Any, org: str, namespaces: Iterable[str]) -> None:
+    """Each namespace's refusal lock exclusively, in sorted order, after `lock_erasure`:
+    a namespace erasure's own namespaces, or the namespaces of a user erasure page's cut,
+    where the rows its user's rows fed are."""
+    for namespace in sorted(set(namespaces)):
+        await _advisory_lock(conn, _scope("namespace", org, namespace), exclusive=True)
 
 
 async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
     fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
-
-
-async def _try_shared_lock(conn: Any, name: str) -> bool:
-    sql = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
-    return bool(await conn.fetchval(sql, name))
 
 
 async def _matches_postgres(

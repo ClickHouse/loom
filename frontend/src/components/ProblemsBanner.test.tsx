@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen } from "../test/rtl";
+import { act, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProblemsBanner } from "./ProblemsBanner";
+import { ProblemsBanner, useProblemsNoticeShows } from "./ProblemsBanner";
 import { invalidateShared } from "../lib/sharedReads";
 
 // A fresh Response per call: a body stream reads once.
@@ -165,5 +165,60 @@ describe("ProblemsBanner", () => {
     fireEvent.click(screen.getByRole("button", { name: /Dismiss for this session/ }));
     expect(screen.queryByTestId("problems-banner")).not.toBeInTheDocument();
     expect(sessionStorage.getItem("loom_problems_banner_v1_dismissed")).toBe("1");
+  });
+
+  // Fails when a page is told the notice draws a problem it does not: before the answer,
+  // of an `info` entry, once dismissed, or once the banner is gone.
+  it("says which problems the notice draws, and none once it is dismissed or gone", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    function Probe() {
+      const warn = useProblemsNoticeShows("fake_llm");
+      const info = useProblemsNoticeShows("workers_lease_absent");
+      return <output data-testid="probe">{`${warn} ${info}`}</output>;
+    }
+    function Page({ banner }: { banner: boolean }) {
+      return (
+        <>
+          {banner && <ProblemsBanner />}
+          <Probe />
+        </>
+      );
+    }
+    const { rerender } = render(<Page banner />);
+    const probe = () => screen.getByTestId("probe").textContent;
+    expect(probe()).toBe("false false");
+    await act(async () =>
+      answer(
+        new Response(
+          JSON.stringify({
+            status: "ok",
+            problems: [
+              { code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." },
+              { code: "workers_lease_absent", severity: "info", message: "no lease", fix: "Run the workers." },
+            ],
+          }),
+        ),
+      ),
+    );
+    await waitFor(() => expect(probe()).toBe("true false"));
+    fireEvent.click(screen.getByRole("button", { name: /Dismiss for this session/ }));
+    expect(probe()).toBe("false false");
+
+    // A banner that draws the problem again, then leaves the page.
+    sessionStorage.clear();
+    invalidateShared();
+    vi.stubGlobal(
+      "fetch",
+      health({ problems: [{ code: "fake_llm", severity: "warn", message: "The LLM is fake.", fix: "Set it." }] }),
+    );
+    rerender(<Page banner={false} />);
+    rerender(<Page banner />);
+    await waitFor(() => expect(probe()).toBe("true false"));
+    rerender(<Page banner={false} />);
+    expect(probe()).toBe("false false");
   });
 });

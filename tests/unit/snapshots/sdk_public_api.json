@@ -170,7 +170,8 @@
           "actor",
           "since",
           "limit",
-          "cursor"
+          "cursor",
+          "fields"
         ]
       }
     },
@@ -2769,7 +2770,9 @@
           "decision",
           "peer_id",
           "reason",
-          "resolved_by"
+          "resolved_by",
+          "approved_sha256",
+          "peer_approved_sha256"
         ]
       }
     },
@@ -2952,7 +2955,9 @@
         "discard_models": [
           "config_id"
         ],
-        "health": [],
+        "health": [
+          "include"
+        ],
         "models": [],
         "release_claim": [
           "org",
@@ -3301,7 +3306,9 @@
         "get": [
           "source_uri",
           "include_superseded",
-          "lines"
+          "lines",
+          "known_as_of",
+          "revision"
         ],
         "grep": [
           "pattern",
@@ -3322,7 +3329,10 @@
           "metadata",
           "expected_revision",
           "allow_partial",
-          "options"
+          "options",
+          "source_link",
+          "source_modified_at",
+          "source_class"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -3349,7 +3359,8 @@
           "since",
           "until",
           "order",
-          "delimiter"
+          "delimiter",
+          "tags_none"
         ],
         "outline": [
           "source_uri",
@@ -3703,7 +3714,9 @@
           "clear_recheck",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "promote": [
           "memory_key",
@@ -3848,7 +3861,9 @@
           "clear_recheck",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "set_from_messages": [
           "messages",
@@ -4040,7 +4055,13 @@
           "classify_prompt_template",
           "default_conflict_policy",
           "tag_registry",
-          "retrieval_defaults"
+          "retrieval_defaults",
+          "review_policy",
+          "curator_mode",
+          "reminder_inbox",
+          "proposal_policy",
+          "user_corrections",
+          "coverage_sweep"
         ],
         "register_category": [
           "name",
@@ -4654,6 +4675,7 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "Locked",
     "LoomError",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",

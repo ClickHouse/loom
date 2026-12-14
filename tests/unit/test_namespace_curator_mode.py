@@ -21,6 +21,7 @@ from server.identity.api.models import (
     NamespaceRegisterInput,
 )
 from server.identity.app import namespace as h
+from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain import curator
 
 NOW = datetime(2026, 9, 28, 12, 0, 0)
@@ -83,7 +84,11 @@ async def _served(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> tuple
     async def _every_collection(org: str) -> tuple[str, dict[str, Any]]:
         return "", {}
 
+    async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
+        return DocumentRulesOut(namespace=namespace)
+
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", _no_types)
+    monkeypatch.setattr(h.document_rules, "served_of", _no_rules)
     monkeypatch.setattr(h.namespace_guides, "summaries", _no_guide)
     monkeypatch.setattr("server.auth.context.collection_clause", _every_collection)
     got = await h.handle_namespace_get(NamespaceGetInput(org="o", namespace="n"))

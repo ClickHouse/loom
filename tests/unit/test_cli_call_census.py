@@ -1,14 +1,19 @@
 """Every input field of every op can be written as a `loom call` token, and the body the
-token builds holds a value of the type the op's input model takes. CH-free."""
+token builds holds a value of the type the op's input model takes. The help of
+`loom call <op>` names every field, and asks the server for a section its docs hold.
+CH-free."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from loom import cli_fields
+from loom import cli, cli_fields
 from loom.cli_fields import FieldForm, build_body, forms
 from pydantic import BaseModel, ValidationError
 
+from server.core.paths import DOCS_DIR
+from server.help.app import docs
+from server.help.domain import index
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import ALL_OPERATIONS
 
@@ -83,3 +88,37 @@ def test_the_keys_any_op_takes_hold_the_identity_tuple() -> None:
     """Fails when the SDK stamps an identity key on every call that `loom call` would
     refuse as an unknown field."""
     assert set(cli_fields.ANY_OP_KEYS) >= IDENTITY_KEYS
+
+
+def test_the_offline_help_names_every_field_of_every_op() -> None:
+    """Fails when the table `loom call <op> --help` prints without a server leaves out a
+    field the op takes, or starts a field's line with anything but its name."""
+    missing = {}
+    for op in ALL_OPERATIONS:
+        named = {line.split()[0] for line in cli._offline_help(op.name).splitlines()[2:] if line}
+        if lacks := set(op.input_model.model_json_schema().get("properties", {})) - named:
+            missing[op.name] = sorted(lacks)
+    assert not missing, missing
+
+
+def test_the_help_reference_of_every_op_is_a_section_the_server_serves() -> None:
+    """Fails when `loom call <op> --help` asks `help.get` for a page or an anchor that
+    holds no section for the op: an op with one dot, with two, or with an underscore in
+    its group."""
+    pages = [page for page in docs.pages(DOCS_DIR) if page[0].startswith("reference/operations/")]
+    served = index.build(pages)
+    wrong = []
+    for op in ALL_OPERATIONS:
+        path, anchor = cli._reference(op.name)
+        section = index.section_text(served, path, (), anchor)
+        heading = f"`{op.name}`"
+        if (
+            anchor != index.slug(heading)
+            or section is None
+            or not section.text.startswith(f"## {heading}")
+        ):
+            wrong.append(op.name)
+    assert not wrong, wrong
+    assert {"memory.search", "knowledge.source.sync_now", "memory_schema.list"} <= {
+        op.name for op in ALL_OPERATIONS
+    }

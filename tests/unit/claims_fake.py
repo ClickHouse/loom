@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -107,29 +107,44 @@ class FakeLockTable:
     """The lease table as ClickHouse keeps it, for `server.core.leases`:
     `loom._migration_lock` under strict mode (an INSERT of a held key fails "Node
     exists", an UPDATE evaluates its WHERE on the current key). Expiry is judged on
-    `now()`, which `advance` moves. While `down`, every statement but the engine read
-    fails."""
+    `now()`, which `advance` moves, or on `clock` when given. While `down`, every
+    statement but the engine read fails. `statements` holds each statement with its
+    parameters; the next `refuse_inserts` inserts fail "Node exists" without landing.
 
-    def __init__(self) -> None:
+    A key keeps only its `renewed` time and TTL: the columns `LOCK_HELD` reads are
+    derived from them as the SQL derives them, so a test cannot build a row the server
+    would never return."""
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self.keys: dict[str, dict[str, Any]] = {}
         self.sql: list[str] = []
+        self.statements: list[tuple[str, dict[str, Any]]] = []
         self.offset = 0.0
         self.down = False
+        self._clock = clock
+        self.refuse_inserts = 0
 
     def now(self) -> float:
         import time
 
-        return time.monotonic() + self.offset
+        return (self._clock() if self._clock is not None else time.monotonic()) + self.offset
 
     def advance(self, s: float) -> None:
         self.offset += s
 
-    def seed(self, name: str, holder: str, *, ttl: int = 60, stale: bool = False) -> None:
-        self.keys[name] = {
-            "holder": holder,
-            "renewed": self.now() - (ttl + 1 if stale else 0),
-            "ttl": ttl,
-        }
+    def seed(
+        self,
+        name: str,
+        holder: str,
+        *,
+        ttl: int = 60,
+        stale: bool = False,
+        idle_s: float | None = None,
+    ) -> None:
+        """Hold `name` for `holder`, renewed `idle_s` ago (or just past its TTL when
+        `stale`, or now)."""
+        idle = idle_s if idle_s is not None else ttl + 1 if stale else 0
+        self.keys[name] = {"holder": holder, "renewed": self.now() - idle, "ttl": ttl}
 
     def holder(self, name: str) -> str | None:
         key = self.keys.get(name)
@@ -138,8 +153,9 @@ class FakeLockTable:
     def _stale(self, key: dict[str, Any]) -> bool:
         return bool(key["renewed"] + key["ttl"] < self.now())
 
-    def _fail(self, sql: str) -> None:
+    def _fail(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.sql.append(sql)
+        self.statements.append((sql, dict(params or {})))
         if self.down:
             raise RuntimeError("Code: 999. Coordination error: connection loss (KEEPER_EXCEPTION)")
 
@@ -151,7 +167,20 @@ class FakeLockTable:
         p = params or {}
         if "FROM system.tables" in sql:
             return [{"engine": "KeeperMap"}] if p.get("table") == "_migration_lock" else []
-        self._fail(sql)
+        self._fail(sql, p)
+        if "idle_ms" in sql:  # LOCK_HELD: each held name with its state's columns
+            now = self.now()
+            return [
+                {
+                    "name": n,
+                    "stale": self._stale(key),
+                    "idle_ms": (now - key["renewed"]) * 1000,
+                    "left_ms": (key["renewed"] + key["ttl"] - now) * 1000,
+                    "ttl_s": key["ttl"],
+                }
+                for n in p["names"]
+                if (key := self.keys.get(n)) is not None
+            ]
         if "FROM loom._migration_lock WHERE name IN" in sql:  # a wave's holder read
             held = [
                 {"name": n, "stale": self._stale(self.keys[n])}
@@ -167,9 +196,12 @@ class FakeLockTable:
         raise AssertionError(sql)
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
-        self._fail(sql)
+        self._fail(sql, params)
         p = params or {}
         key = self.keys.get(p.get("name", ""))
+        if sql.startswith("INSERT") and self.refuse_inserts > 0:
+            self.refuse_inserts -= 1
+            raise RuntimeError("Code: 999. Transaction failed (Node exists). (KEEPER_EXCEPTION)")
         if sql.startswith("INSERT INTO loom._migration_lock") and "arrayJoin" in sql:
             if any(n in self.keys for n in p["names"]):  # strict: every key or none
                 raise RuntimeError(

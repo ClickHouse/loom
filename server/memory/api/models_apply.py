@@ -209,6 +209,14 @@ class ApplyRow(BaseModel):
     verified: bool = False
     # The row carries file rules: its `files` list is not empty.
     has_files: bool = False
+    # For `demote`, on a row that would be written, was written or needed no change: the
+    # confidence of the head the call read, to four decimals. Null on a refused or failed
+    # row and for every other action.
+    confidence: float | None = None
+    # The confidence the demotion leaves the row: `confidence_delta` added or
+    # `confidence_factor` multiplied, clamped to [`floor`, 1]. Equal to `confidence` when
+    # nothing changes; null wherever `confidence` is.
+    confidence_after: float | None = None
 
     @model_validator(mode="after")
     def _version_text(self) -> ApplyRow:
@@ -316,6 +324,6 @@ class MemoryApplyOutput(BaseModel):
     # rows listed: when `truncated` is true they do not cover what lies past `limit`.
     protected: ApplyProtected = Field(default_factory=ApplyProtected)
     # One entry per matched row, and for `target.rows` one per row named, in the order
-    # sent: its identity, status, version and detail, and whether it is `pinned`,
-    # `verified` or carries file rules (`has_files`).
+    # sent: its identity, status, version, detail, its marks (`pinned`, `verified`,
+    # `has_files`) and, for `demote`, `confidence` and `confidence_after`.
     rows: list[ApplyRow] = Field(default_factory=list)

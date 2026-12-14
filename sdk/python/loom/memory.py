@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from loom.ops import EventFlag, UseGuidance
+from loom.ops import Citation, EventFlag, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -635,6 +635,12 @@ class MemorySearchResult(list[MemorySearchHit]):
         hits of the namespaces the caller took up, highest similarity first,
         each with its ``namespace`` and ``author``. They are apart from the
         list itself, which holds the addressed namespace's hits. Empty otherwise.
+      • ``namespaces_searched`` — the namespaces in the search's scope, the
+        addressed one first.
+      • ``namespaces_skipped`` — the caller's namespaces the search did not
+        read; address one by name to search it.
+      • ``next_page`` — the handle to send back as ``page`` for the next slice;
+        "" when the search asked for no paging or nothing more remained.
     """
 
     def __init__(
@@ -652,6 +658,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         degraded: tuple[str, ...] = (),
         next: str = "",
         coverage: dict[str, Any] | None = None,
+        namespaces_searched: tuple[str, ...] = (),
+        namespaces_skipped: tuple[str, ...] = (),
+        next_page: str = "",
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
@@ -665,6 +674,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.pending_extraction = pending_extraction
         self.degraded = degraded
         self.next = next
+        self.namespaces_searched = namespaces_searched
+        self.namespaces_skipped = namespaces_skipped
+        self.next_page = next_page
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -854,6 +866,9 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         degraded=tuple(str(x) for x in (result.get("degraded") or ())),
         next=str(result.get("next") or ""),
         coverage=result.get("coverage"),
+        namespaces_searched=tuple(str(x) for x in (result.get("namespaces_searched") or ())),
+        namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
+        next_page=str(result.get("next_page") or ""),
     )
 
 
@@ -1025,6 +1040,8 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
     ) -> dict[str, Any]:
         """Write a memory entry.
 
@@ -1108,6 +1125,17 @@ class MemoryClient:
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
         hash; `version` is 0 and `noop` is true.
+
+        `proposed=True` stores the fact as a proposal (`status: "proposed"`):
+        not served by default, served to a read that passes `include_proposed`,
+        live once a human administrator who is not its proposer accepts it
+        (`memory.proposal_decide`); a key that holds an accepted fact raises a
+        `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
+        `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
+        knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the
+        words>"}`: read the revision from `page.raw["results"][i]["revision"]`
+        of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
+        set is sent alone, never coalesced.
         """
         payload = self._set_payload(
             memory_key,
@@ -1135,6 +1163,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1266,6 +1296,8 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
     ) -> dict[str, Any]:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
@@ -1300,6 +1332,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         return await self._agent.transport.post("/v1/memory.pin", payload)
 
@@ -2814,7 +2848,9 @@ class MemoryClient:
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on
-        `abstain_code`, not the free-text `abstain_reason`.
+        `abstain_code`, not the free-text `abstain_reason`. `paging=True`
+        (through `**extra`) asks for a handle, which the result's `next_page`
+        holds; `page=<handle>` serves the next slice with no retrieval.
         """
         payload = _search_payload(
             org=self._agent.org,

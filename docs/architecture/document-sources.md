@@ -1914,7 +1914,8 @@ the public fallback. No reranking provider receives the provisional pools.
     data is cleared.
   - The `loom` commands of the SDK (`loom call` and the others that call the server)
     follow the same rule as the server package's, and a command that declares holds a
-    capsule in a private temporary directory until it ends.
+    capsule in a private temporary directory until it ends. `loom call --list` sends no
+    declaration: it reads the public operation list.
   - The Python and TypeScript SDKs declare when the app passes the option
     (`declare_session_protection`, `declareSessionProtection`) with the capsule that
     stops automatic capture once an answer is flagged; the option without a capsule is

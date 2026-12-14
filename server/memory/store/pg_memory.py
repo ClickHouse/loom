@@ -7,11 +7,12 @@ commit also appends the rows to `loom.memory_revisions`, numbered per namespace 
 namespace's generation, and records what they owe ClickHouse in
 `loom.memory_deliveries`. The transaction is short and does no other I/O.
 
-Lock order inside a commit: the organizations' refusal locks, then the namespaces' and
-the users', sorted (shared, except a forget's user scope, which it takes exclusively),
-then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
-rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
-key's row, then the orgs' loom.org_usage_counts rows by org.
+Lock order inside a commit: the namespaces' refusal locks and the users' `user_erasure`
+locks, tried in one statement, then the users' refusal locks, sorted (shared, except a
+forget's user scope, which it takes exclusively), then the policy scopes' advisory locks
+(sorted, shared), then the namespaces' generation rows by (org, scope), then heads by
+key, then deliveries by seq, then the idempotency key's row, then the orgs'
+loom.org_usage_counts rows by org.
 """
 
 from __future__ import annotations

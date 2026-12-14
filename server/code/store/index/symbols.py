@@ -1001,6 +1001,51 @@ class SymbolsMixin(CodeRepoBase):
             },
         )
 
+    async def symbol_definitions(
+        self, org: str, ns: str, mention: str, *, file: str, limit: int
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """The live tree-sitter definitions `mention` names, of `file` unless it is '': the
+        first `limit` rows in (path, qualified_name) order, and whether the read held more.
+        Both filters run before the `LIMIT`, so it counts only those definitions, never
+        every definition of the bare name: `anchor.names_symbol` (the qualified name, or
+        its package's spelling in an `__init__.py`, is `mention` or ends in `.` + it, `::`
+        read as `.`) and `anchor.path_matches`. Rows are counted as read, before the rows
+        that name one definition twice (overloads, a property and its setter) collapse."""
+        dotted = mention.replace("::", ".")
+        rows = await self._ch.query_all(
+            """
+            SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line, signature
+            FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+              AND (qualified_name = {qn:String}
+                   OR (qualified_name, symbol_id) IN (
+                       SELECT qualified_name, symbol_id FROM loom.code_symbol_names
+                       WHERE org = {org:String} AND namespace = {ns:String}
+                         AND tier = 'treesitter' AND name = {name:String}))
+              AND (endsWith(concat('.', replaceAll(qualified_name, '::', '.')), {suffix:String})
+                   OR (endsWith(path, '/__init__.py')
+                       AND endsWith(concat('.', replaceAll(
+                           replaceOne(qualified_name, '.__init__::', '::'), '::', '.')),
+                           {suffix:String})))
+              AND ({file:String} = '' OR path = {file:String}
+                   OR endsWith(path, concat('/', {file:String}))
+                   OR endsWith({file:String}, concat('/', path)))
+              AND tombstoned_at IS NULL
+            ORDER BY path, qualified_name
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "qn": mention,
+                "name": dotted.rsplit(".", 1)[-1],
+                "suffix": "." + dotted,
+                "file": file,
+                "limit": limit + 1,  # one row past the bound says whether it cut
+            },
+        )
+        return rows[:limit], len(rows) > limit
+
     async def symbols_by_ids(
         self, org: str, ns: str, symbol_ids: list[str]
     ) -> list[dict[str, Any]]:

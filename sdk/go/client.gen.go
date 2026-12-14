@@ -95,6 +95,9 @@ type AuditListOutput = wire.AuditListOutput
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
 
+// AutomaticOut is a model used by Loom operations.
+type AutomaticOut = wire.AutomaticOut
+
 // BacklinkDigest is a model used by Loom operations.
 type BacklinkDigest = wire.BacklinkDigest
 
@@ -215,6 +218,9 @@ type ChainNodeRow = wire.ChainNodeRow
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
 
+// CheckStateOut is a model used by Loom operations.
+type CheckStateOut = wire.CheckStateOut
+
 // ChecksHeld is a model used by Loom operations.
 type ChecksHeld = wire.ChecksHeld
 
@@ -247,6 +253,9 @@ type CitedChunk = wire.CitedChunk
 
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
+
+// CloseOut is a model used by Loom operations.
+type CloseOut = wire.CloseOut
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
 type CodeAgentSessionsInput = wire.CodeAgentSessionsInput
@@ -1094,6 +1103,12 @@ type CountChild = wire.CountChild
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CoveringAnchor is a model used by Loom operations.
+type CoveringAnchor = wire.CoveringAnchor
+
+// CoveringRow is a model used by Loom operations.
+type CoveringRow = wire.CoveringRow
+
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock = wire.CrossRepoBlock
 
@@ -1300,6 +1315,9 @@ type DocumentPassage = wire.DocumentPassage
 
 // DocumentRevision is a model used by Loom operations.
 type DocumentRevision = wire.DocumentRevision
+
+// DocumentRulesOut is a model used by Loom operations.
+type DocumentRulesOut = wire.DocumentRulesOut
 
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
@@ -1801,6 +1819,12 @@ type KnowledgeCorrectionsOpenInput = wire.KnowledgeCorrectionsOpenInput
 
 // KnowledgeCorrectionsOpenOutput is the response from knowledge.corrections.open.
 type KnowledgeCorrectionsOpenOutput = wire.KnowledgeCorrectionsOpenOutput
+
+// KnowledgeCoveringInput is the request to knowledge.covering.
+type KnowledgeCoveringInput = wire.KnowledgeCoveringInput
+
+// KnowledgeCoveringOutput is the response from knowledge.covering.
+type KnowledgeCoveringOutput = wire.KnowledgeCoveringOutput
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
 type KnowledgeDatasetApproveInput = wire.KnowledgeDatasetApproveInput
@@ -2422,6 +2446,9 @@ type LostName = wire.LostName
 
 // MCPUse is a model used by Loom operations.
 type MCPUse = wire.MCPUse
+
+// MarkOut is a model used by Loom operations.
+type MarkOut = wire.MarkOut
 
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
@@ -3590,11 +3617,17 @@ type OwnerRowsRow = wire.OwnerRowsRow
 // OwnerUsageRow is a model used by Loom operations.
 type OwnerUsageRow = wire.OwnerUsageRow
 
+// PartOut is a model used by Loom operations.
+type PartOut = wire.PartOut
+
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
 
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
+
+// PlaceOut is a model used by Loom operations.
+type PlaceOut = wire.PlaceOut
 
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput = wire.PolicyCheckInput
@@ -4510,6 +4543,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
+
+// TextOwner is a model used by Loom operations.
+type TextOwner = wire.TextOwner
 
 // TimelineStep is a model used by Loom operations.
 type TimelineStep = wire.TimelineStep
@@ -7496,6 +7532,20 @@ func (s KnowledgeService) CorrectionsOpen(ctx context.Context, in KnowledgeCorre
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeCorrectionsOpenOutput](s.client, ctx, "knowledge.corrections.open", in)
+}
+
+// Covering calls knowledge.covering.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Covering(ctx context.Context, repo string, opts ...Option[KnowledgeCoveringInput]) (*KnowledgeCoveringOutput, error) {
+	in := applyOptions(opts)
+	in.Repo = repo
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCoveringOutput](s.client, ctx, "knowledge.covering", in)
 }
 
 // DatasetApprove calls knowledge.dataset_approve.
@@ -12154,6 +12204,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.corrections.get":              {idempotent: true, readOnly: false},
 	"knowledge.corrections.list":             {idempotent: true, readOnly: false},
 	"knowledge.corrections.open":             {idempotent: true, readOnly: false},
+	"knowledge.covering":                     {idempotent: true, readOnly: true},
 	"knowledge.dataset_approve":              {idempotent: false, readOnly: false},
 	"knowledge.dataset_get":                  {idempotent: true, readOnly: true},
 	"knowledge.dedup_list":                   {idempotent: true, readOnly: false},

@@ -465,7 +465,9 @@ def _register_process_gauges(meter: Any) -> None:
         name="loom.admission.refused_total",
         callbacks=[_admission_cb("refused_total", "reason")],
         description="Requests this process refused with 429 SERVER_BUSY, by the pool that "
-        "was full, or with 413 for a body larger than its pool (too_large); cumulative",
+        "was full or tenant_reserve when the pool's tenant reserve refused the org, or with "
+        "413 for a body larger than its pool less the tenant reserve (too_large); "
+        "cumulative",
         unit="1",
     )
 

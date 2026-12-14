@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg, write_deadline
+from server.core import lease_writes, pg, write_deadline
 from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
@@ -90,14 +90,38 @@ def _gives_back_attempt(e: BaseException) -> bool:
     (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`) does not count either: their holders
     all end, and overload never abandons a deletion. Nor does a worker-credential pass
     that deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer
-    accounts, so the passes end."""
+    accounts, so the passes end. Nor does a drain that met a write fence left to expire
+    (`FenceUnavailableError(kind='left_to_expire')`): the fence frees by its TTL, and
+    while the erasure's ledger row is open every intake send of its scope refuses at its
+    policy read, so no new one appears."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
     if isinstance(cause, CleanupProgressed):
         return True
+    if isinstance(cause, lease_writes.FenceUnavailableError) and cause.kind == "left_to_expire":
+        return True
     busy = (pg.PgPoolBusyError, pg.PgSessionBusyError)
     return isinstance(e, busy) or isinstance(cause, busy)
+
+
+def _log_transient_failure(erasure_id: str, e: ErasureStepError) -> None:
+    """One warning for a step that failed for the moment: whether its attempt counts,
+    the cause's kind and fence id, and for a fence left to expire the seconds until it
+    frees. The message stays last, where other causes carry their detail."""
+    cause = e.cause
+    frees_in = ""
+    if isinstance(cause, lease_writes.FenceUnavailableError) and cause.kind == "left_to_expire":
+        frees_in = f" frees_in_s={cause.extra.get('retry_after_s')}"
+    log.warning(
+        "erasure %s failed at step %s (transient, will retry, %s): %s%s: %s",
+        erasure_id,
+        e.step,
+        "attempt not counted" if _gives_back_attempt(e) else "attempt counted",
+        lease_writes.cause_summary(cause),
+        frees_in,
+        cause,
+    )
 
 
 @asynccontextmanager
@@ -558,13 +582,7 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
                 isinstance(cause, _TRANSIENT_FAILURES)
                 or (cause is not None and pg.is_outage(cause))
             ):
-                log.warning(
-                    "erasure %s failed at step %s (transient, will retry): %s: %s",
-                    erasure_id,
-                    e.step,
-                    type(cause).__name__,
-                    cause,
-                )
+                _log_transient_failure(erasure_id, e)
             else:
                 log.exception("erasure %s failed mid-saga", erasure_id)
             # The census tail: the census runs whether or not the steps did, so a

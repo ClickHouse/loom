@@ -841,6 +841,7 @@ async def _set_decided(
     await _set_embed(w, embedder)
 
     deadline = time.monotonic() + settings.pg_admission_deadline_ms / 1000
+    w.admission_deadline = deadline
     while True:
         if pg.enabled() and w.peer_rows is None:
             w.generations = await _verdict_generations(w)

@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist | memory | namespace | instructions |
-repo-group | docs | agent-use`:
+copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
+instructions | repo-group | docs | agent-use`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -33,6 +33,8 @@ SDK_COMMANDS = {
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
     "or reject a change plan (`loom corrections --help`).",
+    "reports": "List a namespace's reports on memories and documents, read, file and settle "
+    "one (`loom reports --help`; `loom report` prints a bug report about Loom itself).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "

@@ -204,6 +204,9 @@ export function useMemorySearch(
   const [searchAbstain, setSearchAbstain] = useState<string | null>(null);
   // Why the ranked search failed (a refusal's own words), until the next ranking starts.
   const [rankedError, setRankedError] = useState<string | null>(null);
+  // What the ranked answer on screen left out, in the server's notes; emptied wherever the
+  // ranked failure is, so a note never outlives the answer that carried it.
+  const [searchNotes, setSearchNotes] = useState<string[]>([]);
   // The rows whose value or key holds the typed text (newest first, ahead of the ranked
   // hits) and how many the namespace holds in all — a ranked search returns its top k, so
   // a word that 150 memories name would otherwise hide the newest of them.
@@ -247,6 +250,7 @@ export function useMemorySearch(
     setSearching(false);
     setSearchAbstain(null);
     setRankedError(null);
+    setSearchNotes([]);
     setMarkerMissing(false);
   }
   // Latest preloaded entries, read inside the search effect without making
@@ -268,6 +272,7 @@ export function useMemorySearch(
       setKeywordTotal(0);
       setRanking(false);
       setRankedError(null);
+      setSearchNotes([]);
       setReviewFilter(null);
       setMarkerMissing(false);
       // A search cut short (the box cleared while it read) is not still searching.
@@ -311,6 +316,7 @@ export function useMemorySearch(
             setKeywordTotal(0);
             setSearchAbstain(null);
             setRankedError(null);
+            setSearchNotes([]);
             setReviewFilter(null);
             setRanking(false);
             setMarkerMissing(r.entries.length === 0);
@@ -334,6 +340,7 @@ export function useMemorySearch(
         if (rankedRef.current?.key !== rankedKey) {
           rankedRef.current?.ac.abort();
           setRankedError(null);
+          setSearchNotes([]);
           setReviewFilter(null);
           const rac = new AbortController();
           const promise = searchMemory(identity, rawQuery, {
@@ -403,6 +410,7 @@ export function useMemorySearch(
         if (r === null) {
           setRanking(false);
           setRankedError(failure);
+          setSearchNotes([]);
           // The new ranking failed: the hits kept from the last one are not today's, so the
           // list goes back to the keyword rows and the next run keeps none of them.
           rankedShownRef.current = null;
@@ -418,6 +426,9 @@ export function useMemorySearch(
           }
           return;
         }
+        // Every note of the answer, before the review filter decides: an answer that shows
+        // no row keeps its notes too.
+        setSearchNotes(r.degraded ?? []);
         // An answer the server did not filter, or whose review read failed, shows no row:
         // its hits would stand under a label that says another person verified them.
         const unfiltered = !reviewedOnly
@@ -494,6 +505,7 @@ export function useMemorySearch(
         if (!cancelled) {
           rankedShownRef.current = null;
           setRankedError(humanizeError(e, { bare: true, read: true }));
+          setSearchNotes([]);
           setSearchHits([]);
           setSearchAbstain(null);
           setSearchExtra(new Map());
@@ -526,6 +538,7 @@ export function useMemorySearch(
     searchExtra,
     searchAbstain,
     rankedError,
+    searchNotes,
     keywordTotal,
     keywordKeys,
     keywordFor,

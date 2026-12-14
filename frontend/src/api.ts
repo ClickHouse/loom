@@ -1189,10 +1189,11 @@ export interface MyNamespaceEntry {
   description: string;
   joined_at: string | null;
   is_new: boolean;
-  /** Whether the caller took the namespace up, which is when a session's context pack reads
-   *  its guide and pinned memories. `null`, or no field from a server a release behind,
-   *  states nothing: the row holds no memories for a session, its grant is a request, or
-   *  the state could not be read. */
+  /** Whether the caller took the namespace up: a session's context pack then reads a memory
+   *  namespace's guide and pinned memories, and the coding plugins' file hook a
+   *  collection's documents. `null`, or no field from a server a release behind, states
+   *  nothing: nothing reads the row's take-up, its grant is a request, or the state could
+   *  not be read. */
   in_sessions?: boolean | null;
 }
 

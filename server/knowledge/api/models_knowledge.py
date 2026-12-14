@@ -23,7 +23,13 @@ from pydantic import (
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
-from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut
+from server.knowledge.api.models_anchors import (
+    AnchorOut,
+    AnchorWarningOut,
+    AutomaticOut,
+    MarkOut,
+    PartOut,
+)
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -40,12 +46,14 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
+from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
     BulkOutcome,
     DocumentCurrent,
     Outcome,
 )
+from server.memory.api.models_crud import CodeLink
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -61,6 +69,10 @@ from server.operations.read_projection import ProjectedRow
 NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]], Field(max_length=100)
 ]
+
+# The worst state of the code a knowledge section describes, as a hit or a cited chunk
+# serves it: the memory hit's names, '' for a section that tracks no code.
+SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
 
 
 class KnowledgeAddInput(BaseModel):
@@ -138,8 +150,9 @@ class _DocumentWriteAnswer(BaseModel):
 
 
 class _TextWriteAnswer(_DocumentWriteAnswer):
-    # One sentence for the agent when the call stored nothing because of a conflict: why,
-    # and what to do; '' otherwise.
+    # One sentence for the agent: when the call stored nothing because of a conflict, why
+    # and what to do; when it stored the text with anchors it could not track, how many
+    # and the first; '' otherwise.
     note: str = ""
 
 
@@ -314,6 +327,26 @@ class _SearchHit(BaseModel):
     # most and who uploaded it (no one for an MCP worker copy). None for every other
     # chunk.
     synced_from: _SyncedFrom | None = None
+    # The worst state of the code the hit's section describes: fresh, moved, changed,
+    # unresolved, missing, or unknown when Loom could not check its repository or read
+    # its marks; '' when the section tracks no code. Same names and meaning as on memory
+    # hits.
+    code_state: SectionCodeState = ""
+    # The commit that put `code_state` at changed, unresolved or missing, and the commit
+    # its worst anchor was anchored at; '' otherwise and for a caller who cannot read the
+    # repository.
+    code_changed_since: str = ""
+    code_rev: str = ""
+    # The section's anchors whose code is now at another path or name, as on memory hits.
+    code_moved: list[CodeLink] = Field(default_factory=list)
+    # Every anchor of the section that left fresh: state, channel, change kind, commits,
+    # new place.
+    stale_anchors: list[PartOut] = Field(default_factory=list)
+    # Where the document's text is changed.
+    text_owner: TextOwner | None = None
+    # What changed, where to fix the text and what to check, for this hit; '' when
+    # nothing does.
+    stale_note: str = ""
     # With `known_as_of`: the stamp of the ingestion that wrote this chunk.
     doc_version: int | None = None
     # With `known_as_of`: that stamp as a time.
@@ -338,6 +371,10 @@ class _SearchHit(BaseModel):
     # Whether the source of a worker's copy is syncing (`source_freshness`); '' for a
     # hit that is no such copy. Not served: the hit's `use_guidance` carries it.
     _source_state: str = PrivateAttr(default="")
+    # The section key ('' the document level) of the open mark that ranks the hit lower
+    # (`hit_marks.apply`); None when none does. Not served: a surface that serves the hit
+    # as text leads it with `stale_note`, and the ledger names the section.
+    _lowered_by: str | None = PrivateAttr(default=None)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -547,6 +584,9 @@ class KnowledgeSearchOutput(BaseModel):
     # What an answer for a past record time covers and what it may leave out; only on an
     # answer to a request that sent `known_as_of`.
     coverage: Coverage | None = None
+    # What the served hits' code states compare and, when a repository document's section
+    # is marked, that a branch fix clears at the merge; '' when no hit names code.
+    code_note: str = ""
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -619,7 +659,7 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 class _KnowledgeEntryRefusal(BaseModel):
     # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
-    # required regression suite holds.
+    # required regression suite holds, `LOCKED` for new text on a repository's document.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
@@ -805,15 +845,18 @@ class KnowledgeOutlineOutput(BaseModel):
     document_anchors: list[AnchorOut] = Field(default_factory=list)
     # What is wrong with the anchors the document's last write declared.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
-    # Where the repository scope comes from: the namespace's repository (`trunk`), a
-    # `repo:` tag (`tag`), the `loom-repo:` frontmatter (`frontmatter`) or none (`none`);
-    # `default` (a namespace's default repository) is reserved, not served yet.
+    # Where the document's repository scope comes from: its namespace's repository
+    # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
+    # namespace's default repository (`default`), or none (`none`).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)
     # True when the anchors were recorded from the document's current text; False while
     # its parse is behind, or for a document read from a source.
     anchors_current: bool = False
+    # Whether the names the document writes as code become anchors and what turned them
+    # off, for a caller who reads every repository of its scope; None otherwise.
+    automatic: AutomaticOut | None = None
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -875,6 +918,9 @@ class _CitedChunk(BaseModel):
     # (`line_start`, `line_end`, a key path, ...; None for text a caller extracted).
     revision: int = 0
     locator: dict[str, Any] | None = None
+    # The worst state of the code the chunk's section describes, as on knowledge hits; ''
+    # when the section tracks no code.
+    code_state: SectionCodeState = ""
 
 
 class KnowledgeSynthesizeOutput(BaseModel):
@@ -973,6 +1019,17 @@ class KnowledgeGetOutput(BaseModel):
     # keys of 64 characters, values of up to 256. None for a copy of a source and on an
     # `identified` answer, which returns no text.
     properties: dict[str, str] | None = None
+    # Where the document's text is changed. Null, as `write_note` and `stale_sections`
+    # are, when not found and on a read with `known_as_of` or `revision`: the three
+    # describe the document now.
+    text_owner: TextOwner | None = None
+    # One line on how to change this document: the revision to send as
+    # expected_revision, or where its text is owned.
+    write_note: str | None = None
+    # Every open mark of the document, the document level first, then by section order:
+    # empty when it has none, null when its marks could not be read (`degraded` names
+    # `marks_unread`).
+    stale_sections: list[MarkOut] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.
@@ -1228,7 +1285,7 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags). Leaves chunk
+    """Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk
     embeddings and stored context alone unless reindex=True. To change content, use
     knowledge.upsert; to rename the URI, delete + re-add — source_uri is
     the stable identifier the agent cites and isn't editable.
@@ -1245,6 +1302,10 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     description: str | None = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
     tags: list[str] | None = None
+    # Whether names this document writes as code become anchors where its repository and
+    # namespace allow them; false turns them off for this document until set true again,
+    # through every later write and sync. None leaves it unchanged.
+    auto_anchors: bool | None = None
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
@@ -1259,8 +1320,8 @@ class KnowledgeUpdateMetadataInput(BaseModel):
 
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description or tags changed; a reindex's rewrite shows in
-    # chunks_reindexed.
+    # True when the title, description, tags or automatic-anchor switch changed; a
+    # reindex's rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1268,6 +1329,8 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     description: str = ""
     # The document's tags after the call.
     tags: list[str] = Field(default_factory=list)
+    # The document's automatic-anchor switch after the call.
+    auto_anchors: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
 

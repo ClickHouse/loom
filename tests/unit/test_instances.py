@@ -361,7 +361,7 @@ def test_tick_and_stop_keep_beating_when_the_request_pool_is_full(
 
         # Hold every request pool slot.
         for _ in range(settings.ch_pool_maxsize):
-            assert await client._acquire_slot("request read")
+            assert await client._acquire_slot("request read", "-")
         try:
             reading_before = ch_mod.pool_reading()
             # A regular request statement still hits 503 OVERLOADED when the pool is full.
@@ -390,7 +390,7 @@ def test_tick_and_stop_keep_beating_when_the_request_pool_is_full(
             assert ch_mod.pool_reading() == reading_after_request
         finally:
             for _ in range(settings.ch_pool_maxsize):
-                client._release_slot()
+                client._release_slot("-")
 
     asyncio.run(_run())
 

@@ -709,10 +709,14 @@ def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
     ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-    async def no_documents(*_: Any, **__: Any) -> None:
-        return None
+    async def no_documents(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_marks(*_: Any, **__: Any) -> Any:
+        return handler.hit_marks.ServedPage({}, {})
 
     monkeypatch.setattr(handler.hit_documents, "fill", no_documents)
+    monkeypatch.setattr(handler.hit_marks, "read", no_marks)
     _hold(_state())
     asked = KnowledgeSearchInput(
         org=ORG, namespace="docs", query="deploys", namespace_scope="this", search_mode="semantic"
