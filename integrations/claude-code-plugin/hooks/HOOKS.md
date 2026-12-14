@@ -138,6 +138,10 @@ is JSON on stdin.
 - **Hooks do not retry.** A write that must land (conversation turns, a
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
+- **Conversation turns land in transcript order.** The server stamps a turn
+  when its `conversation.append` arrives, so the flusher sends a Stop's turns
+  one at a time and stops at the first that fails; turns sent side by side
+  could store a reply before its own prompt.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic

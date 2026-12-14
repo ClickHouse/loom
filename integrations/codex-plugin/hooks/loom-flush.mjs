@@ -43,9 +43,13 @@ async function main() {
   if (!jobPath) return;
   // A replay from the agent's shell goes to the hooks' server.
   useHooksServer();
-  // Every request is bounded by requestTimeoutMs; the posts run in parallel,
-  // then the appends: two bounds, plus slack.
-  scheduleExit(0, 2 * requestTimeoutMs() + 5000);
+  // Every request is bounded by requestTimeoutMs. The posts run in parallel and
+  // the appends one at a time, none started after the first bound, so the last
+  // one ends by the second: two bounds, plus slack. Appends left unsent keep
+  // the cursor where it was, and the next Stop sends them.
+  const bound = requestTimeoutMs();
+  scheduleExit(0, 2 * bound + 5000);
+  const appendsStartBy = Date.now() + bound;
   let job = null;
   try {
     job = JSON.parse(readPrivateFile(jobPath));
@@ -59,6 +63,7 @@ async function main() {
       // Without a token every post fails, so an optimistic cursor rolls back.
       post: (op, body) => (token ? postBounded(op, body, { token, serverUrl }) : Promise.resolve(null)),
       cursor,
+      appendsStartBy,
       // Keep what the server said about the Record conversations switch, so
       // the next Stop does not send turns it will not keep.
       noteRecording: (appends, replies) => {

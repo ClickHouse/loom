@@ -5,7 +5,8 @@
 //
 // Job shapes (the flusher's contract):
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }
-//       the flusher moves the cursor to advanceTo only when every append landed
+//       sent one at a time, in transcript order (appendInOrder); the flusher
+//       moves the cursor to advanceTo only when every append landed
 //   { posts: [{ op, body }] }
 //       any wire op, no cursor
 //   { posts, cursorPath, advanceTo, rollbackTo }
@@ -87,14 +88,39 @@ export function dispatchFlush(job, { timeoutMs = 15000, spawnImpl = spawn, tmp }
 }
 
 /**
+ * Post `appends` to conversation.append one at a time, in transcript order,
+ * and resolve to the replies of those that landed. The server stamps a turn
+ * when its append arrives, and appends sent side by side can arrive out of
+ * order: a reply stamped before its own prompt. The first failure ends the
+ * batch, so the next Stop's re-send never lands a later turn before an
+ * earlier one. No append starts after `startBy` (epoch ms).
+ */
+export async function appendInOrder(appends, post, startBy = Infinity) {
+  const replies = [];
+  for (const append of appends) {
+    if (Date.now() >= startBy) break;
+    let reply = null;
+    try {
+      reply = await post("conversation.append", append);
+    } catch {
+      // A post that throws failed, like one that answers null.
+    }
+    if (!reply) break;
+    replies.push(reply);
+  }
+  return replies;
+}
+
+/**
  * Deliver one job; the flusher's policy, with its I/O injected:
  *   post(op, body)          → the reply body, or null on any failure
  *   cursor.read(path)       → the cursor file's text ("" when missing)
  *   cursor.write(path, n)
  *   noteRecording(appends, replies) — what the replies said about recording
+ *   appendsStartBy          — epoch ms after which no append starts
  * Returns { postsOk, appendsOk }.
  */
-export async function runFlushJob(input, { post, cursor, noteRecording = () => {} }) {
+export async function runFlushJob(input, { post, cursor, noteRecording = () => {}, appendsStartBy = Infinity }) {
   const job = input && typeof input === "object" ? input : {};
   const appends = Array.isArray(job.appends) ? job.appends : [];
   const posts = (Array.isArray(job.posts) ? job.posts : []).filter((p) => p && typeof p.op === "string" && p.body);
@@ -114,8 +140,8 @@ export async function runFlushJob(input, { post, cursor, noteRecording = () => {
 
   let appendsOk = false;
   if (appends.length) {
-    const replies = await settled(appends.map((a) => post("conversation.append", a)));
-    appendsOk = replies.every(Boolean);
+    const replies = await appendInOrder(appends, post, appendsStartBy);
+    appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
     // The cursor moves only when every turn landed; otherwise the next Stop
     // re-reads and retries (msg_id makes a resend idempotent).
