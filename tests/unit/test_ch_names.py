@@ -236,12 +236,13 @@ _LITERAL = re.compile(r"""database\s*(?:!?=|IN)\s*\(?\s*'loom(?:_telemetry)?'"""
 
 
 def test_no_statement_names_a_loom_database_by_value() -> None:
-    # scripts/ops and the cell-scale index check run on the server's clients; the other
-    # gates run their own throwaway ClickHouse at the default names.
+    # scripts/ops and the cell checks run on the server's clients; the other gates run
+    # their own throwaway ClickHouse at the default names.
     paths = [
         *(ROOT / "server").rglob("*.py"),
         *(ROOT / "scripts" / "ops").rglob("*.py"),
         ROOT / "scripts" / "gates" / "p1h_check.py",
+        ROOT / "scripts" / "gates" / "scan_slots_check.py",
     ]
     hits = [
         f"{path.relative_to(ROOT)}:{n}"
