@@ -45,15 +45,18 @@ holds, is completed with the fence read, and the line printed names the holder.
 `--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard
 input. `--note` is free text. When another claimant takes the task between the calls,
 nothing is completed, nothing is sent again and the command says so. When the call that
-completes fails after this run's claim, the task stays in progress under that claim and
-the command says to run it again.
+completes fails after this run's claim, the command says to run it again: a refused call
+leaves the task in progress under that claim, and a call that got no answer may have
+completed it.
 
 `dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is
 how a weekly reminder is closed. `reassign` cancels a task and posts its copy to another
 inbox (`--to`), with `--reason`, and prints both.
 
-`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also every inbox
-of the org you may post to.
+`inboxes` lists the inboxes the namespace owns, and with `--everywhere` also the inboxes
+of the org you may post to. With `--everywhere` the operation reads the org's inboxes in
+name order up to `--limit` (its own default when not given) and keeps yours among them,
+so an org with more inboxes than that lists only some: raise `--limit`.
 
 Every write is sent at once and prints the new state. `--json` prints the operation's
 answer: for `complete` the answer of the call that completes, and for `show --history`
@@ -232,10 +235,14 @@ def _inboxes_parser(actions: Any) -> None:
     p.add_argument(
         "--everywhere",
         action="store_true",
-        help="also list every inbox of the org you may post to",
+        help="also list the inboxes of the org you may post to",
     )
     p.add_argument(
-        "--limit", type=int, metavar="N", help="read at most N inboxes (default: the operation's)"
+        "--limit",
+        type=int,
+        metavar="N",
+        help="read at most N inboxes in name order, with --everywhere of the whole org "
+        "(default: the operation's)",
     )
 
 
