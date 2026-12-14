@@ -599,7 +599,9 @@ async def handle_memory_set_from_messages(
     memory_extract_declared_source_class is off: a build without the field would
     extract the request, or replay its queued payload, as `extracted`. A replay runs
     with the class it was queued with. A request that declares one extracts no turn
-    its caller removed from its session's thread (`_without_removed_turns`)."""
+    its caller removed from its session's thread (`_without_removed_turns`), and on the
+    request path, while its namespace does not record conversations, it extracts and
+    queues nothing."""
     from server.settings import settings as _settings
 
     if (
@@ -628,6 +630,14 @@ async def handle_memory_set_from_messages(
         ignored.extend(dropped)
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
+    if input.source_class is not None and not replayed:
+        from server.knowledge.app.conversations import namespace_recording_enabled
+
+        # An importer writes the window's turns after this call, and they are refused
+        # while the namespace does not record: it sends the window again once it does. A
+        # replay still runs, since its window's turns may be stored.
+        if not await namespace_recording_enabled(input.org, input.namespace):
+            return MemorySetFromMessagesOutput(ignored_args=ignored)
     kept = await _without_removed_turns(input) if input.source_class is not None else input
     if kept is None:
         return MemorySetFromMessagesOutput(ignored_args=ignored)

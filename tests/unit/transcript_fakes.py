@@ -37,8 +37,11 @@ def http_error(url: str, status: int, headers: dict[str, str] | None = None) -> 
 
 
 class Server:
-    """Knobs: `logging_on`, `advertise_import_op`, `has_import_op`, `ops` (the op names
-    `ops.capabilities` lists), `recording`, `retention_days`, `own`, `owner_email`,
+    """Knobs: `logging_on` (false: the namespace stopped recording after the policy
+    read, so a turn write answers `logging_disabled` and a memory.set_from_messages
+    that declares a class answers without a queue id), `advertise_import_op`,
+    `has_import_op`, `ops` (the op names `ops.capabilities` lists), `recording` (the
+    policy's switch), `retention_days`, `own`, `owner_email`,
     `fail_policy`, `grants` (rows) or None to refuse grants.list, `runs` (namespace ->
     session id -> runs), `run_list_answers` (scripted `(status, headers)` before the
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
@@ -237,7 +240,7 @@ class Server:
             )  # type: ignore[arg-type]
         ignored = [] if self.takes_source_class else ["source_class"]
         live = [m for m in body["messages"] if m.get("msg_id") not in self.removed]
-        if "source_class" in body and self.takes_source_class and not live:
+        if "source_class" in body and self.takes_source_class and not (live and self.logging_on):
             return Resp({"deferred": False, "queue_id": "", "written": [], "ignored_args": []})
         return Resp({"deferred": True, "queue_id": "q", "ignored_args": ignored})
 

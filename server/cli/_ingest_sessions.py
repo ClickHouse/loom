@@ -1183,14 +1183,21 @@ def _apply_session(run: _Run, head: str, info: SessionInfo, total: Tally) -> boo
     return False
 
 
-def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
+def _stopped(run: _Run, total: Tally, rc: int) -> int:
     """A run stopped before its end: the extraction calls it queued, which the server
-    runs anyway, and the undo line once it wrote a turn; returns `rc`."""
+    runs anyway, and the undo line once it wrote a turn; returns `rc`. A replica stored
+    the memories of the calls in `run.ignored` `extracted` whatever stopped the run, so
+    they are named as at its end, and a stop that is no error (recording turned off)
+    exits 4."""
+    t = run.target
     if queued := queued_line(total.queued, t.batch):
         print(queued)
     if total.written:
         print(undo_line(t))
-    return rc
+    if not run.ignored:
+        return rc
+    print(mixed_line(run.ignored, t.batch), file=sys.stderr)
+    return rc or 4
 
 
 def _closing(run: _Run) -> int:
@@ -1237,14 +1244,14 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
                 if total.logging_off:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
-                return _stopped(t, total, total.rc)
+                return _stopped(run, total, total.rc)
             stored += total.written > before
             if full:
                 imported.append(info)
     except _ThreadUnread as e:
         run.status.clear()
         print(e, file=sys.stderr)
-        return _stopped(t, total, e.rc)
+        return _stopped(run, total, e.rc)
     except KeyboardInterrupt:
         run.status.clear()
         return interrupted(t, total)

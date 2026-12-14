@@ -1327,7 +1327,7 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)).                                                                                               |
 | `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                                                                                                                          |
 | `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the corrections call sees their heads.                                                                                                                                                      |
-| `source_class`                 | `imported`, `external` or `derived` in place of `extracted` on every fact; such a request retires only its own session's rows, adopts no idea, and extracts no turn removed from its session's thread. Refused while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is off. |
+| `source_class`                 | `imported`, `external` or `derived` in place of `extracted` on every fact; such a request retires only its own session's rows, adopts no idea, extracts no turn removed from its session's thread, and is neither queued nor extracted while its namespace does not record conversations. Refused while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is off. |
 
 ### Response fields
 

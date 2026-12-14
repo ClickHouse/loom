@@ -201,10 +201,11 @@ def test_a_declared_class_is_refused_while_off_and_once_on_stored_without_remove
     ch_client,
 ) -> None:
     """While memory_extract_declared_source_class is off, a request that declares
-    `source_class` is refused; once it is on, its facts are stored with the class and
-    it extracts no turn removed from its thread. One test turns the setting off and on:
-    it is deployment-wide, and two tests changing it on parallel workers
-    (`make test-integration-lite` runs `-n auto`) would each read the other's value."""
+    `source_class` is refused; once it is on, its facts are stored with the class, it
+    extracts no turn removed from its thread, and it queues nothing once the namespace
+    stops recording. One test turns the setting off and on: it is deployment-wide, and
+    two tests changing it on parallel workers (`make test-integration-lite` runs
+    `-n auto`) would each read the other's value."""
     me = minted_identity(mint_test_token, f"sfm-class-{uuid.uuid4().hex[:6]}")
     removed = _removed_turns_thread(control_plane_url, mint_test_token, me)
     _declared_class(control_plane_url, False)
@@ -214,6 +215,7 @@ def test_a_declared_class_is_refused_while_off_and_once_on_stored_without_remove
         _stored_with_the_class(control_plane_url, me)
         _no_removed_turn_extracted(control_plane_url, me, removed, ch_client)
         _forget_retires_only_its_own_sessions_row(control_plane_url, me)
+        _nothing_queued_once_recording_is_off(control_plane_url, mint_test_token, me)
     finally:
         _declared_class(control_plane_url, None)
 
@@ -418,3 +420,29 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
         row = read(memory_id)
         got = (row["found"], row["memory_key"], row["value"], row["source_class"])
         assert got == (True, key, stated, "imported"), row
+
+
+def _nothing_queued_once_recording_is_off(url: str, mint_test_token, me: dict) -> None:
+    """Once the namespace stops recording conversations, the importer's turns are refused
+    and it sends the window again after recording is back on, so a request that declares
+    a class is answered with nothing queued or extracted."""
+    admin = mint_test_token(org=me["org"], roles=["admin"], subject="test-suite-admin")
+    off = _post(
+        url,
+        "/v1/conversation.set_logging",
+        {"org": me["org"], "namespace": me["namespace"], "enabled": False},
+        admin,
+    )
+    assert off.status_code == 200, off.text
+    body = {
+        **_declared_body(me, f"import-batch:imp_{uuid.uuid4().hex[:16]}"),
+        "messages": [
+            {"role": "user", "content": "I keep my bike in the hallway."},
+            {"role": "assistant", "content": "Noted that your bike is in the hallway."},
+        ],
+        "defer": True,
+    }
+    r = _post(url, "/v1/memory.set_from_messages", body, me["token"])
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["deferred"], out["queue_id"], out["written"]) == (False, "", []), out

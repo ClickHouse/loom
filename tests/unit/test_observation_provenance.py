@@ -43,6 +43,14 @@ def _set_from_messages_input(**kw: Any) -> MemorySetFromMessagesInput:
     return MemorySetFromMessagesInput(**(body | kw))
 
 
+@pytest.fixture(autouse=True)
+def _recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every namespace records conversations unless a test says otherwise."""
+    import server.knowledge.app.conversations as conversations
+
+    monkeypatch.setattr(conversations, "namespace_recording_enabled", AsyncMock(return_value=True))
+
+
 def test_set_from_messages_takes_only_a_downgrade() -> None:
     assert _set_from_messages_input(source_class="imported").source_class == "imported"
     with pytest.raises(PydanticValidationError):
@@ -216,6 +224,43 @@ async def test_a_declared_request_extracts_no_turn_removed_from_its_thread(
     no_session = _set_from_messages_input(source_class="imported", messages=turns("m1", "m2"))
     await handler.handle_memory_set_from_messages(no_session)
     assert asked == [] and ran[1:] == [(["m1", "m2"], []), (["m1", "m2"], [])]
+
+
+@pytest.mark.asyncio
+async def test_a_declared_request_extracts_nothing_while_its_namespace_does_not_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request that declares a class is extracted, or queued, while its
+    namespace does not record conversations: the importer's turns are refused then, so
+    it sends the window again once the namespace records, and the window would be
+    extracted twice. A replay still runs (its window's turns may be stored), and a
+    request that declares no class, such as a plugin's capture, does not read the
+    switch."""
+    import server.knowledge.app.conversations as conversations
+    from server.memory.app.extract import handler
+    from server.settings import settings
+
+    ran: list[str | None] = []
+
+    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+        ran.append(input.source_class)
+        return handler.MemorySetFromMessagesOutput(deferred=True, queue_id="q")
+
+    recording = AsyncMock(return_value=False)
+    monkeypatch.setattr(conversations, "namespace_recording_enabled", recording)
+    monkeypatch.setattr(handler, "_set_from_messages", extract)
+    monkeypatch.setattr(handler, "request_rule_agent", lambda agent: agent)
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    imported = _set_from_messages_input(source_class="imported", agent_learnings=True)
+
+    out = await handler.handle_memory_set_from_messages(imported)
+    assert (out.deferred, out.queue_id, out.written) == (False, "", [])
+    assert out.ignored_args == ["agent_learnings"] and ran == []
+    recording.assert_awaited_once_with("o", "n")
+
+    await handler.handle_memory_set_from_messages(imported, rule_agent="", replayed=True)
+    await handler.handle_memory_set_from_messages(_set_from_messages_input())
+    assert ran == ["imported", None] and recording.await_count == 1
 
 
 @pytest.mark.asyncio
