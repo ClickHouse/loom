@@ -602,7 +602,8 @@ raise it with `retry_after`. Health checks take nothing.
   and 5x 64 MiB, take half of the 1 GiB the image sizes each web process by, so a stock
   image does not warn. The pools bound request bodies, not what a handler builds from them.
 - **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
-  reason: the pool, or `too_large` for a 413).
+  reason: the pool, `tenant_reserve` when the pool had room and its [tenant
+  reserve](#tenant-reserve) refused the org, or `too_large` for a 413).
 
 ### Tenant slots
 
@@ -663,17 +664,19 @@ of its tenant slot, and `-` outside a request.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
-  connections, which one request holds two of) with them may. Orgs holding more than f
-  units therefore hold at most S - R together, and an org holding nothing is refused only
-  when about 8 other light orgs fill the reserve, however many heavy orgs there are. A
-  pool that refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`; a
-  pool that waits (ClickHouse, Postgres) hands a freed unit to the waiting org that holds
-  the fewest, the oldest waiter among equals, and answers 503 `OVERLOADED` past its wait.
+  connections, which one request holds two of) with them may. Orgs holding more than f units
+  therefore hold at most S - R together, and an org holding nothing is refused only when
+  about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
+  refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
+  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres) hands a
+  freed unit to the waiting org that holds the fewest, the oldest waiter among equals, and
+  answers 503 `OVERLOADED` past its wait.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
-  its body, before a token is verified: those units count in the pool's total alone, and
-  the request claims them for its org once the token is verified or its tenant slot is
-  held, which the rule may refuse with 429 `SERVER_BUSY`. `POST /v1/{op}` and the
-  assistant route claim at the token, before the body is read.
+  its body, before a token is verified: those units count in the pool's total alone, and the
+  request claims them for its org once the token is verified or its tenant slot is held,
+  which the rule may refuse with 429 `SERVER_BUSY`. `POST /v1/{op}` and the assistant route
+  claim at the token, before the body is read. A `POST /mcp` batch's body counts as its
+  first entry's org's, and each entry's slot as its own org's.
 - **One body takes no reserve.** A body that needs more than S - R bytes gets 413 with
   `limit_bytes` S - R, 144 MiB at a quarter.
 - **An org's own request cap** is held to S - R of the request pool, 384 of 512 at a

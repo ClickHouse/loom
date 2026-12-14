@@ -22,8 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import itertools
 import math
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterable
+from typing import NamedTuple
 
 from server.core import retirement
 from server.settings import settings
@@ -58,8 +61,8 @@ def reserve_fraction() -> float:
     return settings.tenant_pool_reserve if serving() else 0.0
 
 
-def quarter_reserve(size: int) -> int:
-    """R for a pool of `size` units: its share at LOOM_TENANT_POOL_RESERVE."""
+def share_reserve(size: int) -> int:
+    """R for a pool of `size` units: its LOOM_TENANT_POOL_RESERVE share."""
     return min(size, math.ceil(size * reserve_fraction()))
 
 
@@ -68,12 +71,24 @@ def no_reserve(size: int) -> int:
     return 0
 
 
-class _Waiter:
-    __slots__ = ("future", "key")
+class Bounds(NamedTuple):
+    size: int  # S; 0 = no limit
+    reserve: int  # R
+    floor: int  # f
 
-    def __init__(self, key: str | None, future: asyncio.Future[None]) -> None:
+
+class _Waiter:
+    __slots__ = ("future", "key", "order")
+
+    def __init__(self, key: str | None, future: asyncio.Future[None], order: int) -> None:
         self.key = key
         self.future = future
+        self.order = order
+
+
+def _first_waiting(queue: Iterable[_Waiter]) -> _Waiter | None:
+    """The oldest waiter still waiting: one handed a unit stays queued until it runs."""
+    return next((w for w in queue if not w.future.done()), None)
 
 
 class TenantPool:
@@ -84,7 +99,7 @@ class TenantPool:
         self,
         size: Callable[[], int],
         *,
-        reserve: Callable[[int], int] = quarter_reserve,
+        reserve: Callable[[int], int] = share_reserve,
         floor: int = 1,
     ) -> None:
         self.size = size
@@ -92,39 +107,48 @@ class TenantPool:
         self.floor = floor
         self.in_use = 0
         self.held: dict[str, int] = {}
-        self._waiters: list[_Waiter] = []
+        # Every waiter, oldest first, and each key's: a freed unit goes to the oldest, or
+        # with a reserve to the head of one key's queue, so no hand-off reads every waiter.
+        # A waiter leaves both as its wait ends (`enter`).
+        self._queue: deque[_Waiter] = deque()
+        self._by_key: dict[str | None, deque[_Waiter]] = {}
+        self._order = itertools.count()
 
     @property
     def waiters(self) -> int:
-        return sum(1 for w in self._waiters if not w.future.done())
+        return sum(1 for w in self._queue if not w.future.done())
 
-    def bounds(self) -> tuple[int, int, int]:
-        """S, R and f now; S = 0 is no limit."""
+    def bounds(self) -> Bounds:
+        """S, R and f now."""
         size = self.size()
         if size <= 0:
-            return 0, 0, 0
+            return Bounds(0, 0, 0)
         reserve = self.reserve(size)
-        return size, reserve, max(self.floor, -(-reserve // FLOOR_SHARE))
+        return Bounds(size, reserve, max(self.floor, math.ceil(reserve / FLOOR_SHARE)))
 
     def unreserved(self) -> int:
         """S - R, at least 1: the most one ask may take; 0 = no limit."""
         size, reserve, _ = self.bounds()
         return max(1, size - reserve) if size else 0
 
+    def has_room(self, n: int = 1) -> bool:
+        """Whether `n` more units fit in the pool, whatever their key."""
+        size = self.size()
+        return size <= 0 or self.in_use + n <= size
+
     def admits(self, key: str | None, n: int = 1) -> bool:
         """Whether the rule lets `key` take `n` more units now. A key not known yet
         (None) needs room alone: the request claims the units once it knows its key."""
         return self._admits(self.bounds(), key, n)
 
-    def _admits(self, bounds: tuple[int, int, int], key: str | None, n: int) -> bool:
-        size, reserve, floor = bounds
-        if not size:
+    def _admits(self, bounds: Bounds, key: str | None, n: int) -> bool:
+        if not bounds.size:
             return True
-        if self.in_use + n > size:
+        if self.in_use + n > bounds.size:
             return False
-        if key is None or self.in_use + n <= size - reserve:
+        if key is None or self.in_use + n <= bounds.size - bounds.reserve:
             return True
-        return self.held.get(key, 0) + n <= floor
+        return self._held(key) + n <= bounds.floor
 
     def take(self, key: str | None = None, n: int = 1) -> bool:
         """Take `n` units for `key` when the rule admits them now; False, taking nothing,
@@ -140,22 +164,21 @@ class TenantPool:
         takes); False when none came."""
         if self.take(key):
             return True
-        waiter = _Waiter(key, asyncio.get_running_loop().create_future())
-        self._waiters.append(waiter)
+        waiter = _Waiter(key, asyncio.get_running_loop().create_future(), next(self._order))
+        self._queue.append(waiter)
+        self._by_key.setdefault(key, deque()).append(waiter)
         try:
             async with asyncio.timeout(timeout_s):
                 await waiter.future
         except TimeoutError:
-            if waiter.future.done() and not waiter.future.cancelled():
-                return True  # handed over as the wait ended
-            self._waiters.remove(waiter)
-            return False
+            # True when the unit was handed over as the wait ended
+            return waiter.future.done() and not waiter.future.cancelled()
         except BaseException:
             if waiter.future.done() and not waiter.future.cancelled():
                 self.give(key)
-            else:
-                self._waiters.remove(waiter)
             raise
+        finally:
+            self._leave(waiter)
         return True
 
     def give(self, key: str | None = None, n: int = 1) -> None:
@@ -170,48 +193,53 @@ class TenantPool:
         self._hand_off()
 
     def full(self, key: str | None = None) -> bool:
-        """Whether `key` would wait for a unit now."""
-        self._hand_off()
-        return not self.admits(key)
+        """Whether `key` would wait for a unit now: the rule refuses it, or a waiter the
+        rule admits goes first."""
+        return not self.admits(key) or self._next_waiter() is not None
 
     def claimable(self, key: str, n: int) -> bool:
         """Whether the rule would have let `key` take the `n` units a request of it took
         before its key was known."""
-        size, reserve, floor = self.bounds()
-        if not reserve or self.in_use <= size - reserve:
+        bounds = self.bounds()
+        if not bounds.reserve or self.in_use <= bounds.size - bounds.reserve:
             return True
-        return self.held.get(key, 0) + n <= floor
+        return self._held(key) + n <= bounds.floor
 
     def claim(self, key: str, n: int) -> None:
         """Count `n` units taken with no key as `key`'s (`claimable` first)."""
         self.held[key] = self.held.get(key, 0) + n
+
+    def _held(self, key: str | None) -> int:
+        return self.held.get(key, 0) if key is not None else 0
 
     def _add(self, key: str | None, n: int) -> None:
         self.in_use += n
         if key is not None:
             self.held[key] = self.held.get(key, 0) + n
 
+    def _leave(self, waiter: _Waiter) -> None:
+        self._queue.remove(waiter)
+        queue = self._by_key[waiter.key]
+        queue.remove(waiter)
+        if not queue:
+            del self._by_key[waiter.key]
+
     def _hand_off(self) -> None:
         while (waiter := self._next_waiter()) is not None:
-            self._waiters.remove(waiter)
             self._add(waiter.key, 1)
             waiter.future.set_result(None)
 
     def _next_waiter(self) -> _Waiter | None:
-        """The waiter a free unit goes to: the one the rule admits whose key holds the
-        fewest, the oldest among equals; with no reserve, the oldest."""
-        if not self._waiters:
+        """The waiter a free unit goes to: none while the pool is full; with no reserve, the
+        oldest; else the one the rule admits whose key holds the fewest, the oldest among
+        equals. The keys' queues are read, not every waiter."""
+        if not self._queue:
             return None
         bounds = self.bounds()
-        chosen: _Waiter | None = None
-        for waiter in self._waiters:
-            if waiter.future.done() or not self._admits(bounds, waiter.key, 1):
-                continue
-            if not bounds[1]:
-                return waiter
-            if chosen is None or self._holding(waiter) < self._holding(chosen):
-                chosen = waiter
-        return chosen
-
-    def _holding(self, waiter: _Waiter) -> int:
-        return self.held.get(waiter.key, 0) if waiter.key is not None else 0
+        if bounds.size and self.in_use >= bounds.size:
+            return None
+        if not bounds.reserve:
+            return _first_waiting(self._queue)
+        heads = (_first_waiting(queue) for queue in self._by_key.values())
+        admitted = [w for w in heads if w is not None and self._admits(bounds, w.key, 1)]
+        return min(admitted, key=lambda w: (self._held(w.key), w.order), default=None)

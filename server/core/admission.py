@@ -49,24 +49,31 @@ BODY_BYTES = "body_bytes"
 UPLOAD_BYTES = "upload_bytes"
 UPLOADS = "uploads"
 TOO_LARGE = "too_large"
+# A pool with room whose tenant reserve refused the org.
+TENANT_RESERVE = "tenant_reserve"
 POOLS = (REQUESTS, HELD, BODY_BYTES, UPLOAD_BYTES, UPLOADS)
-REASONS = (*POOLS, TOO_LARGE)
+REASONS = (*POOLS, TENANT_RESERVE, TOO_LARGE)
 
 _REFUSED: dict[str, int] = dict.fromkeys(REASONS, 0)
 
 
 class ServerBusyError(LoomServerError):
-    """429 — this server process is at one of its in-flight limits (requests, held
-    calls, body bytes, upload bytes or uploads, named in `reason`). Nothing ran: resend
+    """429 — this server process is at one of its in-flight limits (requests, held calls,
+    body bytes, upload bytes or uploads, named in `reason`). A pool's tenant reserve, kept
+    for orgs holding little of it, refuses other orgs the same way. Nothing ran: resend
     after `retry_after_s`. The Python, TypeScript, Go, Rust and Ruby SDKs resend it as any
     429; the Java and .NET SDKs raise it with `retry_after`."""
 
     code = "SERVER_BUSY"
     status_code = 429
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, reserve: bool = False) -> None:
+        what = reason.replace("_", " ")
         super().__init__(
-            f"this server is at its limit of in-flight {reason.replace('_', ' ')}; retry shortly",
+            f"this server keeps the rest of its in-flight {what} for orgs that hold little "
+            "of them; retry shortly"
+            if reserve
+            else f"this server is at its limit of in-flight {what}; retry shortly",
             reason=reason,
             # Jittered, so callers refused together do not all come back together.
             retry_after_s=random.randint(1, 3),
@@ -74,8 +81,9 @@ class ServerBusyError(LoomServerError):
 
 
 class PayloadTooLargeError(LoomServerError):
-    """413 — the request body needs more memory than this server process admits for all
-    bodies at once (`limit_bytes`); no retry would admit it. Send it in parts."""
+    """413 — the request body needs more memory than this server process admits for one body
+    (`limit_bytes`: its body pool less the tenant reserve); no retry would admit it. Send it
+    in parts."""
 
     code = "PAYLOAD_TOO_LARGE"
     status_code = 413
@@ -118,14 +126,17 @@ def unreserved(pool: str) -> int:
     return _POOLS[pool].unreserved()
 
 
-def _refuse(reason: str) -> ServerBusyError:
-    _REFUSED[reason] += 1
-    return ServerBusyError(reason)
+def _refuse(pool: str, *, reserve: bool = False) -> ServerBusyError:
+    """The refusal of `pool`, counted under its name, or under TENANT_RESERVE when the pool
+    had room and its reserve refused the org."""
+    _REFUSED[TENANT_RESERVE if reserve else pool] += 1
+    return ServerBusyError(pool, reserve=reserve)
 
 
 def _take(pool: str, key: str | None, n: int) -> None:
-    if not _POOLS[pool].take(key, n):
-        raise _refuse(pool)
+    tenant = _POOLS[pool]
+    if not tenant.take(key, n):
+        raise _refuse(pool, reserve=tenant.has_room(n))
 
 
 def reading() -> dict[str, dict[str, int]]:
@@ -143,64 +154,69 @@ class Admission:
         self.upload = upload
         # Inside an admitted request: takes nothing, refuses nothing.
         self.nested = nested
-        # The org the request's units count against, once known (`identify`).
+        # The org the request's bytes and upload count against, and the org its slot does,
+        # once known (`identify`).
         self.key: str | None = None
+        self.slot_key: str | None = None
         self.slot = ""  # REQUESTS, HELD or none
         self.reserved = 0
         self.counted_upload = False
         self._on_release: list[Callable[[], None]] = []
 
     def identify(self, key: str | None) -> None:
-        """Count what the request holds, and what it takes from now on, as `key`'s.
+        """Count as `key`'s what the request holds that no org's yet: the slot it holds now,
+        and its body bytes and upload with what it takes of them from now on. A batch's
+        body counts as its first org's, and each entry's slot as its own org's (`entry`).
         ServerBusyError, naming the pool, when that pool's reserve would have refused the
-        key what the request already holds; the request then gives it all back as it ends.
-        Only the first key counts."""
-        if self.nested or self.key is not None or not key:
+        key what the request already holds, which the request gives back as it ends."""
+        if self.nested or not key:
             return
-        held = [
-            (pool, n)
-            for pool, n in (
-                (self.slot, 1),
-                (self._byte_pool(), self.reserved),
-                (UPLOADS, int(self.counted_upload)),
-            )
-            if pool and n
-        ]
+        slot = self.slot if self.slot_key is None else ""
+        body = self.key is None
+        unclaimed = [(slot, 1)] if slot else []
+        if body:
+            unclaimed += [(self._byte_pool(), self.reserved), (UPLOADS, int(self.counted_upload))]
+        held = [(pool, n) for pool, n in unclaimed if n]
         for pool, n in held:
             if not _POOLS[pool].claimable(key, n):
-                raise _refuse(pool)
+                raise _refuse(pool, reserve=True)
         for pool, n in held:
             _POOLS[pool].claim(key, n)
-        self.key = key
+        if slot:
+            self.slot_key = key
+        if body:
+            self.key = key
 
     def take(self, slot: str) -> None:
-        """A request or held slot; ServerBusyError when the pool is full."""
+        """A request or held slot, no org's until `identify`; ServerBusyError when the pool
+        is full."""
         if self.nested:
             return
-        _take(slot, self.key, 1)
+        _take(slot, None, 1)
         self.slot = slot
 
     def hold(self) -> bool:
         """Move a request slot to the held pool when it has room; when it has none the
         call keeps its request slot. True when it moved."""
-        if self.slot != REQUESTS or not _POOLS[HELD].take(self.key):
+        if self.slot != REQUESTS or not _POOLS[HELD].take(self.slot_key):
             return False
-        _POOLS[REQUESTS].give(self.key)
+        _POOLS[REQUESTS].give(self.slot_key)
         self.slot = HELD
         return True
 
     def unhold(self) -> None:
         """Move a held slot back to the request pool when it has room; when it has none
         the call keeps its held slot."""
-        if self.slot != HELD or not _POOLS[REQUESTS].take(self.key):
+        if self.slot != HELD or not _POOLS[REQUESTS].take(self.slot_key):
             return
-        _POOLS[HELD].give(self.key)
+        _POOLS[HELD].give(self.slot_key)
         self.slot = REQUESTS
 
     def release_slot(self) -> None:
         if self.slot:
-            _POOLS[self.slot].give(self.key)
+            _POOLS[self.slot].give(self.slot_key)
             self.slot = ""
+            self.slot_key = None
 
     def reserve(self, total: int) -> None:
         """Hold `total` bytes of the request's pool in all: 413 PAYLOAD_TOO_LARGE when
@@ -311,9 +327,10 @@ async def json_body(request: Any) -> Any:
 
 @contextmanager
 def entry() -> Iterator[None]:
-    """One JSON-RPC entry of a `POST /mcp`: a request slot for its own run, given back
-    when it ends (ServerBusyError when the pool is full). Each entry starts with none, so
-    a long-poll that moved to the held pool moves only itself."""
+    """One JSON-RPC entry of a `POST /mcp`: a request slot for its own run, counted as the
+    entry's org's once it holds its tenant slot and given back when it ends (ServerBusyError
+    when the pool is full). Each entry starts with none, so a long-poll that moved to the
+    held pool moves only itself."""
     running = current()
     if running is None or running.nested:
         yield

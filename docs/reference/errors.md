@@ -895,7 +895,7 @@ HTTP 422, raised as `server.core.errors.PastTimeUnsupportedError`. 422 — the r
 
 #### `PAYLOAD_TOO_LARGE`
 
-HTTP 413, raised as `server.core.admission.PayloadTooLargeError`. 413 — the request body needs more memory than this server process admits for all bodies at once (`limit_bytes`); no retry would admit it. Category `input`, retryable: no.
+HTTP 413, raised as `server.core.admission.PayloadTooLargeError`. 413 — the request body needs more memory than this server process admits for one body (`limit_bytes`: its body pool less the tenant reserve); no retry would admit it. Category `input`, retryable: no.
 
 #### `PERSONAL_NAMESPACE`
 

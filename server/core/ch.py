@@ -60,7 +60,7 @@ from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
-from server.core.tenant_pool import TenantPool, current_key, quarter_reserve
+from server.core.tenant_pool import TenantPool, current_key, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -817,7 +817,7 @@ def pool_has_room(slots: int) -> bool:
     limit = int(settings.ch_pool_maxsize)
     if limit <= 0 or int(settings.ch_pool_wait_ms) <= 0:
         return True
-    unreserved = limit - quarter_reserve(limit)
+    unreserved = limit - share_reserve(limit)
     return _POOL_WAITING.count == 0 and unreserved - _POOL_IN_USE >= slots
 
 

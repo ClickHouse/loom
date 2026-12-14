@@ -463,7 +463,8 @@ async def _pool_for_loop() -> Any:
                 pool = await asyncpg.create_pool(
                     settings.pg_dsn,
                     min_size=settings.pg_pool_min_size,
-                    # The reserved connections, while LOOM_TENANT_POOL_RESERVE is above 0.
+                    # A server process can open the 2 reserved connections; its places use
+                    # them only while LOOM_TENANT_POOL_RESERVE is above 0.
                     max_size=settings.pg_pool_max_size
                     + (RESERVED_CONNECTIONS if tenant_pool.serving() else 0),
                     connect=_pool_connect,

@@ -96,7 +96,7 @@ async def test_a_freed_unit_goes_to_the_waiter_holding_the_fewest() -> None:
     pool.give("other")
     await asyncio.sleep(0)
     assert quiet.done() and not early.done()
-    pool.give("noisy")
+    pool.give("noisy")  # noisy holds 1 now and is admitted too: early is older
     await asyncio.sleep(0)
     assert early.done() and not noisy.done()
     assert pool.held == {"noisy": 1, "early": 2, "quiet": 1}
@@ -129,6 +129,40 @@ async def test_a_wait_that_ends_gives_nothing_away() -> None:
     waiting.cancel()
     await asyncio.gather(waiting, return_exceptions=True)
     assert pool.in_use == 0 and pool.held == {} and pool.waiters == 0
+
+
+@pytest.mark.parametrize("reserve", [0, 2])
+async def test_a_hand_off_reads_one_waiter_a_key_and_a_full_pool_none(
+    monkeypatch: pytest.MonkeyPatch, reserve: int
+) -> None:
+    """An overloaded pool works on the event loop: an arrival at a full pool reads no
+    waiter, and a freed unit reads the oldest, or with a reserve each key's oldest, never
+    every waiter."""
+    read: list[Any] = []
+
+    def first_waiting(queue: Any) -> Any:
+        for waiter in queue:
+            read.append(waiter)
+            if not waiter.future.done():
+                return waiter
+        return None
+
+    monkeypatch.setattr(tenant_pool, "_first_waiting", first_waiting)
+    pool = TenantPool(lambda: 4, reserve=lambda _size: reserve)
+    assert pool.take("noisy") and pool.take("noisy") and pool.take("a") and pool.take("b")
+    noisy = [asyncio.create_task(pool.enter(None, "noisy")) for _ in range(100)]
+    quiet = asyncio.create_task(pool.enter(None, "quiet"))
+    await asyncio.sleep(0)
+    assert pool.waiters == 101 and not pool.take("late") and pool.full("late")
+    assert read == []
+    pool.give("a")
+    assert len(read) == (2 if reserve else 1)
+    await asyncio.sleep(0)
+    assert (quiet if reserve else noisy[0]).done()
+    for task in (*noisy, quiet):
+        task.cancel()
+    await asyncio.gather(*noisy, quiet, return_exceptions=True)
+    assert pool.waiters == 0 and not pool._by_key
 
 
 def test_only_a_process_serving_requests_keeps_the_reserve(
@@ -182,6 +216,53 @@ def test_a_quiet_org_enters_a_slot_pools_reserve_and_the_noisy_one_cannot(slot: 
         with pytest.raises(ServerBusyError):
             _admit("quiet", slot)  # the floor: one unit of the reserve
         held.callback(_admit("other", slot).release)
+
+
+@pytest.mark.usefixtures("reserve")
+def test_a_refusal_by_the_reserve_says_so_and_counts_apart() -> None:
+    """A pool with room that turns an org away says it keeps the rest for light orgs, and
+    counts as tenant_reserve, not as the pool being full."""
+    before = dict(admission.reading()["refused_total"])
+    with ExitStack() as held:
+        for _ in range(6):
+            held.callback(_admit("noisy", admission.REQUESTS).release)
+            held.callback(_body("noisy", MIB).release)
+        with pytest.raises(ServerBusyError) as slot:
+            _admit("noisy", admission.REQUESTS)  # refused as it claims its slot
+        with pytest.raises(ServerBusyError) as body:
+            _body("noisy", MIB)  # refused as it takes its bytes
+        for refused in (slot, body):
+            assert "for orgs that hold little of them" in refused.value.message
+        held.callback(_admit("a", admission.REQUESTS).release)
+        held.callback(_admit("b", admission.REQUESTS).release)
+        with pytest.raises(ServerBusyError) as full:
+            _admit("c", admission.REQUESTS)
+        assert full.value.message.startswith("this server is at its limit of in-flight requests")
+    after = admission.reading()["refused_total"]
+    assert after[admission.TENANT_RESERVE] - before[admission.TENANT_RESERVE] == 2
+    assert after[admission.REQUESTS] - before[admission.REQUESTS] == 1
+
+
+@pytest.mark.usefixtures("reserve")
+def test_each_entry_of_a_batch_holds_its_slot_as_its_own_orgs() -> None:
+    """A `POST /mcp` batch whose entries act in different orgs (a wildcard-org token): its
+    body counts as its first entry's org's, and each entry's request slot as that entry's
+    org's, so the reserve judges each entry by its own org."""
+    with ExitStack() as held, admission.admitted(Admission()) as batch:
+        batch.reserve(MIB)  # read before any entry's org is known
+        with admission.entry():
+            batch.identify("light")
+        for _ in range(6):
+            held.callback(_admit("noisy", admission.REQUESTS).release)
+        held.callback(_admit("light", admission.REQUESTS).release)
+        with admission.entry():
+            batch.identify("quiet")  # as light's, which holds 1, it would be refused
+            assert admission._POOLS[admission.REQUESTS].held == {
+                "noisy": 6,
+                "light": 1,
+                "quiet": 1,
+            }
+        assert admission._POOLS[admission.BODY_BYTES].held == {"light": MIB}
 
 
 @pytest.mark.parametrize("slot", [admission.REQUESTS, admission.HELD])
@@ -435,7 +516,7 @@ async def test_without_a_reserve_the_noisy_org_fills_the_postgres_pool(
 # ---------------------------------------------------------------- census
 
 # The per-process gates outside the reserve, and why each stays outside it.
-OUTSIDE = {
+OUTSIDE_RESERVE = {
     ("server/core/ch.py", "_stream_slots"): "a streamed read runs in a held call, which the held "
     "pool's reserve admits",
     ("server/core/ch.py", "_heartbeat_slots"): "the process's own liveness statements: no org's",
@@ -463,7 +544,7 @@ def _semaphore_lines(path: str) -> list[tuple[int, str]]:
 def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
     the ClickHouse slots or their share, or the Postgres places, or a new semaphore in the
-    files that hold them that OUTSIDE does not name with its reason."""
+    files that hold them that OUTSIDE_RESERVE does not name with its reason."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
@@ -481,10 +562,10 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     seen = set()
     for path in FILES:
         for lineno, line in _semaphore_lines(path):
-            named = [key for key in OUTSIDE if key[0] == path and key[1] in line]
+            named = [key for key in OUTSIDE_RESERVE if key[0] == path and key[1] in line]
             assert named, f"{path}:{lineno} builds a pool outside the tenant reserve: {line}"
             seen.update(named)
-    assert seen == set(OUTSIDE), f"stale entries: {set(OUTSIDE) - seen}"
+    assert seen == set(OUTSIDE_RESERVE), f"stale entries: {set(OUTSIDE_RESERVE) - seen}"
 
 
 @pytest.mark.usefixtures("reserve")
