@@ -850,6 +850,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.org_scan_slots": (
+        "an org's search scan slots and the cell's pool: a holder token, the org holding a "
+        "pool row and a time per slot; no content. The org's own rows are deleted with it; "
+        "a pool row names its last holder until another claim takes it."
+    ),
     "loom.suites_backfill": (
         "when the boot's copy of the ClickHouse suite rows ended, or the copy in progress "
         "with the last (org, namespace) it copied; no content."

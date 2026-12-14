@@ -64,13 +64,12 @@ from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import retention as retention_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
-from server.knowledge.app import document_rules
+from server.knowledge.app import client_channel, document_rules
 from server.knowledge.app.sources import (
     deactivate_namespace_sources,
     is_personal_namespace,
     sources_lease,
 )
-from server.knowledge.domain.marks import write_channel
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.app.provenance import setter_actor
 from server.memory.domain import code_change, curator, review_policy
@@ -834,7 +833,11 @@ async def _document_rules_set(
     note_budget_shape("document_rules")
     actor = setter_actor()
     return await document_rules.set_anchor_rules(
-        input.org, input.namespace, change, actor=actor, channel=write_channel(actor)
+        input.org,
+        input.namespace,
+        change,
+        actor=actor,
+        channel=client_channel.resolve(None, actor=actor),
     )
 
 
