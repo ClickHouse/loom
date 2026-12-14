@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
+import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
@@ -24,7 +24,8 @@ import { toast, toastError } from "../../components/Toast";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { AgentBadge } from "../../components/AgentBadge";
 import { ListState } from "../../components/ui/ListState";
-import { Loading, MetaList, MetaRow, Panel, SectionHeading, Stat } from "../../components/ui";
+import { batchStatus } from "../../lib/maintenanceWords";
+import { Loading, MetaList, MetaRow, Panel, SectionHeading, Stat, TextClamp } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
 
 // What each calibration tier is, for the caption over the gates.
@@ -301,7 +302,7 @@ function Extractions({ batches }: { batches: ExtractionBatches }) {
           size="sm"
           headers={[
             { label: "Agent" },
-            { label: "Status", width: "120px" },
+            { label: "Status", width: BATCH_STATUS_WIDTH },
             { label: "Messages", width: "100px" },
             { label: "Written", width: "90px" },
             { label: "Queued", width: "110px" },
@@ -312,12 +313,27 @@ function Extractions({ batches }: { batches: ExtractionBatches }) {
               { label: <AgentBadge agent={b.agent} /> },
               {
                 label: (
-                  <Badge
-                    text={b.status}
-                    state={b.status === "failed" ? "danger" : b.status === "done" ? "success" : "neutral"}
-                    size="sm"
-                  />
+                  <div className="min-w-0">
+                    <Badge
+                      text={batchStatus(b.status, b.attempts)}
+                      state={BATCH_STATE.get(b.status) ?? "neutral"}
+                      size="sm"
+                    />
+                    {/* Why the last attempt did not finish, or what holds the batch. A cut line
+                        is a tab stop whose tooltip holds all of it; `w-0 min-w-full` takes the
+                        width the cell has and asks for none of its own. */}
+                    {b.last_error && (
+                      <TextClamp
+                        text={b.last_error}
+                        lines={1}
+                        max={200}
+                        reach="tooltip"
+                        className={`mt-1 w-0 min-w-full text-xs ${b.status === "failed" ? "text-danger" : "text-text-muted"}`}
+                      />
+                    )}
+                  </div>
                 ),
+                overflowMode: "wrap",
               },
               { label: <span className="tabular">{b.message_count}</span> },
               { label: <span className="tabular">{b.written}</span> },
@@ -329,6 +345,18 @@ function Extractions({ batches }: { batches: ExtractionBatches }) {
     </section>
   );
 }
+
+// A map, so a status that happens to name an object member has no state.
+const BATCH_STATE = new Map<string, BadgeState>([
+  ["failed", "danger"],
+  ["done", "success"],
+  ["held", "warning"],
+]);
+
+// The Status column: the widest that leaves the Agent column room for an agent's badge
+// where the page is narrowest, beside the docked assistant. The other three fixed columns
+// take 300 px of the 564 px the table has there.
+const BATCH_STATUS_WIDTH = "150px";
 
 function batchCount(n: number): string {
   if (n === EXTRACTION_LIMIT) return `The newest ${n}`;

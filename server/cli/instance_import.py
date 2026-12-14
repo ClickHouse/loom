@@ -1066,6 +1066,7 @@ async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
     """Whether the namespace holds or has held `uri`, deleted too, under the Postgres
     authority its heads as well: one committed since its last publication to ClickHouse
     is there only."""
+    # not served: the head's version alone
     from server.core import pg
     from server.knowledge.store import pg_documents
 
@@ -1574,16 +1575,18 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
 
 
 async def _documents(run: _Run) -> None:
-    """Each document through `knowledge.upsert`, with its original: chunked and embedded
-    by the target's embedder. A source_uri the target namespace serves or has served is
-    left as it is, whether an earlier run wrote it or the target's owners did, before the
-    run or during it: each is read just before its write. A document a required
-    regression suite of the target holds is left out and counted
-    `documents_checks_required`, and the import goes on."""
+    """Each document through `knowledge.upsert`, with its original and the passages the
+    original hid (none in a bundle of a build before them): chunked and embedded by the
+    target's embedder, each hidden passage apart and left out of agent reads. A
+    source_uri the target namespace serves or has served is left as it is, whether an
+    earlier run wrote it or the target's owners did, before the run or during it: each
+    is read just before its write. A document a required regression suite of the target
+    holds is left out and counted `documents_checks_required`, and the import goes on."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
+    from server.knowledge.domain import hidden_text
 
     written: dict[tuple[str, str], set[str]] = {}
     async for doc in run.bundle.arecords("documents"):
@@ -1616,10 +1619,15 @@ async def _documents(run: _Run) -> None:
             session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
             source_class="imported",
         )
+        hidden = hidden_text.stored(
+            doc["content"], doc.get("hidden_json") or "", doc.get("hidden_checked") or 0
+        )
         try:
             # PublicationPending: committed, and the delivery worker publishes it.
             with _for(d), contextlib.suppress(PublicationPending):
-                await handle_knowledge_upsert(request, review_route="instance.import")
+                await handle_knowledge_upsert(
+                    request, review_route="instance.import", hidden=hidden
+                )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing
             # results: nothing of it was stored, so the address is free for a later copy.

@@ -67,6 +67,7 @@ class WriteContext:
         client_channel: str | None = None,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
+        # not served: the published row the write's effects run on
         org, ns, uri = row["org"], row["namespace"], row["source_uri"]
         return cls(org, ns, uri, route, actor, prior, row_of(row), client_channel)
 

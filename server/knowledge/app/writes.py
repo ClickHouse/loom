@@ -63,12 +63,19 @@ from server.knowledge.app import (
     document_effects,
     document_gate,
     document_rules,
+    hidden_reads,
     marks_confirm,
     source_claims,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain import access_list, mark_notes, source_fields, write_outcome
+from server.knowledge.domain import (
+    access_list,
+    hidden_text,
+    mark_notes,
+    source_fields,
+    write_outcome,
+)
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import (
@@ -239,6 +246,7 @@ async def _retire_leftovers(
     at its delete as its tombstone retires them: under the Postgres authority that
     retirement may still be owed, and restore finds the delete by that stamp. Answers how
     many it retired. A source with no document row is `_retire_orphans`'s."""
+    # not served: a write's prior row; the write serves no text
     doc = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
     if doc is None or doc.superseded_at is None:
         return None  # written again since
@@ -399,15 +407,19 @@ def _embedding_texts(chunks: list[Chunk], contexts: list[str]) -> list[str]:
     return [embedding_text(ctx, c.text) for c, ctx in zip(chunks, contexts, strict=True)]
 
 
-def chunk_text(content: str, *, what: str = "the content") -> list[Chunk]:
-    """Chunk a document at the configured size and stride. Empty content is one empty chunk.
+def chunk_text(
+    content: str, *, what: str = "the content", marks: hidden_text.HiddenMarks | None = None
+) -> list[Chunk]:
+    """Chunk a document at the configured size and stride, each passage of `marks` (the
+    text's hidden passages) apart. Empty content is one empty chunk.
     More chunks than `knowledge_ingest_max_chunks` refuse the write (422, reason
     `too_large`, the message naming `what`) before anything is embedded or stored, as the
     ingest job refuses them."""
     size = settings.knowledge_chunk_size
     # The two are set one at a time: a step past the window would skip text unindexed.
     stride = min(settings.knowledge_chunk_stride, size)
-    chunks = chunk_document(content, size=size, stride=stride)
+    apart = marks.ranges() if marks is not None else ()
+    chunks = chunk_document(content, size=size, stride=stride, apart=apart)
     cap = settings.knowledge_ingest_max_chunks
     if len(chunks) > cap:
         raise ValidationError(
@@ -448,6 +460,26 @@ async def _duplicate_of(input: KnowledgeUpsertInput) -> str:
         excluding_source_uri=input.source_uri,
     )
     return str(found["source_uri"]) if found else ""
+
+
+def _marks(
+    hidden: hidden_text.HiddenMarks | None, head: DocumentRow | None, content: str
+) -> hidden_text.HiddenMarks | None:
+    """The hidden passages a write of `content` over `head` stores: those its extraction
+    marked (`hidden`, the source sync's), else the head's when the text is the same, so
+    a reindex, a rechunk or a sync that sends the text again keeps them hidden."""
+    return hidden if hidden is not None else hidden_text.carried(head, content)
+
+
+def _chunk_marks(
+    marks: hidden_text.HiddenMarks | None, chunks: list[Chunk]
+) -> list[hidden_text.ChunkMark] | None:
+    """Each chunk's mark by its overlap with `marks`' passages: a chunk cut without a
+    passage the head now holds is left out of default reads, never served."""
+    if marks is None:
+        return None
+    ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    return hidden_text.chunk_marks(ranges, marks.spans)
 
 
 @dataclass(frozen=True)
@@ -521,6 +553,7 @@ async def _settled_after_head_moved(
     """The conflict of a guarded write a Postgres commit refused (`HeadMoved`): only a
     writer that takes no claim, an older build's during a rolling upgrade, moves a head
     under a claim holder. It names the head read now, sequentially consistent."""
+    # not served: a write's prior row; the write serves no text
     with own_write_reads():
         head = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
     live = write_outcome.live_of(head)
@@ -558,9 +591,11 @@ def _version_rows(
     embedder: Embedder,
     now: datetime,
     access_json: str = "",
+    marks: hidden_text.HiddenMarks | None = None,
 ) -> tuple[DocumentInsertRow, list[ChunkInsertRow]]:
     """One document version's row over `prior` (None for a new address) and its chunk
-    rows, which all record the version, the plan's revision and its author."""
+    rows, which all record the version, the plan's revision and its author, and the
+    text's hidden passages (`marks`)."""
     metadata = json.dumps(body.metadata, sort_keys=True)
     blob_path, blob_size, blob_content_type, original_filename = original
     # The builder sets every loom.documents column, content_sha256 included so
@@ -585,6 +620,8 @@ def _version_rows(
         original_filename=original_filename,
         revision=plan.revision,
         access_json=access_json,
+        hidden_checked=int(marks.checked) if marks is not None else 0,
+        hidden_json=marks.json() if marks is not None else "",
     )
     chunk_rows = knowledge_repo.build_chunk_rows(
         org=org,
@@ -603,6 +640,7 @@ def _version_rows(
         embedding_dim=embedder.dim,
         now=now,
         author=plan.author,
+        hidden=_chunk_marks(marks, text.chunks),
     )
     return doc_row, chunk_rows
 
@@ -630,6 +668,9 @@ class PreparedText:
     embedder: Embedder
     access_json: str
     now: datetime
+    # The hidden passages the caller's extraction marked in the text; None for a write
+    # that keeps the head's when the text is the same (`_marks`).
+    hidden: hidden_text.HiddenMarks | None = None
 
 
 @dataclass(frozen=True)
@@ -653,6 +694,7 @@ async def prepare_text(
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
     review_route: str = "",
+    hidden: hidden_text.HiddenMarks | None = None,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -664,6 +706,7 @@ async def prepare_text(
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text. A refusal stores nothing."""
+    # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     # Read even when nothing is live: a deleted document's revision still counts. A
@@ -689,7 +732,7 @@ async def prepare_text(
     admission = await _storable_and_admitted(body, plan.author)
     await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
     with traced("chunk.text", content_len=len(body.content)):
-        chunks = chunk_text(body.content)
+        chunks = chunk_text(body.content, marks=_marks(hidden, prior, body.content))
     # New bytes are stored now, content-addressed; without them the prior's original
     # carries forward, so a metadata-only edit keeps the user's download.
     async with commit_guard() if commit_guard is not None else nullcontext():
@@ -713,6 +756,7 @@ async def prepare_text(
         embedder=embedder,
         access_json=access_list.to_json(permissions),
         now=datetime.now(UTC).replace(tzinfo=None),
+        hidden=hidden,
     )
 
 
@@ -763,6 +807,7 @@ async def commit_text(
         embedder=p.embedder,
         now=p.now,
         access_json=p.access_json,
+        marks=_marks(p.hidden, head, body.content),
     )
     try:
         await _store_text(p, doc_row, chunk_rows, head, plan, commit_guard)
@@ -770,6 +815,8 @@ async def commit_text(
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri)
+    if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
+        hidden_reads.count_marked(p.hidden.spans)
     anchors = await document_effects.after_publish(
         WriteContext.stored(doc_row, route=p.route, actor=p.stamp["actor"], prior=head)
     )
@@ -868,6 +915,7 @@ async def handle_knowledge_upsert(
     author: str = "",
     duplicate_hints: bool = True,
     review_route: str = "",
+    hidden: hidden_text.HiddenMarks | None = None,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -907,6 +955,10 @@ async def handle_knowledge_upsert(
 
     `review_route`: the internal route (`document_review.ROUTES`) an in-process writer's
     review judges the write as; '' judges it as `knowledge.upsert`. Never a field of the op.
+
+    `hidden`: the hidden passages an extraction marked in `input.content`, for the source
+    sync and an instance import to pass, counted once stored; None keeps the head's when
+    the text is the same. Never a field of the op.
     """
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
@@ -923,6 +975,7 @@ async def handle_knowledge_upsert(
         commit_guard=commit_guard,
         permissions=permissions,
         review_route=review_route,
+        hidden=hidden,
     )
     if isinstance(p, write_outcome.Settled):
         return _unstored(KnowledgeUpsertOutput, input, p, chunks_superseded=0)
@@ -1056,6 +1109,7 @@ def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteO
 
 
 async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
+    # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
 
     active = await knowledge_repo.count_active_for_doc(
@@ -1414,6 +1468,7 @@ async def handle_knowledge_update_metadata(
     The row is written under the source's claim, over the document read there; with
     `expected_revision`, only when that is the live revision.
     """
+    # not served: a write's prior row; the write serves no text
     existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if existing is None:
         raise _not_found(input)
@@ -1554,6 +1609,7 @@ async def _retire_overtaken(
     that delete's alone, which a restore brings back. A newer live row retires a
     replacing load's when it holds chunks of its own version; one that holds none is a
     metadata edit of the load's document, whose chunks stay."""
+    # not served: a write's prior row; the write serves no text
     if pg.enabled():
         return
     try:
@@ -1746,12 +1802,17 @@ def _judged(
 
 
 async def _embed_entries(
-    entries: list[_KnowledgeBulkEntry], embedder: Embedder
+    entries: list[_KnowledgeBulkEntry], embedder: Embedder, priors: Mapping[str, DocumentRow]
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
-    batch, then embedded, before any version is stamped."""
+    batch, then embedded, before any version is stamped. An entry that sends its head's
+    text keeps its hidden passages apart (`_marks`)."""
     cut = [
-        chunk_text(entry.content, what=f"entries[{i}] ({entry.source_uri})")
+        chunk_text(
+            entry.content,
+            what=f"entries[{i}] ({entry.source_uri})",
+            marks=_marks(None, priors.get(entry.source_uri), entry.content),
+        )
         for i, entry in enumerate(entries)
     ]
     return [
@@ -1785,6 +1846,7 @@ def _bulk_version(
         original=original,
         embedder=b.embedder,
         now=b.now,
+        marks=_marks(None, head, entry.content),
     )
     return _BulkStored(entry, doc_row, chunk_rows, over, _live_id(head))
 
@@ -1910,6 +1972,7 @@ async def handle_knowledge_bulk_add(
     live. An entry of new text on a repository's document is refused (`_judged`), the
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome."""
+    # not served: a write's prior row; the write serves no text
     stamp = authorship(input)
     folded = [e.model_copy(update={"metadata": folded_metadata(e)}) for e in input.entries]
     input = input.model_copy(update={"entries": folded})
@@ -1933,7 +1996,7 @@ async def handle_knowledge_bulk_add(
     writing = [e for e in input.entries if e.source_uri not in outcomes]
     new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
-    embedded = await _embed_entries(writing, embedder)
+    embedded = await _embed_entries(writing, embedder, priors)
     now = datetime.now(UTC).replace(tzinfo=None)
     b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes)
     stored: list[_BulkStored] = []
@@ -1987,6 +2050,7 @@ async def handle_knowledge_bulk_delete(
 
 
 async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOutput:
+    # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     # Each source's latest row before this delete, superseded or not: the datasets

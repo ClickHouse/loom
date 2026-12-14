@@ -41,7 +41,13 @@ from server.workers import pass_context, registry, supervisor
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import server_error
 from tests.unit.clickhouse_local import ROOT, KeptCH, ddl, migration
-from tests.unit.test_chunk_terms_view import _STORED, _chunk, _chunks_table, _setup, _statements
+from tests.unit.test_chunk_terms_view import (
+    _STORED,
+    _chunk,
+    _chunks_table,
+    _setup,
+    postings_schema,
+)
 from tests.unit.test_chunk_terms_writes import _INSERT_CHUNKS
 
 needs_clickhouse = pytest.mark.skipif(
@@ -108,9 +114,8 @@ class _Kept(KeptCH):
 def _db(tmp_path: Path, *, before: tuple[str, ...] = (), after: tuple[str, ...] = ()) -> _Kept:
     """The chunk table holding `before`, then the postings table, its view and the state
     table, then `after`: the first chunks have no posting, the second the view's."""
-    parts = _statements()
     setup = [_chunks_table(), *([_INSERT_CHUNKS + ", ".join(before)] if before else [])]
-    setup += [parts["table"], parts["view"], ddl("chunk_vector_state")]
+    setup += [*postings_schema(), ddl("chunk_vector_state")]
     setup += [_INSERT_CHUNKS + ", ".join(after)] if after else []
     return _Kept(tmp_path, *setup)
 
@@ -165,7 +170,7 @@ def _same(found: list[dict[str, Any]], expected: list[dict[str, Any]]) -> bool:
 
 DOCS = (
     _chunk("guide", "alpha beta alpha", context="Guide"),
-    _chunk("guide", "gamma delta", context="Guide", idx=1),
+    _chunk("guide", "gamma delta", context="Guide", idx=1, hidden=1),  # a fill copies the flag
     _chunk("notes", "epsilon of zeta", user_id="alice"),
 )
 
@@ -453,13 +458,11 @@ async def test_a_reset_s_delete_a_write_interrupted_is_run_again(tmp_path: Path)
     the delete, and the next pass deletes every row and fills the namespace. Fails when
     the pass sweeps after such a delete: the chunks that kept a chunk row and no term
     row read as filled, and the namespace is complete without their terms."""
-    parts = _statements()
     late = _chunk("late", "written during the delete")
     ch = _WrittenDuringDelete(
         tmp_path,
         _chunks_table(),
-        parts["table"],
-        parts["view"],
+        *postings_schema(),
         ddl("chunk_vector_state"),
         _INSERT_CHUNKS + ", ".join(DOCS),
     )

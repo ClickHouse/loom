@@ -73,6 +73,10 @@ _anchoring_ms: Any = None
 _anchoring_rows: Any = None
 _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
+_hidden_marked: Any = None
+_hidden_reads: Any = None
+_hidden_spans_stale: Any = None
+_person_only_refusals: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -142,6 +146,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
+        _init_hidden_text_instruments(meter)
         _init_procedure_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
@@ -363,6 +368,33 @@ def _init_anchor_instruments(meter: Any) -> None:
     _anchor_marks_cleared = meter.create_counter(
         name="loom.knowledge.anchor_marks_cleared",
         description="Parts of document section marks closed, by how",
+        unit="1",
+    )
+
+
+def _init_hidden_text_instruments(meter: Any) -> None:
+    """The instruments of text an original file hid, and of the acts only a person takes."""
+    global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
+    _hidden_marked = meter.create_counter(
+        name="loom.knowledge.hidden_passages_marked",
+        description="Hidden passages document writes stored as an ingest, a source sync or an "
+        "instance import marked them, by reason and whether default reads leave them out",
+        unit="1",
+    )
+    _hidden_reads = meter.create_counter(
+        name="loom.knowledge.hidden_reads",
+        description="Reads a person opted into hidden text with include_hidden, by op",
+        unit="1",
+    )
+    _hidden_spans_stale = meter.create_counter(
+        name="loom.knowledge.hidden_spans_stale",
+        description="Reads of a document whose stored hidden-text spans did not match its "
+        "text, served as holding none or, in the file hook, as its pointer, by op",
+        unit="1",
+    )
+    _person_only_refusals = meter.create_counter(
+        name="loom.knowledge.person_only_refusals",
+        description="Acts only a person may take refused, by act and why: agent or mcp",
         unit="1",
     )
 
@@ -1088,6 +1120,41 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
             _anchor_marks_raised.add(raised)
         for how, n in cleared.items():
             _anchor_marks_cleared.add(n, attributes={"how": str(how)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
+    """Count the hidden passages one write stored as its caller marked them, by (reason,
+    excluded)."""
+    if _hidden_marked is None:
+        return
+    try:
+        for (reason, excluded), n in reasons.items():
+            attrs = {"reason": str(reason)[:32], "excluded": "true" if excluded else "false"}
+            _hidden_marked.add(n, attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_hidden_read(*, op: str, stale: bool) -> None:
+    """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
+    stored spans did not verify."""
+    instrument = _hidden_spans_stale if stale else _hidden_reads
+    if instrument is None:
+        return
+    try:
+        instrument.add(1, attributes={"op": str(op)[:40]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_person_only_refusal(*, act: str, why: str) -> None:
+    """One person-only act refused (`why`: agent, or mcp for a call not over HTTP)."""
+    if _person_only_refusals is None:
+        return
+    try:
+        _person_only_refusals.add(1, attributes={"act": str(act)[:24], "why": str(why)[:8]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

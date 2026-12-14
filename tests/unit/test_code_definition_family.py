@@ -602,10 +602,10 @@ def test_a_reindented_literal_is_shown_as_changed() -> None:
 
 
 def test_the_index_tree_is_reused_only_for_its_own_grammar() -> None:
-    from server.code.domain.declaration import _parser
+    from server.code.domain.declaration import parser_for
 
     src = b"def value():\n    return 3\n"
-    tree = _parser("python").parse(src)
+    tree = parser_for("python").parse(src)
     own = Declarations.parse("a.py", src, tree)
     assert own is not None and own.root == tree.root_node
     other = Declarations.parse("a.ts", b"function value() { return 3; }\n", tree)

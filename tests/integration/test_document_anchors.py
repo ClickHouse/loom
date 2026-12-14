@@ -120,7 +120,7 @@ async def test_a_write_records_its_sections_and_anchors(
         "content_sha256": doc["content_sha256"],
         "parse_version": PARSE_VERSION,
         "rules_digest": AnchorRules().digest(),
-        "inputs_sha256": row_inputs([f"repo:{REPO}"], 0),
+        "inputs_sha256": row_inputs([f"repo:{REPO}"], 0, ""),
         "repo_ids": [REPO],
         "scope_via": "tag",
         "scope_ref": "",

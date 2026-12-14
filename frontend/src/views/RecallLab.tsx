@@ -901,7 +901,7 @@ export function RecallLab() {
         void Promise.all(Array.from({ length: LOOKUPS_IN_FLIGHT }, lookup));
         // Keyword matches are real matches: the list hedges only when there are none.
         setAbstain(Boolean(r?.abstain) && keyword.size === 0);
-        setUnfound(r && requestId ? searchReference(requestId, r) : null);
+        setUnfound(r && requestId ? searchReference(requestId, "memory.search", r) : null);
         setModel(r?.embedding_model ?? "");
         setRankedError(failure);
         setLoading(false);

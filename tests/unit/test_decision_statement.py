@@ -187,3 +187,15 @@ def test_unproposed() -> None:
     assert stmt.unproposed("Pick a store. Proposed postgres.") == "Pick a store. Postgres."
     assert stmt.unproposed("Rejected: Proposed postgres.") == "Rejected: Proposed postgres."
     assert stmt.unproposed("Decided postgres.") == "Decided postgres."
+
+
+def test_premise_text_leaves_out_the_realized_outcome() -> None:
+    record = {"scenario": "Which queue?", "outcome": "SQS", "reasoning": "It is managed."}
+    made = stmt.memory_value(record)
+    realized = stmt.memory_value(record | {"realized_outcome": "Shipped in a week."})
+    assert realized != made
+    assert stmt.premise_text(realized) == made
+    assert stmt.premise_text(made) == made
+    assert stmt.premise_text("Realized: shipped.") == ""
+    # a word that only contains the marker is no clause
+    assert stmt.premise_text("Unrealized: the plan.") == "Unrealized: the plan."
