@@ -1,8 +1,7 @@
-/** The trust word of a document (FR-17b with FR-15): its open marks counted by class, worst
- *  first, then the repositories it tracks that were not checked, else its stewardship state.
- *  A mark of class `back` (every open part returned to its anchored text) is counted in no
- *  word. Pure: the Library row, the document view's jump list and the Repositories card all
- *  compose it here. */
+/** The trust word of a document: its open marks counted by class, worst first, then the
+ *  repositories it tracks that were not checked, else its stewardship state. A mark of class
+ *  `back` (every open part returned to its anchored text) is counted in no word. Pure: the
+ *  Library row, the document view's jump list and the Repositories card all compose it here. */
 import type { AnchorWarningOut, CheckStateOut, KnowledgeEntry, MarkOut, PartOut, TrustClass } from "../api/knowledge";
 import { docsText, type DocsTextKey } from "./docsText";
 import { STATE_LABEL, stateTone } from "./stewardship";
