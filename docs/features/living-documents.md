@@ -220,8 +220,9 @@ its state and reason alone.
   the oldest first, with the document's address, the mark's id and worst
   state and the section, never a commit, author or code path
   ([the worklist](./namespaces-and-sharing.md#the-worklist)).
-- `stewardship.list` counts a document item's `open_marks`, and the weekly reminder
-  counts `stale_sections` with the age of the oldest
+- A document's stewardship item carries `open_marks` in every `stewardship.list`,
+  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, and the
+  weekly reminder counts `stale_sections` with the age of the oldest
   ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`

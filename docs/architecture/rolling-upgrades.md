@@ -5119,12 +5119,13 @@ full stop covers it.
      `steward` and `responsible`, and its answer `checked` and `mine_note`, whatever
      `fields` names, so a reader never names them in `fields`, which N-1 refuses. N's
      `knowledge.inspect` answers `anchors`, `repositories` and each listed document's
-     `anchors` and `marks`, and its `stewardship.list` items `open_marks`; N-1 serves
-     none of them, and a client reads an absent field as not served. N-1's
-     `namespace.worklist` names `stale_section` in `unknown_kinds`. A reminder N-1
-     posts has no `stale_sections` and `stale_sections_oldest_days` keys and is not
-     posted for an old mark alone; the week's create key is the same, so the fleet posts
-     one reminder a week either way. A rollback leaves nothing behind.
+     `anchors` and `marks`, and the stewardship item of each `stewardship.list`,
+     `stewardship.get`, `stewardship.assign` and `stewardship.review` answer carries
+     `open_marks`; N-1 serves none of them, and a client reads an absent field as not
+     served. N-1's `namespace.worklist` names `stale_section` in `unknown_kinds`. A
+     reminder N-1 posts has no `stale_sections` and `stale_sections_oldest_days` keys
+     and is not posted for an old mark alone; the week's create key is the same, so the
+     fleet posts one reminder a week either way. A rollback leaves nothing behind.
 
 ## What checks them
 

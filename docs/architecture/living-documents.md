@@ -968,9 +968,11 @@ closed. `namespace.worklist`'s `stale_section` kind counts the alarming open mar
 no code detail, so every viewer is answered the same. Both statements leave the withheld
 copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the count or
 the page.
-`stewardship.list` counts each document item's open marks in one statement. The weekly
-reminder counts every open mark and the age of the oldest alarm, which leaves marks
-whose open parts are all `returned` out; only that age causes a post.
+`stewardship.list` counts each document item's open marks in one statement, and
+`stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
+with the same read, so every stewardship answer's document item carries `open_marks`.
+The weekly reminder counts every open mark and the age of the oldest alarm, which leaves
+marks whose open parts are all `returned` out; only that age causes a post.
 
 ## Browsing documents
 
