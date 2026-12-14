@@ -290,7 +290,7 @@ async def test_the_key_read_and_the_row_read_are_bounded_by_the_keys(
     """The same namespace, searched for a page of one. Fails when the read that names
     the ranked ids, or the read of their rows, selects more granules than two a key in
     each part it touches (a key's rows can lie across the edge of two), or when the key
-    read reads a tenth of the namespace's chunk rows: either would be a scan that grows
+    read reads a tenth of the namespace's postings: either would be a scan that grows
     with the namespace."""
     org, model, run = unique_org("postings-keys"), "keys-fixture", secrets.token_hex(4)
     set_query_tag("test.lexical_postings.seed")
@@ -308,7 +308,15 @@ async def test_the_key_read_and_the_row_read_are_bounded_by_the_keys(
     assert keys["tables"] == ["loom.chunk_terms"]
     assert 0 < int(keys["marks"]) <= 2 * read * int(keys["parts"]), keys
     assert int(keys["read_rows"]) <= TERMS_GRANULE * int(keys["marks"])
-    assert int(keys["read_rows"]) < CHUNKS / 10
+    held = await ch.query_one(
+        "SELECT count() AS postings FROM loom.chunk_terms "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        {"org": org, "ns": NS},
+    )
+    assert held is not None
+    # Against the postings the read is over, not the chunk count: two granules of
+    # postings are already more rows than a tenth of `CHUNKS`.
+    assert int(keys["read_rows"]) < int(held["postings"]) / 10
     assert "loom.chunks" in rows["tables"] and "loom.chunk_terms" not in rows["tables"]
     assert 0 < int(rows["marks"]) <= 2 * read * int(rows["parts"]), rows
     print(
