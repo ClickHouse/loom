@@ -180,12 +180,11 @@ async def _publish(
     restamp it, writes one version past what it read (`read_watermark`,
     `restamp_current`), and the move, through `set_state` with no `past`, lands one past
     the key's next version, so at least two past that row: the batch's move stands. Its
-    reads take the rows from
-    `held_to`, the stamp the batch read before its apply, when a restamp moved the stamp
-    past it since (`mark_uncovered`). False, the batch left pending, when it
-    cannot take the fence or its work in the fence runs past the fence's deadline, before
-    or after the watermark moved: each pass applies its delta again until one records it
-    applied."""
+    reads take the rows from `held_to`, the stamp the batch read before its apply, when a
+    restamp moved the stamp past it since (`mark_uncovered`). False, the batch left
+    pending, when it cannot take the fence or its work in the fence runs past the fence's
+    deadline, before or after the watermark moved: each pass applies its delta again until
+    one records it applied."""
     from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
     from server.code.store.index.base import file_rows_fence
 

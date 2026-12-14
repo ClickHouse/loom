@@ -15,7 +15,7 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity.
+sensitivity. `own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org staged.
 """
 
 from __future__ import annotations
@@ -369,6 +369,23 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+@contextmanager
+def own_scip_batches(monkeypatch: pytest.MonkeyPatch, org: str) -> Iterator[None]:
+    """A `code_scip_apply` pass run inside takes only the pending batches `org` staged: a
+    pass applies every namespace's, and a test in another worker stages its own in the same
+    ClickHouse, which the pass would apply before that test does."""
+    from server.code.store.index import CodeRepo
+
+    pending = CodeRepo.pending_scip_batches
+
+    async def own(self: CodeRepo, **kw: Any) -> list[Any]:
+        return [b for b in await pending(self, **kw) if b["org"] == org]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "pending_scip_batches", own)
+        yield
 
 
 def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:

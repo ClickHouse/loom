@@ -26,7 +26,7 @@ from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client
 from server.core.versions import next_version
-from tests.integration._resources import unique_org
+from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
 TS, GO, STUB, PY, CPP = "web/app.ts", "cmd/main.go", "lib/api.pyi", "lib/run.py", "src/core.cpp"
@@ -345,14 +345,8 @@ async def _upload(
 async def _apply_uploads(org: str, monkeypatch: pytest.MonkeyPatch, at: datetime | None) -> None:
     """A `code_scip_apply` pass over the batches `org` staged, writing at `at`, or now
     when it is None."""
-    pending = CodeRepo.pending_scip_batches
-
-    async def own(self: CodeRepo, **kw: Any) -> list[Any]:
-        return [b for b in await pending(self, **kw) if b["org"] == org]
-
     result = scip_apply.CodeScipApplyResult()
-    with monkeypatch.context() as patch:
-        patch.setattr(CodeRepo, "pending_scip_batches", own)
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
         if at is not None:
             patch.setattr(store_base, "_now", lambda: at)
             patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: at)

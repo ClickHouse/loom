@@ -357,6 +357,7 @@ async def test_scip_ingest_op_roundtrip(code_env, monkeypatch) -> None:
     from server.code.app.ingest import handle_code_scip_ingest, handle_code_scip_status
     from server.code.workers import scip_apply as code_scip_apply
     from server.settings import settings
+    from tests.integration._resources import own_scip_batches
 
     repo, org, ns = code_env
     monkeypatch.setattr(settings, "code_org", org)
@@ -411,7 +412,8 @@ async def test_scip_ingest_op_roundtrip(code_env, monkeypatch) -> None:
     )
     assert r1.complete
 
-    result = await code_scip_apply.run_pass()
+    with own_scip_batches(monkeypatch, org):
+        result = await code_scip_apply.run_pass()
     assert result.batches_applied >= 1, result.errors
 
     st = await handle_code_scip_status(CodeScipStatusInput(org=org, namespace=ns, batch_id=bid))

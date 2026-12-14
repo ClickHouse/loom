@@ -30,7 +30,7 @@ from server.code.workers import scip_apply
 from server.code.workers import scip_delta as delta_worker
 from server.core.ch import get_client
 from server.workers import pass_context
-from tests.integration._resources import unique_org
+from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
 BAD = "src/bad.cpp"
@@ -631,10 +631,13 @@ async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:
     )
 
 
-async def _apply_uploads() -> scip_apply.CodeScipApplyResult:
+async def _apply_uploads(
+    monkeypatch: pytest.MonkeyPatch, org: str
+) -> scip_apply.CodeScipApplyResult:
     pass_context.begin("code_scip_apply")
     try:
-        return await scip_apply.run_pass()
+        with own_scip_batches(monkeypatch, org):
+            return await scip_apply.run_pass()
     finally:
         pass_context.clear()
 
@@ -653,7 +656,7 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     repo = await _repo(ch_client, org, ns, [PY_BAD, PY_OTHER])
     await _upload(org, ns, "", ScipDelta(delta_version=2, commit=first, skipped_files=[PY_BAD]))
-    assert (await _apply_uploads()).batches_applied == 1
+    assert (await _apply_uploads(monkeypatch, org)).batches_applied == 1
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
 
     await _upload(org, ns, first, ScipDelta(commit=second, files=[_py_file(PY_BAD)]))
@@ -666,12 +669,12 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
 
     with monkeypatch.context() as failing:
         failing.setattr(CodeRepo, "insert_rows", edges_fail)
-        assert (await _apply_uploads()).batches_failed == 1
+        assert (await _apply_uploads(monkeypatch, org)).batches_failed == 1
     assert (await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip")).get(PY_BAD)
     assert await repo.get_state(org, ns, "scip_commit_py") == first
 
     await _upload(org, ns, second, ScipDelta(commit=third, files=[_py_file(PY_OTHER)]))
-    assert (await _apply_uploads()).batches_applied == 1
+    assert (await _apply_uploads(monkeypatch, org)).batches_applied == 1
     assert await repo.get_state(org, ns, "scip_commit_py") == third
 
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
