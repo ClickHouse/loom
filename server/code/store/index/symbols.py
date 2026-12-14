@@ -688,7 +688,13 @@ class SymbolsMixin(CodeRepoBase):
         `since`, only the rows written at or after it; with `until`, only those written at
         or before it; with `other_than`, only the rows indexed at another commit
         (`indexed_commit`)."""
-        held = "least({held_to:DateTime}, " if held_to is not None else "("
+        # max() over no row is 1970, as the stale read takes a missing key
+        stamp = """(
+                  SELECT max(updated_at) FROM loom.code_index_state FINAL
+                  WHERE org = {org:String} AND namespace = {ns:String}
+                    AND state_key = {key:String} AND state_value != '')"""
+        if held_to is not None:
+            stamp = f"least({{held_to:DateTime}}, {stamp})"
         rows = await self._ch.query_all(
             f"""
             SELECT path
@@ -698,11 +704,7 @@ class SymbolsMixin(CodeRepoBase):
               -- `lower` folds ASCII only; `owns_path`'s `str.lower` folds more, but no
               -- fold of another character makes a path end in one of the suffixes
               AND arrayExists(s -> endsWith(lower(path), s), {{suffixes:Array(String)}})
-              -- max() over no row is 1970, as the stale read takes a missing key
-              AND created_at > {held}(
-                  SELECT max(updated_at) FROM loom.code_index_state FINAL
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND state_key = {{key:String}} AND state_value != ''))
+              AND created_at > {stamp}
               {"AND created_at >= {since:DateTime}" if since is not None else ""}
               {"AND created_at <= {until:DateTime}" if until is not None else ""}
               {"AND indexed_commit != {other_than:String}" if other_than else ""}

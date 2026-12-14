@@ -270,13 +270,13 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
         yield root, bool(references)
 
 
-def _extends_candidates(config: Path, spec: str) -> list[Path]:
+def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list[Path]:
     """The files an `extends` entry can name, in the order TypeScript tries them: a
     relative path, and the path with `.json` added when it has no such ending, or a
     config under node_modules: the files the package's `exports` maps the entry's
-    subpath to when it has one (`_exported`), else the path, where a package's
-    `package.json` can name its config in its `tsconfig` field (`_package_config`).
-    TypeScript reads the first that exists."""
+    subpath to when it has one (`_exported`; without `ranged`, none under a `types@` key),
+    else the path, where a package's `package.json` can name its config in its `tsconfig`
+    field (`_package_config`). TypeScript reads the first that exists."""
     if spec.startswith(".") or os.path.isabs(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
         return [path] if spec.endswith(".json") else [path, path.with_name(path.name + ".json")]
@@ -285,7 +285,7 @@ def _extends_candidates(config: Path, spec: str) -> list[Path]:
     for parent in (config.parent, *config.parent.parents):
         exports = _manifest(parent / "node_modules" / name).get("exports")
         if exports is not None:  # TypeScript resolves through it alone
-            candidates += _exported(parent / "node_modules" / name, subpath, exports)
+            candidates += _exported(parent / "node_modules" / name, subpath, exports, ranged)
             continue
         base = parent / "node_modules" / spec
         candidates += [base, base.with_name(base.name + ".json")]
@@ -311,10 +311,12 @@ def _manifest(package: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
-    """The files the `exports` of the package in `package` maps `subpath` to, in the order
-    TypeScript tries them (`_targets`). A key that names the subpath wins, then the `*`
-    pattern with the longest part before the star, which stands for the rest of it."""
+def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> list[Path]:
+    """The configs the `exports` of the package in `package` maps `subpath` to, in the
+    order TypeScript tries them (`_targets`): a JSON target itself, and the `.json` file
+    beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), once the star of a pattern
+    stands for the rest of the subpath; a target of another kind names none. A key that
+    names the subpath wins, then the `*` pattern with the longest part before the star."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
         exports = {".": exports}  # a target, or the conditions of the package's root
@@ -327,30 +329,30 @@ def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
         if key.startswith(head) and key.endswith(tail) and len(key) >= len(head) + len(tail):
             entry, star = exports[pattern], key[len(head) : len(key) - len(tail)]
             break
-    return [Path(os.path.normpath(package / t.replace("*", star))) for t in _targets(entry)]
+    configs = []
+    for target in (t.replace("*", star) for t in _targets(entry, ranged)):
+        if target.lower().endswith(".json"):
+            configs.append(target)
+        elif ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
+            configs.append(target.removesuffix(ending) + ".json")
+    return [Path(os.path.normpath(package / c)) for c in configs]
 
 
-def _targets(entry: object) -> list[str]:
-    """The relative paths of the configs an `exports` entry can resolve to, in the order
-    TypeScript tries them, the next when one does not exist: through its lists, and its
-    conditions a config lookup resolves under (`_CONFIG_CONDITIONS`), in their order. A
-    JSON target is itself; a `.js`, `.ts` or `.d.ts` one names the `.json` file beside it
-    (`_CONFIG_BESIDE`), and a target of another kind none."""
+def _targets(entry: object, ranged: bool) -> list[str]:
+    """The relative targets an `exports` entry holds, in the order TypeScript tries them,
+    the next when one does not resolve: through its lists, and the conditions a config
+    lookup resolves under (`_CONFIG_CONDITIONS`), in their order; with `ranged`, a
+    `types@` key too."""
     if isinstance(entry, str):
-        if not entry.startswith("./"):
-            return []
-        if entry.lower().endswith(".json"):
-            return [entry]
-        ending = next((e for e in _CONFIG_BESIDE if entry.endswith(e)), "")
-        return [entry.removesuffix(ending) + ".json"] if ending else []
+        return [entry] if entry.startswith("./") else []
     if isinstance(entry, list):
-        return [t for e in entry for t in _targets(e)]
+        return [t for e in entry for t in _targets(e, ranged)]
     if isinstance(entry, dict):
         return [
             t
             for key, e in entry.items()
-            if key in _CONFIG_CONDITIONS or key.startswith("types@")
-            for t in _targets(e)
+            if key in _CONFIG_CONDITIONS or (ranged and key.startswith("types@"))
+            for t in _targets(e, ranged)
         ]
     return []
 
@@ -369,8 +371,14 @@ def _package_config(package: Path) -> list[Path]:
 
 def _extended_config(config: Path, spec: str) -> Path | None:
     """The file an `extends` entry names, found as TypeScript finds a relative
-    path or a config under node_modules by its path; None otherwise."""
-    return next((path for path in _extends_candidates(config, spec) if path.is_file()), None)
+    path or a config under node_modules; None otherwise, and when a config that an
+    `exports` key for a range of TypeScript versions names (`types@`), which this does not
+    test, would come first."""
+    first, certain = (
+        next((path for path in _extends_candidates(config, spec, ranged=r) if path.is_file()), None)
+        for r in (True, False)
+    )
+    return first if first == certain else None
 
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:

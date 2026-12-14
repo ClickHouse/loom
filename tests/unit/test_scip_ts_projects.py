@@ -681,8 +681,11 @@ def test_a_workspace_package_an_extends_names_counts_the_config_its_manifest_nam
             {"./*": "./dist/*", "./tsconfig/*": "./tsconfig/*.json"},
             "tsconfig/base.json",
         ),
+        # the star brings the subpath's ending, which says whether it names a config
+        ("@org/config/base.json", {"./*": "./*"}, "base.json"),
+        ("@org/config/base.js", {"./*": "./*"}, "base.json"),
     ],
-    ids=["subpath", "conditions", "pattern", "longest-pattern"],
+    ids=["subpath", "conditions", "pattern", "longest-pattern", "star-json", "star-js"],
 )
 def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
     tmp_path: Path, spec: str, exports: dict[str, str], config: str
@@ -757,6 +760,37 @@ def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resol
     for name, rebuilt in ((read, projects), (unread, [])):
         changed = [f"packages/config/{name}"]
         assert select_projects_for_delta(projects, changed, extended) == rebuilt, name
+
+
+@pytest.mark.parametrize(
+    ("conditions", "picked"),
+    [
+        ({"types@<4.0": "./old.json", "default": "./new.json"}, None),
+        ({"default": "./new.json", "types@<4.0": "./old.json"}, "new.json"),
+    ],
+    ids=["ranged-first", "ranged-after"],
+)
+def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_never_picked(
+    tmp_path: Path, conditions: dict[str, str], picked: str | None
+) -> None:
+    """TypeScript reads a `types@<range>` target only when its own version is in the
+    range, which the harness does not test: both configs count, and the one a project
+    extends is unknown while such a target could come first."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    manifest = {"name": "@org/config", "exports": {".": conditions}}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    for name in ("old.json", "new.json"):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    assert {"packages/config/old.json", "packages/config/new.json"} <= extended
+    config = tmp_path / "apps/web/tsconfig.json"
+    got = _MOD._extended_config(config, "@org/config")
+    assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
 
 
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(

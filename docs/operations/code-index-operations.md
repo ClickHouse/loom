@@ -1751,9 +1751,9 @@ newer than that stamp reads stale by its age, and the next move checks it. An up
 batch reads the watermark's stamp once, before it applies: its apply checks the rows no
 newer than that stamp, and its move the rows newer than it, or than the watermark's stamp
 when that is earlier, so a pass that moves the stamp forward between the two (above)
-leaves no row unchecked. A row indexed at a commit the build's commit does not contain (a later one, another line's,
-or one this host's mirror does not hold), with a blob other than the file's at the
-build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` and that
+leaves no row unchecked. A row indexed at a commit the build's commit does not contain (a
+later one, another line's, or one this host's mirror does not hold), with a blob other
+than the file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` and that
 commit). The mark ends when an apply of the file finds its row covered, or when a later
 move finds the file's row holding the bytes of the mark's commit again (the change was
 reverted). A row indexed at the build's commit or an ancestor reads by its age, as
