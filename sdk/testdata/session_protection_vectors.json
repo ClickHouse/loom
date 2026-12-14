@@ -36,21 +36,9 @@
       "expect": "mirrored"
     },
     { "name": "error-mirrored-directly", "envelope": { "error": { "mirrored": true } }, "expect": "clean" },
-    {
-      "name": "error-not-object",
-      "envelope": { "error": [{ "data": { "mirrored": true } }] },
-      "expect": "clean"
-    },
-    {
-      "name": "error-data-not-object",
-      "envelope": { "error": { "data": [{ "mirrored": true }] } },
-      "expect": "clean"
-    },
-    {
-      "name": "error-data-string",
-      "envelope": { "error": { "data": "{\"mirrored\":true}" } },
-      "expect": "clean"
-    },
+    { "name": "error-not-object", "envelope": { "error": [{ "data": { "mirrored": true } }] }, "expect": "clean" },
+    { "name": "error-data-not-object", "envelope": { "error": { "data": [{ "mirrored": true }] } }, "expect": "clean" },
+    { "name": "error-data-string", "envelope": { "error": { "data": "{\"mirrored\":true}" } }, "expect": "clean" },
     { "name": "error-data-null", "envelope": { "error": { "data": null } }, "expect": "clean" },
     { "name": "items-row", "envelope": { "items": [{ "found": true, "mirrored": true }] }, "expect": "mirrored" },
     {
