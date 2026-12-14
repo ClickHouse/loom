@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import pg
 from server.memory.domain.proposal_review import row_field, row_identity
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import (
@@ -19,6 +20,7 @@ from server.memory.domain.trust import (
     content_hash_mode,
     content_sha256_of,
     row_content_hash,
+    served_content_sha256,
 )
 
 # (org, namespace, memory_key, content hash): one content of one key.
@@ -114,16 +116,24 @@ def served_hash(row: Any) -> str:
     will serve (`content_sha256_of` over the served value): the modeled cast
     reproduces the column's rendering for the same text — a dotted key nests, a whole
     float becomes an integer — so the fresh-write token and the committed-row token
-    agree, never the raw serialization the write carried. A restating write carries
-    the committed rendering in `value_json`, so both sides hash the column. A held
-    row's `content_sha256` is this hash and a read asks about the same hash, so the
-    set a write recorded is the set the read of that content finds."""
+    agree, never the raw serialization the write carried. A Postgres write row keeps
+    that serialization in both columns too, but its committed form serves the full
+    value (there is no JSON column rendering), so under Postgres the equal case hashes
+    the full value instead, the token its reads bind. A restating write carries the
+    committed rendering in `value_json`, so both sides hash the column. A held row's
+    `content_sha256` is this hash and a read asks about the same hash, so the set a
+    write recorded is the set the read of that content finds."""
     if row is None:
         return ""
     if content_hash_mode() == "complete":
         return row_content_hash(row)
     if str(row_field(row, "value") or "") == str(row_field(row, "value_json") or ""):
         # A write row: `value_json` holds the caller's serialization, not a rendering.
+        # Postgres keeps that serialization in its committed rows too, and serves it
+        # whole, so the full value is the token there; ClickHouse commits the cast
+        # rendering, whose hash the projection binds.
+        if pg.enabled():
+            return served_content_sha256(_row_value(row))
         return content_sha256_of(_row_value(row))
     return row_content_hash(row)
 

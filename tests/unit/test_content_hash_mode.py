@@ -21,6 +21,7 @@ from server.memory.domain.trust import (
     live_sha256,
     row_content_hash,
     row_content_sha256,
+    selected_row_sha256,
     served_value_sha256,
 )
 from server.memory.store.rows import parse_memory_value
@@ -41,19 +42,21 @@ def _old_build_served_hash(value: dict) -> str:
 
 def _row(value, value_json: str | None = None) -> dict:
     # The `value` column holds what SERVED_VALUE serves: the full stored text for an
-    # object row (the '{' branch), the native rendering for a list row, the stored
-    # text for a scalar (the len > 2 fallback).
+    # object row (the '{' branch) and for a top-level array or scalar (the len > 2
+    # fallback, which serves the stored text verbatim). The `value_json` column holds
+    # the JSON column's rendering for an object; a non-object value is not serialized
+    # into it, so the column is "{}".
     if isinstance(value, dict):
         served = json.dumps(value)
     elif isinstance(value, list):
-        served = json.dumps(native_rendered_value(value), separators=(",", ":"))
+        served = json.dumps(value)
     else:
         served = str(value)
     return {
         "value": served,
         "value_json": value_json
         if value_json is not None
-        else json.dumps(native_rendered_value(value), separators=(",", ":")),
+        else ("{}" if not isinstance(value, dict) else json.dumps(native_rendered_value(value), separators=(",", ":"))),
     }
 
 
@@ -386,19 +389,58 @@ def test_projection_whole_floats_and_array_integers_read_back_as_the_column_rend
     assert content_sha256_of(json.loads(json.dumps(value))) == served_content_sha256(expected)
 
 
-def test_projection_postgres_head_hashes_the_full_served_value():
+def test_projection_postgres_head_hashes_the_full_served_value(monkeypatch):
     # Postgres keeps the stored text in both columns (there is no JSON column
     # rendering to serve), so the previous build's Postgres token hashed the full
-    # value; the projection read token must too, never the rendering a ClickHouse
-    # row serves. The fresh-write token is the rendering, so for a Postgres head the
-    # two legitimately differ (the previous build's Postgres token was the full
-    # value's, and a promote of a Postgres head against a ClickHouse-written
-    # approval therefore fails safe and re-approves).
+    # value, and every projection-mode surface — listing, point read, verify, a
+    # proposal and the promotion refusal — binds that same full token, never the
+    # rendering a ClickHouse row serves (which differs per store, as it did before).
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     pg = {"value": '{"a": 1, "b": null}', "value_json": '{"a": 1, "b": null}'}
-    assert served_value_sha256(pg) == served_content_sha256({"a": 1, "b": None})
+    full = served_content_sha256({"a": 1, "b": None})
+    assert served_value_sha256(pg) == full
+    assert row_content_hash(pg) == full
     ch = {"value": '{"a": 1, "b": null}', "value_json": '{"a":1}'}
     assert row_content_hash(ch) == served_content_sha256({"a": 1})
     assert served_value_sha256(pg) != row_content_hash(ch)
+    assert row_content_hash(pg) != row_content_hash(ch)
+
+
+def test_projection_postgres_row_hashes_the_full_value_on_every_surface(monkeypatch):
+    # A Postgres head binds the full served value wherever a row reaches a hash: the
+    # listing and point-read token, verify's precondition and a selected row's live
+    # recomputation when its column is unset; the stored column, when set, is the
+    # write's own full-value hash and wins.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    pg = {"value": '{"a": 1, "b": null}', "value_json": '{"a": 1, "b": null}'}
+    full = served_content_sha256({"a": 1, "b": None})
+    assert row_content_hash(pg) == served_value_sha256(pg) == full
+    assert selected_row_sha256(pg) == full
+    assert selected_row_sha256({**pg, "content_sha256": full}) == full
+
+
+def test_projection_array_row_hashes_the_full_value_and_converges_with_its_write():
+    # A top-level array is served as its stored text verbatim (a non-object value is
+    # not serialized into the JSON column, which holds "{}"), so its projection token
+    # is the full value — the previous build's raw-text token for such rows. A fresh
+    # write's hash (content_sha256_of) records under the same token, so the two never
+    # diverge (Bugbot P1: the committed row used to hash the float-coerced rendering
+    # instead). A committed row whose stored text already normalized the float keeps
+    # its own full-value token, and the surfaces agree with it.
+    row = _row([1.0])
+    token = sha256_value([1.0])
+    assert row_content_hash(row) == token
+    assert content_sha256_of([1.0]) == token
+    assert live_sha256("", row["value"]) == token
+    assert row_content_hash(row) != sha256_value([1])
+    committed = {"value": "[1]", "value_json": "{}"}
+    assert row_content_hash(committed) == sha256_value([1])
+    assert content_sha256_of([1]) == sha256_value([1])
+    assert live_sha256("", "[1]") == sha256_value([1])
 
 
 def test_complete_mode_dotted_key_hashes_the_served_object():

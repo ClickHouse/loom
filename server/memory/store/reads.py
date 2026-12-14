@@ -2325,7 +2325,7 @@ async def _served_hashes(
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value, value_json
+        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value, toString(value_json) AS value_json
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
@@ -2337,6 +2337,8 @@ async def _served_hashes(
     )
     # Hashed by row_content_hash: under `complete` it reads the served value back from
     # the `value` text (value is SERVED_VALUE's output here) exactly as a point read
-    # parses it; under `projection` it hashes value_json, the JSON column's rendering
-    # (the previous build's SERVED_VALUE), so the token matches across builds.
+    # parses it; under `projection` it hashes the served value's cast rendering — the
+    # `value_json` column is selected as its text (`toString`), which a row whose
+    # rendering equals its text (a simple object) keeps matching, so the token matches
+    # across builds.
     return {_revision_key(r): _trust.row_content_hash(r) for r in rows}
