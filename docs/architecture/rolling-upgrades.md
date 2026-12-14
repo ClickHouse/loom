@@ -5678,24 +5678,29 @@ full stop covers it.
      two seconds before its read of the rows, where N-1 stamps it when it writes it. An
      N TypeScript or Go pass that finds its tier current moves the watermark's stamp
      forward when every row newer than it was indexed at its target and no uploaded batch
-     of the tier waits to move, keeping the entry's detail; N-1 has no such pass, and an
-     N-1 batch that waits for its move stays `pending` as an N one does, so it holds the
-     restamp too. That write, and every N native pass's move after its build, lands one
-     version past the watermark row the pass read (`set_state`'s `past`), and every
-     other N write of the key lands one past the key's next version, two past its newest
-     row when ClickHouse's clock is not past that row: a batch N publishes after that
-     read takes a later version and keeps the watermark, its batch id with it, so the
-     next pass builds from it. An N-1 batch takes the key's next version, as before:
-     past the pass's write while ClickHouse's clock is past the row the pass read, and
-     the same version when it is not (a replica whose clock runs ahead wrote that row),
-     and then whichever of the two inserts lands last is the key's row. N-1's native
-     passes write their moves at the key's next version, as before. So while N-1 applies
-     the batches or runs the native passes, a batch can be written over: a batch at a
-     later commit goes back to the build's commit until the next move, and a Go batch at
-     the target loses its batch id, so the next N pass reads it as a native one and does
-     not run every module. A rollback leaves the marks, which read stale as above until
-     an apply of the file. `tests/integration/test_code_scip_tier_watermark.py` checks
-     N's marks, the fence and the version an N batch takes past a pass's write, and
+     of the tier waits to move, keeping the entry's detail; N-1 has no such pass. That
+     write, and every N native pass's move after its build, lands one version past the
+     watermark row the pass read (`set_state`'s `past`), and every other N write of the
+     key lands one past the key's next version, two past its newest row when
+     ClickHouse's clock is not past that row: a batch N publishes after that read takes a
+     later version and keeps the watermark, its batch id with it, so the next pass builds
+     from it. An N-1 batch takes the key's next version, as before: past the pass's write
+     while ClickHouse's clock is past the row the pass read, and the same version when it
+     is not (a replica whose clock runs ahead wrote that row), and then whichever of the
+     two inserts lands last is the key's row. N-1's apply worker records a batch applied
+     before it moves the watermark, so a restamp between the two finds no batch waiting:
+     the restamp writes only once no write that read the row can still take the version
+     past it (`settled_at`: ClickHouse's read and write deadlines and the servers' clock
+     margin after that version, read before the row), and leaves the stamp as it is
+     until then, so an N-1 batch's move lands past it too. N-1's native passes write their
+     moves at the key's next version, as before. So while N-1 applies the batches or runs
+     the native passes, a batch can be written over by a native pass's move: a batch at
+     a later commit goes back to the build's commit until the next move, and a Go batch
+     at the target loses its batch id, so the next N pass reads it as a native one and
+     does not run every module. A rollback leaves the marks, which read stale as above
+     until an apply of the file. `tests/integration/test_code_scip_tier_watermark.py`
+     checks N's marks, the fence, the version an N batch takes past a pass's write and
+     the restamp's wait on a row ahead of ClickHouse's clock, and
      `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version
      gate does not check this rule.
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -108,6 +109,9 @@ _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_c
 
 _BATCH = {"detail": "batch-1"}  # a batch's watermark: its detail names the batch
 _MOVED = {"value": "u" * 40}
+# A row a replica whose clock runs an hour ahead wrote: the previous build's next write
+# takes one version past it until ClickHouse's clock passes it.
+_AHEAD = {"version": time.time_ns() + 3_600_000_000_000}
 
 
 @pytest.mark.asyncio
@@ -122,9 +126,10 @@ _MOVED = {"value": "u" * 40}
         (True, False, None, "go", False),  # it was cleared since
         (True, False, _BATCH, "go", False),  # a Go batch vouches for its modules only
         (True, False, _BATCH, "typescript", True),  # a batch's, its id kept
+        (True, False, _AHEAD, "typescript", False),  # a write could still take its version
     ],
     ids=["target-rows", "nothing-stale", "another-commit", "not-forward", "moved", "gone"]
-    + ["go-batch", "batch"],
+    + ["go-batch", "batch", "unsettled"],
 )
 async def test_a_current_pass_restamps_only_rows_its_target_holds(
     monkeypatch: pytest.MonkeyPatch,
@@ -140,7 +145,8 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
     does a watermark that moved before the pass read it, or that a Go batch wrote. The
     restamp takes no fence: it keeps the entry's detail and writes one version past the
     entry it read, which a batch that publishes since outranks
-    (`test_code_scip_tier_watermark`)."""
+    (`test_code_scip_tier_watermark`), once no write can still land at that version: a
+    row ahead of ClickHouse's clock stays as it is."""
     from server.code.app.index import compiler_tier
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.store.index import base as store_base

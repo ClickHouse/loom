@@ -71,11 +71,14 @@ async def _tiers_ran(
     *,
     commit: str = "a" * 40,
 ) -> None:
-    """Each tier of `keys` writes its watermark at `at`; `commit=''` is a full-run reset."""
+    """Each tier of `keys` writes its watermark at `at`, stamped and versioned then, as a
+    pass that ran then left it (`restamp_current` writes past a settled row only);
+    `commit=''` is a full-run reset."""
+    version = int(at.replace(tzinfo=UTC).timestamp()) * 1_000_000_000
     with monkeypatch.context() as clock:
         clock.setattr(store_base, "_now", lambda: at)
         for key in keys:
-            await repo.set_state(org, ns, key, commit)
+            await repo.set_state(org, ns, key, commit, past=version - 1)
 
 
 def _ahead_of_the_clock(ch_client: Any, org: str, ns: str, key: str) -> None:
@@ -703,20 +706,20 @@ async def _publish_batch(
     producer: str,
 ) -> None:
     """The batch staged as `batch` publishes: this build's `code_scip_apply` applies it, or
-    the previous build's moves its watermark as it does, a write at the key's next version
-    (`next_version`, which this build's `set_state` writes one past) with no fence and the
-    write's own stamp, and records it applied."""
+    the previous build's records it applied and then moves its watermark as it does, a
+    write at the key's next version (`next_version`, which this build's `set_state` writes
+    one past) with no fence and the write's own stamp."""
     if build == "this":
         await _apply_uploads(org, monkeypatch, None)
         return
+    await repo.upsert_scip_batch(
+        org, ns, batch, commit_sha=commit, total_parts=1, status="applied", producer=producer
+    )
     watermark = scip_apply.watermark_key_for(producer)
     key = {"org": org, "namespace": ns, "state_key": watermark}
     version = await next_version(get_client(), "loom.code_index_state", key)
     await store_base.CodeRepoBase.set_state(  # `past` one below: the row lands at `version`
         repo, org, ns, watermark, commit, str(uuid.UUID(batch)), past=version - 1
-    )
-    await repo.upsert_scip_batch(
-        org, ns, batch, commit_sha=commit, total_parts=1, status="applied", producer=producer
     )
 
 
@@ -724,16 +727,16 @@ async def _publish_batch(
 # that pass read is ahead of ClickHouse's clock, so the batch's write takes the version
 # floor (`_ahead_of_the_clock`). The previous build's floor is the row's version plus one,
 # the one the pass writes too (rolling-upgrades rule 288).
-_PUBLISHERS = pytest.mark.parametrize(
-    ("build", "floor"),
-    [("this", False), ("previous", False), ("this", True)],
-    ids=["this-build", "previous-build", "this-build-at-the-floor"],
-)
+_BUILDS = [("this", False), ("previous", False), ("this", True)]
+_IDS = ["this-build", "previous-build", "this-build-at-the-floor"]
+_PUBLISHERS = pytest.mark.parametrize(("build", "floor"), _BUILDS, ids=_IDS)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("at", ["reads", "write"], ids=["during-its-reads", "at-its-write"])
-@_PUBLISHERS
+@pytest.mark.parametrize(
+    ("build", "floor"), [*_BUILDS, ("previous", True)], ids=[*_IDS, "previous-build-at-the-floor"]
+)
 @pytest.mark.parametrize(
     ("tier", "commit"), [("go", C2), ("typescript", C3)], ids=["go-at-target", "ts-later"]
 )
@@ -750,11 +753,12 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     (`restamp_current`) while an uploaded batch, a Go batch of module `b` at `2` or a
     TypeScript batch at `3`, publishes: after the restamp's first read of the rows, or
     between its last read and its write, through this build's `code_scip_apply` or the
-    previous build's, which writes the watermark with no fence. The batch's watermark
-    stands, its batch id with it, also when it took the version floor and the restamp's
-    write lands after it: a Go watermark a batch wrote vouches only for the modules it
-    holds, so the next native pass runs every module, and the TypeScript batch's edges
-    are those of `3`."""
+    previous build's, which marks the batch applied, so the restamp finds none waiting,
+    and then writes the watermark with no fence. The batch's watermark stands, its batch
+    id with it: a Go watermark a batch wrote vouches only for the modules it holds, so the
+    next native pass runs every module, and the TypeScript batch's edges are those of `3`.
+    On a row ahead of ClickHouse's clock either build's batch would take the version the
+    restamp writes, so the restamp writes nothing, and the batch publishes after it."""
     from server.code.app.index.compiler_tier import restamp_current
     from server.code.workers import scip_ts_delta as ts_worker
 
@@ -762,7 +766,8 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     path = GO_B if tier == "go" else TS
     org, ns = unique_org(f"scip-{tier}-restamp-publish"), f"code-{tier}-restamp-publish"
     repo = await _repo()
-    await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C2)
+    ran = _ago(120)
+    await _tiers_ran(repo, org, ns, ran, [worker.WATERMARK], monkeypatch, commit=C2)
     if floor:
         _ahead_of_the_clock(ch_client, org, ns, worker.WATERMARK)
     _fast_tier_writes(ch_client, org, ns, [path], _ago(60), C2)  # the restamp moves past it
@@ -793,7 +798,11 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
         patch.setattr(CodeRepo, "paths_written_after", scan)
         patch.setattr(CodeRepo, "set_state", restamp_write)
         await restamp_current(repo, cfg, tier, worker.WATERMARK, C2, _ago(10))
-    assert published == [at]
+    assert published == ([] if floor else [at])
+    if floor:
+        held = await repo.get_state_entry(org, ns, worker.WATERMARK)
+        assert held is not None and held["updated_at"] == ran
+        await publish("after")
     got = await repo.get_state_entry(org, ns, worker.WATERMARK)
     assert got is not None
     assert (got["value"], got["detail"]) == (commit, str(uuid.UUID(batch)))

@@ -37,7 +37,7 @@ from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.code.store.index.base import FileRowsHeld
 from server.core import org_registry
-from server.core.datetimes import naive_utc_now_seconds
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -672,14 +672,24 @@ async def restamp_current(
     (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
     them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
     writes one version past the entry it read (`set_state`'s `past`): a batch that
-    publishes after the read writes past that and keeps its commit and its batch id."""
+    publishes after the read writes past that and keeps its commit and its batch id. It
+    writes only once that version is settled when the read starts (`settled_at`), as a
+    write that read the row could otherwise still land at it: the previous build's apply
+    worker records its batch applied before it moves the watermark, so the batch holds no
+    restamp, and its move takes that version when ClickHouse's clock is not past the row
+    (rolling-upgrades rule 288)."""
     from server.core.ch import own_write_reads
+    from server.core.past_time import settled_at
 
     org, ns = cfg.org, cfg.namespace
     key = (org, ns, watermark, SUFFIXES[producer])
+    read_at = naive_utc_now()
     with own_write_reads():
         entry = await repo.get_state_entry(org, ns, watermark)
         if not entry or entry.get("value") != target:
+            return
+        past = int(entry.get("version") or 0)
+        if not settled_at(past + 1, read_at):
             return
         stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
         if stamped is None or stamped >= stamp or (producer == "go" and detail):
@@ -691,7 +701,6 @@ async def restamp_current(
         waiting = await repo.pending_scip_producers(org, ns)
         if any(watermark_key_for(p) == watermark for p in waiting):
             return
-    past = int(entry.get("version") or 0)
     await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp, past=past)
 
 

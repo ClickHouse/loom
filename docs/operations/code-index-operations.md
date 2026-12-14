@@ -1802,13 +1802,14 @@ already. That pass, and every native pass's move after its build, writes the wat
 version past the row it read, and every other write of the watermark lands at least two
 past that row: a batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
-the previous build publishes during a rolling upgrade can take the pass's version when
-ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 288). The Python and C++
-workers, and `code_scip_apply` for an uploaded batch, stamp the watermark two seconds
-before their last read of the files to mark (below), so on those tiers a file the fast
-tier writes while a build runs can read current against that build when its row was
-indexed at a commit the build contains.
+the previous build publishes during a rolling upgrade can take a native pass's version
+when ClickHouse's clock is not past the row the pass read
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 288); the pass that moves the
+stamp forward waits until no write that read the row can still take its version. The
+Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp the watermark
+two seconds before their last read of the files to mark (below), so on those tiers a file
+the fast tier writes while a build runs can read current against that build when its row
+was indexed at a commit the build contains.
 
 A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
 commit can publish after the fast tier indexed a later one, and a native build on a mirror
