@@ -4,10 +4,11 @@ check refuses a quote outside the lengths a citation takes, its Agent use window
 code.agent_use reports, its session list, timeline pages, timeline window and session
 ids are what code.agent_sessions and code.session_timeline take, its worklist card lists a
 kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
-windows are days namespace.findings_history answers, a hit it names in a report's search
-reference has a key knowledge.reports.submit takes, and its passage search's folder is one
-`uri_prefix` entry knowledge.search takes. Each constant in frontend/src/api, the session id
-pattern in frontend/src/lib/sessionId.ts and the folder's length in
+windows are days namespace.findings_history answers, its bulk label takes as many tags as
+memory.apply, a hit it names in a report's search reference has a key
+knowledge.reports.submit takes, and its passage search's folder is one `uri_prefix` entry
+knowledge.search takes. Each constant in frontend/src/api, the session id pattern in
+frontend/src/lib/sessionId.ts and the folder's length in
 frontend/src/views/LibraryPassageFilters.tsx must equal the server's bound, or the request
 is a 422."""
 
@@ -31,6 +32,7 @@ from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHA
 from server.knowledge.api.models_conversations import ConversationThreadsInput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_reports import KnowledgeReportSearchHit
+from server.memory.api.models_apply import ApplyLabel
 from server.tasks.api.models_run import RunListInput
 
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
@@ -123,6 +125,10 @@ def test_the_over_time_windows_are_days_bounds() -> None:
     default = NamespaceFindingsHistoryInput.model_fields["days"].default
     assert _constant("assistant.ts", "FINDINGS_HISTORY_DEFAULT_DAYS") == default
     assert default in windows
+
+
+def test_a_bulk_label_takes_as_many_tags_as_memory_apply() -> None:
+    assert _constant("memory.ts", "APPLY_MAX_TAGS") == _bound(ApplyLabel, "tags", "max_length")
 
 
 def test_a_reported_hit_key_is_within_the_wire_bound() -> None:
