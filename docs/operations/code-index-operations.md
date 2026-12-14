@@ -1746,10 +1746,11 @@ reverted). A row indexed at the build's commit or an ancestor reads by its age, 
 before: the fast tier may be behind the build. The check reads the entry's mirror on the
 host that runs the build or the apply. Where that host has no mirror, or one without the
 build's commit (`no mirror here holds` in the log at info, or a warning with git's error
-when the mirror cannot be read), an uploaded batch's move marks every row it checks that
-was indexed at another commit, as it cannot tie it to its own, and an apply, or a native
-move, leaves the rows it checks to read by their age alone. A native pass builds from the
-entry's mirror, so its move finds it.
+when the mirror cannot be read), an uploaded batch marks every row it checks, at its apply
+and its move, that was indexed at another commit, as it cannot tie it to its own: such a
+file reads stale until a later apply or move on a host whose mirror holds the commits
+finds its row covered. A native pass builds from the entry's mirror, so its checks find
+it; where a read of it fails, they leave the rows to read by their age alone.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the
@@ -1770,8 +1771,11 @@ file was written after the batch, the branch moved past it or a module is owed a
 retires the Go files the branch deleted since the batch's commit; until then it leaves the
 batch's watermark as it is. In such a full run a module this host cannot build, such as one
 whose private dependency only the uploading producer can fetch, has every file with
-compiler rows marked stale until its next batch applies. Feed one entry's Go tier from one
-source to avoid both: when a producer uploads it, name the entry's tiers in `scip_producer`
+compiler rows marked stale until its next batch applies. A batch that publishes while a
+native pass builds keeps the watermark, so the next native pass runs every module again,
+and uploads that land more often than a full build takes keep the native tier building in
+full. Feed one entry's Go tier from one source to avoid all three: when a producer uploads
+it, name the entry's tiers in `scip_producer`
 and `scip_extra_producers` without `go`, since an entry that names none runs the Go tier
 for its `go.mod`.
 

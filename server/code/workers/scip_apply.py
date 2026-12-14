@@ -130,7 +130,8 @@ async def _run(result: CodeScipApplyResult) -> None:
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             tier = tier_for(producer)
-            stats = await apply_delta(repo, org, ns, delta, tier=tier)
+            # it can run on a host with no mirror of the entry (`uncovered_of`)
+            stats = await apply_delta(repo, org, ns, delta, tier=tier, unproven=True)
             if not await _publish(repo, batch, delta, tier=tier):
                 held.add(watermark)
                 result.batches_held += 1
@@ -237,19 +238,18 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
 async def _mark_unlisted(
     repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, since: datetime | None = None
 ) -> None:
-    """The Go producer uploads a batch per module it builds
-    (`run_go_monorepo_delta.sh`), so the watermark a batch moves vouches only for the
-    files it lists. Before it moves, mark stale, at the batch's commit, each Go file
-    with compiler rows that reads stale by age (`paths_written_after`; with `since`, of
-    the rows written at or after it) and that the batch does not list, or lists while
-    its row holds bytes the batch's commit lacks or no mirror here can tie it to that
-    commit (`uncovered_of`, as `mark_uncovered` reads them): a file of a module the
-    producer could not build, or of one whose batch has not applied yet, or one the fast
-    tier wrote from a later commit before this batch applied. A delta that applies the
-    file ends the mark, and a mark in force stands. The reads see what the batches
-    before this one wrote, or they would mark the files those applied. A file an earlier
-    batch applied that the fast tier wrote again since is marked too. The paths are read
-    `MARKS_PAGE` at a time."""
+    """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
+    so the watermark a batch moves vouches only for the files it lists. Before it moves,
+    mark stale, at the batch's commit, each Go file with compiler rows that reads stale by
+    age (`paths_written_after`; with `since`, of the rows written at or after it) and that
+    the batch does not list, or lists while its row holds bytes the batch's commit lacks,
+    or while no mirror here can tie the row to that commit (`uncovered_of`, as
+    `mark_uncovered` reads them): a file of a module the producer could not build, or of
+    one whose batch has not applied yet, or one the fast tier wrote from a later commit
+    before this batch applied. A delta that applies the file ends the mark, and a mark in
+    force stands. The reads see what the batches before this one wrote, or they would mark
+    the files those applied. A file an earlier batch applied that the fast tier wrote
+    again since is marked too. The paths are read `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX

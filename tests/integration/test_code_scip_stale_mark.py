@@ -85,7 +85,7 @@ async def _previous_build_apply(
     """The previous build's completed apply of `BAD` and its watermark write: this
     build's apply without `_mark_stale` (a version-1 delta lists no skipped files)."""
 
-    async def no_marks(*a: Any) -> None:
+    async def no_marks(*a: Any, **kw: Any) -> None:
         return None
 
     with monkeypatch.context() as previous_build:
@@ -377,7 +377,7 @@ async def test_a_mark_for_a_file_the_previous_build_deleted_is_emptied_by_the_ne
     await repo.set_state(org, ns, "scip_commit", first)
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
 
-    async def no_marks(*a: Any) -> None:
+    async def no_marks(*a: Any, **kw: Any) -> None:
         return None
 
     with monkeypatch.context() as previous_build:

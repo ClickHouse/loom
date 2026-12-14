@@ -59,11 +59,10 @@ def file_rows_fence(
     namespaces: list[tuple[str, str]], *, ch: Any = None
 ) -> AbstractAsyncContextManager[Callable[[bool], None]]:
     """The file-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the
-    fast tier's insert of a live file row, a watermark's move
-    taking it before it reads the rows to mark (`settle_file_rows`), and a Go upload's
-    batch between its watermark's stamp and its write (`code_scip_apply`), one runs at a
-    time, and an insert the server has not answered keeps the others out until it can no
-    longer land."""
+    fast tier's insert of a live file row, a watermark's move taking it before it reads
+    the rows to mark (`settle_file_rows`), and a Go upload's batch between its
+    watermark's stamp and its write (`code_scip_apply`), one runs at a time, and an
+    insert the server has not answered keeps the others out until it can no longer land."""
     from server.core import lease_writes
 
     names = [f"code_file_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]

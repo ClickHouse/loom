@@ -552,6 +552,10 @@ class _StateApplyRepo(_ApplyRepo):
     async def get_state(self, org, ns, key):
         return next((v for k, v, _ in reversed(self.state) if k == key), "")
 
+    async def get_state_entry(self, org, ns, key):
+        value = await self.get_state(org, ns, key)
+        return {"value": value} if value else None
+
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set()  # no mark: `set_states`, which would write one, is not here
 

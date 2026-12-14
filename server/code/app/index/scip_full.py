@@ -151,12 +151,16 @@ async def full_index(
     """Re-index the entry at `target` in full: the apply's stats and the end of the
     harness output; `FullIndexFailed` on a harness failure, `DiskReserveReached` when a
     filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
-    there before the apply."""
+    there before the apply. The run's move lands one version past the watermark it read
+    first (`read_watermark`), so a batch that publishes while it runs keeps it."""
+    from server.code.app.index.compiler_tier import read_watermark
+
     check_held()
+    _, past = await read_watermark(repo, cfg, WATERMARK)
     await repo.set_state(cfg.org, cfg.namespace, FULL_AT, str(int(time.time())))
     try:
         return await _index_and_apply(
-            repo, cfg, checkout, bare, scip_clang, target, timeout_s, jobs, keep_delta
+            repo, cfg, checkout, bare, scip_clang, target, timeout_s, jobs, keep_delta, past
         )
     except Exception:
         # the retry window runs from the failure, not from a start hours earlier
@@ -177,6 +181,7 @@ async def _index_and_apply(
     timeout_s: float,
     jobs: int,
     keep_delta: str,
+    past: int,
 ) -> tuple[ScipApplyStats, str]:
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
@@ -201,7 +206,7 @@ async def _index_and_apply(
         # applied while the file is there: the rounds are read from it
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier="clang")
     check_held()
-    await mark_done(repo, cfg.org, cfg.namespace, target)
+    await mark_done(repo, cfg.org, cfg.namespace, target, past=past)
     return stats, out
 
 
@@ -229,10 +234,13 @@ def _keep(delta_path: Path, keep_delta: str) -> None:
             raise
 
 
-async def mark_done(repo: CodeRepo, org: str, ns: str, commit: str) -> None:
-    """A full index applied at `commit`: the watermark (`move_after_full_run`) and the
-    weekly clock."""
+async def mark_done(
+    repo: CodeRepo, org: str, ns: str, commit: str, *, past: int | None = None
+) -> None:
+    """A full index applied at `commit`: the watermark (`move_after_full_run`, one version
+    past `past`, the watermark's row as the run read it, when it is given) and the weekly
+    clock."""
     from server.code.app.index.scip_delta import move_after_full_run
 
-    await move_after_full_run(repo, org, ns, "clang", commit)
+    await move_after_full_run(repo, org, ns, "clang", commit, past=past)
     await repo.set_state(org, ns, FULL_DONE_AT, str(int(time.time())))

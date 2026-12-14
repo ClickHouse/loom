@@ -259,11 +259,13 @@ def _has_round_reads(repo: Any) -> bool:
 
 
 async def apply_delta(
-    repo: CodeRepo, org: str, ns: str, delta: _Delta, *, tier: str
+    repo: CodeRepo, org: str, ns: str, delta: _Delta, *, tier: str, unproven: bool = False
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop;
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
-    skipped files are marked stale under it (`_mark_stale`)."""
+    skipped files are marked stale under it (`_mark_stale`). `unproven` is an uploaded
+    batch's apply, which can run on a host with no mirror of the entry: a file it applies
+    whose row the mirror here cannot tie to its commit is marked (`uncovered_of`)."""
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
@@ -336,7 +338,9 @@ async def apply_delta(
     # file would come to clear it
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
-    await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked, applied)
+    await _mark_stale(
+        repo, org, ns, tier, delta.commit, skipped, refreshed, marked, applied, unproven=unproven
+    )
     if claims:
         await _record_ctor_calls(repo, org, ns, delta.commit, "1")
         stats.ctor_calls_recorded = True
@@ -441,9 +445,9 @@ async def uncovered_of(
     not compile (`_untied`); with `held_by`, a watermark key, of the rows no newer than the
     time it holds to (`file_revisions`). When the entry's mirror here cannot say
     (`_mirror_for`, or a read of it fails): with `unproven`, every row indexed at another
-    commit, which an uploaded batch's move would otherwise read current with no tie to
-    its commit (`mark_uncovered`, `scip_apply._mark_unlisted`); without it, none of them,
-    and the rows read by their age alone."""
+    commit, which an uploaded batch's apply or move would otherwise read current with no
+    tie to its commit (`_mark_stale`, `mark_uncovered`, `scip_apply._mark_unlisted`);
+    without it, none of them, and the rows read by their age alone."""
     if not paths:
         return set()
     git_dir = await _mirror_for(org, ns, commit)
@@ -635,20 +639,25 @@ async def _mark_stale(
     refreshed: set[str],
     marked: set[str],
     applied: set[str],
+    *,
+    unproven: bool = False,
 ) -> None:
-    """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
-    file marked at `commit`, as is each file this delta applied whose fast-tier row holds
-    bytes the build did not compile (`uncovered_of`), and the mark of each other file in
+    """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each
+    skipped file marked at `commit`, as is each file this delta applied whose fast-tier
+    row holds bytes the build did not compile, or with `unproven` one the mirror here
+    cannot tie to `commit` (`uncovered_of`), and the mark of each other file in
     `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps
     it), as is the mark of a file the commit holds no file at (one the previous build
-    deleted, which no apply of this build names again). `marked` is the tier's marks read
-    once by the caller (`apply_delta`), before the rounds ran. Another tier's marks are
-    never read or written, so tiers applying side by side keep both."""
+    deleted, which no apply of this build names again). `marked` is the tier's marks
+    read once by the caller (`apply_delta`), before the rounds ran. Another tier's marks
+    are never read or written, so tiers applying side by side keep both."""
     # the rows newer than the watermark this build moves are read when it moves
     # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age
     applied = applied - skipped
     held_by = _WATERMARKS.get(tier, "")
-    uncovered = await uncovered_of(repo, org, ns, commit, sorted(applied), held_by=held_by)
+    uncovered = await uncovered_of(
+        repo, org, ns, commit, sorted(applied), held_by=held_by, unproven=unproven
+    )
     refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped - uncovered)

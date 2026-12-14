@@ -22,7 +22,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.workers import crossref, scip_full
 from server.settings import settings
-from tests.unit.code_fixtures import ample_disk_space, repo_config
+from tests.unit.code_fixtures import ample_disk_space, entries_from_state, repo_config
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def _repo(state: dict[tuple[str, str], str]) -> AsyncMock:
 
     repo.get_state.side_effect = get_state
     repo.set_state.side_effect = set_state
-    return repo
+    return entries_from_state(repo)
 
 
 async def _full_pass(tmp_path, monkeypatch, state, cfgs) -> tuple[Any, AsyncMock]:
@@ -356,7 +356,7 @@ def full_run(tmp_path, monkeypatch):
     monkeypatch.setattr(full_index_app, "mark_done", AsyncMock())
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", disk_usage)
     monkeypatch.setattr(settings, "code_disk_check_interval_s", 0.001)
-    repo = SimpleNamespace(set_state=AsyncMock())
+    repo = SimpleNamespace(set_state=AsyncMock(), get_state_entry=AsyncMock(return_value=None))
     cfg = SimpleNamespace(org="example", namespace="source")
 
     async def run(**kwargs):

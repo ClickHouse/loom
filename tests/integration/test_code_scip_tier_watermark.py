@@ -822,23 +822,71 @@ async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_water
 
 
 @pytest.mark.asyncio
+async def test_a_go_pass_that_clears_its_watermark_for_a_module_failure_moves_it_past_the_clear(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The tier's record fails on a module no retry key names, so the pass clears the
+    watermark it read at `1` and runs every module at `2`. Its move lands past the clear,
+    the pass's own write, not past the row it read first, which the clear outranks."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index import tier_health
+
+    org, ns = unique_org("scip-go-clear"), "code-go-clear"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(180), C1)
+    await apply_delta(repo, org, ns, ScipDelta(commit=C1, files=[_go_file(GO_A)]), tier="go")
+    await _tiers_ran(repo, org, ns, _ago(120), [go_worker.WATERMARK], monkeypatch, commit=C1)
+    record = tier_health.failed(None, "go", "TierDegraded: a: scip-go failed:", _ago(60))
+    await repo.set_state(org, ns, tier_health.state_key("go"), record.to_json())
+    await repo.set_state(org, ns, "git_head", C2)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=C2))
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    builds: list[str] = []
+
+    async def go_harness(
+        co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any
+    ) -> Unmasked:
+        builds.append(base)
+        delta = {"delta_version": 1, "commit": head, "files": [_go_file(GO_A).model_dump()]}
+        await asyncio.to_thread((out / "a.json").write_text, json.dumps(delta))
+        return Unmasked(b"done a\n")
+
+    monkeypatch.setattr(go_worker, "_run_harness", go_harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(go_worker, "_changed_paths", AsyncMock(return_value=[]))
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go", git_branch="main")
+    with monkeypatch.context() as clock:
+        clock.setattr(go_worker, "target_stamp", lambda: _ago(10))
+        await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert builds == ["--full"]
+    got = await repo.get_state_entry(org, ns, go_worker.WATERMARK)
+    assert got is not None and (got["value"], got["detail"]) == (C2, "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", [150, 60], ids=["before-the-last-move", "after-it"])
 @pytest.mark.parametrize("tier", ["go", "typescript"])
 async def test_a_file_a_batch_lists_stays_stale_when_no_mirror_here_ties_its_later_row(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, written: int
 ) -> None:
-    """The host that applies the batch of `2` holds no mirror of the entry. The fast tier
-    wrote `path` at `3`, from a host whose mirror is ahead, and `same` at `2`, both after
-    the watermark's last move, and the batch lists both. With no mirror to read `3`
-    against, `path` keeps reading stale, marked at `2` as a row the build did not compile;
-    `same`, indexed at the batch's commit, reads current."""
+    """The host that applies the batches holds no mirror of the entry. The fast tier wrote
+    `path` at `3`, from a host whose mirror is ahead, before or after a batch of `1` last
+    moved the watermark, and `same` at `2`; then a batch of `2` lists both. With no mirror
+    to read `3` against, `path` keeps reading stale, marked at `2` as a row the build did
+    not compile, whether the batch's apply checks its row (one older than the watermark)
+    or its move does; `same`, indexed at the batch's commit, reads current."""
     path, same = (GO_A, GO_B) if tier == "go" else (TS, "web/other.ts")
     org, ns = unique_org(f"scip-{tier}-no-mirror"), f"code-{tier}-no-mirror"
     _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"))
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [path, same], _ago(180), C1)
+    if written == 150:
+        _fast_tier_writes(ch_client, org, ns, [path], _ago(written), C3)
     await _upload(repo, org, ns, C1, path, same, producer=tier)
     await _apply_uploads(org, monkeypatch, _ago(120))
-    _fast_tier_writes(ch_client, org, ns, [path], _ago(60), C3)
+    if written == 60:
+        _fast_tier_writes(ch_client, org, ns, [path], _ago(written), C3)
     _fast_tier_writes(ch_client, org, ns, [same], _ago(60), C2)
     await _upload(repo, org, ns, C2, path, same, producer=tier)
     await _apply_uploads(org, monkeypatch, _ago(30))
