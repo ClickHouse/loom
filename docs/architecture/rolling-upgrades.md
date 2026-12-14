@@ -5594,7 +5594,7 @@ full stop covers it.
      `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-286. **Decision provenance is stored by N only** (no migration; three optional fields of
+287. **Decision provenance is stored by N only** (no migration; three optional fields of
      the built-in `decision` record schema): N-1 names `answered_via` on
      `decision.record` in `ignored_args` and stores the decision without it, so an
      in-session decision a client sends to N-1 is a plain decision. It names
@@ -5630,7 +5630,7 @@ full stop covers it.
      report until its next reported run. A rollback leaves the rows; nothing reads
      them, and N reads them again with their own time.
 
-286. **Checks are recorded by N only** (`loom.run_checks`, migration
+289. **Checks are recorded by N only** (`loom.run_checks`, migration
      `239_run_checks.sql`): N-1 answers 404 to `run.progress`, or, when it serves live
      state, stores the report's other fields and names `checks` in `ignored_args`; it
      drops `checks` on `run.complete` and names the field there too, so the close is
@@ -5722,7 +5722,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   provenance fields, and the base build records a decision into it after them. What N
   reads of its decision after the base build records an outcome on it is printed and not
   judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 286);
+  rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
