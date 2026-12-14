@@ -23,7 +23,10 @@ vi.mock("../api", async (importOriginal) => ({
   cancelIngestion: vi.fn(),
   listKnowledge: vi.fn(),
   liveRevision: vi.fn(),
+  listCollections: vi.fn(),
 }));
+// The cases of a held document are read only when an administrator opens them.
+vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
 vi.mock("../lib/errorWords", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/errorWords")>()),
   toastCommitted: vi.fn(),
@@ -36,6 +39,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 import { toast, toastError } from "../components/Toast";
 import { toastCommitted } from "../lib/errorWords";
 import {
+  type CollectionEntry,
   type KnowledgeUpload,
   type LiveRevision,
   addKnowledge,
@@ -44,11 +48,14 @@ import {
   type KnowledgeIngestStatus,
   knowledgeFormats,
   knowledgeIngestStatus,
+  listCollections,
   listKnowledge,
   liveRevision,
   uploadKnowledgeFile,
 } from "../api";
+import { readSuiteResults } from "../api/suiteResults";
 import { dayAt, dayBound } from "../components/DateRange";
+import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { ingestClock } from "../lib/fileIngest";
 import { ApiError } from "../lib/errors";
 import { MAX_READ } from "../lib/folderUpload";
@@ -156,7 +163,9 @@ describe("AddDocumentDialog", () => {
     cleanup();
     vi.resetAllMocks();
     ingestClock.sleep = realSleep;
-    useStore.setState({ whoami: null });
+    useStore.setState({ whoami: null, identity: null });
+    // The next case reads the collections afresh.
+    invalidateSharedCollections();
   });
 
   it("badges the file, uploads its bytes, ingests and follows the job until it publishes", async () => {
@@ -283,6 +292,14 @@ describe("AddDocumentDialog", () => {
       "Record passing results for this hash from a runner, under the document's address, then add again.",
     );
     expect(within(dialog).getByRole("link", { name: "Open suite finance" })).toBeInTheDocument();
+    // The administrator also opens the held text's cases; nothing is read before that, and
+    // a namespace asks for no collection.
+    expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(readSuiteResults).not.toHaveBeenCalled();
+    expect(listCollections).not.toHaveBeenCalled();
     // A later Add that fails for another reason clears the notice and shows that error.
     vi.mocked(addKnowledge).mockRejectedValueOnce(
       new ApiError({ status: 422, code: "INVALID_REQUEST", message: "the title is too long" }),
@@ -304,6 +321,104 @@ describe("AddDocumentDialog", () => {
       source_uri: "docs/refunds.md",
       title: "Refunds policy",
       content: "Refunds go to the lead.",
+    });
+  });
+
+  describe("a suite's hold on a document of a shared collection", () => {
+    const sha = "51".repeat(32);
+    const refusal = new ApiError({
+      status: 409,
+      code: "CHECKS_REQUIRED",
+      message: "'docs/refunds.md' is held by required regression suite 'finance' (revision 3, failed).",
+      detail: {
+        held: [
+          {
+            source_uri: "docs/refunds.md",
+            suite: "finance",
+            revision: 3,
+            state: "failed",
+            passed: 4,
+            failed: 2,
+            unavailable: 0,
+            content_sha256: sha,
+          },
+        ],
+        held_total: 1,
+      },
+    });
+    const handbook = (role: CollectionEntry["role"]): CollectionEntry => ({
+      namespace: "col-handbook",
+      parent: "",
+      personal: false,
+      role,
+      title: "Handbook",
+    });
+    const OTHERS = "An administrator of the namespace records passing results for this hash. Then add again.";
+
+    /** The dialog on the collection, on a page that shows the namespace `team`, after a
+     *  suite refused its pasted text. */
+    async function refusedInCollection() {
+      vi.mocked(addKnowledge).mockRejectedValueOnce(refusal);
+      useStore.setState({ identity: { org: "o", namespace: "team", agent: "loom-ui" } });
+      render(
+        <AddDocumentDialog
+          open
+          onOpenChange={vi.fn()}
+          identity={{ org: "o", namespace: "col-handbook" }}
+          onAdded={vi.fn()}
+        />,
+      );
+      const dialog = screen.getByRole("dialog");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("tab", { name: "Paste text" }));
+      await user.type(screen.getByLabelText("Content"), "Refunds go to the lead.");
+      await user.type(screen.getByLabelText(/^Source URI/), "docs/refunds.md");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      const notice = await within(dialog).findByRole("alert");
+      expect(notice).toHaveTextContent(`Content hash${sha}`);
+      return { dialog, notice };
+    }
+
+    // Fails if a document held in a collection offers no way to its suite because the page
+    // shows another place, or the link opens the picked namespace's suites.
+    it("a document held in a collection the page does not show offers its suites", async () => {
+      // No claim and no row of the role read: the collection's own row is what says admin.
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["USER"] } });
+      vi.mocked(listCollections).mockResolvedValue({ collections: [handbook("admin")], next_cursor: null });
+      const { dialog, notice } = await refusedInCollection();
+      const link = await within(notice).findByRole("link", { name: "Open suite finance" });
+      const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      expect(href.pathname).toBe("/admin/suites");
+      expect(href.searchParams.get("suites_of")).toBe("col-handbook");
+      expect(href.searchParams.get("suite")).toBe("finance");
+      expect(notice).toHaveTextContent(
+        "Record passing results for this hash from a runner, under the document's address, then add again.",
+      );
+      expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toBeInTheDocument();
+      expect(vi.mocked(listCollections).mock.calls.map(([org]) => org)).toEqual(["o"]);
+      expect(await axeViolations(dialog)).toEqual([]);
+    });
+
+    // Fails if an admin claim, which administers no collection on the server, is told the
+    // next act is theirs and offered cases the server refuses, or if a role that is not
+    // read yet is taken for an administrator's.
+    it("on a collection the collection's own role decides", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
+      vi.mocked(listCollections).mockReturnValue(new Promise((resolve) => (listed = resolve)));
+      const { dialog, notice } = await refusedInCollection();
+      const offered = () => [
+        within(dialog).queryByRole("link", { name: "Open suite finance" }),
+        within(dialog).queryByRole("button", { name: /^Show the cases/ }),
+      ];
+      // Before the list answers.
+      expect(notice).toHaveTextContent(OTHERS);
+      expect(offered()).toEqual([null, null]);
+      // The list answers: the reader writes to the collection and does not administer it.
+      await act(async () => listed({ collections: [handbook("writer")], next_cursor: null }));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(OTHERS);
+      expect(offered()).toEqual([null, null]);
+      expect(readSuiteResults).not.toHaveBeenCalled();
     });
   });
 

@@ -13,6 +13,7 @@ import {
   type IngestCancelResult,
   type LiveRevision,
   type RevisionGuard,
+  type Scope,
 } from "../api";
 import { dayAt, dayBound } from "../components/DateRange";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
@@ -31,7 +32,8 @@ import {
   overRevision,
   useOpenedRevision,
 } from "../lib/guardedWrite";
-import { useStore } from "../lib/state";
+import { useSharedCollections } from "../lib/collectionPlaces";
+import { suitesCollection } from "../lib/suitesPlace";
 import { useOpReason } from "../lib/useOpReason";
 import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -864,7 +866,7 @@ export function AddDocumentDialog({
             {/* The hold is the pasted text's: a file's job words its own in the line above, and
                 an error line is drawn alone. */}
             {hold && !error && mode === "paste" && (
-              <PastedTextHold hold={hold} namespace={identity.namespace} retry={replaceMode ? "save" : "add"} />
+              <PastedTextHold hold={hold} scope={identity} retry={replaceMode ? "save" : "add"} />
             )}
           </div>
           <ModalFooter>
@@ -893,13 +895,19 @@ export function AddDocumentDialog({
 }
 
 /** A suite's hold on the pasted text. Who is told to record results and offered the suite's
- *  page: an administrator of the place the document goes to, when the pages show that
- *  place. Mounted with the hold, so a dialog that meets none reads no role. */
-function PastedTextHold({ hold, namespace, retry }: { hold: SuiteHold; namespace: string; retry: "save" | "add" }) {
-  const pageNamespace = useStore((s) => s.identity?.namespace);
-  const reason = useOpReason("knowledge.suites.get", namespace);
-  const elsewhere = !!pageNamespace && namespace !== pageNamespace;
-  return <SuiteHoldNotice hold={hold} admin={!elsewhere && reason === null} retry={retry} />;
+ *  page and the text's cases: an administrator of the place the document goes to. On a
+ *  namespace that is the dashboard's role read. On a shared collection it is the
+ *  collection's own role, from the shared `collection.list` read: the server reaches a
+ *  collection through its grants alone, so an admin claim administers none, and a role
+ *  held through a parent or a group is in no other read. A row not read yet, or not
+ *  listed, is not an administrator's. Mounted with the hold, so a dialog that meets none
+ *  reads no role. */
+function PastedTextHold({ hold, scope, retry }: { hold: SuiteHold; scope: Scope; retry: "save" | "add" }) {
+  const collection = suitesCollection(scope.namespace);
+  const reason = useOpReason("knowledge.suites.get", scope.namespace);
+  const rows = useSharedCollections(collection ? scope.org : null);
+  const admin = collection ? rows?.find((c) => c.namespace === collection)?.role === "admin" : reason === null;
+  return <SuiteHoldNotice hold={hold} scope={scope} admin={admin} retry={retry} />;
 }
 
 /** What a Stop came to: a running job only stops before it publishes, and one that ended
