@@ -655,9 +655,7 @@ describe("MemoryInspector history paging and rows", () => {
     view.rerender(<MemoryInspector identity={identity} memoryKey="k2" onClose={() => {}} onChanged={() => {}} />);
     await waitFor(() => expect(historyRows().map((el) => el.dataset.historyRow)).toEqual(["m-other:42", "m-other:41"]));
     expect(olderButton()).not.toHaveAttribute("aria-busy");
-    answer(OLDEST_5);
-    await held;
-    await Promise.resolve();
+    await act(async () => answer(OLDEST_5));
     // The new memory lists its own rows only, and its button reads its own cursor.
     expect(historyRows().map((el) => el.dataset.historyRow)).toEqual(["m-other:42", "m-other:41"]);
     await userEvent.click(olderButton());
