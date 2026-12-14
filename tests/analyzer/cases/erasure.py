@@ -49,7 +49,7 @@ _ROWS = rows_by_substring(
         # delete of chunk rows renders. Before "count()", which it also holds.
         "count() AS term_rows": [{"term_rows": 0}],
         # The entity name prune finds one name of the user's that no one else holds, so its
-        # re-point, deletes and check render. The holders' read first, which holds both.
+        # re-point, deletes and check render.
         "{cands:Array(Tuple(String, String))}": [],
         "AS ns, toString(held) AS name FROM (": [{"ns": "n", "name": "x"}],
         "count()": [{"n": 1}],
