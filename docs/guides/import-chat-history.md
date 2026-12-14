@@ -2,9 +2,9 @@
 
 `loom ingest-transcript` copies an account export, a transcript file, or the sessions
 coding tools keep on this machine onto the conversation plane, one thread per
-conversation, so a later search can read those turns. A session import also has the
-server extract memories from Claude Code, Codex and Cursor sessions, as the coding-agent
-plugins do for a session they capture.
+conversation, so a later search can read those turns. With `--extract`, a session import
+also has the server extract memories from Claude Code, Codex and Cursor sessions, as the
+coding-agent plugins do for a session they capture.
 
 An export or a session stays on disk until you import it. The import writes nothing
 while the namespace has conversation logging off. Turn logging on first, import, then
@@ -109,7 +109,7 @@ off-the-record marks: run ledgers of local and coding (where the coding-agent pl
   gemini  0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90  2026-11-30  6 turns  9.1 KiB
   claude-code  5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13  2026-11-28  14 turns  48.2 KiB  (2 kept off the record)
 would import 2 session(s) (20 turns; 2 kept off the record; 0 skipped; 0 past retention) into local
-would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which calls the server's model; the count assumes the server has LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on); gemini sessions import their turns only
+would queue no extraction: --extract has the server extract memories from the 1 claude-code session(s) (memory.set_from_messages, which calls the server's model); a later run does not extract the turns this one stores
 dry run: nothing was written; re-run with --apply to write
 ```
 
@@ -123,14 +123,14 @@ session:
 $ loom ingest-transcript --namespace local --apply
 ...
 importing 2 session(s) into local (0 past retention)
-[1/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record, 1 queued for extraction
+[1/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record
 [2/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
 ✓ imported 2 session(s) (20 new turns) into local
-queued 1 extraction call(s): the server extracts memories from them in the background, tagged import-batch:imp_3c0d9a71e25b4f86
 undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
 ```
 
-Each session is one thread, whose id is the session id. Each turn keeps the time the tool
+Sessions are imported oldest first, by their last turn. Each session is one thread, whose
+id is the session id. Each turn keeps the time the tool
 recorded and carries `source_class` `imported`, the client id in `metadata.source` and the
 run's batch id in `metadata.import_batch`. A second run writes only the turns that are
 new. While a scan or the off-the-record check runs longer than two seconds, a terminal
@@ -148,10 +148,10 @@ composer or agent id, so one the
 The import knows a session the plugin captured only by the plugin's turns in its thread.
 The plugins extract a session whether or not conversation logging is on, and logging is
 off by default, so a session the plugin captured before you turned logging on has no
-turns there: the import stores it and queues its extraction again, one more model call
-per window. To leave those sessions out of the extraction, run the import with `--until`
-set to the day before the plugin was installed, then again with `--since` set to that day
-and `--no-extract`.
+turns there: the import stores it, and with `--extract` queues its extraction again, one
+more model call per window. To leave those sessions out of the extraction, run the import
+with `--extract` and `--until` set to the day before the plugin was installed, then again
+without `--extract` and with `--since` set to that day.
 
 `--agent` names the one agent the import writes as. It refuses `*` and `-`, and the agent
 the plugin records a Claude Code or Codex session as (`LOOM_AGENT`, `agent` in
@@ -170,22 +170,37 @@ only the last turn's time counts. Run the import again once the session is close
 
 ### Memories from the imported sessions
 
-For each Claude Code, Codex or Cursor session, `--apply` queues a
+With `--extract`, `--apply` also queues, for each Claude Code, Codex or Cursor session, a
 `memory.set_from_messages` call per window of turns, as the plugins do: up to 200 turns
 and 120,000 characters a window, each message cut to 6,000 characters, with up to 20
 earlier turns of the session as context, none of them older than the namespace's
-conversation retention. A window shorter than two turns, without a user
-turn, or under 40 bytes of text is not sent. When the last window of a long session would
-be one of those (its 201st turn alone, or the turns after its last prompt), the window
-before it gives up as few turns as make it one the plugins send. The other clients'
-sessions import their turns only. `--apply` takes the sessions oldest first, and each
-session's windows in order. A call carries the date of its window's last turn, and the
-server extracts a namespace's queued calls by that date, then in the order queued, so it
-reads what was said in the order it was said. The dry run says how many calls `--apply`
-would queue: each one calls the server's model. With a token and `--namespace` it first
-checks, as `--apply` does, that the server's build takes the declared class, and names
-the sessions `--apply` would hold back when it does not (below). Whether the server has
-the setting below on, no call of a dry run reads, so its count assumes it is.
+conversation retention. A window shorter than two turns, without a user turn, or under 40
+bytes of text is not sent. When the last window of a long session would be one of those
+(its 201st turn alone, or the turns after its last prompt), the window before it gives up
+as few turns as make it one the plugins send. The other clients' sessions import their
+turns only.
+
+```console
+$ loom ingest-transcript --namespace local --extract --apply
+...
+importing 2 session(s) into local (0 past retention)
+[1/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record, 1 queued for extraction
+[2/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
+✓ imported 2 session(s) (20 new turns) into local
+queued 1 extraction call(s): the server extracts memories from them in the background, tagged import-batch:imp_3c0d9a71e25b4f86
+undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+```
+
+A session's windows are queued in order, each carrying the date of its last turn, and the
+server takes a namespace's queued calls in the order queued, so it reads each session in
+the order it was said. Sessions are taken in the order of their last turns and are not
+interleaved: of two sessions that overlap in time, the server reads the one that ended
+first in full, then the other, whose first turns may be older. The dry run with
+`--extract` says how many calls `--apply --extract` would queue: each one calls the
+server's model. With a token and `--namespace` it first checks, as `--apply` does, that
+the server's build takes the declared class, and names the sessions `--apply` would hold
+back when it does not (below). Whether the server has the setting below on, no call of a
+dry run reads, so its count assumes it is.
 
 Every memory the server stores from them carries `source_class` `imported` and the tags
 `source:<client>` and `import-batch:<batch id>`. While the session's folder is still on
@@ -208,17 +223,18 @@ memory rather than a new version of a stored idea.
 
 The server must take the declared class, and have
 [`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`](../reference/configuration.md#extraction)
-on. A later run does not extract turns it finds stored, so `--apply` writes no turn it
-would extract while the server cannot store its memories `imported`. It learns that from
-the capability check before the first session, when the server's build does not take the
-field (`this server does not take source_class on memory.set_from_messages`), or from the
-answer to a window: the setting's refusal (`extraction is off on this server`), or a
-replica that ignored the field (below). From then on it skips each Claude Code, Codex and
-Cursor session as `not imported: <cause>`, and the rest of the session it was importing,
-imports the other clients' sessions, and exits with code 4 after a line that names the
-cause, the operator's step and `--no-extract`. Run it again once the server takes the field with the setting on, or with
-`--no-extract` to import the turns only. A rerun extracts only the turns the session
-gained since.
+on. A later run does not extract turns it finds stored, so `--apply --extract` writes no
+turn it would extract while the server cannot store its memories `imported`. It learns
+that from the capability check before the first session, when the server's build does not
+take the field (`this server does not take source_class on memory.set_from_messages`), or
+from the answer to a window: the setting's refusal (`extraction is off on this server`),
+or a replica that ignored the field (below). From then on it skips each session that has
+a window to extract as `not imported: <cause>`, and the rest of the session it was
+importing. It imports the other clients' sessions, and the sessions with nothing to
+extract, such as one whose turns the namespace holds already, and exits with code 4 after
+a line that names the cause, the operator's step and the run without `--extract`. Run it
+again once the server takes the field with the setting on, or without `--extract` to
+import the turns only. A rerun extracts only the turns the session gained since.
 
 A run that queued an extraction call and then stopped, after an error or Ctrl-C, still
 prints its `queued` line with the batch's tag: the server extracts those calls whatever
@@ -229,7 +245,9 @@ the field while the one that takes a call does not. That replica queues the call
 memories from it are stored `extracted`. The import names that call's queue id, writes
 that window's turns, so a rerun does not queue it again, and holds back the rest as
 above, with the cause `a server replica does not take source_class on
-memory.set_from_messages`. The memories of that call carry the batch's tag.
+memory.set_from_messages`. It exits with code 4 even when that was the last window, after
+a line that names the queue ids of those calls and the batch's tag, which their memories
+carry.
 
 ### Undo an import
 
@@ -406,7 +424,7 @@ Ranking and the excerpt length are in
   ([`conversation.delete`](../reference/operations/conversation.md#conversationdelete),
   as the writer who imported it or an admin) if you need to load a corrected copy. A
   deleted session, or one an erasure removed, leaves no turn behind, so a later session
-  import stores it and extracts it again.
+  import stores it again, and with `--extract` extracts it again.
 - **A turn whose embed failed is found by its words only.** The import still stores it,
   and prints `N turn(s) not searchable by meaning (embed failed)` after its summary (and
   in the line of each session). A session or zip import, or a `.jsonl` file, embeds those
@@ -431,9 +449,19 @@ Ranking and the excerpt length are in
 - **The plugin's namespace is resolved in this shell.** The import reads `LOOM_NAMESPACE`,
   `~/.loom/config.json` and its own token, as the plugin does. A session the plugin
   recorded under another namespace is checked against its local span record only.
-- **Extraction runs on the server's model** for every window `--apply` queues. A turn
-  older than the namespace's conversation retention is neither stored nor sent for
+- **Extraction runs on the server's model** for every window `--apply --extract` queues.
+  A turn older than the namespace's conversation retention is neither stored nor sent for
   extraction. See [extraction](../features/memory/extraction.md).
+- **Stored turns are not extracted later.** `--extract` cuts its windows from the turns
+  the namespace does not hold yet, so it does not extract a session whose turns a run
+  without `--extract` stored, or an earlier build of the command. To extract one, delete
+  the session with
+  [`conversation.delete`](../reference/operations/conversation.md#conversationdelete) and
+  import it again with `--extract`.
+- **`--extract` reads every stored turn of the sessions it takes.** To find the turns not
+  stored yet, it reads each session's thread in full, the text of every turn included,
+  in the dry run as in `--apply`. A rerun over months of imported sessions downloads
+  each of them again; narrow it with `--since`, `--project` or `--client`.
 - **What the session's own Loom calls wrote can be stored again.** The plugins send the
   text a session's Loom tool calls wrote or were served with each window, and the server
   drops a fact that restates it. The import reads turns, not tool calls, so it sends

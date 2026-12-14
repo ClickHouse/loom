@@ -71,6 +71,9 @@ from tests.unit.transcript_source_fixtures import (
 TOKEN = "tok-12345678"
 APPLY = ("--namespace", "n", "--token", TOKEN, "--apply")
 LISTED = ("--namespace", "n", "--token", TOKEN)
+# The same, with the memory extraction of the turns written.
+EXTRACT = ("--extract", *APPLY)
+EXTRACT_LISTED = ("--extract", *LISTED)
 TURNS = [("user", "hello"), ("assistant", "hi there")]
 UNDO = "imp_0123456789abcdef"
 
@@ -289,8 +292,9 @@ def test_dry_run_lists_sessions_per_project_with_size_date_and_target(
         f"  claude-code  c1  {c1_day}  2 turns  {format_bytes(c1.stat().st_size)}",
         "would import 3 session(s) (6 turns; 0 kept off the record; 0 skipped; 0 past "
         "retention) into n",
-        "would queue 0 extraction call(s) for 0 session(s) (memory.set_from_messages, which "
-        "calls the server's model); gemini sessions import their turns only",
+        "would queue no extraction: --extract has the server extract memories from the 2 "
+        "claude-code, codex session(s) (memory.set_from_messages, which calls the server's "
+        "model); a later run does not extract the turns this one stores",
     ]
 
 
@@ -1284,7 +1288,7 @@ def test_a_long_session_is_extracted_in_windows_queued_before_their_turns(
     turns' msg ids, the turns before it as context, the client's and the batch's tags,
     and the imported class."""
     write_claude_session(home, "s1", _said(450))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     out = _out(capsys)
     line = "[1/1] claude-code s1: 450 new, 0 already stored, 0 skipped, 3 queued for extraction"
     assert line in out
@@ -1322,7 +1326,7 @@ def test_an_import_never_holds_its_memories_for_capture_review(
     monkeypatch.setenv("LOOM_CAPTURE_REVIEW", "on")
     write_claude_session(home, "s1", _said(450))
     write_codex_session(home, "x1", _said(450))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     bodies = _queued(srv)
     assert len(bodies) == 6
     for b in bodies:
@@ -1338,7 +1342,7 @@ def test_the_end_of_a_long_session_is_extracted(home: Path, srv: Server) -> None
     write_claude_session(home, "s1", _said(201))
     done = [("assistant", f"step {i}: ran the whole test suite and it passes") for i in range(5)]
     write_codex_session(home, "x1", _said(200) + done)
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     by_session: dict[str, list[dict[str, Any]]] = {}
     for b in _queued(srv):
         by_session.setdefault(b["session_id"], []).append(b)
@@ -1373,7 +1377,7 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     write_claude_session(home, "s2", _said(4), cwd=str(local))
     write_claude_session(home, "s3", _said(4), cwd=str(plain))
     write_codex_session(home, "x1", _said(4))  # /work/app: no such folder here
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
     assert tags == {
@@ -1402,7 +1406,7 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     monkeypatch.setenv("LOOM_REPO_REMOTE", override)
     monkeypatch.setenv("LOOM_PROJECT_NAME", "renamed")
     monkeypatch.chdir(tmp_path / "here")
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
     assert tags == {
         "here": ["project:renamed", repo_tag(override)],
@@ -1419,7 +1423,7 @@ def test_windows_stay_within_the_ops_limits(home: Path, srv: Server) -> None:
 
     long = [(role, f"{text} " + "detail " * 1500) for role, text in _said(50)]
     write_codex_session(home, "x1", long)
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     bodies = _queued(srv)
     assert [len(b["messages"]) for b in bodies] == [20, 20, 10]
     for b in bodies:
@@ -1435,7 +1439,7 @@ def test_windows_are_sized_on_the_redacted_text(home: Path, srv: Server) -> None
     # Split so the repository's secret scan does not read it as a key.
     key = "-----BEGIN " + "PRIVATE KEY-----\n" + "A" * 5000 + "\n-----END " + "PRIVATE KEY-----"
     write_claude_session(home, "s1", [(r, f"{t} {key}") for r, t in _said(25)])
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     [body] = _queued(srv)
     assert len(body["messages"]) == 25
     assert all("AAAA" not in m["content"] for m in body["messages"])
@@ -1448,15 +1452,15 @@ def test_a_rerun_extracts_only_the_turns_the_session_gained(
     session gained since: the import reads every turn the thread holds, page by page."""
     monkeypatch.setattr(_ingest_http, "_THREAD_PAGE", 3)
     write_claude_session(home, "s1", _said(10))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     first = _ids(_queued(srv)[0]["messages"])
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     assert len(_queued(srv)) == 1  # the same session again queues nothing
     write_claude_session(home, "s1", _said(14))
     capsys.readouterr()
-    assert _run("--discover", *LISTED) == 0
+    assert _run("--discover", *EXTRACT_LISTED) == 0
     assert "would queue 1 extraction call(s) for 1 session(s)" in "\n".join(_out(capsys))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     assert (
         "[1/1] claude-code s1: 4 new, 10 already stored, 0 skipped, 1 queued for extraction"
         in _out(capsys)
@@ -1474,10 +1478,10 @@ def test_a_rerun_after_a_failed_queue_queues_the_window_again(
     write_claude_session(home, "s1", _said(4))
     write_codex_session(home, "x1", _said(4))
     srv.queue_failures = 1
-    assert _run("--discover", "--client", "claude-code", *APPLY) == 6
+    assert _run("--discover", "--client", "claude-code", *EXTRACT) == 6
     assert "ERROR: queueing extraction of s1 failed: HTTP 503" in capsys.readouterr().err
     assert srv.posted("conversation.import") == []
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     assert sorted(b["session_id"] for b in _queued(srv)) == ["s1", "s1", "x1"]
     assert len(srv.rows) == 8
 
@@ -1495,7 +1499,7 @@ def test_turns_past_retention_are_not_extracted(home: Path, srv: Server) -> None
     for i, r in enumerate(records[4:]):
         r["timestamp"] = (now - timedelta(hours=1, seconds=-i)).isoformat()
     path.write_text("".join(json.dumps(r) + "\n" for r in records))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     [body] = _queued(srv)
     assert body["session_id"] == "spans"
     assert [m["content"] for m in body["messages"]] == [t for _, t in _said(4, start=4)]
@@ -1510,7 +1514,7 @@ def test_extraction_off_on_the_server_holds_back_the_sessions_it_would_extract(
     never extracts them), or stops importing the sessions that import their turns only.
     The refused session and every later session to extract are held back and named,
     the Gemini CLI sessions before and after them are imported, and the run exits 4
-    with the line that names the setting and `--no-extract`."""
+    with the line that names the setting and the run without `--extract`."""
     srv.extraction_on = False
     now = datetime.now(UTC)
     write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
@@ -1518,18 +1522,18 @@ def test_extraction_off_on_the_server_holds_back_the_sessions_it_would_extract(
     write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=2))
     later = gemini_messages(_said(4), start=now - timedelta(hours=1))
     write_gemini_json(home / ".gemini", "app2", "g2", later)
-    assert _run("--discover", *APPLY) == 4
+    assert _run("--discover", *EXTRACT) == 4
     captured = capsys.readouterr()
     out = captured.out.splitlines()
     assert f"[2/4] claude-code s1: skipped: {OFF_HELD}" in out
     assert f"[3/4] codex x1: skipped: {OFF_HELD}" in out
     assert _ingest_sessions.held_line(_ingest_sessions.OFF, 2) in captured.err
-    for named in ("LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS", "--no-extract"):
+    for named in ("LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS", "without --extract"):
         assert named in _ingest_sessions.held_line(_ingest_sessions.OFF, 2)
     assert len(_queued(srv)) == 1  # the first window of s1 only
     assert {tid for tid, _ in srv.rows} == {"g1", "g2"}
     assert UNDO_LINE.match(out[-1])
-    assert _run("--discover", "--no-extract", *APPLY) == 0
+    assert _run("--discover", *APPLY) == 0
     assert len(_queued(srv)) == 1 and len(srv.rows) == 462
 
 
@@ -1550,14 +1554,14 @@ def test_a_refusal_mid_session_holds_back_the_rest_of_it(
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(urllib.request, "urlopen", setting_off_after_one)
-        assert _run("--discover", *APPLY) == 4
+        assert _run("--discover", *EXTRACT) == 4
     assert len(srv.rows) == 200
     assert (
         "[1/1] claude-code s1: 200 new, 0 already stored, 0 skipped, 1 queued for "
         f"extraction; the rest {OFF_HELD}"
     ) in _out(capsys)
     srv.extraction_on = True
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     assert len(srv.rows) == 450
     assert [len(b["messages"]) for b in _queued(srv)] == [200, 200, 200, 50]
 
@@ -1569,7 +1573,7 @@ def test_the_dry_run_count_assumes_the_setting_is_on(
     setting says, promises extraction without saying it needs the setting on."""
     srv.extraction_on = False
     write_claude_session(home, "s1", _said(4))
-    assert _run("--discover", *LISTED) == 0
+    assert _run("--discover", *EXTRACT_LISTED) == 0
     assert _out(capsys)[-1] == (
         "would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
         f"calls the server's model{ASSUMES})"
@@ -1586,12 +1590,12 @@ def test_turns_an_undo_removed_are_not_extracted_again(
     extracts none of them (`_without_removed_turns`) and answers without a queue id, so
     no run queues them, however many follow."""
     write_claude_session(home, "s1", _said(450))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     assert srv.remove_batch(batch) == 450
     capsys.readouterr()
     for _ in range(2):
-        assert _run("--discover", *APPLY) == 0
+        assert _run("--discover", *EXTRACT) == 0
         out = _out(capsys)
         assert "[1/1] claude-code s1: 0 new, 0 already stored, 450 skipped" in out
         assert not any(line.startswith("queued ") for line in out)
@@ -1606,7 +1610,7 @@ def test_a_stopped_run_names_the_extraction_it_queued(
     its memories are found: the undo removes turns, not those memories."""
     write_claude_session(home, "s1", _said(4))
     _interrupt(monkeypatch, srv, "conversation.import", 1)
-    assert _run("--discover", *APPLY) == 130
+    assert _run("--discover", *EXTRACT) == 130
     out = _out(capsys)
     [queued] = [line for line in out if line.startswith("queued ")]
     assert re.fullmatch(
@@ -1616,7 +1620,7 @@ def test_a_stopped_run_names_the_extraction_it_queued(
     )
     monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
     srv.conflict = True
-    assert _run("--discover", *APPLY) == 6
+    assert _run("--discover", *EXTRACT) == 6
     assert any(line.startswith("queued 1 extraction call(s)") for line in _out(capsys))
 
 
@@ -1627,13 +1631,14 @@ def test_a_server_without_the_field_gets_no_extraction(
     memories would be stored `extracted`), or writes the turns of a session it would
     extract (a later run finds them stored and never extracts them). The sessions to
     extract are held back, the Gemini CLI session is imported, and the run exits 4 with
-    the line that names the cause and `--no-extract`, which then imports the rest."""
+    the line that names the cause and the run without `--extract`, which then imports
+    the rest."""
     srv.takes_source_class = False
     now = datetime.now(UTC)
     write_claude_session(home, "s1", _said(4), start=now - timedelta(hours=3))
     write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=2))
     write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
-    assert _run("--discover", *APPLY) == 4
+    assert _run("--discover", *EXTRACT) == 4
     captured = capsys.readouterr()
     out = captured.out.splitlines()
     unsupported = _ingest_sessions.UNSUPPORTED
@@ -1642,7 +1647,7 @@ def test_a_server_without_the_field_gets_no_extraction(
     assert _ingest_sessions.held_line(unsupported, 2) in captured.err
     assert "would store their memories as extracted" in unsupported.fix
     assert _queued(srv) == [] and {tid for tid, _ in srv.rows} == {"g1"}
-    assert _run("--discover", "--no-extract", *APPLY) == 0
+    assert _run("--discover", *APPLY) == 0
     assert _queued(srv) == [] and len(srv.rows) == 12
 
 
@@ -1661,7 +1666,7 @@ def test_a_replica_that_ignores_the_field_is_named_with_its_queued_call(
     write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=2))
     later = gemini_messages(_said(4), start=now - timedelta(hours=1))
     write_gemini_json(home / ".gemini", "app", "g1", later)
-    assert _run("--discover", *APPLY) == 4
+    assert _run("--discover", *EXTRACT) == 4
     captured = capsys.readouterr()
     out = captured.out.splitlines()
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
@@ -1675,26 +1680,34 @@ def test_a_replica_that_ignores_the_field_is_named_with_its_queued_call(
     )
     assert f"[2/3] codex x1: skipped: {held}" in out
     assert _ingest_sessions.held_line(ignored, 2) in captured.err
+    assert _ingest_sessions.mixed_line(["q"], batch) in captured.err
     assert len(_queued(srv)) == 1
     assert sorted({tid for tid, _ in srv.rows}) == ["g1", "s1"] and len(srv.rows) == 204
 
 
-def test_a_replica_that_ignores_the_last_windows_field_leaves_no_session_held(
+def test_a_replica_that_ignores_the_last_windows_field_holds_nothing_and_exits_4(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a session whose last window an older replica queued is reported held
-    back, or its turns after that window are left unwritten: no window of it is left to
-    extract, and the call it queued is named."""
+    back, or its turns after that window are left unwritten (no window of it is left to
+    extract), or when the run exits 0: that call's memories are stored `extracted`, and
+    a script that reads the exit status alone would take the import for a clean one.
+    The closing line names the call's queue id and the batch's tag."""
     srv.takes_source_class, srv.mixed_fleet = False, True
     done = [("assistant", "ok")] * 3  # after the last window: too little to extract alone
     write_claude_session(home, "s1", _said(4) + done)
-    assert _run("--discover", *APPLY) == 0
-    out = _out(capsys)
+    assert _run("--discover", *EXTRACT) == 4
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
     assert any(line.startswith("a server replica that does not take source_class") for line in out)
     assert (
         "[1/1] claude-code s1: 7 new, 0 already stored, 0 skipped, 1 queued for extraction" in out
     )
     assert len(_queued(srv)) == 1 and len(srv.rows) == 7
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    closing = _ingest_sessions.mixed_line(["q"], batch)
+    assert captured.err.strip() == closing  # no session held back
+    assert "call(s) q: " in closing and f"tag import-batch:{batch}" in closing
 
 
 def test_the_dry_run_names_the_sessions_a_server_without_the_field_holds_back(
@@ -1702,15 +1715,50 @@ def test_the_dry_run_names_the_sessions_a_server_without_the_field_holds_back(
 ) -> None:
     srv.takes_source_class = False
     write_claude_session(home, "s1", _said(4))
-    assert _run("--discover", *LISTED) == 0
+    assert _run("--discover", *EXTRACT_LISTED) == 0
     out = _out(capsys)
     cause = _ingest_sessions.UNSUPPORTED.cause
     [line] = [x for x in out if x.startswith("  claude-code  s1  ")]
     assert line.endswith(f"(skipped: not imported: {cause})")
     assert out[-1] == (
-        f"would queue no extraction: {cause}, so --apply holds back 1 session(s) to extract; "
-        "--no-extract imports their turns only"
+        f"would queue no extraction: {cause}, so --apply --extract holds back 1 session(s) to "
+        "extract; --apply without --extract imports their turns only"
     )
+
+
+def test_a_hold_leaves_out_only_the_sessions_with_a_window_to_extract(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server without the field holds back a session that has nothing to
+    extract: one whose turns the thread holds already, or one the plugin recorded, which
+    is skipped as recorded. Either is counted in the closing line and named `not
+    imported`, though a rerun with the setting on, or without --extract, changes
+    nothing for it."""
+    now = datetime.now(UTC)
+    write_claude_session(home, "stored", _said(4), start=now - timedelta(hours=3))
+    assert _run("--discover", *APPLY) == 0
+    write_claude_session(home, "captured", _said(4), start=now - timedelta(hours=2))
+    srv.rows[("captured", "p1")] = {"agent": "claude-code", "msg_id": "p1"}
+    write_claude_session(home, "new", _said(4), start=now - timedelta(hours=1))
+    srv.takes_source_class = False
+    capsys.readouterr()
+    assert _run("--discover", *EXTRACT_LISTED) == 0
+    listed = _out(capsys)
+    cause = _ingest_sessions.UNSUPPORTED.cause
+    assert [x for x in listed if "not imported" in x] == [
+        x for x in listed if x.startswith("  claude-code  new  ")
+    ]
+    assert "so --apply --extract holds back 1 session(s) to extract" in listed[-1]
+    assert _run("--discover", *EXTRACT) == 4
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    assert "[1/3] claude-code stored: 0 new, 4 already stored, 0 skipped" in out
+    assert "[2/3] claude-code captured: skipped: already recorded in n by another agent, " in (
+        "\n".join(out)
+    )
+    assert f"[3/3] claude-code new: skipped: not imported: {cause}" in out
+    assert captured.err.strip() == _ingest_sessions.held_line(_ingest_sessions.UNSUPPORTED, 1)
+    assert _queued(srv) == []
 
 
 def test_a_thread_that_cannot_be_read_stops_the_run_with_what_it_queued(
@@ -1724,10 +1772,10 @@ def test_a_thread_that_cannot_be_read_stops_the_run_with_what_it_queued(
     write_claude_session(home, "s1", _said(4), start=now - timedelta(hours=2))
     write_claude_session(home, "s2", _said(4), start=now - timedelta(hours=1))
     srv.unreadable = {"s2"}
-    assert _run("--discover", *LISTED) == 6
+    assert _run("--discover", *EXTRACT_LISTED) == 6
     assert "ERROR: could not read thread s2: HTTP 500" in capsys.readouterr().err
     assert _queued(srv) == [] and srv.rows == {}
-    assert _run("--discover", *APPLY) == 6
+    assert _run("--discover", *EXTRACT) == 6
     applied = capsys.readouterr()
     assert "ERROR: could not read thread s2: HTTP 500" in applied.err
     out = applied.out.splitlines()
@@ -1746,19 +1794,37 @@ def test_an_error_names_the_turn_by_its_place_in_the_session(
     """Fails when a turn after the first window is named by its place in its window."""
     srv.conflict_after = 250
     write_claude_session(home, "s1", _said(450))
-    assert _run("--discover", *APPLY) == 6
+    assert _run("--discover", *EXTRACT) == 6
     assert "ERROR: thread s1 turn 250 failed: HTTP 409" in capsys.readouterr().err
 
 
-def test_no_extract_imports_the_turns_only(
-    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+def test_without_extract_the_import_writes_the_turns_only(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    """Fails when an import without --extract queues extraction, or reads whether the
+    server takes the declared class: its outcome is the turns alone, whatever the
+    server's setting. The dry run says what --extract would add, and that a later run
+    does not extract the turns this one stores. --extract with --undo or --file is
+    refused."""
+    srv.takes_source_class = False
     write_claude_session(home, "s1", _said(4))
-    assert _run("--discover", "--no-extract", *LISTED) == 0
-    assert "would queue no extraction (--no-extract)" in _out(capsys)
-    assert _run("--discover", "--no-extract", *APPLY) == 0
-    assert _queued(srv) == [] and len(srv.rows) == 4
-    assert _run("--undo", UNDO, "--no-extract", *LISTED) == 2
+    write_codex_session(home, "x1", _said(4))
+    assert _run("--discover", *LISTED) == 0
+    assert _out(capsys)[-1] == (
+        "would queue no extraction: --extract has the server extract memories from the 2 "
+        "claude-code, codex session(s) (memory.set_from_messages, which calls the server's "
+        "model); a later run does not extract the turns this one stores"
+    )
+    assert _run("--discover", *APPLY) == 0
+    assert _queued(srv) == [] and len(srv.rows) == 8
+    assert not [x for x in _out(capsys) if "extract" in x]
+    assert _run("--undo", UNDO, "--extract", *LISTED) == 2
+    assert capsys.readouterr().err.strip() == "ERROR: --undo takes only --namespace and --apply"
+    src = tmp_path / "t.md"
+    src.write_text("# user\nhi\n# assistant\nhello\n")
+    assert _run("--file", str(src), "--extract", "--namespace", "n", "--token", TOKEN) == 2
+    refused = capsys.readouterr().err.strip()
+    assert refused == "ERROR: --extract applies to session imports, not to --file"
 
 
 def test_only_the_clients_the_server_reads_as_coding_captures_are_extracted(
@@ -1769,12 +1835,12 @@ def test_only_the_clients_the_server_reads_as_coding_captures_are_extracted(
     LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false, would not apply to it."""
     write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
     write_cursor_state_db(vscode_user(home, "Cursor"), [cursor_composer("cu1", _said(4))])
-    assert _run("--discover", *LISTED) == 0
+    assert _run("--discover", *EXTRACT_LISTED) == 0
     assert (
         "would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
         f"calls the server's model{ASSUMES}); gemini sessions import their turns only"
     ) in _out(capsys)
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     assert [b["extra_tags"][0] for b in _queued(srv)] == ["source:cursor"]
 
 
@@ -1783,14 +1849,14 @@ def test_the_dry_run_states_the_extraction_count(
 ) -> None:
     write_claude_session(home, "s1", _said(450))
     write_codex_session(home, "x1", _said(1))  # too little to extract
-    assert _run("--discover", *LISTED) == 0
+    assert _run("--discover", *EXTRACT_LISTED) == 0
     out = _out(capsys)
     assert out[-1] == (
         "would queue 3 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
         f"calls the server's model{ASSUMES})"
     )
     monkeypatch.setattr(urllib.request, "urlopen", _no_network)
-    assert _run("--discover", "--namespace", "n") == 0
+    assert _run("--discover", "--extract", "--namespace", "n") == 0
     assert _out(capsys)[-1].endswith(
         "; turns already stored not checked without a token and --namespace"
     )
@@ -1821,9 +1887,9 @@ def test_a_session_imported_before_is_not_taken_for_a_capture(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_claude_session(home, "s1", _said(4))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     write_claude_session(home, "s1", _said(6))
-    assert _run("--discover", *APPLY) == 0
+    assert _run("--discover", *EXTRACT) == 0
     line = "[1/1] claude-code s1: 2 new, 4 already stored, 0 skipped, 1 queued for extraction"
     assert line in _out(capsys)
 

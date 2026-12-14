@@ -373,7 +373,9 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
     """A request to forget in a declared window retires the row an earlier declared window
     of its own session stored, which then reads as missing, and leaves the rows of the
     same key that another session of the import's agent, and another agent, stored: what
-    the user said there may postdate the request. Every row is read back by its id."""
+    the user said there may postdate the request. Those rows carry the same declared
+    class, so only the read under the request's exact identity keeps them live. Every
+    row is read back by its id."""
     who = {"org": me["org"], "namespace": me["namespace"], "user_id": "-"}
     window = {**who, "agent": "ingest-cli", "session_id": "s1", "source_class": "imported"}
     stated = "My dog Bowie is seven years old."
@@ -395,7 +397,14 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
     assert (own["session_id"], own["source_class"]) == ("s1", "imported"), own
     key, kept = own["memory_key"], []
     for agent, session in (("ingest-cli", "s2"), ("claude-code", "s1")):
-        body = {**who, "agent": agent, "session_id": session, "memory_key": key, "value": stated}
+        body = {
+            **who,
+            "agent": agent,
+            "session_id": session,
+            "memory_key": key,
+            "value": stated,
+            "source_class": "imported",
+        }
         r = _post(url, "/v1/memory.set", body, me["token"])
         assert r.status_code == 200, r.text
         kept.append(r.json()["memory_id"])
@@ -407,4 +416,5 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
     assert read(own["memory_id"])["found"] is False
     for memory_id in kept:
         row = read(memory_id)
-        assert (row["found"], row["memory_key"], row["value"]) == (True, key, stated), row
+        got = (row["found"], row["memory_key"], row["value"], row["source_class"])
+        assert got == (True, key, stated, "imported"), row

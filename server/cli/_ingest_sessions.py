@@ -113,7 +113,7 @@ _UNDO_ALONE: Final = (
     "list",
     "title",
     "select",
-    "no_extract",
+    "extract",
 )
 NO_TOKEN = f"ERROR: {NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY."
 EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .zip export."
@@ -162,8 +162,17 @@ def held_line(hold: Hold, held: int) -> str:
     """The run's closing error once it held back `held` sessions to extract."""
     return (
         f"ERROR: {hold.cause}, so {held} session(s) to extract were not imported, or not in "
-        f"full. {hold.fix} Then run it again, or run it now with --no-extract to import their "
-        "turns only: a later run does not extract the turns it finds stored."
+        f"full. {hold.fix} Then run it again, or run it now without --extract to import "
+        "their turns only: a later run does not extract the turns it finds stored."
+    )
+
+
+def mixed_line(queue_ids: Sequence[str], batch: str) -> str:
+    """The run's closing error once a replica that ignored the field queued a call."""
+    return (
+        "ERROR: a server replica that does not take source_class on memory.set_from_messages "
+        f"queued extraction call(s) {', '.join(queue_ids)}: their memories are stored as "
+        f"extracted, not imported, with the tag import-batch:{batch}. {_UPGRADE}"
     )
 
 
@@ -317,6 +326,8 @@ def prepare_args(args: argparse.Namespace) -> int | None:
         return _usage("--thread-id names the thread of one --file")
     if file and _arg(args, "retention_days") is not None:
         return _usage("--retention-days applies to session imports, not to --file")
+    if file and _arg(args, "extract"):
+        return _usage("--extract applies to session imports, not to --file")
     export_only = _arg(args, "list") or any(str(_arg(args, n) or "") for n in ("title", "select"))
     dated = any(str(_arg(args, n) or "").strip() for n in ("since", "until"))
     if (export_only and not zip_file) or (dated and file and not zip_file):
@@ -626,11 +637,15 @@ class _Run:
     who: Readers | None = None
     plugin_sessions: int = 0
     checked: int = 0
-    extract: bool = True  # queue memory extraction: off with --no-extract
+    extract: bool = False  # queue memory extraction: on with --extract
     # Set once the run finds the server cannot store the memories `imported`: from then on
-    # the sessions to extract are held back (`held` counts them), and the run exits 4.
+    # the sessions with a window to extract are held back (`held` counts them), and the
+    # run exits 4.
     hold: Hold | None = None
     held: int = 0
+    # The queue ids of the calls a replica that ignored the field queued: their memories
+    # are stored `extracted`, and the run exits 4.
+    ignored: list[str] = field(default_factory=list)
     scopes: dict[str, list[str]] = field(default_factory=dict)  # project -> its scope tags
     # The checkout the run started in; None outside one.
     here: Path | None = None
@@ -712,10 +727,9 @@ class _ThreadUnread(Exception):
 
 
 def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
-    """One session's turns to send, or why it is skipped whole: held back when it is one
-    to extract and the run holds those back (`run.hold`)."""
-    if run.held_back and extracts(info.client):
-        return _Prepared([], skip=run.held_back, held=True)
+    """One session's turns to send, or why it is skipped whole: held back when it has a
+    window to extract and the run holds those back (`run.hold`). A session with none,
+    such as one whose turns the thread holds, imports as it would with the hold off."""
     c = client(info.client)
     view = OffView()
     if c.plugin:
@@ -737,7 +751,10 @@ def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
     if reason:
         return _Prepared([], skip=reason)
     turns, off = session_export_turns(info, raw or [], token=run.target.token, view=view)
-    return _against_thread(run, info, _Prepared(turns, off))
+    p = _against_thread(run, info, _Prepared(turns, off))
+    if run.held_back and p.windows:
+        return _Prepared([], skip=run.held_back, held=True)
+    return p
 
 
 def _against_thread(run: _Run, info: SessionInfo, p: _Prepared) -> _Prepared:
@@ -929,13 +946,22 @@ def _old_sessions_hint(sessions: Sequence[SessionInfo]) -> None:
 def _extraction_line(
     run: _Run, calls: int, sessions: int, listed: Sequence[SessionInfo], held: int
 ) -> str:
-    """What --apply would queue for extraction, which calls the server's model."""
-    if _arg(run.args, "no_extract"):
-        return "would queue no extraction (--no-extract)"
+    """What --apply would queue for extraction, which calls the server's model; "" when
+    the run does not extract and no listed session's client could."""
+    if not run.extract:
+        able = [s for s in listed if extracts(s.client)]
+        if not able:
+            return ""
+        clients = ", ".join(sorted({s.client for s in able}))
+        return (
+            "would queue no extraction: --extract has the server extract memories from the "
+            f"{len(able)} {clients} session(s) (memory.set_from_messages, which calls the "
+            "server's model); a later run does not extract the turns this one stores"
+        )
     if run.hold is not None:
         return (
-            f"would queue no extraction: {run.hold.cause}, so --apply holds back {held} "
-            "session(s) to extract; --no-extract imports their turns only"
+            f"would queue no extraction: {run.hold.cause}, so --apply --extract holds back "
+            f"{held} session(s) to extract; --apply without --extract imports their turns only"
         )
     # The setting is read by no call a dry run makes: --apply holds back at its refusal.
     assumes = f"; the count assumes the server has {_SETTING} on" if calls else ""
@@ -999,7 +1025,8 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
         f"would import {len(listed)} session(s) ({total_turns} turns; {total_off} kept off the "
         f"record; {skipped} skipped; {past} past retention){into}{unchecked}"
     )
-    print(_extraction_line(run, calls, extracted, listed, held))
+    if extraction := _extraction_line(run, calls, extracted, listed, held):
+        print(extraction)
     _old_sessions_hint(listed)
     if not total_turns:
         _nothing_to_apply(run.args)
@@ -1044,6 +1071,7 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
     queue_id = sanitize_display_title(str(r.body.get("queue_id") or "(no id)"))
     session = sanitize_display_title(info.session_id)
     print(EXTRACTION_MIXED.format(queue_id=queue_id, session=session, batch=t.batch))
+    run.ignored.append(queue_id)
     return "ignored"
 
 
@@ -1054,7 +1082,8 @@ def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) ->
     The turns after the last window, which no window extracts, go last. A window the
     server cannot extract as `imported` sets `run.hold` and leaves the session's later
     windows unwritten (`held`): a refused one with its own turns, an ignored one, which
-    is queued, after its turns. An ignored last window leaves nothing to hold back."""
+    is queued, after its turns. An ignored last window leaves nothing to hold back; the
+    run still exits 4 for the call it queued (`run.ignored`)."""
     done = 0
     for n, window in enumerate(p.windows, 1):
         queued = _queue(run, info, p, window, tally)
@@ -1140,14 +1169,31 @@ def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
     return rc
 
 
+def _closing(run: _Run) -> int:
+    """The run's exit code once every session was taken: 4, after the line that names
+    the cause, when it held back a session to extract or a replica stored a call's
+    memories `extracted`; else 0."""
+    rc = 0
+    if run.held and run.hold is not None:
+        print(held_line(run.hold, run.held), file=sys.stderr)
+        rc = 4
+    if run.ignored:
+        print(mixed_line(run.ignored, run.target.batch), file=sys.stderr)
+        rc = 4
+    return rc
+
+
 def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
-    """The apply: every session in turn, oldest first, its progress line after it. The
-    extraction worker takes a namespace's queued calls by the date each carries, its last
-    turn's, then in the order queued, so a later statement is extracted after an earlier
-    one, as it was said. Once the server cannot store their memories `imported` (it does
-    not take the field, its setting is off, or a replica ignores it), the sessions to
-    extract are held back, those that import their turns only go on, and the run exits 4
-    with the line that names the cause and `--no-extract`."""
+    """The apply: every session in turn, oldest first by its last turn, its progress line
+    after it. One session's windows are queued in order, their dates (each its last
+    turn's) not decreasing, and the extraction worker takes a namespace's calls in the
+    order queued, sorting each claimed pass by date, so a session's statements are
+    extracted in the order they were said. Across sessions that overlap in time the
+    order is not the order said: a long session is queued after a shorter one that ends
+    first. Once the server cannot store their memories `imported` (it does not take the
+    field, its setting is off, or a replica ignores it), the sessions with a window to
+    extract are held back, the others go on, and the run exits 4 with the line that
+    names the cause and the run without `--extract`."""
     t = run.target
     rc, fields = checked_ops(t.base, t.headers, "conversation.import", "importing sessions")
     if rc:
@@ -1186,10 +1232,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     if total.written:
         print(undo_line(t.batch, t.namespace))
     _old_sessions_hint(imported)
-    if run.held and run.hold is not None:
-        print(held_line(run.hold, run.held), file=sys.stderr)
-        return 4
-    return 0
+    return _closing(run)
 
 
 def plugin_agent_refusal(args: argparse.Namespace, *, home: Path, env: Mapping[str, str]) -> str:
@@ -1234,7 +1277,7 @@ def run_sessions(
 
     ctx = ScanContext(home, env, platform, [], say=say, show=status.show)
     target = import_target(args, token, new_batch_id())
-    run = _Run(args, home, env, status, ctx, target, extract=not _arg(args, "no_extract"))
+    run = _Run(args, home, env, status, ctx, target, extract=bool(_arg(args, "extract")))
     root = checkout_root(cwd)
     run.here = root if (root / ".git").exists() else None
     try:

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import caller_text
+from server.core.errors import PreconditionFailedError, caller_text
 from server.core.hashing import hash_text
 from server.core.naming import SENTINEL
 from server.memory.api.models_bulk import (
@@ -562,7 +562,6 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
     if state.session_id in ("", SENTINEL) or state.agent in ("*", SENTINEL):
         return set()
     import server.memory.store as memory_repo
-    from server.core.errors import PreconditionFailedError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app.handlers import handle_memory_delete
 

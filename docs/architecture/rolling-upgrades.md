@@ -5145,27 +5145,30 @@ full stop covers it.
      `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
      on an answer that did not apply them. A rollback leaves nothing behind.
 
-265. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
-     setting `memory_extract_declared_source_class`, default off; no migration): N stores
-     every fact the request extracts with the declared downgrade, and its queued payload
-     carries the field. N-1 does not know it: a request N-1 serves, and a payload an N-1
-     worker replays, store the facts `extracted`, a promotion over the `imported` that
-     `loom ingest-transcript` declares. So N answers a request that declares one with 422
-     `VALIDATION_FAILED` (`detail.reason` `declared_source_class_off`) while the setting
-     is off, and the import then holds back the turns it was to extract. N-1 refuses
-     nothing: it drops the field it does not know and queues the request, whose facts it
-     stores `extracted`, and extracts the turns removed from the session's thread that N
-     leaves out. The import checks `ops.capabilities` before it starts, and holds back
-     every session to extract when N-1 answered it, so this reaches one call only when
-     an N replica answered that check and an N-1 replica took the call: the import names
-     that call's queue id, whose facts carry its `import-batch:` tag, writes that
-     window's turns, and holds back the rest as on the refusal. Turn the setting on once
-     no N-1 replica or worker runs, and off before a rollback; a payload queued while it
-     was on replays on N with its class whatever the setting says. A rollback with such
-     payloads still queued lets an N-1 worker store them `extracted`.
-     `tests/unit/test_observation_provenance.py` checks N's side, and
-     `tests/unit/test_cli_ingest_sessions.py` the import's; the mixed-version gate does
-     not check this rule.
+265. **A declared class on extracted facts** (`source_class` on
+     `memory.set_from_messages`, setting `memory_extract_declared_source_class`, default
+     off; no migration): N stores every fact the request extracts with the declared
+     downgrade, and its queued payload carries the field. N-1 does not know it: a
+     request N-1 serves, and a payload an N-1 worker replays, store the facts
+     `extracted`, a promotion over the `imported` that `loom ingest-transcript`
+     declares. So N answers a request that declares one with 422 `VALIDATION_FAILED`
+     (`detail.reason` `declared_source_class_off`) while the setting is off, and
+     `loom ingest-transcript --extract` then holds back the turns it was to extract and
+     exits with code 4. N-1 refuses nothing: it drops the field it does not know and
+     queues the request, whose facts it stores `extracted`, and extracts the turns
+     removed from the session's thread that N leaves out. The import checks
+     `ops.capabilities` before it starts, and holds back every session to extract when
+     N-1 answered it, so this reaches one call only when an N replica answered that
+     check and an N-1 replica took the call: the import names that call's queue id,
+     whose facts carry its `import-batch:` tag, writes that window's turns, holds back
+     the rest as on the refusal, and exits with code 4 even when no window was left to
+     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
+     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
+     and off before a rollback; a payload queued while it was on replays on N with its
+     class whatever the setting says. A rollback with such payloads still queued lets an
+     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
+     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

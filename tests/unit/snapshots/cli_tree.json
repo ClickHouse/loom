@@ -26195,7 +26195,7 @@
         "discover",
         "project",
         "client",
-        "no_extract",
+        "extract",
         "undo",
         "newest",
         "retention_days",
@@ -26411,9 +26411,9 @@
       },
       {
        "option_strings": [
-        "--no-extract"
+        "--extract"
        ],
-       "dest": "no_extract",
+       "dest": "extract",
        "action": "_StoreTrueAction",
        "default": false,
        "const": true,
@@ -26421,7 +26421,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Import the sessions' turns without queueing memory extraction (default: the turns of Claude Code, Codex and Cursor sessions an import writes are extracted, in the windows the coding-agent plugins send).",
+       "help": "Also have the server extract memories, stored as imported, from the turns of the Claude Code, Codex and Cursor sessions the import writes, in the windows the coding-agent plugins send; needs a server with LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns it finds stored.",
        "metavar": null
       },
       {
