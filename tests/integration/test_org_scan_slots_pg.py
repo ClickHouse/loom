@@ -103,7 +103,9 @@ async def test_two_first_claims_that_find_the_rows_missing_each_get_an_own_row(
         return await execute(sql, *args)
 
     monkeypatch.setattr(pg, "execute", _seed_after_both_missed)
-    # One seed adds beta's rows and the other adds none; each claims again.
-    found = await asyncio.gather(_claim("beta", 2), _claim("beta", 3))
-    assert sorted(found) == [("beta", 0), ("beta", 1)]  # type: ignore[type-var]
+    # One seed adds beta's rows and the other adds none; each claims again. Bounded, so a
+    # claim that never seeds fails the case rather than leave the other at the barrier.
+    async with asyncio.timeout(10):
+        found = await asyncio.gather(_claim("beta", 2), _claim("beta", 3))
+    assert set(found) == {("beta", 0), ("beta", 1)}
     assert await _held("") == {}

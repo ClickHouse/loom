@@ -1404,7 +1404,7 @@ async def _pack_memories(st: _PackState) -> None:
         # a listing, which no review check filters: a `reviewed_only` pack leaves the
         # section out and names it (`_name_left_out`). A listing takes no scan slot.
         if input.mode == "startup" and not input.reviewed_only:
-            await _uncounted(_pack_startup_recall(st))
+            await _as_listing(_pack_startup_recall(st))
         return
     from server.memory.app.search import handle_memory_search
 
@@ -1847,18 +1847,17 @@ async def _pack_runs(st: _PackState) -> None:
 
 
 # The sections that search. Under the Postgres authority their reads share the pack's one
-# claim on the org's scan slots (`run_checked_pack`); the others are listings, which take
-# no slot, as outside a pack.
+# claim on the org's scan slots (`run_checked_pack`). The others are listings, whose own
+# reads take no slot, as outside a pack; a search one runs (the stack's procedure match)
+# counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
 
 
-async def _uncounted[T](work: Awaitable[T]) -> T:
-    """`work` outside the pack's scan slot account: its reads count on no slot."""
-    token = scan_slots.ACCOUNT.set(None)
-    try:
+async def _as_listing[T](work: Awaitable[T]) -> T:
+    """`work` as a listing of the pack: its own reads take no scan slot, and a search it
+    runs counts on the pack's claim."""
+    with scan_slots.listing():
         return await work
-    finally:
-        scan_slots.ACCOUNT.reset(token)
 
 
 async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
@@ -1998,11 +1997,11 @@ async def _gather_sections(
     else:
         work = _section_work(st, request, plan)
     sections: dict[str, Awaitable[Any]] = {
-        name: _optional_section(name, task if name in _SEARCHES else _uncounted(task))
+        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task))
         for name, task in work.items()
     }
     if not input.reviewed_only:
-        sections[_SCOPED_ENDED] = _uncounted(_pack_scoped_ended(st))
+        sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
     if until is None:
         answers = await gather_or_cancel(*sections.values())
     else:
@@ -2349,8 +2348,9 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     )
     with private_work() if plan.marked else nullcontext():
         _start_out_of_date(st)
-        # Under the Postgres authority the search sections' ClickHouse reads count on one
-        # scan slot claim of the org for the whole pack, not one a section (`_SEARCHES`).
+        # Under the Postgres authority the search sections' ClickHouse reads, and those of a
+        # search a listing runs, count on one scan slot claim of the org for the whole pack,
+        # not one a section (`_SEARCHES`).
         with scan_slots.counting(input.org):
             stack, direct = await _gather_sections(st, request, plan, until)
         # Resolved once, before any render: the renders run on clones and never wait. The

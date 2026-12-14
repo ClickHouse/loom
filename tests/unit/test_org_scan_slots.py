@@ -48,14 +48,14 @@ class _Table:
     def holder(self, org: str, slot: int) -> int:
         return int(self.rows[(org, slot)][0])
 
-    async def _sent(self) -> None:
+    async def _answer_or_fail(self) -> None:
         if self.yields:
             await asyncio.sleep(0)
         if self.down:
             raise PostgresUnavailableError("Postgres did not answer")
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        await self._sent()
+        await self._answer_or_fail()
         now = time.monotonic()
         if sql == scan_slots.CLAIM_SQL:
             self.sent.append("claim")
@@ -86,7 +86,7 @@ class _Table:
         return rows[0] if rows else None
 
     async def execute(self, sql: str, *args: Any) -> str:
-        await self._sent()
+        await self._answer_or_fail()
         if sql == scan_slots.SEED_SQL:
             self.sent.append("seed")
             self.seed(*args)
@@ -156,8 +156,9 @@ async def table(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Table]:
     monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
     monkeypatch.setattr(pg, "execute", fake.execute)
     yield fake
-    # Every claim the test left lingering is released into its own table.
-    await asyncio.sleep(0.06)
+    # Every claim the test left lingering, at the linger it set, is released into its own
+    # table rather than the next test's.
+    await asyncio.sleep(int(settings.memory_search_slot_linger_ms) / 1000 + 0.035)
     await _released()
 
 
@@ -631,7 +632,8 @@ async def test_code_ask_counts_its_enrichment_on_the_asking_org(
 def _pack_input(**fields: Any) -> Any:
     from server.memory.api.models_context import ContextPackInput
 
-    return ContextPackInput(org="acme", namespace="ns", agent="a", query="why", **fields)
+    fields.setdefault("query", "why")
+    return ContextPackInput(org="acme", namespace="ns", agent="a", **fields)
 
 
 async def test_a_context_pack_counts_its_search_sections_on_one_account(
@@ -643,19 +645,68 @@ async def test_a_context_pack_counts_its_search_sections_on_one_account(
 
     def _section(name: str) -> Callable[..., Awaitable[None]]:
         async def _read(*_args: Any) -> None:
-            seen[name] = scan_slots.ACCOUNT.get()
+            seen[name] = scan_slots.current_account()
 
         return _read
 
     searches = ["memories", "procedures", "knowledge", "conversations"]
-    for name in [*searches, "working_memory", "runs", "scoped_ended"]:
+    listings = ["working_memory", "runs", "scoped_ended"]
+    for name in [*searches, *listings]:
         monkeypatch.setattr(context_pack, f"_pack_{name}", _section(name))
     await context_pack.handle_context_pack(_pack_input(only_sections=["memories"]))
-    account = seen.pop("memories")
+    account = seen["memories"]
     assert account is not None and account.org == "acme"
-    assert all(seen.pop(name) is account for name in searches[1:])
-    # The listings take no slot, as outside a pack.
-    assert seen == {"working_memory": None, "runs": None, "scoped_ended": None}
+    # The listings' own reads take no slot, as outside a pack.
+    assert seen == {**dict.fromkeys(searches, account), **dict.fromkeys(listings, None)}
+
+
+async def test_the_stacks_procedure_match_counts_on_the_packs_claim(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import context_pack, stack
+    from server.memory.app.search import handler
+
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)  # one row left for the whole pack
+    client, driver = _client()
+    # Each statement waits until both run at once: a procedure match refused for a claim of
+    # its own would leave the memories' statement waiting.
+    driver.gate, driver.want = driver.reached, 2
+    seen: dict[str, Any] = {}
+
+    async def _memories(_st: Any) -> None:
+        seen["memories"] = scan_slots.current_account()
+        await client.query_all("SELECT 'memories'")
+
+    async def _profile(*_args: Any) -> None:
+        seen["profile"] = scan_slots.current_account()
+
+    async def _no_rows(*_args: Any) -> str:
+        return ""
+
+    async def _procedure_search(_input: Any) -> Any:
+        seen["procedure match"] = scan_slots.current_account()
+        await client.query_all("SELECT 'procedures'")
+        raise LookupError  # the stack leaves its procedures out and serves the rest
+
+    monkeypatch.setattr(context_pack, "_pack_memories", _memories)
+    monkeypatch.setattr(stack, "_stack_profile", _profile)
+    monkeypatch.setattr(stack, "_stack_pinned", _no_rows)
+    monkeypatch.setattr(stack, "_stack_recent", _no_rows)
+    monkeypatch.setattr(handler, "_memory_search", _procedure_search)
+    with tenant_slots.hold("acme"):
+        async with asyncio.timeout(10):
+            await context_pack.handle_context_pack(
+                _pack_input(only_sections=["memories", "memory_stack"])
+            )
+    account = seen["memories"]
+    assert account is not None
+    # The stack is a listing, but the search it runs joins the pack's claim.
+    assert seen == {"memories": account, "profile": None, "procedure match": account}
+    assert [s.get("readonly") for s in driver.settings] == [2, 2]
+    await asyncio.sleep(0.06)
+    await _released()
+    assert table.sent == ["claim", "release"]
 
 
 async def test_a_context_pack_on_a_full_org_still_serves_its_listings(
@@ -686,3 +737,28 @@ async def test_a_context_pack_on_a_full_org_still_serves_its_listings(
     assert table.sent == ["claim", "seed", "claim"]
     assert len(driver.settings) == 1
     assert out.sections == {"working_memory": "where was I"}
+
+
+async def test_a_startup_pack_on_a_full_org_still_serves_its_recall(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import context_pack
+
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)
+    table.hold("acme", 1)
+    client, driver = _client()
+
+    async def _recall(st: Any) -> None:
+        await client.query_all("SELECT 'pinned and recent'")
+        st.put("memories", "the pinned and recent memories")
+
+    monkeypatch.setattr(context_pack, "_pack_startup_recall", _recall)
+    with tenant_slots.hold("acme"):
+        out = await context_pack.handle_context_pack(
+            _pack_input(query="", mode="startup", only_sections=["memories"])
+        )
+    # The recall is a listing inside the memories section: its read takes no slot.
+    assert table.sent == []
+    assert [s.get("readonly") for s in driver.settings] == [None]
+    assert out.sections == {"memories": "the pinned and recent memories"}

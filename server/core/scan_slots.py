@@ -1,9 +1,9 @@
 """An org's ClickHouse search statements under the Postgres authority, counted across the
 cell in loom.org_scan_slots: the org's own rows, then the cell's pool under org ''. A search
 (`counting`) keeps one claim for every read statement `server.core.ch` sends inside it
-(`start`). How the claim, its hold, the permits and the pin bound an org is in
-docs/architecture/failure-and-recovery.md#search-cost-per-tenant. The ClickHouse authority
-keeps the per-process share of `server.core.tenant_slots`."""
+(`start`), except a listing's it runs (`listing`). How the claim, its hold, the permits and
+the pin bound an org is in docs/architecture/failure-and-recovery.md#search-cost-per-tenant.
+The ClickHouse authority keeps the per-process share of `server.core.tenant_slots`."""
 
 from __future__ import annotations
 
@@ -284,28 +284,52 @@ ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
 _running: contextvars.ContextVar[Statement | None] = contextvars.ContextVar(
     "loom_scan_statement", default=None
 )
+# Set in a listing a search runs (`listing`): the listing's own reads count on no slot.
+_listing: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_scan_listing", default=False)
 
 
 @contextmanager
 def counting(org: str) -> Iterator[None]:
     """Count the block's ClickHouse reads on `org`'s scan slots under the Postgres
-    authority, unless the block already counts on an org's. Only the first claim of a
-    request not admitted for the org's scans answers 429 when no row is free; an admitted
-    request's (`tenant_slots.admit_vector_scans`) and a search's outside any request (a
-    worker's) wait for a row within a statement's bound (`tenant_slots.admitted`)."""
-    if not org or not pg.enabled() or ACCOUNT.get() is not None:
+    authority, on the account of the search the block runs in when there is one, a
+    `listing()` of it included, else on a new one. Only the first claim of a request not
+    admitted for the org's scans answers 429 when no row is free; an admitted request's
+    (`tenant_slots.admit_vector_scans`) and a search's outside any request (a worker's)
+    wait for a row within a statement's bound (`tenant_slots.admitted`)."""
+    if not org or not pg.enabled():
         yield
         return
-    account = _Account(
-        org,
-        admitted=tenant_slots.admitted(org),
-        permits=int(settings.memory_search_slot_statements),
-    )
-    token = ACCOUNT.set(account)
+    listing_token = _listing.set(False)
+    account_token = None
+    if ACCOUNT.get() is None:
+        account = _Account(
+            org,
+            admitted=tenant_slots.admitted(org),
+            permits=int(settings.memory_search_slot_statements),
+        )
+        account_token = ACCOUNT.set(account)
     try:
         yield
     finally:
-        ACCOUNT.reset(token)
+        if account_token is not None:
+            ACCOUNT.reset(account_token)
+        _listing.reset(listing_token)
+
+
+@contextmanager
+def listing() -> Iterator[None]:
+    """The block's own reads count on no scan slot, as outside a search, while a search
+    inside it (`counting`) counts on the account of the search around it."""
+    token = _listing.set(True)
+    try:
+        yield
+    finally:
+        _listing.reset(token)
+
+
+def current_account() -> _Account | None:
+    """The account a read sent here counts on: None outside a search or in a listing."""
+    return None if _listing.get() else ACCOUNT.get()
 
 
 async def start() -> Statement | None:
@@ -313,7 +337,7 @@ async def start() -> Statement | None:
     permit and a confirmed hold; None when nothing counts it. RateLimitedError (429) for
     a first claim that finds no row, PostgresUnavailableError (503) when Postgres does
     not answer."""
-    account = ACCOUNT.get()
+    account = current_account()
     if account is None or int(settings.memory_search_org_vector_slots) <= 0:
         return None
     return await account.start()

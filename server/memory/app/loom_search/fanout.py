@@ -525,8 +525,7 @@ async def search_sections(
         else await _prepare_knowledge(know_input, repo_namespace)
     )
 
-    # Under the Postgres authority the legs' ClickHouse reads count on one scan slot of the
-    # org for the whole request, not one a leg.
+    # Under the Postgres authority all the legs' reads count on one scan slot claim.
     with private_work() if plan.marked else nullcontext(), scan_slots.counting(org):
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
