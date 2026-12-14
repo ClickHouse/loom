@@ -1309,15 +1309,22 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 }}
               />
             ))}
-          {entries !== null && !failed && showDeleted && flatList.length === 0 && !narrowed && filterRead && (
-            <ListState
-              kind="empty"
-              icon="trash"
-              title="No recently deleted memories"
-              description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
-              action={{ label: "Show live memories", onClick: () => setStatus("live") }}
-            />
-          )}
+          {/* A search's partial answer does not say that nothing was deleted. */}
+          {entries !== null &&
+            !failed &&
+            showDeleted &&
+            flatList.length === 0 &&
+            !narrowed &&
+            searchNotes.length === 0 &&
+            filterRead && (
+              <ListState
+                kind="empty"
+                icon="trash"
+                title="No recently deleted memories"
+                description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
+                action={{ label: "Show live memories", onClick: () => setStatus("live") }}
+              />
+            )}
 
           {truncated && (
             <p className="mb-3 text-xs text-text-muted">

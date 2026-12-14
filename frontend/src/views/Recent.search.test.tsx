@@ -1655,17 +1655,18 @@ describe("Recent search with a hit that names no session", () => {
   });
 });
 
+// Click UI's Select items carry no option role; they are addressed by value.
+const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+const toolbar = () => screen.getByLabelText("Search and filters");
+async function pickStatus(value: string) {
+  await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+  await waitFor(() => expect(item(value)).not.toBeNull());
+  await userEvent.click(item(value) as HTMLElement);
+}
+
 // The Status choice "Verified by another person": the page asks the search for the filter
 // and shows that answer's rows alone. Nothing the server did not filter stands under it.
 describe("Recent search under Verified by another person", () => {
-  // Click UI's Select items carry no option role; they are addressed by value.
-  const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
-  const toolbar = () => screen.getByLabelText("Search and filters");
-  async function pickStatus(value: string) {
-    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
-    await waitFor(() => expect(item(value)).not.toBeNull());
-    await userEvent.click(item(value) as HTMLElement);
-  }
   const hit = (memory_key: string, over: Record<string, unknown> = {}) => ({
     ...writer,
     memory_key,
@@ -1935,7 +1936,6 @@ describe("Recent search under Verified by another person", () => {
 });
 
 describe("Recent search with an answer that left something out", () => {
-  const toolbar = () => screen.getByLabelText("Search and filters");
   const noMatch = (_: string, el: Element | null) => (el?.textContent ?? "").startsWith("No memories match");
   const ranked = (over: Record<string, unknown> = {}) =>
     ({
@@ -2006,6 +2006,28 @@ describe("Recent search with an answer that left something out", () => {
     await userEvent.type(screen.getByLabelText("Search memories"), "zebra");
     expect((await screen.findAllByText(noMatch)).length).toBeGreaterThan(0);
     expect(screen.queryByText(MISSING)).toBeNull();
+  });
+
+  // Fails when a partial answer under Recently deleted says that nothing was deleted.
+  it("a degraded search under Recently deleted shows the notes and never the empty state", async () => {
+    const gone = { ...entry("gone_pref"), tombstoned_at: new Date().toISOString() };
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : opts?.include_tombstoned
+          ? { entries: [gone], total: 1, today: 0, truncated: false }
+          : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    vi.mocked(searchMemory).mockImplementation(async () => ranked({ results: [], degraded: [RERANK] }));
+    render(<Recent />);
+    await screen.findByText("tea_pref");
+    await pickStatus("deleted");
+    await screen.findByText("gone_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "zebra");
+
+    expect(await screen.findByText(RERANK)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("gone_pref")).toBeNull());
+    expect(screen.queryByText("No recently deleted memories")).toBeNull();
   });
 
   // Fails when a search's notes stand over the browse list.
