@@ -1510,7 +1510,7 @@ def test_a_resumed_saga_registers_its_ledger_row_and_unmarks_what_its_census_reo
         )
     )
     # The capture after `pg_memory.delete`'s wait runs again with it.
-    assert calls == [("record", erasure_id), ("unmark", ["pg_memory.delete"]), ("steps", set())]
+    assert calls == [("unmark", ["pg_memory.delete"]), ("record", erasure_id), ("steps", set())]
 
 
 @pytest.mark.parametrize("ended", ["completed", "abandoned"])

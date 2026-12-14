@@ -14,7 +14,6 @@ first step and its end after the last; under the ClickHouse authority they read
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
@@ -35,18 +34,13 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     return await steps_pg.pg_holds_namespace(org, namespace)
 
 
-def _since(since_s: int, margin_s: int) -> datetime:
-    """The instant a fence reads Postgres's ledger from: `since_s` less the clock margin."""
-    return datetime.fromtimestamp(since_s - margin_s, UTC)
-
-
 async def unfinished_since(
     org: str, since_s: int, margin_s: int, *, limit: int | None = None
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (`ledger.unfinished_since`,
     `pg_ledger.unfinished_since`)."""
     if pg.enabled():
-        return await pg_ledger.unfinished_since(org, _since(since_s, margin_s), limit)
+        return await pg_ledger.unfinished_since(org, since_s, margin_s, limit=limit)
     return await ledger.unfinished_since(org, since_s, margin_s, limit=limit)
 
 
@@ -90,7 +84,7 @@ async def unfinished_reaching(
     `pg_ledger.unfinished_reaching`)."""
     if pg.enabled():
         return await pg_ledger.unfinished_reaching(
-            org, namespace, user_id, _since(since_s, margin_s), skip_abandoned=skip_abandoned
+            org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
         )
     return await ledger.unfinished_reaching(
         org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned

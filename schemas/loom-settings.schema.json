@@ -3197,7 +3197,7 @@
           "maximum": 89,
           "minimum": 1,
           "type": "integer",
-          "description": "Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads)."
+          "description": "Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 89 days: the erasure fences hold on it."
         },
         "erasure_mutation_wait_s": {
           "default": 3600,

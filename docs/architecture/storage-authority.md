@@ -1586,10 +1586,15 @@ completed since the reader started, less the clock margin, are two ranges of it,
 write path's reads of the open rows use it too. The row is written before the saga's first
 step and completed after its last, so the fence holds while any step may run, and a
 completion the saga could not record leaves the row open until the recovery pass copies it.
-A saga run again records its row again, which reopens a row the recovery worker abandoned: a
-fence that leaves abandoned sagas out still sees the run `loom erasure-re-verify --resume`
-starts. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
-and sequential consistency.
+`loom erasure-re-verify --resume` runs an abandoned saga again: it writes ClickHouse's
+`in_progress` checkpoint before any step, then records the row again, which reopens it, so a
+fence that leaves abandoned sagas out sees the run in either mode. A recovery pass that read
+ClickHouse's row before that checkpoint can still copy the abandonment back; a completion
+replaces an abandonment, the run's own or one the next pass copies from ClickHouse. A
+completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only after the 89
+days ClickHouse's ledger reads keep, so the setting never ends a fence early. Under the
+ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL` and sequential
+consistency.
 
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not

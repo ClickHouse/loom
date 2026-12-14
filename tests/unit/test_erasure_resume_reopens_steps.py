@@ -187,6 +187,56 @@ async def test_a_resumed_saga_reopens_the_owners_of_the_residue_tables(monkeypat
     assert seen["completed_at_entry"] == {"memory.tombstone", "entity_graph.delete"}
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("abandoned", [False, True])
+async def test_a_run_again_of_an_abandoned_saga_reads_in_progress_before_any_step(
+    monkeypatch, postgres, abandoned
+) -> None:
+    """A run again of an abandoned saga writes its `in_progress` checkpoint before any
+    step, without the steps the census reopens, and before Postgres's row is recorded:
+    the fences that leave abandoned sagas out see the run in either mode, and the recovery
+    pass finds no abandonment in ClickHouse's row to copy over Postgres's reopened one.
+    Any other run's first checkpoint is its first step's (or `begin_erasure`'s)."""
+    calls: list[str] = []
+    checkpoints: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw):
+        calls.append(f"checkpoint:{kw['status']}")
+        checkpoints.append(kw)
+
+    async def record(row):
+        calls.append("record")
+
+    async def saga(org, namespace, *, completed, row, verify=None, external=True):
+        calls.append("saga")
+        verify.update({"per_table": {}, "count": 0, "verified_at": _now()})
+        return []
+
+    monkeypatch.setattr(h.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(h.pg, "verify_deployment", _async_noop)
+    monkeypatch.setattr(h.erasure_pg_ledger, "record", record)
+    monkeypatch.setattr(h.erasure_pg_ledger, "complete", _async_noop)
+    monkeypatch.setattr(h.webhooks, "announce_erasure", _async_noop)
+    monkeypatch.setattr(h, "_saga_namespace", saga)
+    monkeypatch.setattr(h, "checkpoint", checkpoint)
+    monkeypatch.setattr(h.audit, "emit", _async_noop)
+    out = await h.run_saga(
+        input=ErasureRequestInput(org="o", scope_type="namespace", scope_value="ns", requester="t"),
+        row={"id": "e1", "actor": "human:t", "attempts": 6},
+        erasure_id="e1",
+        requested_at=_now(),
+        previously_completed={"memory.tombstone", "memory_chunks.tombstone"},
+        residue={"loom.memory_chunks": 3},
+        abandoned=abandoned,
+    )
+    assert out.status == "completed"
+    first = ["checkpoint:in_progress"] if abandoned else []
+    assert calls[: calls.index("saga")] == first + (["record"] if postgres else [])
+    if abandoned:
+        assert checkpoints[0]["steps_completed"] == ["memory.tombstone"]
+        assert checkpoints[0]["current_step"] == 1
+
+
 async def test_a_resume_without_residue_keeps_every_checkpointed_step(monkeypatch) -> None:
     done = {"memory.tombstone", "memory_chunks.tombstone"}
     _out, seen = await _drive(monkeypatch, previously_completed=done, residue=None)
@@ -281,8 +331,12 @@ async def test_the_recovery_worker_reopens_what_an_older_builds_saga_stamped(
     assert seen["previously_completed"] == set(done)
 
 
+@pytest.mark.parametrize(
+    ("reason", "abandoned"),
+    [("verify.residue: …", False), ("max_attempts (5) exceeded; last: verify.residue: …", True)],
+)
 async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran(
-    monkeypatch, capsys
+    monkeypatch, capsys, reason, abandoned
 ) -> None:
     from server.cli import hygiene
 
@@ -297,7 +351,7 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
         "urgency": "normal",
         "attempts": 6,
         "requested_at": _now(),
-        "failure_reason": "verify.residue: …",
+        "failure_reason": reason,
         "steps_completed": [
             "memory.tombstone",
             "memory_chunks.tombstone",
@@ -319,11 +373,12 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
     async def fake_run_saga(
-        *, input, row, erasure_id, requested_at, previously_completed, residue=None
+        *, input, row, erasure_id, requested_at, previously_completed, residue=None, abandoned
     ):
         seen["previously_completed"] = set(previously_completed)
         seen["residue"] = residue
         seen["actor"] = row["actor"]
+        seen["abandoned"] = abandoned
         steps = [
             SimpleNamespace(
                 step="memory.tombstone", rows_affected=0, notes="skipped (resumed from checkpoint)"
@@ -362,6 +417,8 @@ async def test_the_cli_resume_reopens_from_the_fresh_census_and_reports_what_ran
         completed_since=None,
     )
     assert await hygiene._re_verify_run(object(), args) == 0
+    # an abandoned saga's row reads `in_progress` before any step of the run
+    assert seen["abandoned"] is abandoned
     # the checkpoint as the ledger holds it, and the fresh census, which reopens the owners
     # of its tables in `run_saga`
     assert seen["previously_completed"] == set(row["steps_completed"])

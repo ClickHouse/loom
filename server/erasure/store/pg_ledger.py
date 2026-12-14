@@ -8,12 +8,14 @@ A saga's row is written before its first ClickHouse checkpoint and again before 
 steps run, and gets `completed_at` or `abandoned_at` with its terminal one, after its
 last step. A missed terminal state leaves the row open, which keeps fencing. `backfill`
 copies in the erasures only ClickHouse records (an earlier build's) and the terminal
-states this ledger missed. Rows older than LOOM_ERASURE_LEDGER_DAYS are swept."""
+states this ledger missed. A completion replaces an abandonment: a run again of an
+abandoned saga can complete it. Completed rows older than LOOM_ERASURE_LEDGER_DAYS are
+swept, the others after 89 days."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -56,7 +58,10 @@ async def record(row: Mapping[str, Any]) -> None:
     """The ledger row of a saga being registered (`saga.begin_erasure`) or run; a second
     registration keeps its fields and can only promote its privacy mark, and reopens a
     row the recovery worker abandoned: the saga runs again (`loom erasure-re-verify
-    --resume`), so the fences that leave abandoned sagas out must see it."""
+    --resume`), so the fences that leave abandoned sagas out must see it. Such a run
+    writes ClickHouse's `in_progress` checkpoint first (`saga._run_steps`): a `backfill`
+    that reads ClickHouse after it copies no abandonment back, and `complete` replaces
+    one an earlier read copies."""
     await pg.execute(
         "INSERT INTO loom.erasure_ledger AS l (org, id, scope_type, scope_value, purge, requester, "
         "urgency, requested_at, mirror_marked) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) "
@@ -121,18 +126,22 @@ async def forget(org: str, erasure_id: str) -> None:
 
 
 async def complete(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga completed, at its terminal checkpoint's time."""
-    await _end(org, erasure_id, "completed_at", at)
+    """Mark a saga completed, at its terminal checkpoint's time. It replaces an
+    abandonment, which a recovery pass can copy back from an older read of ClickHouse's
+    ledger while a run again of the saga is going."""
+    await pg.execute(
+        "UPDATE loom.erasure_ledger SET completed_at = $3, abandoned_at = NULL "
+        "WHERE org = $1 AND id = $2 AND completed_at IS NULL",
+        org,
+        UUID(erasure_id),
+        as_aware_utc(at),
+    )
 
 
 async def abandon(org: str, erasure_id: str, at: datetime) -> None:
     """Mark a saga abandoned (out of attempts): a reconcile never runs it again."""
-    await _end(org, erasure_id, "abandoned_at", at)
-
-
-async def _end(org: str, erasure_id: str, column: str, at: datetime) -> None:
     await pg.execute(
-        f"UPDATE loom.erasure_ledger SET {column} = $3 "
+        "UPDATE loom.erasure_ledger SET abandoned_at = $3 "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
         org,
         UUID(erasure_id),
@@ -195,6 +204,8 @@ async def backfill(limit: int, *, ch: _CHClient | None = None) -> int:
 
 
 async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
+    """ClickHouse's `rows` written here: a terminal state fills an open row, a completion
+    replaces an abandonment, and a privacy mark is promoted."""
     if not rows:
         return 0
     cols = [[r[c] for r in rows] for c in _COLUMNS]
@@ -205,14 +216,13 @@ async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
         "$6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], "
         "$11::bool[]) "
         "ON CONFLICT (org, id) DO UPDATE SET "
-        "completed_at = CASE WHEN l.completed_at IS NULL AND l.abandoned_at IS NULL "
-        "THEN EXCLUDED.completed_at ELSE l.completed_at END, "
-        "abandoned_at = CASE WHEN l.completed_at IS NULL AND l.abandoned_at IS NULL "
-        "THEN EXCLUDED.abandoned_at ELSE l.abandoned_at END, "
+        "completed_at = COALESCE(l.completed_at, EXCLUDED.completed_at), "
+        "abandoned_at = CASE WHEN COALESCE(l.completed_at, EXCLUDED.completed_at) IS NULL "
+        "THEN COALESCE(l.abandoned_at, EXCLUDED.abandoned_at) END, "
         "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked "
         "WHERE (NOT l.mirror_marked AND EXCLUDED.mirror_marked) OR "
-        "(l.completed_at IS NULL AND l.abandoned_at IS NULL "
-        "AND (EXCLUDED.completed_at IS NOT NULL OR EXCLUDED.abandoned_at IS NOT NULL))",
+        "(l.completed_at IS NULL AND (EXCLUDED.completed_at IS NOT NULL "
+        "OR (l.abandoned_at IS NULL AND EXCLUDED.abandoned_at IS NOT NULL)))",
         cols[0],
         [UUID(str(v)) for v in cols[1]],
         cols[2],
@@ -269,25 +279,38 @@ _UNFINISHED = (
 )
 
 
-async def unfinished_since(org: str, since: datetime, limit: int | None) -> list[dict[str, Any]]:
-    """The org's erasures, a session's aside, that had not finished by `since`: running,
-    abandoned, or completed since, at most `limit` of them (every one for None). Each row
-    has `erasure_id`, `scope_type`, `scope_value` and `state`: `completed`, `failed` for
-    an abandoned one, else `in_progress`."""
+def _since(since_s: int, margin_s: int) -> datetime:
+    """The instant a fence reads from: `since_s` (seconds) less the clock margin."""
+    return datetime.fromtimestamp(since_s - margin_s, UTC)
+
+
+async def unfinished_since(
+    org: str, since_s: int, margin_s: int, *, limit: int | None = None
+) -> list[dict[str, Any]]:
+    """The org's erasures, a session's aside, that had not finished by `since_s`:
+    running, abandoned, or completed after `since_s - margin_s`, at most `limit` of them
+    (every one for None). Each row has `erasure_id`, `scope_type`, `scope_value` and
+    `state`: `completed`, `failed` for an abandoned one, else `in_progress`."""
     rows = await pg.fetch(
         "SELECT id::text AS erasure_id, scope_type, scope_value, CASE "
         "WHEN completed_at IS NOT NULL THEN 'completed' "
         "WHEN abandoned_at IS NOT NULL THEN 'failed' ELSE 'in_progress' END AS state "
         f"FROM loom.erasure_ledger WHERE {_UNFINISHED} LIMIT $3",
         org,
-        as_aware_utc(since),
+        _since(since_s, margin_s),
         limit,
     )
     return [dict(r) for r in rows]
 
 
 async def unfinished_reaching(
-    org: str, namespace: str, user_id: str | None, since: datetime, *, skip_abandoned: bool
+    org: str,
+    namespace: str,
+    user_id: str | None,
+    since_s: int,
+    margin_s: int,
+    *,
+    skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
     """The erasures `unfinished_since` reads that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user for None), and every other scope, which
@@ -300,7 +323,7 @@ async def unfinished_reaching(
         "OR (scope_type = 'user_id' AND ($5::text IS NULL OR scope_value = $5)) "
         "OR scope_type NOT IN ('namespace', 'user_id'))",
         org,
-        as_aware_utc(since),
+        _since(since_s, margin_s),
         skip_abandoned,
         namespace,
         user_id,
@@ -331,11 +354,14 @@ async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
 
 
 async def sweep(limit: int) -> int:
-    """Delete up to `limit` rows requested more than LOOM_ERASURE_LEDGER_DAYS ago."""
+    """Delete up to `limit` rows requested more than LOOM_ERASURE_LEDGER_DAYS ago, an
+    unfinished one (running or abandoned) only past the 89 days ClickHouse's ledger reads
+    keep (`ledger.LIVE_LEDGER`): the fences hold on it until then, whatever the setting."""
     n = await pg.fetchval(
         "WITH gone AS (DELETE FROM loom.erasure_ledger WHERE ctid IN ("
         "  SELECT ctid FROM loom.erasure_ledger "
         "  WHERE requested_at < now() - make_interval(days => $1) "
+        "  AND (completed_at IS NOT NULL OR requested_at < now() - interval '89 days') "
         "  ORDER BY requested_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
         "SELECT count(*) FROM gone",
         settings.erasure_ledger_days,
