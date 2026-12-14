@@ -228,7 +228,7 @@ async def test_task_result_receiver_posts_each_finished_task_once(
     example = load("task_result_receiver", monkeypatch)
     store = example.Store(tmp_path / "receiver.sqlite")
     # The file has served ci-bot for half a year; the ops inbox's first notice comes now.
-    first_seen = store.started("ci-bot", now=time.time() - 180 * 86_400)
+    first_seen = store.first_seen("ci-bot", now=time.time() - 180 * 86_400)
     after = loom_time(time.time() + 1)
     before = loom_time(first_seen - 86_400)
     github = "https://github.com/acme/api/issues/812"
@@ -392,7 +392,7 @@ async def test_task_result_receiver_polls_from_its_cursor(
     example = load("task_result_receiver", monkeypatch)
     store = example.Store(tmp_path / "receiver.sqlite")
     # The file first polled ci-bot a day ago; it polls ops for the first time below.
-    first_seen = store.started("ci-bot", now=time.time() - 86_400)
+    first_seen = store.first_seen("ci-bot", now=time.time() - 86_400)
     now = loom_time(time.time() + 1, "milliseconds")
     old = loom_time(first_seen - 86_400, "milliseconds")
     hour_ago = loom_time(time.time() - 3_600, "milliseconds")

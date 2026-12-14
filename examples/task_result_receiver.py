@@ -46,7 +46,7 @@ DISCLOSURES = ("public_ok", "internal", "confidential")  # least to most sensiti
 WORDS = {"done": "done", "failed": "failed", "wont_do": "won't do"}
 TOKENS = {"github": "GITHUB_TOKEN", "linear": "LINEAR_API_KEY"}
 TEXT_LIMIT = 1_000  # characters of the outcome and of the reason a comment quotes
-MAX_TRIES = 6  # a post that failed this often is logged and left as `failed`
+MAX_TRIES = 6  # a post that failed this often is left as `failed`, with an error logged
 RETRY_SECONDS = 60  # the wait after a failed post, doubled after each later one
 DRAIN_SECONDS = 10  # webhook mode posts at least this often, and at once on a notice
 # An event takes at most about 155 bytes of a notice: the default batch of 200 events is
@@ -125,7 +125,8 @@ def verify(
     msg_id = headers.get("webhook-id") or ""
     stamp = headers.get("webhook-timestamp") or ""
     signatures = headers.get("webhook-signature") or ""
-    if not (msg_id and signatures and stamp.isascii() and stamp.isdigit()):
+    # `int` refuses a string of over 4,300 digits; a Unix time in seconds has 10.
+    if not (msg_id and signatures and len(stamp) <= 12 and stamp.isascii() and stamp.isdigit()):
         return False
     if abs(now - int(stamp)) > tolerance_s:
         return False
@@ -186,37 +187,44 @@ class Store:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS cursor (inbox TEXT PRIMARY KEY, seq INTEGER)"
             )
-            self.db.execute("CREATE TABLE IF NOT EXISTS started (inbox TEXT PRIMARY KEY, at REAL)")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS first_seen (inbox TEXT PRIMARY KEY, at REAL)"
+            )
 
     def close(self) -> None:
         self.db.close()
 
-    def started(self, inbox: str, *, now: float | None = None) -> float:
-        """When this file first saw the inbox, which the first call records. Loom's first
-        notice for an inbox, and a first poll, start at the inbox's first event, so a
-        task that finished well before then is history and is not posted."""
-        with self.db:
-            self.db.execute(
-                "INSERT OR IGNORE INTO started (inbox, at) VALUES (?, ?)",
-                (inbox, time.time() if now is None else now),
-            )
-        (at,) = self.db.execute("SELECT at FROM started WHERE inbox = ?", (inbox,)).fetchone()
-        return float(at)
+    def _see(self, inbox: str, now: float | None) -> float:
+        at = time.time() if now is None else now
+        self.db.execute("INSERT OR IGNORE INTO first_seen (inbox, at) VALUES (?, ?)", (inbox, at))
+        return at
 
-    def queue(self, inbox: str, events: Iterable[Mapping[str, Any]]) -> int:
+    def first_seen(self, inbox: str, *, now: float | None = None) -> float:
+        """When this file first saw the inbox. `queue` records it at the inbox's first
+        notice; for an inbox not seen yet, such as at its first poll, this records `now`.
+        Loom's first notice for an inbox, and a first poll, start at the inbox's first
+        event, so a task that finished well before then is history and is not posted."""
+        if row := self.db.execute("SELECT at FROM first_seen WHERE inbox = ?", (inbox,)).fetchone():
+            return float(row[0])
+        with self.db:
+            return self._see(inbox, now)
+
+    def queue(
+        self, inbox: str, events: Iterable[Mapping[str, Any]], *, now: float | None = None
+    ) -> int:
         """Queue the events that finished a task; returns how many were not queued yet.
         A task declined in triage is left out: its owner never took it on, and its
-        poster chose its title and `origin`. The first call for an inbox dates its
-        history, whatever its events."""
+        poster chose its title and `origin`. The first call for an inbox records `now`
+        as when the file first saw it, whatever its events."""
         rows = [
             (inbox, int(e["seq"]), str(e["task_id"]), str(e["to_status"]))
             for e in events
             if e.get("to_status") in FINISHED
             and e.get("from_status") not in {"triage", e["to_status"]}
         ]
-        self.started(inbox)
-        before = self.db.total_changes
         with self.db:
+            self._see(inbox, now)
+            before = self.db.total_changes
             self.db.executemany(
                 "INSERT OR IGNORE INTO pending (inbox, seq, task_id, status) VALUES (?, ?, ?, ?)",
                 rows,
@@ -237,9 +245,9 @@ class Store:
                 "UPDATE pending SET state = ? WHERE inbox = ? AND seq = ?", (state, inbox, seq)
             )
 
-    def failed(self, inbox: str, seq: int, *, now: float | None = None) -> None:
+    def failed(self, inbox: str, seq: int, *, now: float | None = None) -> bool:
         """Count a failed post: the event is due again after a wait that doubles with
-        each try, and is left as `failed` after MAX_TRIES."""
+        each try, and is left as `failed` after MAX_TRIES. Returns whether it is."""
         with self.db:
             self.db.execute(
                 "UPDATE pending SET tries = tries + 1, next_try = ? + ? * (1 << tries),"
@@ -247,6 +255,10 @@ class Store:
                 " WHERE inbox = ? AND seq = ?",
                 (time.time() if now is None else now, RETRY_SECONDS, MAX_TRIES, inbox, seq),
             )
+            (gave_up,) = self.db.execute(
+                "SELECT state = 'failed' FROM pending WHERE inbox = ? AND seq = ?", (inbox, seq)
+            ).fetchone()
+        return bool(gave_up)
 
     def cursor(self, inbox: str) -> int:
         row = self.db.execute("SELECT seq FROM cursor WHERE inbox = ?", (inbox,)).fetchone()
@@ -321,7 +333,7 @@ def _destination(
     *,
     allow: Allow,
     max_disclosure: str,
-    started: float,
+    first_seen: float,
 ) -> tuple[Target, str]:
     """The issue to post the event on and the token to post with. Raises Skip, with the
     reason, for an event it does not post."""
@@ -341,11 +353,23 @@ def _destination(
     # A level this file does not know counts as above every level it does.
     if task["disclosure"] not in DISCLOSURES[: DISCLOSURES.index(max_disclosure) + 1]:
         raise Skip(f"its disclosure {task['disclosure']} is above {max_disclosure}")
-    if _epoch(task["updated_at"]) < started - HISTORY_GRACE_SECONDS:
+    if _epoch(task["updated_at"]) < first_seen - HISTORY_GRACE_SECONDS:
         raise Skip("it finished before the receiver first saw its inbox")
     if not (token := env.get(TOKENS[to.host], "")):
         raise Skip(f"{TOKENS[to.host]} is not set")
     return to, token
+
+
+def _failure(e: Exception) -> str:
+    """What the log says of a failed post: the HTTP status, the tracker's refusal, or
+    the error's type only. An error's text can quote the request's headers, and so the
+    token: httpx refuses a token with a line break or a character outside ASCII in a
+    message that holds the header."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}"
+    if isinstance(e, NotPosted):
+        return str(e)
+    return type(e).__name__
 
 
 async def drain(
@@ -371,7 +395,7 @@ async def drain(
                     env,
                     allow=allow,
                     max_disclosure=max_disclosure,
-                    started=store.started(row.inbox),
+                    first_seen=store.first_seen(row.inbox),
                 )
             except Skip as why:
                 store.mark(row.inbox, row.seq, "skipped")
@@ -380,10 +404,15 @@ async def drain(
             try:
                 await POSTERS[to.host](http, to, comment(task, row.status, row.seq), token)
             except Exception as e:  # noqa: BLE001 — one row's bad address or answer must not stop the queue
-                answer = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else e
-                store.failed(row.inbox, row.seq)
-                log.warning(
-                    "task %s event %d not posted to %s: %r", row.task_id, row.seq, to, answer
+                gave_up = store.failed(row.inbox, row.seq)
+                log.log(
+                    logging.ERROR if gave_up else logging.WARNING,
+                    "task %s event %d not posted to %s: %s; %s",
+                    row.task_id,
+                    row.seq,
+                    to,
+                    _failure(e),
+                    f"gave up after {MAX_TRIES} tries" if gave_up else "tried again later",
                 )
                 continue
             store.mark(row.inbox, row.seq, "posted")
@@ -407,7 +436,8 @@ def serve(
             if not (size.isascii() and size.isdigit()):
                 self.send_error(411)
                 return
-            if int(size) > MAX_NOTICE_BYTES:
+            # `int` refuses a string of over 4,300 digits: count them first.
+            if len(size) > len(str(MAX_NOTICE_BYTES)) or int(size) > MAX_NOTICE_BYTES:
                 self.send_error(413)
                 return
             body = self.rfile.read(int(size))
@@ -433,7 +463,7 @@ async def poll(agent: Agent, store: Store, inbox: str) -> None:
     """One long poll of the inbox's events. An event from before the receiver first
     polled the inbox is not queued, so its task is not read. The cursor moves only after
     the events are queued, so a crash in between reads them again and queues each once."""
-    since = store.started(inbox) - HISTORY_GRACE_SECONDS
+    since = store.first_seen(inbox) - HISTORY_GRACE_SECONDS
     out = await agent.tasks.updates(
         inbox=inbox, since_seq=store.cursor(inbox), limit=POLL_LIMIT, wait_seconds=30
     )
@@ -508,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
     secret = os.environ.get("RECEIVER_WEBHOOK_SECRET", "").strip()
+    # A secret file or a CRLF env file ends a token with a line break, which no header takes.
+    tokens = {name: os.environ.get(name, "").strip() for name in TOKENS.values()}
     if args.poll and not args.inbox:
         ap.error("--poll needs --inbox")
     if not (args.repo or args.linear_team):
@@ -520,11 +552,11 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error("--listen needs RECEIVER_WEBHOOK_SECRET")
         except ValueError:  # binascii.Error
             ap.error("RECEIVER_WEBHOOK_SECRET starts with whsec_ and is not base64")
-    if not any(os.environ.get(name) for name in TOKENS.values()):
-        ap.error(f"set {' or '.join(TOKENS.values())}")
+    if not any(tokens.values()):
+        ap.error(f"set {' or '.join(tokens)}")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        asyncio.run(_run(args, secret, os.environ))
+        asyncio.run(_run(args, secret, tokens))
     except LoomError as e:  # a refused token or namespace: retrying changes nothing
         log.error("Loom refused the receiver: %s", e)
         return 1

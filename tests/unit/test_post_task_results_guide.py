@@ -8,8 +8,10 @@ queues an event Loom announces twice once (`test_examples_smoke.py` drives its p
 from __future__ import annotations
 
 import base64
+import functools
 import http.client
 import json
+import logging
 import re
 import threading
 import time
@@ -25,7 +27,7 @@ from server.core.webhooks import secret_bytes, signed_headers
 from server.tasks.api.models_task import InboxPayload, InboxRegisterInput
 from server.tasks.store.rows import TaskEventRow
 from server.tasks.workers.webhook_deliver import NOTICE_TYPE, notice_body
-from tests.unit.test_examples_smoke import load
+from tests.unit.test_examples_smoke import load, loom_time, serve
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "guides" / "post-task-results.md"
@@ -117,6 +119,8 @@ def test_the_receiver_verifies_what_loom_signs(receiver: ModuleType, raw: str) -
     assert not receiver.verify(raw, unsigned, body, now=NOW)
     # `http.server` reads a header as latin-1: a byte outside ASCII is a refusal too.
     assert not receiver.verify(raw, {**headers, "webhook-signature": "v1,\xe9"}, body, now=NOW)
+    # More digits than `int` converts: a refusal, not an error in the handler's thread.
+    assert not receiver.verify(raw, {**headers, "webhook-timestamp": "9" * 5_000}, body, now=NOW)
 
 
 @pytest.mark.parametrize(
@@ -187,6 +191,26 @@ def test_the_receiver_starts_only_when_told_where_it_may_comment(
     assert refused.value.code == 2
 
 
+def test_the_receiver_strips_the_line_break_a_secret_file_leaves(
+    receiver: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: dict[str, str] = {}
+
+    async def run(args: object, secret: str, env: dict[str, str]) -> None:
+        given.update(env)
+
+    monkeypatch.setattr(receiver, "_run", run)
+    monkeypatch.setenv("GITHUB_TOKEN", "<github token>\r\n")
+    monkeypatch.setenv("LINEAR_API_KEY", "\n")
+    assert receiver.main(["--poll", "--inbox", "ci-bot", "--repo", "acme/api"]) == 0
+    assert given == {"GITHUB_TOKEN": "<github token>", "LINEAR_API_KEY": ""}
+    # A token that is only white space is no token.
+    monkeypatch.setenv("GITHUB_TOKEN", " \n")
+    with pytest.raises(SystemExit) as refused:
+        receiver.main(["--poll", "--inbox", "ci-bot", "--repo", "acme/api"])
+    assert refused.value.code == 2
+
+
 def test_a_redelivered_event_is_queued_once(receiver: ModuleType, tmp_path: Path) -> None:
     first = [
         _event(1, "t-1", "claimed", "todo", "in_progress"),
@@ -226,12 +250,12 @@ def test_a_failed_post_waits_longer_each_time_then_stops(
         now = 1_000.0
         waits = []
         for _ in range(receiver.MAX_TRIES - 1):
-            store.failed("ci-bot", 5, now=now)
+            assert not store.failed("ci-bot", 5, now=now)
             wait = next(s for s in range(1, 10**6) if store.due(now=now + s))
             waits.append(wait)
             now += wait
         assert waits == [receiver.RETRY_SECONDS * 2**n for n in range(receiver.MAX_TRIES - 1)]
-        store.failed("ci-bot", 5, now=now)
+        assert store.failed("ci-bot", 5, now=now)
         assert store.due(now=now + 10**9) == []
 
 
@@ -241,15 +265,17 @@ def test_the_cursor_and_each_inbox_first_sight_survive_a_restart(
     with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
         assert store.cursor("ci-bot") == 0
         store.advance("ci-bot", 42)
-        assert store.started("ci-bot", now=1_000.0) == 1_000.0
+        # A first poll records the time; a later read keeps it.
+        assert store.first_seen("ci-bot", now=1_000.0) == 1_000.0
+        assert store.first_seen("ci-bot", now=1_500.0) == 1_000.0
         # Another inbox on the same file: its first notice, even one with no finished
         # event, dates its history, not the file's first inbox.
-        store.queue("ops", [_event(3, "t-1", "claimed", "todo", "in_progress")])
-        ops = store.started("ops", now=2e9)
-        assert 1_000.0 < ops < 2e9
+        store.queue("ops", [_event(3, "t-1", "claimed", "todo", "in_progress")], now=2_000.0)
+        store.queue("ops", [_event(4, "t-1", "done", "in_progress", "done")], now=3_000.0)
+        assert store.first_seen("ops", now=4_000.0) == 2_000.0
     with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
         assert (store.cursor("ci-bot"), store.cursor("other")) == (42, 0)
-        assert (store.started("ci-bot", now=3e9), store.started("ops", now=3e9)) == (1_000.0, ops)
+        assert (store.first_seen("ci-bot"), store.first_seen("ops")) == (1_000.0, 2_000.0)
 
 
 def _task(**fields: Any) -> dict[str, Any]:
@@ -272,6 +298,63 @@ def test_the_comment_quotes_the_result_and_never_the_brief(receiver: ModuleType)
     assert "x" * receiver.TEXT_LIMIT in long and "x" * (receiver.TEXT_LIMIT + 1) not in long
     for text in (done, as_json, declined, long):
         assert "objective" not in text and "a brief" not in text
+
+
+@pytest.mark.parametrize(
+    ("token", "error"),
+    [("<github token>\n", "LocalProtocolError"), ("<github tøken>", "UnicodeEncodeError")],
+)
+async def test_a_failed_post_is_logged_without_the_token(
+    receiver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    token: str,
+    error: str,
+) -> None:
+    """httpx refuses a header outside ASCII, and h11 one with a line break, in an error
+    whose text holds the header: the log names the error's type, and the last try."""
+    task = _task(
+        status="done",
+        version=7,
+        disclosure="public_ok",
+        origin="https://github.com/acme/api/issues/812",
+        outcome={"summary": "Fixed."},
+        updated_at=loom_time(NOW),
+    )
+    serve(monkeypatch, lambda op, body: {"found": True, "task": task})
+
+    def h11(request: httpx.Request) -> httpx.Response:
+        # What h11 raises for a header with a line break, before a byte is sent.
+        value = request.headers["authorization"].encode()
+        raise httpx.LocalProtocolError(f"Illegal header value {value!r}")
+
+    caplog.set_level(logging.INFO, logger="task_result_receiver")
+    drain = functools.partial(
+        receiver.drain,
+        allow=receiver.Allow(frozenset({"acme/api"})),
+        max_disclosure="public_ok",
+        env={"GITHUB_TOKEN": token},
+    )
+    with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
+        store.queue("ci-bot", [_event(7, "t-1", "done", "in_progress", "done")], now=NOW)
+        async with (
+            receiver.Agent("acme", "my-team", "task-result-receiver") as agent,
+            httpx.AsyncClient(transport=httpx.MockTransport(h11)) as http,
+        ):
+            assert await drain(agent, http, store) == 0
+            # The tries before the last, each due at once.
+            for _ in range(receiver.MAX_TRIES - 2):
+                store.failed("ci-bot", 7, now=0.0)
+            assert await drain(agent, http, store) == 0
+        assert store.due(now=NOW + 10**9) == []
+    logged = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == receiver.log.name]
+    where = f"task t-1 event 7 not posted to github acme/api#812: {error}"
+    assert logged == [
+        (logging.WARNING, f"{where}; tried again later"),
+        (logging.ERROR, f"{where}; gave up after {receiver.MAX_TRIES} tries"),
+    ]
+    assert token.strip() not in caplog.text
 
 
 def test_the_handler_queues_a_verified_notice_and_refuses_the_rest(
@@ -297,7 +380,8 @@ def test_the_handler_queues_a_verified_notice_and_refuses_the_rest(
             assert client.get(url).status_code == 501
         assert wake.is_set()
         # A length that is not a count, or one above the bound, is refused before a read.
-        for length, status in (("-1", 411), ("", 411), (str(receiver.MAX_NOTICE_BYTES + 1), 413)):
+        too_long = str(receiver.MAX_NOTICE_BYTES + 1)
+        for length, status in (("-1", 411), ("", 411), (too_long, 413), ("9" * 5_000, 413)):
             raw = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             raw.putrequest("POST", "/")
             raw.putheader("Content-Length", length)
