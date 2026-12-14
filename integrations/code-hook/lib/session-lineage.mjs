@@ -153,11 +153,12 @@ function rowSession(line) {
 }
 
 /** The session a transcript was copied from: the first session id that is
- *  not `ownId` in its rows, lowercased; "" for none, and null when its first
- *  FORK_READ_MAX_BYTES name no other session and the file goes on. Each row
- *  is read whole: Claude Code writes a row's `sessionId` after its message,
- *  and a Codex fork writes its own `session_meta` before the copied one, both
- *  holding the checkout's instructions. */
+ *  not `ownId` in its rows, lowercased; "" for none or for a transcript that
+ *  cannot be opened (a new session has none yet), and null when a read fails
+ *  or the file fills FORK_READ_MAX_BYTES before a row names another session.
+ *  Each row is read whole: Claude Code writes a row's `sessionId` after its
+ *  message, and a Codex fork writes its own `session_meta` before the copied
+ *  one, both holding the checkout's instructions. */
 export function forkParent(transcriptPath, ownId) {
   if (!transcriptPath) return "";
   const own = String(ownId ?? "").toLowerCase();
@@ -215,9 +216,9 @@ export function writeOffhold(payload, now, spans = [[now, null]]) {
  *      spans (open ends clipped to now) and its copied-history bound, and is
  *      off from now when that session is;
  *   4. a fork of an unknown session never sends its copied history, and is
- *      off from now when that session reads off; a transcript that runs
- *      past what `forkParent` reads before a row names another session is
- *      taken for one;
+ *      off from now when that session reads off; a transcript whose read
+ *      fails, or that fills what `forkParent` reads before a row names
+ *      another session, is taken for one;
  *   5. a `/clear` of a session that is off stays off (`priorHost` names it);
  *   6. otherwise a fresh record.
  * A new record that must keep spans, off or a copied-history bound but

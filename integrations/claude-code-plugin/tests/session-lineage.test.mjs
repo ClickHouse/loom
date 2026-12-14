@@ -340,6 +340,21 @@ test("a transcript that runs past 32 MiB before a row names another session star
   assert.equal(b.read("own").value.parent, "");
 });
 
+test("a transcript that ends at 32 MiB or whose read fails also starts as a fork of an unknown session (rule 4)", (t) => {
+  const b = box(t);
+  // The file fills what forkParent reads with the session's own rows: it never reaches the end.
+  const row = `${JSON.stringify({ sessionId: "own", pad: "x".repeat(1000) })}\n`;
+  const own = path.join(b.dir, "own.jsonl");
+  fs.writeFileSync(own, row.repeat((32 << 20) / row.length));
+  fs.appendFileSync(own, "x".repeat((32 << 20) - fs.statSync(own).size));
+  assert.equal(forkParent(own, "own"), null);
+  if (WINDOWS) return; // a directory does not open there
+  // A directory opens and its read fails: what it holds is never known.
+  assert.equal(forkParent(b.dir, "own"), null);
+  const view = start(b, { session_id: "own", source: "resume", transcript_path: b.dir });
+  assert.deepEqual([view.off, view.forked, view.inheritedBeforeMs], [false, true, NOW]);
+});
+
 test("capSpans merges the two oldest past 50, so the off range only widens", () => {
   const spans = Array.from({ length: 52 }, (_, i) => [i * 10, i * 10 + 5]);
   spans[1] = [10, null];

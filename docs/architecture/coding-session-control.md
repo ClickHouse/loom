@@ -243,7 +243,8 @@ sends anything, by the first rule that matches:
    closed at the fork) and its copied-history bound, and is off from the fork when that
    session is;
 4. a fork of an unknown session never sends its copied history, and neither does a session
-   whose transcript runs past 32 MiB before a row names another session;
+   whose transcript fills 32 MiB before a row names another session, or opens but fails
+   to read;
 5. a `/clear` of a session that is off stays off;
 6. otherwise a fresh record.
 
@@ -251,9 +252,10 @@ A fork names its parent in its transcript's first rows (Claude Code's `sessionId
 Codex's `session_meta`). The start reads whole rows until one names a session other than
 its own, up to 32 MiB: Claude Code writes a row's `sessionId` after its message, which a
 pasted image makes megabytes long, and a Codex fork writes its own `session_meta` before
-the copied one, each holding the checkout's instructions. A transcript that runs past
-32 MiB with no such row is a fork of an unknown session (rule 4): such a fork, or the resume
-of a long session whose record was lost, sends no history from before the start. A
+the copied one, each holding the checkout's instructions. A transcript that fills 32 MiB
+with no such row, or that opens but fails to read, is a fork of an unknown session
+(rule 4): such a fork, or the resume of a long session whose record was lost, sends no
+history from before the start. A
 `/clear` names no parent: the start hook reads the session the same client process ran
 before from the MCP project context file (`$TMPDIR/loom-mcp-project-<12 hex>.json`),
 which every start publishes for any client, before it publishes the new session there.
