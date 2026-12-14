@@ -405,9 +405,9 @@ async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprin
         async def cursor(self, sql, *args):
             if "loom.memory_revisions" in sql:
                 assert "coalesce(r.memory_key, r.row->>'memory_key'" in sql
-                yield {**identity, "row": None}
+                yield {**identity, "row": None, "content_key": None}
             else:
-                yield {**head, "row": payload}
+                yield {**head, "row": payload, "content_key": None}
 
     async def record(conn, rows, **kwargs):
         assert all(isinstance(row, dict) for row in rows)
