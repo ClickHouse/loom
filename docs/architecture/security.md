@@ -63,7 +63,8 @@ are in [tokens and grants](../guides/tokens-and-grants.md).
   `LOOM_JWT_AUDIENCE`. `iat`, `sub`, `iss` and `aud` are required. `exp` is enforced when
   present, with `LOOM_JWT_LEEWAY_SECONDS` (30) of skew.
 - A Loom claim of the wrong shape (non-string `org`, non-list `namespaces`, unknown role)
-  refuses the token.
+  refuses the token, and so do a `sub` that is empty or blank and an `ns_roles` that is
+  present and is not an object with at least one entry.
 - `verify_bearer` (`server/auth/bearer.py`) parses the bearer for routes outside the
   operation transport: 401 `AUTH_INVALID` for a missing, foreign-scheme or failing token;
   503 `AUTH_UNAVAILABLE` with `Retry-After` while revocation or the keyring is not loaded.

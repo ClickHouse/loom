@@ -400,9 +400,8 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     param names, so equal lists never read as the same scope.
     """
     auth = current_auth()
-    # A token scoped to namespaces is never the auth-off caller, subject or no subject:
-    # it takes the member branch, which reads its map.
-    if auth is None or (not auth.subject and not auth.has_ns_roles()):
+    # Unscoped only where no context is bound; a bound one reads as a member, subject or none.
+    if auth is None:
         return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)

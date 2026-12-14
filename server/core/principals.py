@@ -35,6 +35,9 @@ RESERVED_SUBJECT = (
     "a token subject may not be a grant principal (user:, group:, agent:, everyone), "
     "nor end in one after a '/'"
 )
+# Why a Loom token refuses a subject with no character but whitespace: the subject is
+# who a row's `actor` and a subject revocation name, and this one names no one.
+BLANK_SUBJECT = "a token subject may not be empty or blank"
 
 
 def has_aliases(subject: str) -> bool:

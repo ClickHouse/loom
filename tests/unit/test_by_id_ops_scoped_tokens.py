@@ -545,6 +545,41 @@ def test_a_delegated_scoped_token_lists_only_where_its_creator_holds_a_live_gran
     assert [scope["nslist"] for _where, scope in erasure_scopes] == ([reads] if reads else [])
 
 
+def test_a_token_without_a_subject_is_refused_before_a_listing_reads(
+    http: TestClient, audit_statements: _AuditStatements
+) -> None:
+    """A token whose `sub` is empty does not verify, so the listing answers 401 and runs no
+    statement. Signed by hand: `mint_token` signs no such token. Fails when the token is
+    admitted, which runs one statement. The control with a subject is
+    `test_a_scoped_token_lists_its_own_namespaces_audit_rows_and_an_empty_page_elsewhere`."""
+    import time
+
+    import jwt
+
+    now = int(time.time())
+    nameless = jwt.encode(
+        {
+            "sub": "",
+            "org": "dev",
+            "namespaces": ["alerts-bot"],
+            "roles": ["viewer"],
+            "iss": settings.jwt_issuer,
+            "aud": settings.jwt_audience,
+            "iat": now,
+            "exp": now + 300,
+        },
+        str(settings.jwt_secret),
+        algorithm="HS256",
+        headers={"kid": "default"},
+    )
+    r = http.post(
+        "/v1/audit.list", json={"org": "dev"}, headers={"Authorization": f"Bearer {nameless}"}
+    )
+    assert r.status_code == 401, r.text
+    assert r.json()["detail"]["code"] == "AUTH_INVALID"
+    assert audit_statements.ran == []
+
+
 # ---- memory.get_by_id ----
 
 

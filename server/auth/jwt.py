@@ -20,7 +20,7 @@ import jwt
 
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
-from server.core.principals import RESERVED_SUBJECT, is_reserved_subject
+from server.core.principals import BLANK_SUBJECT, RESERVED_SUBJECT, is_reserved_subject
 from server.settings import EndUserIssuer, settings
 
 if TYPE_CHECKING:
@@ -151,7 +151,9 @@ class AuthorizationClaims:
     # capped at the minter's live grant at mint time. When set, it is the
     # AUTHORITATIVE per-namespace role — a flat `roles` does not apply to
     # every namespace in the claim (that would let a reader token write).
-    # Empty => flat token: fall back to flat `roles` + grant lookup.
+    # Empty => flat token: fall back to flat `roles` + grant lookup. The claim
+    # is absent on a flat token: the verifier refuses one that is present and
+    # names no namespace.
     # Priority/order lives in `namespaces` (a list), not here.
     ns_roles: tuple[tuple[str, str], ...] = ()
     # Bearer's real subject under X-Loom-On-Behalf-Of (`subject` holds the one it acts
@@ -382,6 +384,11 @@ def mint_token(
     if is_reserved_subject(subject):
         # Only an end-user issuer's tokens carry these.
         raise ValueError(f"{RESERVED_SUBJECT}: {subject!r}")
+    if not subject.strip():
+        raise ValueError(f"{BLANK_SUBJECT}: {subject!r}")
+    if ns_roles is not None and not ns_roles:
+        # A map is the token's per-namespace authority; a flat token carries none.
+        raise ValueError("ns_roles must name at least one namespace; pass None for a flat token")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -511,12 +518,13 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         except KeyError as e:
             raise TokenError(f"unknown role in token: {name!r}") from e
 
-    ns_roles_claim = decoded.get("ns_roles") or {}
-    if not isinstance(ns_roles_claim, dict):
-        raise TokenError("claim 'ns_roles' must be an object")
+    ns_roles_claim = _ns_roles_claim(decoded)
     org = decoded.get("org", "")
     if not isinstance(org, str):
         raise TokenError("claim 'org' must be a string")
+    sub = decoded["sub"]
+    if not isinstance(sub, str) or not sub.strip():
+        raise TokenError(f"claim 'sub': {BLANK_SUBJECT}")
     if "\x00" in str(decoded["sub"]):
         raise TokenError("claim 'sub' may not contain a NUL character")
     if is_reserved_subject(str(decoded["sub"])):
@@ -930,6 +938,18 @@ def _creator_claim(decoded: dict[str, Any]) -> str:
     if not isinstance(creator, str):
         raise TokenError("claim 'creator' must be a string")
     return creator
+
+
+def _ns_roles_claim(decoded: dict[str, Any]) -> dict[str, Any]:
+    """The `ns_roles` map; empty when the claim is absent or JSON null (a flat token).
+    A claim that is present is an object with at least one entry: the map is the token's
+    per-namespace authority, and one without an entry names no namespace to hold a role on."""
+    value = decoded.get("ns_roles")
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not value:
+        raise TokenError("claim 'ns_roles' must be an object that names at least one namespace")
+    return value
 
 
 def _str_list(decoded: dict[str, Any], claim: str) -> list[str]:

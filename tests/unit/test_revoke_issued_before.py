@@ -562,3 +562,22 @@ def test_cli_mint_refuses_a_reserved_subject_without_a_traceback(
     monkeypatch.setattr(keyring, "load_for_connected_mint", _read)
     rc = cli.main(["mint-token", "--subject", subject, "--org", "acme", "--namespaces", "shop"])
     assert rc == 2 and "grant principal" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("subject", ["", "  "])
+def test_cli_mint_refuses_a_blank_subject_without_a_traceback(
+    fake_ch: _FakeCH,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    subject: str,
+) -> None:
+    """Refused before the keyring is read: a subject that names no one is never signed,
+    connected or not."""
+    from server.auth import keyring
+
+    def _read(**_k: Any) -> None:
+        raise AssertionError("the keyring was read for a subject no token may carry")
+
+    monkeypatch.setattr(keyring, "load_for_connected_mint", _read)
+    rc = cli.main(["mint-token", "--subject", subject, "--org", "acme", "--namespaces", "shop"])
+    assert rc == 2 and "may not be empty or blank" in capsys.readouterr().err
