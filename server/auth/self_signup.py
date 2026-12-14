@@ -66,6 +66,7 @@ async def provision_account(
     description: str = "",
     tags: list[str] | None = None,
     ch: Any = None,
+    index_role: str = "member",
 ) -> None:
     """Create a loom.namespaces row + the owner's admin self-grant.
 
@@ -73,36 +74,43 @@ async def provision_account(
     agent self-signup (the claim code's hash, which only the claim takes), the auth-off default
     namespace and the personal-namespace auto-claim, so the account shape
     can't drift. password_hash="" = no password sign-in. `ch` defaults to
-    the server's client.
+    the server's client. An account with a contact email gets its row in the router's
+    email-to-org index first (`identity_index.account_added`), as `index_role`: `owner`
+    for an org's first owner.
     """
+    from server.auth import identity_index
     from server.auth.authz import identity_write
 
     ch = ch or get_client()
     now = naive_utc_now_seconds()
-    with identity_write(org):
-        await ch.insert(
-            "loom.namespaces",
-            [
-                {
-                    "org": org,
-                    "namespace": namespace,
-                    "owner_email": subject,
-                    "contact_email": contact_email,
-                    "password_hash": password_hash,
-                    "description": description,
-                    "tags": list(tags or []),
-                    "active": True,
-                    "conflict_threshold": None,
-                    "retention_days": 0,
-                    "warm_days": 0,
-                    "visibility": "private",
-                    "classification": "standard",
-                    "join_policy": "inherit",
-                    "created_at": now,
-                    "updated_at": now,
-                }
-            ],
+    async with identity_index.bounded():
+        await identity_index.account_added(
+            contact_email, org, role=index_role, verified=not password_hash
         )
+        with identity_write(org):
+            await ch.insert(
+                "loom.namespaces",
+                [
+                    {
+                        "org": org,
+                        "namespace": namespace,
+                        "owner_email": subject,
+                        "contact_email": contact_email,
+                        "password_hash": password_hash,
+                        "description": description,
+                        "tags": list(tags or []),
+                        "active": True,
+                        "conflict_threshold": None,
+                        "retention_days": 0,
+                        "warm_days": 0,
+                        "visibility": "private",
+                        "classification": "standard",
+                        "join_policy": "inherit",
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                ],
+            )
     await insert_owner_grant(org, namespace, subject, ch=ch)
 
 

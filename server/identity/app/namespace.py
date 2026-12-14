@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
+from server.auth import identity_index
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -1187,6 +1188,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             )
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(org)
+    await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
     )

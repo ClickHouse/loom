@@ -492,8 +492,19 @@ async def _web_gate(request: Request, call_next: Any) -> Response:
     call without a token can act as the single user
     (`server.auth.single_user.bind_http_socket`)."""
     bind_http_socket(request.scope.get("server"))
-    org = org_host.org_of(request.headers.get("host", ""))
+    host = request.headers.get("host", "")
+    org = org_host.org_of(host)
     if org is None:
+        if request.url.path == "/oauth/sso" and org_host.awaited(host):
+            # A new org's first sign-in, sent here before this cell's registry holds it.
+            from server.auth.oauth import html_page
+
+            return html_page(
+                "Sign in to Loom",
+                "<h2>Your org is being set up</h2><p>This page reloads in a moment.</p>",
+                503,
+                headers={"Retry-After": "2", "Refresh": "2"},
+            )
         return _refused(
             421, code="MISDIRECTED_REQUEST", message="this server serves no org at this host"
         )

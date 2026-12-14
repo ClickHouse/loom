@@ -1,0 +1,270 @@
+"""The email-to-org index (docs/architecture/cells.md, "Platform sign-in"): which orgs a
+person reaches by their email, in `loom_router.identity_orgs` (router migration 010).
+
+A row holds an HMAC-SHA256 of the normalized email (NFKC, trimmed, lowercased) under a
+key of LOOM_ROUTER_IDENTITY_LOOKUP_KEYS, never the email. A cell sends the email over its
+authenticated channel and the router makes the key, so no cell holds one. Rows are written
+under the newest key and read under every key, so a rotation adds a key, reconciles every
+cell, then drops the old key (`loom router identity drop-key`).
+
+The cells write rows only for the orgs placed on them: `add` raises a row's role and
+verified flag and never lowers them, but with a reconcile pass's `t0` writes them as sent
+to a row last seen before it; `remove` deletes. The first cell reads them (`lookup`) and
+creates personal orgs (`orgs.create_personal`); an org's own cell asks `check` whether an
+email is the owner of a personal org. The reconcile begins with `t0` and finishes by
+deleting what its pass did not see.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from server.router import directory, orgs
+from server.settings import settings
+
+ROLES = ("invited", "member", "owner")  # lowest first: an add keeps the higher
+LOOKUP_MAX = 50  # not a setting: orgs a sign-in lists at most
+ADD_MAX = 500  # not a setting: rows one add writes, a reconcile page
+EMAIL_MAX_BYTES = 320  # not a setting: the longest address SMTP carries
+# How far before a reconcile pass's start its `t0` lies: ten times the bound an account
+# writer runs its add and its write within (`self_signup.CLAIM_TTL_S`), so a write that
+# lands after the pass read its page keeps the row its add made. A correctness margin, not a
+# capacity.
+RECONCILE_GRACE_S = 600
+
+_RANK = "array_position(ARRAY['invited', 'member', 'owner'], {})"
+_HIGHER = f"(ARRAY['invited', 'member', 'owner'])[greatest({_RANK.format('i.role')}, " + (
+    f"{_RANK.format('excluded.role')})]"
+)
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One row an add posts."""
+
+    email: str
+    org: str
+    role: str
+    verified: bool
+
+
+def normalized(email: str) -> str:
+    return unicodedata.normalize("NFKC", email).strip().lower()
+
+
+def keyring() -> dict[int, bytes]:
+    """LOOM_ROUTER_IDENTITY_LOOKUP_KEYS: key id to key."""
+    raw = settings.router_identity_lookup_keys.strip()
+    entries = json.loads(raw) if raw else {}
+    return {int(k): str(v).encode() for k, v in entries.items()}
+
+
+def _keys() -> list[tuple[int, bytes]]:
+    """Every key, newest first; 503 when none is set."""
+    keys = sorted(keyring().items(), reverse=True)
+    if not keys:
+        raise orgs.OrgRefused(
+            "the router holds no identity lookup key (LOOM_ROUTER_IDENTITY_LOOKUP_KEYS)",
+            status=503,
+        )
+    return keys
+
+
+def email_keys(email: str) -> list[tuple[int, bytes]]:
+    """The lookup key of `email` under every key, newest first."""
+    raw = normalized(email).encode()
+    return [(key_id, hmac.new(key, raw, hashlib.sha256).digest()) for key_id, key in _keys()]
+
+
+def _all(email: str) -> list[bytes]:
+    return [digest for _, digest in email_keys(email)]
+
+
+async def _refuse_unplaced(conn: Any, cell_name: str, wanted: set[str], *, lock: bool) -> None:
+    """409 ORG_NOT_PLACED unless every org of `wanted` is placed on cell `cell_name` and
+    has a directory row not yet deleted. With `lock` the rows are held FOR SHARE, so an
+    org's deleted post, which deletes its rows here, waits for the write."""
+    found = await conn.fetch(
+        "SELECT d.org FROM loom_router.org_directory d JOIN loom_router.placements p "
+        "ON p.org = d.org WHERE d.org = ANY($1::text[]) AND p.cell = $2 "
+        "AND d.state <> 'deleted' ORDER BY d.org" + (" FOR SHARE OF d" if lock else ""),
+        sorted(wanted),
+        cell_name,
+    )
+    if missing := wanted - {str(r["org"]) for r in found}:
+        raise orgs.OrgRefused(
+            f"org {min(missing)!r} is not placed on cell {cell_name!r}, or is deleted",
+            status=409,
+            code="ORG_NOT_PLACED",
+        )
+
+
+async def lookup(cell_name: str, presented: str, email: str) -> list[dict[str, Any]]:
+    """The active orgs `email` reaches, for the first cell: at most LOOKUP_MAX, verified
+    rows first, then by role, owner and member before invited. Each answers its display
+    name, its highest role, whether any row is verified, its cell and the cell's host, and
+    whether its name is legacy (it has no org host)."""
+    keys = _all(email)
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented, first=True)
+        rows = await conn.fetch(
+            f"SELECT i.org, d.display_name, d.legacy_name, p.cell, c.host, "
+            f"max({_RANK.format('i.role')}) AS rank, bool_or(i.verified) AS verified "
+            "FROM loom_router.identity_orgs i "
+            "JOIN loom_router.org_directory d ON d.org = i.org "
+            "JOIN loom_router.placements p ON p.org = i.org "
+            "JOIN loom_router.cells c ON c.cell = p.cell "
+            "WHERE i.email_key = ANY($1::bytea[]) AND d.state = 'active' "
+            "GROUP BY i.org, d.display_name, d.legacy_name, p.cell, c.host "
+            "ORDER BY verified DESC, rank DESC, i.org LIMIT $2",
+            keys,
+            LOOKUP_MAX,
+        )
+    return [
+        {
+            "org": r["org"],
+            "display_name": r["display_name"],
+            "legacy_name": r["legacy_name"],
+            "role": ROLES[r["rank"] - 1],
+            "verified": r["verified"],
+            "cell": r["cell"],
+            "host": r["host"],
+        }
+        for r in rows
+    ]
+
+
+def _merged(entries: list[Entry]) -> list[tuple[bytes, int, str, str, bool]]:
+    """`entries` under the newest key, one per (email, org) with its highest role and any
+    verified flag: one statement may not write a row twice."""
+    merged: dict[tuple[bytes, str], tuple[int, str, bool]] = {}
+    for e in entries:
+        key_id, digest = email_keys(e.email)[0]
+        held = merged.get((digest, e.org))
+        role, verified = e.role, e.verified
+        if held is not None:
+            role = max(role, held[1], key=ROLES.index)
+            verified = verified or held[2]
+        merged[(digest, e.org)] = (key_id, role, verified)
+    return [(d, k, org, role, v) for (d, org), (k, role, v) in sorted(merged.items())]
+
+
+async def add(
+    cell_name: str, presented: str, entries: list[Entry], t0: datetime | None = None
+) -> int:
+    """Write `entries`, every org placed on the calling cell. A row's role and verified
+    flag only rise, but with `t0` (a reconcile pass's) a row last seen before `t0` takes
+    them as sent. Every row written is seen now. The rows written."""
+    rows = _merged(entries)
+    async with directory.session() as conn, conn.transaction():
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {e.org for e in entries}, lock=True)
+        stale = "$6::timestamptz IS NOT NULL AND i.seen_at < $6"
+        written = await conn.fetch(
+            "INSERT INTO loom_router.identity_orgs AS i (email_key, key_id, org, role, verified) "
+            "SELECT * FROM unnest($1::bytea[], $2::smallint[], $3::text[], $4::text[], "
+            "$5::boolean[]) ON CONFLICT (email_key, org) DO UPDATE SET "
+            f"role = CASE WHEN {stale} THEN excluded.role ELSE {_HIGHER} END, "
+            f"verified = CASE WHEN {stale} THEN excluded.verified "
+            "ELSE i.verified OR excluded.verified END, seen_at = now() RETURNING i.org",
+            [r[0] for r in rows],
+            [r[1] for r in rows],
+            [r[2] for r in rows],
+            [r[3] for r in rows],
+            [r[4] for r in rows],
+            t0,
+        )
+    return len(written)
+
+
+async def remove(cell_name: str, presented: str, email: str, org: str) -> int:
+    """Delete `email`'s row of `org`, under every key, for the org's cell. The rows
+    deleted."""
+    keys = _all(email)
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=False)
+        status = await conn.execute(
+            "DELETE FROM loom_router.identity_orgs WHERE email_key = ANY($1::bytea[]) AND org = $2",
+            keys,
+            org,
+        )
+    return int(status.split()[-1])
+
+
+async def check(cell_name: str, presented: str, email: str, org: str) -> str | None:
+    """`owner` when `email` holds the owner row of `org`, a personal org (origin `jit`)
+    placed on the calling cell; else None. A member or an invited row never answers."""
+    keys = _all(email)
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=False)
+        owner = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom_router.identity_orgs i "
+            "JOIN loom_router.org_directory d ON d.org = i.org WHERE i.email_key = "
+            "ANY($1::bytea[]) AND i.org = $2 AND i.role = 'owner' AND d.origin = 'jit')",
+            keys,
+            org,
+        )
+    return "owner" if owner else None
+
+
+async def personal_org(
+    cell_name: str, presented: str, email: str, refusal: Callable[[directory.Cell], str]
+) -> dict[str, Any]:
+    """`email`'s personal org, made on first ask (`orgs.create_personal`)."""
+    keys = email_keys(email)
+    return await orgs.create_personal(
+        cell_name,
+        presented,
+        keys=[digest for _, digest in keys],
+        write_key=keys[0],
+        refusal=refusal,
+    )
+
+
+async def reconcile_begin(cell_name: str, presented: str, org: str) -> datetime:
+    """A reconcile pass's `t0` for `org`: the directory's now, less RECONCILE_GRACE_S."""
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=False)
+        t0: datetime = await conn.fetchval(
+            "SELECT now() - make_interval(secs => $1)", RECONCILE_GRACE_S
+        )
+    return t0
+
+
+async def reconcile_finish(
+    cell_name: str, presented: str, org: str, t0: datetime, *, keep_owner: bool
+) -> int:
+    """Delete `org`'s rows last seen before `t0`, which its pass did not see, but with
+    `keep_owner` (the org holds no active account) the owner row of a personal org, which
+    admits that owner's first sign-in. The rows deleted."""
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=False)
+        status = await conn.execute(
+            "DELETE FROM loom_router.identity_orgs i WHERE i.org = $1 AND i.seen_at < $2 "
+            "AND NOT ($3 AND i.role = 'owner' AND EXISTS (SELECT 1 FROM "
+            "loom_router.org_directory d WHERE d.org = i.org AND d.origin = 'jit'))",
+            org,
+            t0,
+            keep_owner,
+        )
+    return int(status.split()[-1])
+
+
+async def rows_under(key_id: int) -> int:
+    """The rows written under key `key_id`, for `loom router identity drop-key`."""
+    async with directory.session() as conn:
+        count: int = await conn.fetchval(
+            "SELECT count(*) FROM loom_router.identity_orgs WHERE key_id = $1", key_id
+        )
+    return count

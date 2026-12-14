@@ -564,7 +564,7 @@ async def _redeem(
     try:
         # The admin row first: a password account without it could not be made an admin
         # again, since a reissued claim's redeem refuses a taken name (an SSO account is
-        # bound instead, `_bind`). A failed account write revokes the row (`_ungrant`).
+        # bound instead, `_bind`). A failed account write revokes the row (`ungrant`).
         await org_admins.grant(org, namespace)
         await provision_account(
             org=org,
@@ -574,13 +574,14 @@ async def _redeem(
             password_hash=password_hash,
             description="Created by the org's owner claim.",
             tags=[] if password_hash else [JIT_TAG],
+            index_role="owner",
         )
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
         log.error("org claim of %r: spent, but the account was not made: %s", org, e)
         # A grant refused its lease wrote nothing. Any other failure may follow a row that
         # landed, the grant's own included: a write can land and still raise.
         if not isinstance(e, org_admins.LeaseRefused):
-            await _ungrant(org, namespace)
+            await ungrant(org, namespace)
         return _page(
             "<h2>The claim is spent, but your account was not made</h2>"
             "<p>Ask a platform admin to reissue the org's claim.</p>",
@@ -644,16 +645,17 @@ async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")
 
 
-async def _ungrant(org: str, subject: str) -> None:
-    """Revoke the admin row a failed redeem granted. A revoke that fails leaves the row
-    live: no account can take its name (JIT walks past it, every other account creator
-    refuses it), and `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
+async def ungrant(org: str, subject: str) -> None:
+    """Revoke the admin row a failed redeem or owner sign-up granted. A revoke that fails
+    leaves the row live: no account can take its name (JIT walks past it, every other
+    account creator refuses it), and `auth.org_owner_ungrant_failed` names it for
+    `remove_org_admin`."""
     from server.observability import audit
 
     try:
         await org_admins.revoke(org, subject)
-    except Exception as e:  # noqa: BLE001 — best effort: the 503 page answers either way
-        log.error("org claim of %r: the admin row of %r is left live: %s", org, subject, e)
+    except Exception as e:  # noqa: BLE001 — best effort: the account write's failure answers
+        log.error("owner of %r: the admin row of %r is left live: %s", org, subject, e)
         await audit.emit(
             "auth.org_owner_ungrant_failed",
             org=org,
@@ -695,18 +697,21 @@ async def _redeem_for_email(
 ) -> Response:
     """`finish_oidc` once the claim and the email check out. The accounts are read as of
     every write that landed, so a JIT sign-in that just made the email's account on another
-    replica is bound, not passed."""
-    from server.auth import jit, scim, sso_links
+    replica is bound, not passed. Under `oidc_jit_org_mode=personal` a sign-in resolves in
+    the org it names, so only the claimed org's accounts are read: one elsewhere does not
+    block the redeem."""
+    from server.auth import identity_index, jit, scim, sso_links
     from server.auth.login import resolve_identity_for_email
     from server.auth.revocation import subjects_revoked
     from server.core.ch import own_write_reads
 
     org = found.org
+    within = org if identity_index.personal() else ""
     # Reach first: a JIT account written after this read shows in a later read, and the
     # retry binds it.
     with own_write_reads():
-        reached = await sso_links.reaching(ident)
-        identity = await resolve_identity_for_email(ident) if reached else None
+        reached = await sso_links.reaching(ident, platform_org=within)
+        identity = await resolve_identity_for_email(ident, platform_org=within) if reached else None
     if reached:
         subject = reached[0][1] if len(reached) == 1 and reached[0][0] == org else ""
         if (

@@ -63,3 +63,32 @@ tests:
       - eval_time: 90m
         alertname: LoomSignupFlood
         exp_alerts: []
+  - name: 600 personal orgs an hour across two web pods
+    interval: 1m
+    input_series:
+      - series: loom_signin_jit_orgs_created_total{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0+5x120
+      - series: loom_signin_jit_orgs_created_total{job="loom/loom.loom",instance="loom-web-2:12"}
+        values: 0+5x120
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LoomJitOrgFlood
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Platform sign-ins created 600 personal orgs in the last hour
+              description: "Faster than real onboarding: scripted sign-ins with many verified addresses. oidc_jit_org_mode=fixed and a restart stop new personal orgs."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomjitorgflood
+  - name: 360 personal orgs an hour fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_signin_jit_orgs_created_total{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0+3x120
+      - series: loom_signin_jit_orgs_created_total{job="loom/loom.loom",instance="loom-web-2:12"}
+        values: 0+3x120
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LoomJitOrgFlood
+        exp_alerts: []

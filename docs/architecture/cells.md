@@ -475,20 +475,17 @@ org host the same way (`server/auth/org_host.py`):
   one org's page cannot post to a sibling's host. Cookies are host-only. The suffix is
   matched on the host name without its port, since a proxy may forward `Host` without it,
   and a suffix with a port refuses to start.
-- **The issuer for what it can finish.** With the password form, the org host is its own
-  OAuth issuer: its metadata, authorize and device endpoints name it. Under the env OIDC
-  client, whose callback is registered at `LOOM_OAUTH_ISSUER`, those endpoints answer 404
-  naming the own host's issuer, `GET /oauth/sso` answers 303 to the own host, and the
-  protected-resource metadata names the org host's resource with the own host's issuer, so
-  an MCP client given the org host's URL signs in at the own host. An org with its own
-  serving sign-in connection is the exception: its provider calls back on the org host,
-  which is then its issuer whatever the deployment's sign-in
-  ([security](security.md#an-orgs-own-sign-in-connection)). `/oauth/token` and
-  `/oauth/revoke` answer on every org host either way: grants carry no host and tokens keep
-  `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in, and a bot's key
-  signs for the token endpoint of the issuer the 404 names. Flows whose callback and
-  host-only cookie live on the own host (connected accounts, a worker's account connection)
-  start only there: their page answers 303 to it and their start is refused.
+- **Its own issuer.** The org host is the OAuth issuer of every sign-in started on it: its
+  metadata, authorize and device endpoints name it. The password form signs in there; an
+  org with its own serving sign-in connection signs in through its provider, which calls
+  back on the org host ([security](security.md#an-orgs-own-sign-in-connection)); under the
+  env OIDC client, whose callback is registered at `LOOM_OAUTH_ISSUER`, the provider's round
+  trip runs on the cell host and its answer is handed back
+  ([Platform sign-in](#platform-sign-in)). `/oauth/token` and `/oauth/revoke` answer on
+  every host: grants carry no host and tokens keep `iss` = `LOOM_JWT_ISSUER`, so a session
+  refreshes where it signed in. Flows whose callback and host-only cookie live on the own
+  host (connected accounts, a worker's account connection) start only there: their page
+  answers 303 to it and their start is refused.
 
 A cell takes its orgs' hosts with `loom cell update`, setting `LOOM_ORG_HOST_SUFFIX`, which
 its fingerprint carries as `org_host_suffix`. Every process of the cell runs a build that
@@ -500,6 +497,81 @@ fingerprint its directory holds already, and a new one an update or an attach br
 must carry the router's suffix or none, so after the router's suffix changes or is cleared
 a cell can still drop its suffix.
 
+### Platform sign-in
+
+A sign-in through the deployment's own provider (`LOOM_OAUTH_LOGIN_PROVIDER=oidc`) started
+on an org host is handed off (`server/auth/oauth.py`). The provider calls back on the cell
+host alone, and the org host's cookies are host-only, so:
+
+1. The org host's start (`/oauth/sso`, the device page, `/oauth/authorize`, an owner
+   claim's redeem) seals the sign-in's kind and data, a random binder and an expiry in a
+   host-only cookie of its own (`loom_handoff_*`, path `/oauth/handoff`, `PENDING_TTL`),
+   and answers 303 to the cell host's `/oauth/platform?org=<org>&b=<hash of the binder>`.
+2. The cell host, for an org whose host it serves, runs the provider's round trip as any
+   sign-in, asking with `prompt=none` first and once more without it when the provider
+   needs the person. Its callback resolves no account: it saves what the provider vouched
+   for (the verified email, `iss`, `hd`, the platform admin group it matched, the sealed
+   refresh token) under the hash of a random ticket and answers 303 to the org host's
+   `/oauth/handoff?ticket=<ticket>`.
+3. The org host takes the record once, only with its own cookie whose binder hashes to the
+   record's `b`, and finishes the sign-in there as a callback would: the dashboard's token
+   at its `/me`, a device approved, a client's code under its issuer. A ticket from a log or
+   a forwarded link finishes nothing without the cookie the starting browser holds.
+
+An org host signs in only to its own org: an account that resolves in another org is
+refused there. A legacy org, or a deployment with no suffix, signs in on its cell's host.
+
+Where a first sign-in lands is `LOOM_OIDC_JIT_ORG_MODE`. Under `fixed`, the default, it is
+`oidc_jit_org`, as on a single deployment, and nothing below reads for sign-in. Under
+`personal`, which needs `LOOM_CELL`, a router, `LOOM_ORG_REGISTRY_REQUIRED` and the OIDC
+provider (the boot refuses otherwise), every sign-in resolves in one named org, so an email
+with accounts in several orgs signs in to the one it names, and nothing is placed in
+`oidc_jit_org`:
+
+- **The email-to-org index.** The router's `loom_router.identity_orgs` holds, for each
+  account's contact email, a row per org: `owner`, `member` or `invited`, and whether the
+  email is verified (an SSO account, or a password account linked to it; a password-only
+  account's row is not). The email is stored only as an HMAC under a router-only key of
+  `LOOM_ROUTER_IDENTITY_LOOKUP_KEYS`: a cell posts the address over its cell credential and
+  the router keys it, so no cell holds the key and the router holds no address. A cell
+  writes rows only for orgs placed on it (`/cells/v1/cells/<cell>/identity/*`).
+- **The shared host's choice.** After the provider verified the email, the first cell reads
+  the index: one verified org signs in there, a dashboard at the org's host, which starts
+  its own round trip (the provider usually signs the person in without asking). Several
+  verified orgs, or any invitation, show a chooser by display name, so an admin who types
+  someone's address offers them the org without capturing their sign-in. None at all makes
+  the person an org of their own. The chooser's list stays on the server under a ticket; the
+  browser holds only its binding (path `/oauth/choose`, `SameSite=Strict`). A device or a
+  client's sign-in is bound to the shared host's issuer, so one for an org of another cell
+  answers a page naming that org's address, and the client is refused.
+- **Admission.** A member or invited row only routes. The org host makes an account only
+  for the owner of a personal org that holds no account yet (the router's `check`), who
+  also becomes its admin, or for an email a live grant of the org is stored under, in any
+  case, as an invitation under the OIDC provider is. A sign-in nothing admits removes its
+  row, so a stale row misroutes once.
+- **Personal orgs.** One router transaction, under a lock of the email's key taken before
+  the name and placement locks, answers the email's personal org or makes one: a name of
+  `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
+  new orgs go ([Where new orgs go](#where-new-orgs-go)), with the email's verified owner row.
+  No chosen name takes the `u-` prefix. Making one passes the per-address sign-up limit;
+  `loom.signin.jit_orgs_created` counts them and `LoomJitOrgFlood` alerts on a flood. Until
+  the new org's cell holds it, its host's `/oauth/sso` answers 503 with `Retry-After: 2` and
+  reloads itself.
+- **Writes and removal.** Each writer of an account's contact email, active flag or link
+  posts its row (account creation, a link, a relink, an unlink, a claim release, a
+  namespace delete), and a grant stored under an email posts an invited row. An account
+  writer posts before its write and runs both within `CLAIM_TTL_S`, so a failure leaves at
+  most a row with no account; under `personal` a failed post fails the write, and under
+  `fixed` every post is best effort, counted on `loom.identity_index.posts_skipped`. A
+  deleted org's rows go with its deleted post. The router holds a keyed hash of each
+  account's contact email, deleted with the account, at the latest by the next daily
+  reconcile, and every row of an org at its deletion.
+- **The reconcile.** `loom identity reindex` and the daily `identity_index_reconcile`
+  worker write every org's rows from its accounts and email grants and delete the rows the
+  pass did not see, within a grace of ten times the post-to-write bound, so a write in
+  flight is never lowered or deleted. To rotate the key, add one, run the reindex on every
+  cell, then `loom router identity drop-key <id>`, which refuses while rows remain under it.
+
 ## SCIM and sign-in across cells
 
 Each cell is its own application at the identity provider: an OIDC client for sign-in at
@@ -510,7 +582,8 @@ were assigned to; Loom cannot see an application set to admit unassigned people 
 skip deactivation on unassignment, so the operator configures each application to
 require assignment and to deactivate on unassignment. Each cell keeps its SCIM users,
 deactivations and tombstones exactly as a single deployment does ([SSO and
-SCIM](../operations/sso.md)); the router holds no identity.
+SCIM](../operations/sso.md)); the router holds no identity but the keyed email hashes of
+[platform sign-in](#platform-sign-in).
 
 A later cell's orgs sign in at its own host, through its own application, as on a single
 deployment. Every sign-in resolves the accounts of the cell its host reaches, so the rule

@@ -6571,6 +6571,15 @@
           "type": "string",
           "description": "Org that JIT-provisioned accounts are created in; required when `oidc_jit_provision` is on."
         },
+        "oidc_jit_org_mode": {
+          "default": "fixed",
+          "enum": [
+            "fixed",
+            "personal"
+          ],
+          "type": "string",
+          "description": "Where a first platform sign-in lands: `fixed` in oidc_jit_org (with oidc_jit_provision on); `personal` in the org of the email's account, else in a new org of the person's own, found through the router's email-to-org index (docs/architecture/cells.md, \"Platform sign-in\"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL, LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc."
+        },
         "oidc_jit_provision": {
           "default": false,
           "type": "boolean",

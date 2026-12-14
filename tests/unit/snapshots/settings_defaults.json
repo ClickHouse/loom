@@ -1141,6 +1141,7 @@
  "oidc_issuer": "",
  "oidc_jit_email_domains": "",
  "oidc_jit_org": "",
+ "oidc_jit_org_mode": "fixed",
  "oidc_jit_provision": false,
  "oidc_platform_admin_group": "",
  "openai_base_url": "https://api.openai.com/v1",

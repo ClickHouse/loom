@@ -434,6 +434,15 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="cell",
     ),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60, runs_under="cell"),
+    # Always on a cell with a router: the daily reconcile of the router's email-to-org index
+    # for each org the cell holds.
+    _Worker(
+        "identity_index_reconcile",
+        "server.identity.workers.identity_index_reconcile",
+        None,
+        86400,
+        runs_under="cell",
+    ),
     # Always on under the Postgres authority. A pass may run two timed-out recounts besides
     # its budget: the headroom is the timeout's upper bound, the pass budget (PASS_BUDGET_S)
     # and a minute for connects and locks.
@@ -1085,6 +1094,7 @@ _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
+    "identity_index_reconcile": _picks("server.identity.workers.identity_index_reconcile.run_pass"),
     "embedding_worker": _picks(
         "server.memory.store.sweeps.find_embedding_stubs",
         "server.memory.workers.embedding.run_pass",

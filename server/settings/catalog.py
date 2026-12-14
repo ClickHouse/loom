@@ -328,6 +328,12 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
+    # Where a first platform sign-in lands: `fixed` in oidc_jit_org (with oidc_jit_provision
+    # on); `personal` in the org of the email's account, else in a new org of the person's
+    # own, found through the router's email-to-org index (docs/architecture/cells.md,
+    # "Platform sign-in"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL,
+    # LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
+    oidc_jit_org_mode: Literal["fixed", "personal"] = "fixed"
     # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the
     # token has none) whose members sign in as platform_admin, with the reach
     # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
@@ -478,6 +484,25 @@ class AuthSettings(BaseModel):
     # The operator credential itself, for the CLI that calls the router's operator API:
     # `lco_` then `openssl rand -hex 64` (`loom cell credential new --operator`). "" = none.
     router_operator_token: Annotated[str, Field(pattern=r"^(?:lco_[0-9a-f]{128})?$")] = ""
+    # JSON {key id: key}: the router's keys of the email-to-org index, which stores an HMAC
+    # of each email under the highest id and reads under every id. Ids are 1 to 32767, keys
+    # at least 32 characters (`openssl rand -hex 32`). To rotate, add a key, run `loom
+    # identity reindex` on every cell, then `loom router identity drop-key <old id>` and
+    # remove it. "" = no index: platform sign-ins under `personal` answer 503.
+    router_identity_lookup_keys: Annotated[str, JsonObject] = ""
+
+    @field_validator("router_identity_lookup_keys")
+    @classmethod
+    def _check_identity_keys(cls, value: str) -> str:
+        """Ids that fit the index's smallint and keys long enough for an HMAC. The error
+        never echoes a key."""
+        entries = json.loads(value) if value.strip() else {}
+        for key_id, key in entries.items():
+            if not (key_id.isascii() and key_id.isdigit() and 1 <= int(key_id) <= 32767):
+                raise ValueError("a key id is a whole number from 1 to 32767")
+            if not isinstance(key, str) or len(key) < 32:
+                raise ValueError(f"key {key_id} is not text of at least 32 characters")
+        return value
 
     def jwt_secret_is_dev_default(self) -> bool:
         """Whether the root secret is the checked-in dev default — the value

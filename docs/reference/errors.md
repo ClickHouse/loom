@@ -847,7 +847,7 @@ HTTP 404, raised as `server.core.errors.OrgNotFoundError`. 404 — the org a cal
 
 #### `ORG_NOT_PLACED`
 
-Raised in `server/router/orgs.py`.
+Raised in `server/router/identity.py`, `server/router/orgs.py`.
 
 #### `ORG_NOT_SUSPENDED`
 

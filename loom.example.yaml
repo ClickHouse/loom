@@ -802,6 +802,14 @@ settings:
   # email. [restart]
   # oidc_jit_email_domains: ""
 
+  # Where a first platform sign-in lands: `fixed` in oidc_jit_org (with
+  # oidc_jit_provision on); `personal` in the org of the email's account, else in a new
+  # org of the person's own, found through the router's email-to-org index
+  # (docs/architecture/cells.md, "Platform sign-in"). `personal` needs LOOM_CELL,
+  # LOOM_CELL_ROUTER_URL, LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
+  # [restart]
+  # oidc_jit_org_mode: "fixed"
+
   # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when
   # the token has none) whose members sign in as platform_admin, with the reach
   # `platform_admins` describes; a refresh keeps the role while listed, never adds it.

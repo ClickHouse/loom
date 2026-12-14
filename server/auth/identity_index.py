@@ -1,0 +1,189 @@
+"""A cell's side of the router's email-to-org index (server/router/identity.py,
+docs/architecture/cells.md, "Platform sign-in"): the posts that keep its rows following each
+account's contact email, its active flag and its link state, and each grant stored under an
+email, and the reads the shared host's platform sign-in makes.
+
+Only a cell with a router writes the index (`on`); elsewhere nothing here posts or reads.
+An account writer posts `add` before its account write, within CLAIM_TTL_S of it
+(`bounded`), so a failure between them leaves at most a row with no account, which only
+misroutes a sign-in to an org that refuses it, never an account with no row. Under
+`oidc_jit_org_mode=fixed` nothing reads the index for sign-in, so every post is best
+effort: a failed one is logged at most once a minute, counted on
+`loom.identity_index.posts_skipped` and left to the daily reconcile. Under `personal` an
+account writer's failed `add` fails its write (503). A `remove`, and a grant writer's post,
+which follows a write already stored, are best effort under both modes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from server.core import cell_router
+from server.core.errors import LoomServerError
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+_skip_logged_at = -60.0
+
+
+def on() -> bool:
+    """Whether this process keeps the index: a cell with its router configured."""
+    return bool(settings.cell) and not cell_router.unset()
+
+
+def personal() -> bool:
+    return settings.oidc_jit_org_mode == "personal"
+
+
+async def _ask(what: str, path: str, body: dict[str, Any], org: str = "-") -> dict[str, Any]:
+    """The router's answer to identity route `path`; the caller's error otherwise."""
+    from server.auth import tenancy
+
+    return await tenancy.ask_router(
+        org, what, "POST", f"/cells/v1/cells/{settings.cell}/identity/{path}", json=body
+    )
+
+
+def _skipped(what: str, e: Exception) -> None:
+    from server.observability import metrics
+
+    global _skip_logged_at
+    metrics.record_identity_index_skip()
+    if time.monotonic() - _skip_logged_at > 60:
+        _skip_logged_at = time.monotonic()
+        log.warning("identity index: %s not posted, left to the reconcile: %s", what, e)
+
+
+async def _best_effort(what: str, path: str, body: dict[str, Any], org: str) -> None:
+    try:
+        await _ask(what, path, body, org)
+    except LoomServerError as e:
+        _skipped(what, e)
+
+
+@asynccontextmanager
+async def bounded() -> AsyncIterator[None]:
+    """The bound an account writer runs its `add` and its account write within: CLAIM_TTL_S
+    for the whole block and its share for each ClickHouse statement, as an email claim
+    bounds them, so a write that has not landed by then fails as a write does. The
+    reconcile's grace (`identity.RECONCILE_GRACE_S`) is ten times it. Off the index, no
+    bound is added."""
+    if not on():
+        yield
+        return
+    from server.auth.self_signup import CLAIM_TTL_S
+    from server.core import leases
+    from server.core.ch import statement_timeout
+
+    async with asyncio.timeout(CLAIM_TTL_S):
+        with statement_timeout(leases.statement_bound(CLAIM_TTL_S)):
+            yield
+
+
+async def account_added(email: str, org: str, *, role: str, verified: bool) -> None:
+    """Before an account write that names `email` in `org`: its row, with `role` (`owner`
+    for the org's first owner, else `member`) and `verified` (an SSO account, or a
+    password account linked to the email). Under `personal` a failure raises, so the write
+    is not made."""
+    if not on() or not email:
+        return
+    body = {"rows": [{"email": email, "org": org, "role": role, "verified": verified}]}
+    if personal():
+        await _ask("index add", "add", body, org)
+    else:
+        await _best_effort("index add", "add", body, org)
+
+
+async def invited(email: str, org: str) -> None:
+    """After a grant stored under `email`, which no account of `org` holds: its invited row
+    (best effort; an add never lowers an account's row)."""
+    if on():
+        body = {"rows": [{"email": email, "org": org, "role": "invited", "verified": False}]}
+        await _best_effort("index add", "add", body, org)
+
+
+async def removed(email: str, org: str) -> None:
+    """`email`'s row of `org` (best effort; the reconcile deletes what this misses)."""
+    if on() and email:
+        await _best_effort("index remove", "remove", {"email": email, "org": org}, org)
+
+
+async def named(org: str, email: str) -> bool:
+    """Whether an active account of `org` names `email`, read past every write that
+    landed."""
+    from server.core.ch import get_client, own_write_reads
+
+    with own_write_reads():
+        row = await get_client().query_one(
+            "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
+            "AND contact_email = {email:String} AND active = 1 LIMIT 1",
+            params={"org": org, "email": email.strip().lower()},
+        )
+    return row is not None
+
+
+async def account_gone(email: str, org: str) -> None:
+    """After an account write that took `email` off an active account of `org` (a release,
+    a delete, a relink): its row goes unless another active account still names it."""
+    if not on() or not email:
+        return
+    try:
+        still = await named(org, email)
+    except Exception as e:  # noqa: BLE001 — the account write stands; the reconcile repairs
+        _skipped("index remove", e)
+        return
+    if not still:
+        await removed(email, org)
+
+
+async def unlinked(email: str, org: str) -> None:
+    """After an unlink in `org`: the row goes, and comes back unverified while an active
+    account still names the email (an add never lowers)."""
+    if not on():
+        return
+    await removed(email, org)
+    try:
+        still = await named(org, email)
+    except Exception as e:  # noqa: BLE001 — the unlink stands; the reconcile repairs
+        _skipped("index add", e)
+        return
+    if still:
+        body = {"rows": [{"email": email, "org": org, "role": "member", "verified": False}]}
+        await _best_effort("index add", "add", body, org)
+
+
+async def lookup(email: str) -> list[dict[str, Any]]:
+    """The active orgs `email` reaches, from the router (the first cell's read)."""
+    answer = await _ask("index lookup", "lookup", {"email": email})
+    return list(answer.get("orgs") or [])
+
+
+async def personal_org(email: str) -> dict[str, Any]:
+    """`email`'s personal org's directory row, made on first ask."""
+    return await _ask("personal org", "personal_org", {"email": email})
+
+
+async def owner_admitted(email: str, org: str) -> bool:
+    """Whether `email` holds the owner row of `org`, a personal org."""
+    answer = await _ask("index check", "check", {"email": email, "org": org}, org)
+    return answer.get("admission") == "owner"
+
+
+async def add_page(rows: list[dict[str, Any]], t0: str, org: str) -> None:
+    """A reconcile page: `rows` written as sent where last seen before `t0`."""
+    await _ask("index reconcile", "add", {"rows": rows, "t0": t0}, org)
+
+
+async def reconcile_begin(org: str) -> str:
+    return str((await _ask("index reconcile", "reconcile_begin", {"org": org}, org))["t0"])
+
+
+async def reconcile_finish(org: str, t0: str, *, keep_owner: bool) -> int:
+    body = {"org": org, "t0": t0, "keep_owner": keep_owner}
+    return int((await _ask("index reconcile", "reconcile_finish", body, org))["removed"])

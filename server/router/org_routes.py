@@ -155,7 +155,8 @@ class OrgRoutes:
             return _refused(400, f"a create's nonce is printable ASCII of at most {_NONCE_MAX}")
         if origin not in _CREATE_ORIGINS:
             return _refused(400, f"a create's origin is {' or '.join(_CREATE_ORIGINS)}")
-        reason = org_names.label_refusal(name) or org_names.display_name_refusal(shown)
+        reason = org_names.chosen_refusal(name, frozenset())
+        reason = reason or org_names.display_name_refusal(shown)
         if reason:
             return _refused(400, reason, code="VALIDATION_FAILED")
 

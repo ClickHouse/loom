@@ -73563,6 +73563,8 @@ pub enum OrgListInputOrigin {
     Config,
     #[serde(rename = "self_service")]
     SelfService,
+    #[serde(rename = "jit")]
+    Jit,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

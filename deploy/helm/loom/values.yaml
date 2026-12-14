@@ -269,6 +269,9 @@ alerts:
     # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
     # onboarding reaches. Set it from your own launches.
     signupOrgsPerHour: 500
+    # Personal orgs platform sign-ins may create in an hour (LoomJitOrgFlood), under
+    # oidc_jit_org_mode=personal. Set it from your own launches.
+    jitOrgsPerHour: 500
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.

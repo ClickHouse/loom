@@ -57,11 +57,11 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.auth.public_url import on_own_host
 from server.core import admission, pg, shielded, write_deadline
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
+    LoomServerError,
     OrgNotFoundError,
     OrgSuspendedError,
 )
@@ -143,19 +143,11 @@ def own_issuer(request: Request) -> str:
     return settings.oauth_issuer.rstrip("/") or public_base_url(request)
 
 
-async def issuer(request: Request) -> str:
-    """The issuer of this request's host: an org host's own origin where it signs in
-    itself (`org_host.is_issuer`), else `own_issuer`."""
-    org = org_host.current()
-    if org and await org_host.is_issuer(org):
-        return org_host.origin(org)
-    return own_issuer(request)
-
-
-def resource_base(request: Request) -> str:
-    """The base of this host's MCP resource and its protected-resource metadata: an org
-    host's own origin, whichever host signs in for it, so the resource a client is told
-    is the URL it called (RFC 9728 3.3); elsewhere `own_issuer`."""
+def issuer(request: Request) -> str:
+    """The issuer of this request's host, and the base of its MCP resource and
+    protected-resource metadata: an org host's own origin, so the resource a client is
+    told is the URL it called (RFC 9728 3.3); elsewhere `own_issuer`. An org host signs in
+    itself, through the deployment's IdP by the hand-off (`start_oidc_login`)."""
     org = org_host.current()
     return org_host.origin(org) if org else own_issuer(request)
 
@@ -171,26 +163,6 @@ async def sso_offered() -> bool:
     """Whether this host's sign-in pages send people to an identity provider: the org's
     own connection on its host, else the deployment's `oauth_login_provider`."""
     return settings.oauth_login_provider == "oidc" or await host_connection() is not None
-
-
-async def handed_off(request: Request) -> JSONResponse | None:
-    """The 404 an org host answers on a sign-in step it hands to the deployment's own
-    host (an issuer's metadata, authorize, device start), naming that host's issuer; None
-    where this host signs in itself. /oauth/token and /oauth/revoke are never handed off:
-    a grant carries no host, so a session keeps refreshing where it signed in."""
-    org = org_host.current()
-    if not org or await org_host.is_issuer(org):
-        return None
-    own = own_issuer(request)
-    return JSONResponse(
-        {
-            "error": "sign_in_elsewhere",
-            "error_description": f"{org_host.origin(org)} hands sign-in to {own}",
-            "authorization_server": own,
-        },
-        status_code=404,
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 async def form_body(request: Request) -> dict[str, str]:
@@ -286,15 +258,13 @@ def protected_resource_metadata(issuer: str, resource: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 @router.get("/.well-known/oauth-authorization-server")
 async def as_metadata(request: Request) -> JSONResponse:
-    return await handed_off(request) or JSONResponse(
-        authorization_server_metadata(await issuer(request))
-    )
+    return JSONResponse(authorization_server_metadata(issuer(request)))
 
 
 @connect_router.get("/.well-known/oauth-protected-resource")
 async def prm_metadata(request: Request) -> JSONResponse:
-    resource = f"{resource_base(request)}/mcp"
-    return JSONResponse(protected_resource_metadata(await issuer(request), resource))
+    resource = f"{issuer(request)}/mcp"
+    return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
 _MAX_REDIRECT_URIS = 10
@@ -404,8 +374,6 @@ async def authorize_form(
     scope: str = "",
     resource: str = "",
 ) -> Response:
-    if refused := await handed_off(request):
-        return refused
     if response_type != "code":
         raise OAuthError("unsupported_response_type")
     client = await _validate_authorize_params(
@@ -469,8 +437,6 @@ def org_field() -> str:
 
 @connect_router.post("/oauth/authorize")
 async def authorize_submit(request: Request) -> Response:
-    if refused := await handed_off(request):
-        return refused
     f = await form_body(request)
     client_id = f.get("client_id", "")
     redirect_uri = f.get("redirect_uri", "")
@@ -601,13 +567,20 @@ def _pending_from(request: Request, state: str) -> dict[str, Any] | None:
 
 
 async def start_oidc_login(
-    kind: str, address: str, *, connection: org_connections.Connection | None = None, **data: str
+    kind: str,
+    address: str,
+    *,
+    connection: org_connections.Connection | None = None,
+    prompt: str = "",
+    **data: str,
 ) -> Response:
     """Send the browser to the IdP, the org's own `connection`'s or the deployment's;
     `data` comes back to the callback. The round trip rides the browser's own cookie,
     sealed, so starting a sign-in writes nothing on the server: only a callback the IdP
     sent back does. It names the connection at its version, so the callback exchanges
-    its code only at the IdP the sign-in started at."""
+    its code only at the IdP the sign-in started at. On an org host with no connection the
+    round trip runs on the cell host and its answer is handed back (`_start_hand_off`).
+    `prompt`: the IdP's `prompt` parameter, if any."""
     from server.auth import oidc
 
     if not await _starts_by_address.allow(address_key(address)):
@@ -618,6 +591,8 @@ async def start_oidc_login(
             429,
             headers={"Retry-After": "900"},
         )
+    if org_host.current() and connection is None:
+        return _start_hand_off(org_host.current(), kind, data)
     oidc_state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
@@ -634,6 +609,7 @@ async def start_oidc_login(
         "code_verifier": verifier,
         "state": oidc_state,
         "exp": int(time.time()) + PENDING_TTL,
+        **({"prompt": prompt} if prompt else {}),
     }
     cookie = seal_pending(record)
     if len(cookie) > _COOKIE_MAX:
@@ -644,8 +620,9 @@ async def start_oidc_login(
         state=oidc_state,
         nonce=nonce,
         code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
-        offline=kind not in ("dashboard", "org_claim"),  # neither ever refreshes
+        offline=_refreshes(kind, data),
         provider=connection.provider() if connection else oidc.env(),
+        prompt=prompt,
     )
     response = RedirectResponse(url=url, status_code=302)
     response.set_cookie(
@@ -657,6 +634,157 @@ async def start_oidc_login(
         httponly=True,
         samesite="lax",  # sent on the IdP's top-level redirect back
     )
+    return response
+
+
+def _refreshes(kind: str, data: dict[str, str]) -> bool:
+    """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's and an owner
+    claim's never refresh; a hand-off's round trip asks as its org host's sign-in does."""
+    if kind == "org_host":
+        return data.get("offline") == "1"
+    return kind not in ("dashboard", "org_claim")
+
+
+# The org-host hand-off (docs/architecture/cells.md, "Platform sign-in"). The deployment's
+# IdP calls back on the cell host only (`_oidc_callback_url`), so a sign-in an org host
+# starts runs its round trip there: the org host seals the sign-in in its own cookie with a
+# random binder, the cell host's round trip carries only the binder's hash, and its verified
+# email comes back to the org host under a ticket that only the starting browser's cookie
+# redeems.
+_HANDOFF_PURPOSE = "org host sign-in hand-off"
+_BINDER_HASH = re.compile(r"[0-9a-f]{64}")
+# Answers of an IdP asked with prompt=none that it needs the person: start once more.
+_NEEDS_THE_PERSON = frozenset(
+    {"login_required", "interaction_required", "account_selection_required", "consent_required"}
+)
+
+
+def _handoff_cookie(b: str) -> str:
+    """The org host's cookie of the hand-off whose binder hashes to `b`."""
+    return f"loom_handoff_{b[:16]}"
+
+
+def _start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
+    """The org host's start: its sign-in sealed in a cookie here, then the cell host's
+    `/oauth/platform` with the binder's hash."""
+    binder = secrets.token_urlsafe(32)
+    b = token_id(binder)
+    record = {
+        **data,
+        "kind": kind,
+        "host_org": org,
+        "binder": binder,
+        "exp": int(time.time()) + PENDING_TTL,
+    }
+    cookie = seal(_HANDOFF_PURPOSE, json.dumps(record))
+    if len(cookie) > _COOKIE_MAX:
+        raise OAuthError("invalid_request", description="sign-in parameters too long")
+    offline = "1" if _refreshes(kind, data) else "0"
+    query = urlencode({"org": org, "b": b, "offline": offline})
+    response = RedirectResponse(
+        f"{settings.oauth_issuer.rstrip('/')}/oauth/platform?{query}", status_code=303
+    )
+    response.set_cookie(
+        _handoff_cookie(b),
+        cookie,
+        max_age=PENDING_TTL,
+        path="/oauth/handoff",
+        secure=org_host.origin(org).startswith("https://"),
+        httponly=True,
+        samesite="lax",  # sent on the cell host's top-level redirect back
+    )
+    return response
+
+
+@router.get("/oauth/platform")
+async def platform_sign_in(request: Request) -> Response:
+    """The cell host's half of an org host's hand-off: the IdP round trip for `org`, whose
+    host holds the binder hashed as `b`. It asks the IdP not to show anything first
+    (prompt=none), since the person usually signed in there a moment ago."""
+    org = request.query_params.get("org", "")
+    b = request.query_params.get("b", "")
+    if (
+        settings.oauth_login_provider != "oidc"
+        or org_host.current()
+        or not _BINDER_HASH.fullmatch(b)
+        or not org_host.serves(org)
+    ):
+        raise OAuthError("invalid_request", 404, description="no such sign-in")
+    offline = "1" if request.query_params.get("offline") == "1" else "0"
+    return await start_oidc_login(
+        "org_host", client_address(request), prompt="none", org=org, b=b, offline=offline
+    )
+
+
+async def _hand_to_org_host(
+    pending: dict[str, Any], email: str, id_claims: dict[str, Any], upstream: str
+) -> Response:
+    """The cell host's end of the hand-off: what the IdP vouched for, saved under a ticket
+    the org host redeems with its own cookie (`finish_hand_off`)."""
+    from server.auth import oidc
+
+    if not email:
+        await _signin_denied(str(id_claims.get("email") or ""), "verified email required")
+        await oidc.revoke(upstream)
+        return _denied_page("verified email required; ask your Loom operator for access")
+    ticket = secrets.token_urlsafe(32)
+    hd, iss = id_claims.get("hd"), id_claims.get("iss")
+    try:
+        await store.save_pending(
+            token_id(ticket),
+            {
+                "kind": "handoff",
+                "org": pending["org"],
+                "b": pending["b"],
+                "email": email,
+                "iss": iss if isinstance(iss, str) else "",
+                "hd": hd if isinstance(hd, str) else "",
+                "matched_admin_group": pending.get("matched_admin_group", ""),
+                "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
+            },
+        )
+    except claims.Busy:
+        await oidc.revoke(upstream)
+        return _sign_in_unavailable(_restart_url(pending))
+    query = urlencode({"ticket": ticket})
+    return RedirectResponse(
+        f"{org_host.origin(pending['org'])}/oauth/handoff?{query}", status_code=303
+    )
+
+
+@router.get("/oauth/handoff")
+async def finish_hand_off(request: Request) -> Response:
+    """The org host's end of the hand-off: the sign-in this browser started here, finished
+    as a callback here would finish it. The ticket alone (from a log, a forwarded link)
+    finishes nothing without the cookie the start set in the same browser."""
+    org = org_host.current()
+    ticket = request.query_params.get("ticket", "")
+    held = await store.pending(token_id(ticket)) if org and ticket else None
+    if held is None or held.get("kind") != "handoff" or held.get("org") != org:
+        return _expired_sign_in()
+    cookie = _handoff_cookie(held["b"])
+    raw = open_sealed(_HANDOFF_PURPOSE, request.cookies.get(cookie, ""))
+    started: dict[str, Any] | None = json.loads(raw) if raw else None
+    if (
+        started is None
+        or started.get("host_org") != org
+        or started["exp"] < int(time.time())
+        or not secrets.compare_digest(token_id(started["binder"]), held["b"])
+    ):
+        return _expired_sign_in()
+    if await store.take_pending(token_id(ticket)) is None:
+        return _expired_sign_in()  # the other load of the ticket carries on
+    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    pending = {k: v for k, v in started.items() if k not in ("binder", "host_org")}
+    pending["matched_admin_group"] = held["matched_admin_group"]
+    if pending["kind"] == "org_claim":
+        from server.auth import org_claims
+
+        response = await org_claims.finish_oidc(pending, held["email"], upstream)
+    else:
+        vouched = {"email": held["email"], "iss": held["iss"], "hd": held["hd"]}
+        response = await _finish_sign_in({**pending, "org": org}, held["email"], vouched, upstream)
+    response.delete_cookie(cookie, path="/oauth/handoff")
     return response
 
 
@@ -689,18 +817,31 @@ def _tab_nonce(value: object) -> str:
 @router.get("/oauth/sso")
 async def dashboard_sso(request: Request) -> Response:
     """The dashboard's "Sign in with SSO" button: the org's own connection on its host,
-    else the deployment's IdP."""
+    else the deployment's IdP. Under `oidc_jit_org_mode=personal`, `org` on a cell host
+    names the org to sign in to: one with no host of its own, where the shared host's
+    routing sends a sign-in (`_land`)."""
+    from server.auth import identity_index
+
     connection = await host_connection()
     if connection is None and settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
-    if org_host.current() and connection is None:
-        # The IdP's callback and its cookie live on the own host: start there.
-        return RedirectResponse(on_own_host(request), status_code=303)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
+    named = request.query_params.get("org", "")
+    if named and not org_host.current() and identity_index.personal():
+        if not await _held_here(named):
+            raise OAuthError("invalid_request", 404, description="no such org here")
+        data["org"] = named
     return await start_oidc_login(
         "dashboard", client_address(request), connection=connection, **data
     )
+
+
+async def _held_here(org: str) -> bool:
+    """Whether this cell holds `org` active, from its registry replica."""
+    from server.core import org_registry
+
+    return (await org_registry.lookup(org)).state == "active"
 
 
 async def _signin_denied(email: str, reason: str) -> None:
@@ -750,6 +891,9 @@ def _restart_url(pending: dict[str, Any]) -> str:
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
     if pending["kind"] == "org_claim":
         return "/org/claim"  # the claim is posted again, never put in a link
+    if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
+        keys = ("org", "b", "offline")
+        return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
     return "/oauth/authorize?" + urlencode(
         {
             "response_type": "code",
@@ -887,7 +1031,17 @@ async def _finish_oidc_login(request: Request) -> Response:
             429,
             headers={"Retry-After": "900"},
         )
-    if request.query_params.get("error"):
+    error = request.query_params.get("error", "")
+    if kind == "org_host" and pending.get("prompt") == "none" and error in _NEEDS_THE_PERSON:
+        # The IdP needs the person after all: the same round trip again, shown to them.
+        return await start_oidc_login(
+            "org_host",
+            client_address(request),
+            org=pending["org"],
+            b=pending["b"],
+            offline=pending["offline"],
+        )
+    if error:
         # Cancelled at the IdP, or refused there. A device grant stays pending:
         # who cancelled is unknown, so it is no reason to end anyone's sign-in.
         await _failed_callbacks_by_address.record(address)
@@ -931,12 +1085,291 @@ async def _finish_oidc_login(request: Request) -> Response:
         from server.auth import org_claims
 
         return await org_claims.finish_oidc(pending, email, upstream)
+    if kind == "org_host":
+        return await _hand_to_org_host(pending, email, id_claims, upstream)
+    if email and _routes(pending):
+        return await _route_platform_sign_in(address, pending, email, id_claims, upstream)
+    return await _finish_sign_in(pending, email, id_claims, upstream, connection)
+
+
+async def _finish_sign_in(
+    pending: dict[str, Any],
+    email: str,
+    verified_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None = None,
+) -> Response:
+    """Sign the verified `email` in to its account, or answer why not."""
+    from server.auth import oidc
+
     resolved = await _account_for(email, pending, upstream, connection) if email else None
     if isinstance(resolved, Response):
         return resolved
     if resolved is None or isinstance(resolved, _Denied):
-        return await _no_account(pending, resolved, email, id_claims, upstream, provider)
-    return await _signed_in_as(pending, resolved, upstream, email, verified_claims=id_claims)
+        provider = connection.provider() if connection else oidc.env()
+        return await _no_account(pending, resolved, email, verified_claims, upstream, provider)
+    return await _signed_in_as(pending, resolved, upstream, email, verified_claims=verified_claims)
+
+
+def _routes(pending: dict[str, Any]) -> bool:
+    """Whether a platform sign-in on this host picks its org from the router's index: under
+    `oidc_jit_org_mode=personal`, one that names no org yet."""
+    from server.auth import identity_index
+
+    via = org_connections.Via.from_pending(pending)
+    return identity_index.personal() and not via.connection_id and not pending.get("org")
+
+
+def _platform_org(pending: dict[str, Any]) -> str:
+    """The org a platform sign-in under `oidc_jit_org_mode=personal` signs in to, whose
+    accounts alone it reads; '' under `fixed` and through an org's own connection."""
+    from server.auth import identity_index
+
+    if org_connections.Via.from_pending(pending).connection_id or not identity_index.personal():
+        return ""
+    return str(pending.get("org", ""))
+
+
+async def _route_platform_sign_in(
+    address: str, pending: dict[str, Any], email: str, id_claims: dict[str, Any], upstream: str
+) -> Response:
+    """The shared host's choice of org for a verified email (docs/architecture/cells.md,
+    "Platform sign-in"): its one verified org; a chooser when it has several, or an
+    invitation, which never routes a sign-in on its own; else a new org of its own. A row
+    of a password-only account is not verified, so it sends nobody to its org."""
+    from server.auth import identity_index, oidc
+
+    try:
+        rows = await identity_index.lookup(email)
+    except LoomServerError as e:
+        log.warning("oidc callback: the email-to-org index did not answer: %s", e.code)
+        await oidc.revoke(upstream)
+        return _sign_in_unavailable(_restart_url(pending))
+    verified = [r for r in rows if r["verified"]]
+    invited = [r for r in rows if r["role"] == "invited"]
+    hd, iss = id_claims.get("hd"), id_claims.get("iss")
+    vouched = {
+        "email": email,
+        "iss": iss if isinstance(iss, str) else "",
+        "hd": hd if isinstance(hd, str) else "",
+    }
+    if len(verified) == 1 and not invited:
+        return await _land(pending, verified[0], email, vouched, upstream)
+    if verified or invited:
+        return await _offer_choice(pending, email, vouched, upstream, verified + invited)
+    return await _land_new(address, pending, email, vouched, upstream)
+
+
+async def _land_new(
+    address: str, pending: dict[str, Any], email: str, vouched: dict[str, Any], upstream: str
+) -> Response:
+    """Sign in to the person's own org, made on first ask: under the deployment's email
+    domains, and at most `HUMAN_SIGNUPS_PER_HOUR` an hour from one address (`address`, as
+    `address_key` counts it)."""
+    from server.auth import identity_index, oidc
+    from server.auth.self_signup import human_signups
+    from server.observability import metrics
+
+    allowed = settings.oidc_jit_email_domains_set
+    if allowed and email.rsplit("@", 1)[1] not in allowed:
+        return await _no_account(pending, None, email, vouched, upstream, oidc.env())
+    if not await human_signups.allow(address):
+        await oidc.revoke(upstream)
+        return html_page(
+            "Sign in to Loom",
+            "<h2>Too many sign-ups from here</h2><p>Try again in an hour.</p>",
+            429,
+            headers={"Retry-After": "3600"},
+        )
+    try:
+        row = await identity_index.personal_org(email)
+    except LoomServerError as e:
+        log.warning("oidc callback: no personal org was made: %s", e.code)
+        await oidc.revoke(upstream)
+        return _sign_in_unavailable(_restart_url(pending))
+    if row.get("created"):
+        metrics.record_jit_org_created()
+    return await _land(pending, row, email, vouched, upstream)
+
+
+def _cell_origin(host: str) -> str:
+    """A cell's own host, in the scheme of LOOM_PUBLIC_BASE_URL."""
+    return f"{urlsplit(settings.public_base_url).scheme or 'https'}://{host}"
+
+
+def _org_address(row: dict[str, Any]) -> str:
+    """Where `row`'s org signs in: its org host, else its cell's host."""
+    if org_host.suffix() and not row["legacy_name"]:
+        return org_host.origin(row["org"])
+    return _cell_origin(row["host"])
+
+
+async def _land(
+    pending: dict[str, Any], row: dict[str, Any], email: str, vouched: dict[str, Any], upstream: str
+) -> Response:
+    """Sign in to the org of index `row`. A dashboard signs in at the org's own host, which
+    starts its own round trip (the IdP signs the person in again without asking where it
+    can); an org with no host of its own signs in on its cell's host. A device or a client's
+    sign-in is bound to this host's issuer, so only an org of this cell finishes here."""
+    from server.auth import oidc
+
+    org = row["org"]
+    hosted = bool(org_host.suffix()) and not row["legacy_name"]
+    here = row["cell"] == settings.cell
+    if pending["kind"] == "dashboard" and (hosted or not here):
+        await oidc.revoke(upstream)
+        if hosted:
+            return RedirectResponse(f"{org_host.origin(org)}/oauth/sso", status_code=303)
+        query = urlencode({"org": org})
+        return RedirectResponse(f"{_cell_origin(row['host'])}/oauth/sso?{query}", status_code=303)
+    if not here:
+        return await _signs_in_elsewhere(pending, row, upstream)
+    return await _finish_sign_in({**pending, "org": org}, email, vouched, upstream)
+
+
+async def _signs_in_elsewhere(
+    pending: dict[str, Any], row: dict[str, Any], upstream: str
+) -> Response:
+    """The page for a device or a client's sign-in whose org is on another cell: its token
+    is minted there, so the person signs in at the org's own address."""
+    from server.auth import device, oidc
+
+    await oidc.revoke(upstream)
+    address = html.escape(_org_address(row))
+    if pending["kind"] == "device":
+        await device.deny(pending["user_code"])
+        how = f"<p>Run <b>loom login --url {address}</b> instead.</p>"
+    else:
+        denied = _back_to_client(
+            pending["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"]
+        )
+        how = (
+            f"<p>Connect your client to <b>{address}/mcp</b> instead.</p>"
+            f'<p><a href="{html.escape(denied.headers["location"])}">Back to the client</a></p>'
+        )
+    return html_page("Sign in to Loom", f"<h2>Your org signs in at its own address</h2>{how}", 409)
+
+
+def _choose_cookie(ticket: str) -> str:
+    """The cookie binding a chooser's ticket to the browser that did the IdP round trip."""
+    return f"loom_choose_{token_id(ticket)[:12]}"
+
+
+async def _offer_choice(
+    pending: dict[str, Any],
+    email: str,
+    vouched: dict[str, Any],
+    upstream: str,
+    rows: list[dict[str, Any]],
+) -> Response:
+    """The chooser of `rows`' orgs, invitations marked, and a new org of the person's own
+    while none is verified. As the link offer does, the record stays here under a ticket
+    and the browser holds only the binding, a few dozen bytes however long the list. A
+    device or a client's sign-in lists the orgs of other cells as their addresses."""
+    from server.auth import oidc
+
+    if pending["kind"] == "dashboard":
+        await oidc.revoke(upstream)  # the chosen org's host signs in again
+        upstream = ""
+    on_cell = pending["kind"] == "dashboard"
+    choices = [r for r in rows if on_cell or r["cell"] == settings.cell]
+    elsewhere = [r for r in rows if r not in choices]
+    new = not any(r["verified"] for r in rows)
+    ticket, binding = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
+    try:
+        await store.save_pending(
+            token_id(ticket),
+            {
+                "kind": "choose",
+                "email": email,
+                "vouched": vouched,
+                "sign_in": pending,
+                "orgs": choices,
+                "new": new,
+                "binding": token_id(binding),
+                "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
+            },
+        )
+    except claims.Busy:
+        await oidc.revoke(upstream)
+        return _sign_in_unavailable(_restart_url(pending))
+    response = _choice_page(ticket, choices, elsewhere, new=new)
+    response.set_cookie(
+        _choose_cookie(ticket),
+        binding,
+        max_age=PENDING_TTL,
+        path="/oauth/choose",
+        secure=settings.oauth_issuer.startswith("https://"),
+        httponly=True,
+        samesite="strict",  # posted only from the chooser itself
+    )
+    return response
+
+
+def _org_label(row: dict[str, Any]) -> str:
+    label = html.escape(row.get("display_name") or row["org"])
+    return f"{label} (invitation)" if row["role"] == "invited" else label
+
+
+def _choice_page(
+    ticket: str, choices: list[dict[str, Any]], elsewhere: list[dict[str, Any]], *, new: bool
+) -> Response:
+    buttons = "".join(
+        f'<button type="submit" name="org" value="{html.escape(r["org"])}">{_org_label(r)}</button>'
+        for r in choices
+    )
+    if new:
+        buttons += (
+            '<button type="submit" name="decision" value="new" class="secondary">'
+            "A new org of your own</button>"
+        )
+    links = "".join(
+        f'<li><a href="{html.escape(_org_address(r))}">{_org_label(r)}</a></li>' for r in elsewhere
+    )
+    others = f"<p>These sign in at their own address:</p><ul>{links}</ul>" if links else ""
+    return html_page(
+        "Sign in to Loom",
+        f"""<h2>Choose an org</h2>
+<form method="post" action="/oauth/choose">
+<input type="hidden" name="ticket" value="{ticket}">
+{buttons}
+</form>{others}""",
+    )
+
+
+@router.post("/oauth/choose")
+async def choose_org(request: Request) -> Response:
+    """The chooser's answer: the org picked, which must be one it listed, or a new one."""
+    f = await form_body(request)
+    ticket = f.get("ticket", "")
+    held = await store.pending(token_id(ticket))
+    binding = token_id(request.cookies.get(_choose_cookie(ticket), ""))
+    if (
+        held is None
+        or held.get("kind") != "choose"
+        or not secrets.compare_digest(binding, held.get("binding", ""))
+    ):
+        return _expired_sign_in()
+    new = f.get("decision") == "new" and held["new"]
+    row = next((r for r in held["orgs"] if r["org"] == f.get("org")), None)
+    if row is None and not new:
+        return html_page("Sign in to Loom", "<h2>That org was not offered</h2>", 400)
+    if await store.take_pending(token_id(ticket)) is None:
+        return _expired_sign_in()  # the form sent twice: the other one carries on
+    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    sign_in, email, vouched = held["sign_in"], held["email"], held["vouched"]
+    try:
+        if row is None:
+            address = address_key(client_address(request))
+            response = await _land_new(address, sign_in, email, vouched, upstream)
+        else:
+            response = await _land(sign_in, row, email, vouched, upstream)
+    except Exception as e:  # noqa: BLE001 — the ticket is spent: the person starts again
+        log.warning("oauth: the chosen org's sign-in failed: %r", e)
+        await _revoke_at(sign_in, upstream)
+        response = _sign_in_unavailable(_restart_url(sign_in))
+    response.delete_cookie(_choose_cookie(ticket), path="/oauth/choose")
+    return response
 
 
 def _note_vouched_roles(
@@ -1045,32 +1478,34 @@ async def _account_for(
 ) -> Identity | Response | _Denied | None:
     """The account a verified `email` signs in to, a page to answer instead
     (link a password account, or try again later), why it signs in to none,
-    or None: no account. Through an org's own `connection`, only that org's accounts."""
+    or None: no account. Through an org's own `connection`, only that org's accounts; under
+    `oidc_jit_org_mode=personal`, only those of the org the sign-in names."""
     from server.auth.jit import finish_unfinished_account, jit_provision_for_email
     from server.auth.login import SignInUnavailable, resolve_identity_for_email
 
     org = connection.org if connection is not None else ""
+    within = _platform_org(pending)
     try:
         # Resolve ownership read-only before borrowing a canonical owner's work alias.
-        existing = await resolve_identity_for_email(email, org=org)
-        subject, at = (existing[0], existing[1]) if existing is not None else (email, org)
+        existing = await resolve_identity_for_email(email, org=org, platform_org=within)
+        subject, at = (existing[0], existing[1]) if existing is not None else (email, org or within)
         if await scim.refuses_subject(subject, org=at, verified_email=email):
             return _Denied(_SIGN_IN_REFUSED)
-        if existing is None and await sso_links.reaching(email, org=org):
+        if existing is None and await sso_links.reaching(email, org=org, platform_org=within):
             return _Denied("this email's accounts do not resolve to one account")
-        await finish_unfinished_account(email, org=org)
-        resolved = await resolve_identity_for_email(email, org=org)
+        await finish_unfinished_account(email, org=org, platform_org=within)
+        resolved = await resolve_identity_for_email(email, org=org, platform_org=within)
         if resolved is not None:
             return resolved
-        if await sso_links.reaching(email, org=org):
+        if await sso_links.reaching(email, org=org, platform_org=within):
             # Reachable accounts that disagree (owners, orgs) fail closed.
             return _Denied("this email's accounts do not resolve to one account")
-        unlinked = await sso_links.unlinked_accounts(email, org=org)
+        unlinked = await sso_links.unlinked_accounts(email, org=org, platform_org=within)
         if unlinked:
             # Their password account: proving it links it, no new one is made.
             return await _offer_link(pending, email, upstream, sorted({a["org"] for a in unlinked}))
         # No account — auto-provision one if JIT is on (else stay fail-closed).
-        return await jit_provision_for_email(email, connection=connection)
+        return await jit_provision_for_email(email, connection=connection, platform_org=within)
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await _revoke_at(pending, upstream)
@@ -1092,6 +1527,14 @@ async def _signed_in_as(
     ends here, so the resolved identity is checked before the next grant."""
     from server.auth import device
 
+    host = org_host.current()
+    if host and identity[1] != host:
+        # Under `fixed` a platform sign-in resolves in any org: an org host signs in its own.
+        await _signin_denied(identity[0], "account of another org")
+        await _revoke_at(pending, upstream)
+        if pending["kind"] == "device":
+            await device.deny(pending["user_code"])
+        return _denied_page("this email's account is in another org; sign in at that org's address")
     if refused := await _refused_sign_in(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
@@ -1296,9 +1739,10 @@ async def _link_proven(
         return _expired_sign_in()
     # The password proves the accounts behind its own hash, not every one the
     # identity reaches (a restricted namespace granted to it) or names the email.
+    within = _platform_org(sign_in)
     accounts = [
         (a["org"], a["namespace"])
-        for a in await sso_links.unlinked_accounts(email, org=via.org)
+        for a in await sso_links.unlinked_accounts(email, org=via.org, platform_org=within)
         if a["org"] == org
         and a["namespace"] in namespaces
         and await verify_password_off_loop(a["password_hash"], password)
@@ -1312,7 +1756,7 @@ async def _link_proven(
         subject={"email": email, "by": "self", "namespaces": [ns for _, ns in accounts]},
     )
     with own_write_reads():
-        resolved = await resolve_identity_for_email(email, org=via.org)
+        resolved = await resolve_identity_for_email(email, org=via.org, platform_org=within)
     if resolved is None:  # its accounts disagree (orgs, owners): the guard holds
         await _signin_denied(email, "linked account does not resolve")
         await _revoke_at(sign_in, upstream)
@@ -1329,7 +1773,8 @@ async def _declined_password_account(
     address would reach both (`aliases.spellings`), so the person is sent to
     the operator, who frees the address by releasing that account. One in
     another org shares nothing with the JIT org, and the person goes on to an
-    account of their own. Through an org's own connection the JIT org is that org."""
+    account of their own. Through an org's own connection the JIT org is that org, and
+    under `oidc_jit_org_mode=personal` the org the sign-in names."""
     from server.auth import device
     from server.auth.jit import jit_provision_for_email
     from server.auth.login import SignInUnavailable
@@ -1341,7 +1786,8 @@ async def _declined_password_account(
             await _revoke_at(sign_in, upstream)
             return _expired_sign_in()
     connection_org = connection.org if connection is not None else ""
-    declined = await sso_links.unlinked_accounts(email, org=connection_org)
+    within = _platform_org(sign_in)
+    declined = await sso_links.unlinked_accounts(email, org=connection_org, platform_org=within)
     # The signal an operator looks for when an address was squatted.
     await audit.emit(
         "auth.sso_link_declined",
@@ -1350,13 +1796,15 @@ async def _declined_password_account(
         actor=email,
         subject={"namespaces": [a["namespace"] for a in declined]},
     )
-    if any(a["org"] == (connection_org or settings.oidc_jit_org) for a in declined):
+    if any(a["org"] == (connection_org or within or settings.oidc_jit_org) for a in declined):
         reason, advice = "another account uses this email", "ask your Loom operator to release it"
         identity = None
     else:
         reason, advice = "no loom account for this email", "ask your Loom operator for access"
         try:
-            identity = await jit_provision_for_email(email, connection=connection)
+            identity = await jit_provision_for_email(
+                email, connection=connection, platform_org=within
+            )
         except SignInUnavailable:
             await _revoke_at(sign_in, upstream)
             return _sign_in_unavailable(_restart_url(sign_in))
@@ -2357,7 +2805,7 @@ async def token(request: Request) -> JSONResponse:
 
     f = await form_body(request)
     grant_type = f.get("grant_type", "")
-    iss = await issuer(request)
+    iss = issuer(request)
     grants = {
         "authorization_code": _authorization_code_grant,
         "refresh_token": _refresh_token_grant,

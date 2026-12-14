@@ -702,15 +702,23 @@ class _Accounts:
             and (r["sso"] or (r["org"], r["namespace"]) in self.linked)
         ]
 
-    async def resolve(self, email: str, *, org: str = "") -> login.Identity | None:
-        rows = [r for r in self._reached(email) if not org or r["org"] == org]
+    async def resolve(
+        self, email: str, *, org: str = "", platform_org: str = ""
+    ) -> login.Identity | None:
+        within = org or platform_org
+        rows = [r for r in self._reached(email) if not within or r["org"] == within]
         if not rows or len({r["org"] for r in rows}) > 1 or len({r["owner"] for r in rows}) > 1:
             return None
         return rows[0]["owner"], rows[0]["org"], sorted(r["namespace"] for r in rows), ["writer"]
 
-    async def reaching(self, email: str, *, org: str = "") -> list[tuple[str, str]]:
+    async def reaching(
+        self, email: str, *, org: str = "", platform_org: str = ""
+    ) -> list[tuple[str, str]]:
+        within = org or platform_org
         return [
-            (r["org"], r["namespace"]) for r in self._reached(email) if not org or r["org"] == org
+            (r["org"], r["namespace"])
+            for r in self._reached(email)
+            if not within or r["org"] == within
         ]
 
     async def registry_row(self, org: str, namespace: str) -> dict[str, Any] | None:
@@ -935,8 +943,8 @@ async def test_an_idp_redeem_a_jit_sign_in_overtakes_spends_nothing_and_its_retr
     module, name = (sso_links, "reaching") if after == "reach" else (jit, "accounts_naming")
     read = getattr(module, name)
 
-    async def _jit_lands_after_the_read(*args: Any) -> Any:
-        found = await read(*args)
+    async def _jit_lands_after_the_read(*args: Any, **kw: Any) -> Any:
+        found = await read(*args, **kw)
         if not identities.rows:
             identities.add("acme", _base(), "owner@x.com")
         return found

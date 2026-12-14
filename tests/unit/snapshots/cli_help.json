@@ -632,6 +632,15 @@
   "usage: loom bot disable [-h] --name NAME",
   "options: -h, --help show this help message and exit --name NAME"
  ],
+ "loom identity": [
+  "usage: loom identity [-h] {reindex} ...",
+  "positional arguments: {reindex} reindex Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more.",
+  "options: -h, --help show this help message and exit"
+ ],
+ "loom identity reindex": [
+  "usage: loom identity reindex [-h] [--org ORG]",
+  "options: -h, --help show this help message and exit --org ORG Only this org (default: every org)"
+ ],
  "loom doctor": [
   "usage: loom doctor [-h] [--json] [--client] [--server-url SERVER_URL] [--pg-allow-role PG_ALLOW_ROLE] [--stray-orgs] [--stray-orgs-budget STRAY_ORGS_BUDGET] [--capacity] [--capacity-org CAPACITY_ORG] [--capacity-namespace CAPACITY_NAMESPACE] [--token TOKEN]",
   "options: -h, --help show this help message and exit --json Emit the checks and the problem list as JSON. --client Also examine this machine as a coding-agent client: the server the hooks would call, the token they would present, whether it is accepted and can write the intended namespace, the Claude Code / Codex wiring, the code hook of each client and what it answers in the current checkout, and capture jobs that never reached the server. --server-url SERVER_URL Override the client's server URL. --pg-allow-role PG_ALLOW_ROLE On a cell: a Postgres role that may make an org held (the servers' role). --stray-orgs On a cell: also read the orgs its stores hold without a tenancy row. --stray-orgs-budget STRAY_ORGS_BUDGET Seconds --stray-orgs may read for, smallest tables first (default 60). --capacity Read bounded capacity observations from the configured deployment. --capacity-org CAPACITY_ORG The single org to observe. --capacity-namespace CAPACITY_NAMESPACE The single namespace to observe with --capacity-org. --token TOKEN Override the client's token."
@@ -679,8 +688,8 @@
   "options: -h, --help show this help message and exit --org ORG"
  ],
  "loom router": [
-  "usage: loom router [-h] {serve,migrate} ...",
-  "positional arguments: {serve,migrate} serve Serve the placement, lookup and operator APIs; route other requests to cells. migrate Apply the directory's pending migrations.",
+  "usage: loom router [-h] {serve,migrate,identity} ...",
+  "positional arguments: {serve,migrate,identity} serve Serve the placement, lookup and operator APIs; route other requests to cells. migrate Apply the directory's pending migrations. identity The email-to-org index's lookup keys.",
   "options: -h, --help show this help message and exit"
  ],
  "loom router serve": [
@@ -689,6 +698,16 @@
  ],
  "loom router migrate": [
   "usage: loom router migrate [-h]",
+  "options: -h, --help show this help message and exit"
+ ],
+ "loom router identity": [
+  "usage: loom router identity [-h] {drop-key} ...",
+  "positional arguments: {drop-key} drop-key Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; refused while rows remain (run `loom identity reindex` on every cell first) and for the newest key.",
+  "options: -h, --help show this help message and exit"
+ ],
+ "loom router identity drop-key": [
+  "usage: loom router identity drop-key [-h] key_id",
+  "positional arguments: key_id the key's id in LOOM_ROUTER_IDENTITY_LOOKUP_KEYS",
   "options: -h, --help show this help message and exit"
  ],
  "loom cell": [

@@ -769,8 +769,9 @@ change them with those settings. The code-index rules' ratios and floors are the
 `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
-searches may average, one for each part whose graph a search loads, and `signupOrgsPerHour`
-the orgs self-service sign-ups may create in an hour.
+searches may average, one for each part whose graph a search loads, `signupOrgsPerHour`
+the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
+orgs platform sign-ins may create in an hour.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

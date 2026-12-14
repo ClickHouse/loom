@@ -1371,6 +1371,17 @@ dashboard's tab nonce (below) makes such a sign-in ask before it takes effect; f
 connect and device sign-ins, which it does not cover, serving Loom on a host of its own
 rules it out.
 
+**An org host's sign-in is bound to its browser twice.** The deployment's provider calls
+back on the cell host only, so a sign-in an org host starts runs its round trip there and
+is handed back ([cells](cells.md#platform-sign-in)). The org host keeps the sign-in sealed
+in its own host-only cookie with a random binder; the cell host's round trip carries only
+the binder's hash, and its result waits on the server under a ticket that the org host
+redeems once, only with the cookie whose binder hashes to it. Neither the ticket nor the
+callback URL finishes anything without the browser that started the sign-in. The shared
+host's org chooser under `oidc_jit_org_mode=personal` works as the link offer does: its
+list stays on the server, the browser holds a `SameSite=Strict` binding, and a post naming
+an org it did not list, a second post or a post without the binding is refused.
+
 **The dashboard's hand-off is bound to its tab.** The sign-in gate starts SSO as
 `/oauth/sso?n=<nonce>`, with a random nonce it keeps in that tab's session storage. The
 server seals the nonce into the sign-in's cookie and lands the token at

@@ -14,6 +14,8 @@
   observation time for the named cell's own credential, with Cache-Control: no-store;
 - `/cells/v1/cells/<cell>/orgs/...`: the org directory, for the named cell's own credential
   (`server/router/org_routes.py`);
+- `POST /cells/v1/cells/<cell>/identity/...`: the email-to-org index, for the named cell's
+  own credential (`server/router/identity_routes.py`);
 - `GET /cells/lookup?org=`: which cell, and at which host, an org lives in (unauthenticated,
   rate-limited per client address); a placed org's answer is cached and given while the
   directory cannot be read, and before any cell is registered the lookup answers 503 with
@@ -89,6 +91,7 @@ from server.core import cell as cell_state
 from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.cell_probe import PATH as PROBE_PATH
 from server.router import cell_admin, directory, fingerprints, org_hosts, routing
+from server.router.identity_routes import IdentityRoutes
 from server.router.limits import (
     ATTACH_BATCH,
     ATTACH_BEGIN_MAX_BYTES,
@@ -1921,6 +1924,7 @@ async def _not_found(_request: Request) -> JSONResponse:
 def build_app(router: Router | None = None) -> Starlette:
     router = router or Router()
     org_routes = OrgRoutes(router, placement_refusal)
+    identity_routes = IdentityRoutes(router, placement_refusal)
     orgs_at = "/cells/v1/cells/{cell}/orgs"
 
     @asynccontextmanager
@@ -1954,6 +1958,9 @@ def build_app(router: Router | None = None) -> Starlette:
             Route(f"{orgs_at}/claimed", org_routes.claimed, methods=["POST"]),
             Route(f"{orgs_at}/delete", org_routes.delete, methods=["POST"]),
             Route(f"{orgs_at}/deleted", org_routes.deleted, methods=["POST"]),
+            Route(
+                "/cells/v1/cells/{cell}/identity/{path}", identity_routes.route, methods=["POST"]
+            ),
             Route(
                 "/cells/v1/cells/{cell}/administration",
                 router.administration_identity,
