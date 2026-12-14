@@ -259,3 +259,101 @@ def test_a_group_edit_names_the_page_the_cli_and_the_list(name: str) -> None:
     )
     assert "code.repo_group.list" not in _MCP_HIDDEN_OPS
     assert OPERATIONS_BY_NAME[name].http_path in {r.path for r in build_router().routes}
+
+
+def _source_call(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, arguments: dict, *, loom_op: bool = False
+) -> tuple[dict, list]:
+    """One MCP call of a real source op, as an admitted writer, its handler replaced by
+    one that records the input it reached; the call's result and what reached it."""
+    import dataclasses
+
+    import server.transport.mcp_call as mcp_call
+    from server.core.errors import NotFoundError
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from tests.unit.mcp_probe import serve_probe
+
+    tokens = serve_probe(monkeypatch)["tokens"]
+    reached: list = []
+
+    async def handler(inp: object) -> None:
+        reached.append(inp)
+        raise NotFoundError("the handler ran")
+
+    async def authorize(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(gates, "authorize", authorize)
+    op = OPERATIONS_BY_NAME[op_name]
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=handler)
+    )
+    body = {"org": "acme", "namespace": "team", **arguments}
+    params = {"name": op.mcp_tool_name, "arguments": body}
+    if loom_op:
+        req = {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "loom_op", "arguments": {"op": op_name, "arguments": body}},
+        }
+        rewritten, early = mcp_op.route(req, toolset=None, auth=tokens["alice"])
+        assert early is None
+        params = rewritten["params"]
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=tokens["alice"]))
+    return out["result"], reached
+
+
+_SOURCE_ADD = {
+    "name": "eng",
+    "kind": "slack",
+    "links": ["https://acme.slack.com/archives/C0123ABCD"],
+}
+
+
+@pytest.mark.parametrize("loom_op", [False, True])
+def test_an_attestation_only_a_person_gives_is_refused_on_mcp(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool
+) -> None:
+    res, reached = _source_call(
+        monkeypatch,
+        "knowledge.source.add",
+        {**_SOURCE_ADD, "credential": "xoxb-x", "members_notified": True},
+        loom_op=loom_op,
+    )
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    assert body["fields"] == ["members_notified"] and "--members-notified" in body["instead"]
+    assert "Don't look for another route" in body["instead"] and reached == []
+
+
+@pytest.mark.parametrize(
+    "extra", [{"members_notified": True, "dry_run": True}, {"members_notified": False}]
+)
+def test_a_dry_run_or_an_add_without_the_attestation_reaches_the_handler(
+    monkeypatch: pytest.MonkeyPatch, extra: dict
+) -> None:
+    res, reached = _source_call(
+        monkeypatch, "knowledge.source.add", {**_SOURCE_ADD, "credential": "xoxb-x", **extra}
+    )
+    assert len(reached) == 1 and res["structuredContent"]["code"] == "RESOURCE_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refused"),
+    [
+        ({"members_notified": True, "add_links": [_SOURCE_ADD["links"][0]]}, True),
+        ({"members_notified": True}, True),
+        ({"remove_items": [{"type": "channel", "id": "C0123ABCD"}]}, False),
+        ({"mine_decisions": False}, False),
+    ],
+)
+def test_an_update_with_the_attestation_is_refused_on_mcp_and_the_rest_reach_it(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict, refused: bool
+) -> None:
+    res, reached = _source_call(
+        monkeypatch, "knowledge.source.update", {"name": "eng", **arguments}
+    )
+    code = res["structuredContent"]["code"]
+    assert (code, len(reached)) == (("OP_NOT_ON_MCP", 0) if refused else ("RESOURCE_NOT_FOUND", 1))

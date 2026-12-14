@@ -13,6 +13,7 @@ import {
   type IngestCancelResult,
   type LiveRevision,
   type RevisionGuard,
+  type Scope,
 } from "../api";
 import { dayAt, dayBound } from "../components/DateRange";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
@@ -31,7 +32,8 @@ import {
   overRevision,
   useOpenedRevision,
 } from "../lib/guardedWrite";
-import { useStore } from "../lib/state";
+import { useSharedCollections } from "../lib/collectionPlaces";
+import { suitesCollection } from "../lib/suitesPlace";
 import { useOpReason } from "../lib/useOpReason";
 import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -66,6 +68,9 @@ interface Props {
   onBatchStarted?: (started: boolean) => void;
   /** What the place the files go to is called on screen; its namespace when unset. */
   place?: string;
+  /** The opener's own row of the collection the document goes to, when it holds one: the
+   *  caller's role there, which decides what a suite's hold offers (`PastedTextHold`). */
+  placeRole?: Pick<CollectionEntry, "namespace" | "role">;
   /** The Library's collections and the one shown, so a folder becomes collections. */
   tree?: { rows: CollectionEntry[]; shown: CollectionEntry | null };
   /** The Library has not listed all its collections yet (or holds too many to list): a
@@ -138,6 +143,7 @@ export function AddDocumentDialog({
   onBatchStarted,
   identity,
   place,
+  placeRole,
   tree,
   foldersLater = false,
   initialDrop,
@@ -859,7 +865,7 @@ export function AddDocumentDialog({
             {/* The hold is the pasted text's: a file's job words its own in the line above, and
                 an error line is drawn alone. */}
             {hold && !error && mode === "paste" && (
-              <PastedTextHold hold={hold} namespace={identity.namespace} retry={replaceMode ? "save" : "add"} />
+              <PastedTextHold hold={hold} scope={identity} placeRole={placeRole} retry={replaceMode ? "save" : "add"} />
             )}
           </div>
           <ModalFooter>
@@ -888,13 +894,34 @@ export function AddDocumentDialog({
 }
 
 /** A suite's hold on the pasted text. Who is told to record results and offered the suite's
- *  page: an administrator of the place the document goes to, when the pages show that
- *  place. Mounted with the hold, so a dialog that meets none reads no role. */
-function PastedTextHold({ hold, namespace, retry }: { hold: SuiteHold; namespace: string; retry: "save" | "add" }) {
-  const pageNamespace = useStore((s) => s.identity?.namespace);
-  const reason = useOpReason("knowledge.suites.get", namespace);
-  const elsewhere = !!pageNamespace && namespace !== pageNamespace;
-  return <SuiteHoldNotice hold={hold} admin={!elsewhere && reason === null} retry={retry} />;
+ *  page and the text's cases: an administrator of the place the document goes to. On a
+ *  namespace that is the dashboard's role read. On a shared collection it is the
+ *  collection's own role: the server reaches a collection through its grants alone, so an
+ *  admin claim administers none, and a role held through a parent or a group is in no
+ *  other read. The role is `placeRole`'s when that is this collection's row: the Library
+ *  hands the row it lists for the place, and it lists past the first page of
+ *  `collection.list`. Otherwise it is the row of the shared first page of
+ *  `collection.list`, which is read only then. A row neither handed nor listed, or not
+ *  read yet, is not an administrator's. Mounted with the hold, so a dialog that meets none
+ *  reads no role. */
+function PastedTextHold({
+  hold,
+  scope,
+  placeRole,
+  retry,
+}: {
+  hold: SuiteHold;
+  scope: Scope;
+  placeRole?: Pick<CollectionEntry, "namespace" | "role">;
+  retry: "save" | "add";
+}) {
+  const collection = suitesCollection(scope.namespace);
+  const reason = useOpReason("knowledge.suites.get", scope.namespace);
+  const handed = collection && placeRole?.namespace === collection ? placeRole : null;
+  const rows = useSharedCollections(collection && !handed ? scope.org : null);
+  const row = handed ?? rows?.find((c) => c.namespace === collection);
+  const admin = collection ? row?.role === "admin" : reason === null;
+  return <SuiteHoldNotice hold={hold} scope={scope} admin={admin} retry={retry} />;
 }
 
 /** What a Stop came to: a running job only stops before it publishes, and one that ended

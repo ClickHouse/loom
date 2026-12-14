@@ -1082,6 +1082,13 @@ async def _never_audited(org: str, namespace: str) -> bool:
         return False
 
 
+async def namespace_title(org: str, namespace: str) -> str:
+    """The namespace's directory title, else its name: how a notice to people outside
+    Loom names it. A failed read raises."""
+    labels = await namespaces_repo.labels(org, [namespace])
+    return (labels.get(namespace) or {}).get("title") or namespace
+
+
 async def namespace_is_own(org: str, namespace: str, auth: AuthInfo | None = None) -> bool:
     """Whether `namespace` is the caller's own (`caller_owns`), for a caller that holds only
     its name: one primary-key read of its directory row, no cache, so a changed owner
