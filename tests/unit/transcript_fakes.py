@@ -53,8 +53,9 @@ class Server:
     older server, which lists no such field and ignores it), `mixed_fleet` (with
     `takes_source_class` false: ops.capabilities lists the field, as a newer replica
     answers it, and memory.set_from_messages ignores it), `queue_failures` (that many
-    extraction calls answer 503). `rows` holds the stored turns by (thread, msg id), each
-    with its agent; conversation.get and conversation.list read them."""
+    extraction calls answer 503), `unreadable` (thread ids whose conversation.get answers
+    500). `rows` holds the stored turns by (thread, msg id), each with its agent;
+    conversation.get and conversation.list read them."""
 
     def __init__(
         self,
@@ -99,6 +100,7 @@ class Server:
         self.takes_source_class = True
         self.mixed_fleet = False
         self.queue_failures = 0
+        self.unreadable: set[str] = set()
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
         self.requests: list[tuple[str, dict[str, Any]]] = []
@@ -212,6 +214,8 @@ class Server:
         return {"rows": rows[start:end], "next_cursor": str(end) if end < len(rows) else None}
 
     def _conversation_get(self, url: str, body: dict[str, Any]) -> Resp:
+        if body["thread_id"] in self.unreadable:
+            raise http_error(url, 500)
         rows = self._thread(body)
         answer: dict[str, Any] = {"found": bool(rows), "msg_count": len(rows)}
         if body.get("include_messages"):

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import Final, TextIO
+from typing import Final, Literal, TextIO
 
 from server.cli._client import (
     NOT_SIGNED_IN,
@@ -101,7 +101,6 @@ _THROTTLE_EVERY: Final = 30
 # not a setting: a session whose file or last turn changed this recently may still be
 # written by its tool
 STILL_WRITTEN_FOR: Final = timedelta(minutes=5)
-_SQLITE_MAGIC: Final = b"SQLite format 3\x00"
 _UNDO_ALONE: Final = (
     "file",
     "project",
@@ -118,29 +117,52 @@ _UNDO_ALONE: Final = (
 )
 NO_TOKEN = f"ERROR: {NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY."
 EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .zip export."
-_NOT_LATER = (
-    "the turns are imported without extraction, and a later run does not extract the "
-    "turns it finds stored"
-)
 _SETTING = "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS"
-EXTRACTION_OFF = (
-    f"ERROR: extraction is off on this server (an operator turns on {_SETTING} once every "
-    "replica runs a build that takes it), so {held} session(s) it was to extract were not "
-    "imported, or not in full. Run it again once the setting is on, or with --no-extract to "
-    "import their turns only: a later run does not extract the turns it finds stored."
+
+
+@dataclass(frozen=True)
+class Hold:
+    """Why a run holds back the sessions it would extract: the server cannot store their
+    memories `imported`, and a later run does not extract the turns it finds stored."""
+
+    cause: str  # named on each session held back
+    fix: str  # what makes a rerun extract them
+
+
+_UPGRADE = f"Once every replica runs a build that takes the field, an operator turns on {_SETTING}."
+# The server refused the declared class: its build takes it, with the setting off.
+OFF: Final = Hold(
+    "extraction is off on this server",
+    f"An operator turns on {_SETTING} once every replica runs a build that takes it.",
 )
-# A session to extract that the run holds back once the server refused extraction.
-HELD_BACK = "not imported: extraction is off on this server"
-EXTRACTION_UNSUPPORTED = (
-    "this server does not take source_class on memory.set_from_messages, so it would store "
-    f"the memories as extracted: {_NOT_LATER}"
+# ops.capabilities lists no such field.
+UNSUPPORTED: Final = Hold(
+    "this server does not take source_class on memory.set_from_messages",
+    f"Its build would store their memories as extracted, not imported. {_UPGRADE}",
 )
-# A replica of an older build took the call and ignored the field: the call is queued.
+# A replica of an older build took a call and ignored the field.
+IGNORED: Final = Hold(
+    "a server replica does not take source_class on memory.set_from_messages",
+    f"It stores their memories as extracted, not imported. {_UPGRADE}",
+)
+HELD_BACK = "not imported"
+# The call the replica that ignored the field queued: its memories are stored as it is.
 EXTRACTION_MIXED = (
     "a server replica that does not take source_class on memory.set_from_messages queued "
     "extraction call {queue_id} for {session}: its memories are stored as extracted, not "
-    "imported, with the tag import-batch:{batch}; for the rest " + _NOT_LATER
+    "imported, with the tag import-batch:{batch}"
 )
+
+
+def held_line(hold: Hold, held: int) -> str:
+    """The run's closing error once it held back `held` sessions to extract."""
+    return (
+        f"ERROR: {hold.cause}, so {held} session(s) to extract were not imported, or not in "
+        f"full. {hold.fix} Then run it again, or run it now with --no-extract to import their "
+        "turns only: a later run does not extract the turns it finds stored."
+    )
+
+
 CAPTURED = "already recorded in {namespace} by another agent, such as the coding-agent plugin"
 
 
@@ -600,14 +622,12 @@ class _Run:
     who: Readers | None = None
     plugin_sessions: int = 0
     checked: int = 0
-    # Queue memory extraction: off with --no-extract, on a server without the field, or
-    # once the server refused it.
-    extract: bool = True
-    # The server refused the declared class (its setting off): the sessions to extract
-    # are held back (`held` counts them), and the run exits 4.
-    refused: bool = False
+    extract: bool = True  # queue memory extraction: off with --no-extract
+    # Set once the run finds the server cannot store the memories `imported`: from then on
+    # the sessions to extract are held back (`held` counts them), and the run exits 4.
+    hold: Hold | None = None
     held: int = 0
-    repos: dict[str, str] = field(default_factory=dict)  # project -> its `repo:<id>` tag
+    scopes: dict[str, list[str]] = field(default_factory=dict)  # project -> its scope tags
     # The checkout the run started in; None outside one.
     here: Path | None = None
 
@@ -623,6 +643,11 @@ class _Run:
         days = self.policy.retention_days if self.policy else 0
         return datetime.now(UTC) - timedelta(days=days) if days > 0 else None
 
+    @property
+    def held_back(self) -> str:
+        """Why a session to extract is held back; "" while the run extracts."""
+        return f"{HELD_BACK}: {self.hold.cause}" if self.hold else ""
+
     @cached_property
     def ledgers(self) -> LedgerScope:
         """Resolved once: the token's claims and the plugin's config file are read here."""
@@ -633,17 +658,25 @@ class _Run:
             claims=jwt_claims(self.target.token),
         )
 
-    def repo_tag(self, info: SessionInfo) -> str:
-        """The `repo:<id>` tag the plugins stamp on a capture from the session's checkout,
-        from its remote as it is now; "" when the folder is gone or has no remote. This
-        shell's LOOM_REPO_REMOTE names the remote of the checkout the run started in
-        alone, as the plugin applies it inside the session it runs in."""
-        if info.project not in self.repos:
+    def scope_tags(self, info: SessionInfo) -> list[str]:
+        """The tags the plugins' default (`tag`) project scope stamps on a capture from
+        the session's folder: `project:<name>`, the name of its checkout (or of the folder
+        outside one), and `repo:<id>` from the checkout's remote as it is now. None for a
+        folder that is gone, and no `repo:` tag without a remote. This shell's
+        LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the checkout the run started in alone,
+        as the plugin applies them inside the session it runs in."""
+        if info.project not in self.scopes:
             ours = self.here is not None and bool(select_sessions([info], under=self.here))
             env = self.env if ours else {}
-            remote = checkout_remote(Path(info.project), env) if info.project else ""
-            self.repos[info.project] = repo_tag(remote)
-        return self.repos[info.project]
+            folder = Path(info.project)
+            tags: list[str] = []
+            if info.project and folder.is_dir():
+                name = env.get("LOOM_PROJECT_NAME", "").strip() or checkout_root(folder).name
+                tags.append(f"project:{name or 'default'}")
+                if repo := repo_tag(checkout_remote(folder, env)):
+                    tags.append(repo)
+            self.scopes[info.project] = tags
+        return self.scopes[info.project]
 
     def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
         if not self.reads_target:
@@ -662,6 +695,7 @@ class _Prepared:
     turns: list[ExportTurn]
     off: int = 0
     skip: str = ""
+    held: bool = False  # skipped as a session to extract the run holds back
     windows: list[Window] = field(default_factory=list)  # the extraction calls to queue
 
 
@@ -674,7 +708,10 @@ class _ThreadUnread(Exception):
 
 
 def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
-    """One session's turns to send, or why it is skipped whole."""
+    """One session's turns to send, or why it is skipped whole: held back when it is one
+    to extract and the run holds those back (`run.hold`)."""
+    if run.held_back and extracts(info.client):
+        return _Prepared([], skip=run.held_back, held=True)
     c = client(info.client)
     view = OffView()
     if c.plugin:
@@ -754,25 +791,19 @@ def _find(run: _Run, cwd: Path) -> list[SessionInfo] | int:
     return 3
 
 
-def _is_store(path: Path) -> bool:
-    """Whether `path` is a SQLite store, which holds every session of its tool."""
-    try:
-        with path.open("rb") as fh:
-            return fh.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
-    except OSError:
-        return False
-
-
 def still_written(info: SessionInfo, now: datetime) -> bool:
     """Whether the session's tool may still be writing it: its last turn, or the last
-    change of a file that holds only this session, is within STILL_WRITTEN_FOR. A SQLite
-    store changes whenever its tool writes any session, so only the turn counts there."""
+    change of its file when the file holds no other session, is within
+    STILL_WRITTEN_FOR. A store of many sessions changes whenever its tool writes any of
+    them, so only the turn counts there. A SQLite file in WAL mode takes its writes in
+    `<file>-wal` first, so that file's change counts too."""
     changed = [session_sort_key(info)]
-    if not _is_store(info.path):
-        try:
-            changed.append(datetime.fromtimestamp(info.path.stat().st_mtime, UTC))
-        except OSError:
-            pass
+    if not info.shared_store:
+        for path in (info.path, info.path.with_name(info.path.name + "-wal")):
+            try:
+                changed.append(datetime.fromtimestamp(path.stat().st_mtime, UTC))
+            except OSError:
+                pass
     return max(changed) > now - STILL_WRITTEN_FOR
 
 
@@ -891,12 +922,17 @@ def _old_sessions_hint(sessions: Sequence[SessionInfo]) -> None:
         )
 
 
-def _extraction_line(run: _Run, calls: int, sessions: int, listed: Sequence[SessionInfo]) -> str:
+def _extraction_line(
+    run: _Run, calls: int, sessions: int, listed: Sequence[SessionInfo], held: int
+) -> str:
     """What --apply would queue for extraction, which calls the server's model."""
     if _arg(run.args, "no_extract"):
         return "would queue no extraction (--no-extract)"
-    if not run.extract:
-        return f"would queue no extraction: {EXTRACTION_UNSUPPORTED}"
+    if run.hold is not None:
+        return (
+            f"would queue no extraction: {run.hold.cause}, so --apply holds back {held} "
+            "session(s) to extract; --no-extract imports their turns only"
+        )
     # The setting is read by no call a dry run makes: --apply holds back at its refusal.
     assumes = f"; the count assumes the server has {_SETTING} on" if calls else ""
     line = (
@@ -911,21 +947,22 @@ def _extraction_line(run: _Run, calls: int, sessions: int, listed: Sequence[Sess
 
 
 def _takes_declared_class(run: _Run, fields: Mapping[str, set[str]]) -> None:
-    """Turn extraction off for the run when `fields`, the request fields ops.capabilities
-    lists, show the server does not take memory.set_from_messages' `source_class`."""
+    """Hold back the sessions to extract when `fields`, the request fields
+    ops.capabilities lists, show the server does not take memory.set_from_messages'
+    `source_class`: it would store their memories `extracted`."""
     if run.extract and "source_class" not in fields.get("memory.set_from_messages", set()):
-        run.extract = False
+        run.hold = UNSUPPORTED
 
 
 def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     """The dry run: each project's sessions with what an import would send. With a token
-    and --namespace it reads ops.capabilities, as --apply does, so it promises no
-    extraction the server would store as `extracted`."""
+    and --namespace it reads ops.capabilities, as --apply does, so it names the sessions
+    --apply would hold back on a server without the field."""
     if run.extract and run.reads_target:
         fields, r = capabilities(run.target.base, run.target.headers)
         if not r.rc:
             _takes_declared_class(run, fields)
-    total_turns = total_off = skipped = calls = extracted = 0
+    total_turns = total_off = skipped = held = calls = extracted = 0
     listed: list[SessionInfo] = []
     try:
         for block in summarize(sessions):
@@ -936,6 +973,7 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
                 run.status.emit(_session_line(info, p))
                 if p.skip:
                     skipped += 1
+                    held += p.held
                     continue
                 listed.append(info)
                 total_turns += len(p.turns)
@@ -957,79 +995,87 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
         f"would import {len(listed)} session(s) ({total_turns} turns; {total_off} kept off the "
         f"record; {skipped} skipped; {past} past retention){into}{unchecked}"
     )
-    print(_extraction_line(run, calls, extracted, listed))
+    print(_extraction_line(run, calls, extracted, listed, held))
     _old_sessions_hint(listed)
     if not total_turns:
         _nothing_to_apply(run.args)
     return 0
 
 
-def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Tally) -> None:
-    """Queue one window's extraction, counting into `tally`. A replica that does not
-    take the declared class turns extraction off for the rest of the run with its line.
-    The server's refusal of it (the setting off) marks the run `refused`, and any other
-    failure stops the run (`tally.rc`); either way the window's turns are not written."""
+# How queueing one window's extraction ended: `ignored` is queued by a replica that does
+# not take the declared class, which stores its memories `extracted`.
+_Queued = Literal["queued", "ignored", "refused", "failed"]
+# How one session's import ended: `held` leaves the rest of its turns to a later run.
+_Imported = Literal["imported", "held", "stopped"]
+
+
+def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Tally) -> _Queued:
+    """Queue one window's extraction, counting a queued call into `tally`: `refused` when
+    the server refuses the declared class (its setting off), `ignored` when the replica
+    that took the call ignored it (named on its line), and `failed`, its exit code in
+    `tally.rc`, on any other failure."""
     t = run.target
-    repo = run.repo_tag(info)
     body = window_body(
         {"org": t.org, "namespace": t.namespace, "agent": t.agent},
         session_id=info.session_id,
         turns=p.turns,
         window=window,
-        tags=[f"source:{info.client}", *([repo] if repo else []), f"import-batch:{t.batch}"],
+        tags=[f"source:{info.client}", *run.scope_tags(info), f"import-batch:{t.batch}"],
     )
     r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
     if r.status == 422 and r.reason == "declared_source_class_off":
-        run.extract, run.refused = False, True
-        return
+        return "refused"
     if r.rc:
         print(f"ERROR: queueing extraction of {info.session_id} failed: {r.error}", file=sys.stderr)
         tally.rc = r.rc
-        return
+        return "failed"
     # A window of turns removed from the thread (an undo leaves their tombstones) is
     # answered without a queue id: the server extracts none of them.
     tally.queued += r.body.get("deferred") is True
-    if "source_class" in {str(x) for x in r.body.get("ignored_args") or []}:
-        # ops.capabilities listed the field, so another replica answered it: this one
-        # queued the call without the field, and its facts are stored `extracted`.
-        run.extract = False
-        queue_id = sanitize_display_title(str(r.body.get("queue_id") or "(no id)"))
-        session = sanitize_display_title(info.session_id)
-        print(EXTRACTION_MIXED.format(queue_id=queue_id, session=session, batch=t.batch))
+    if "source_class" not in {str(x) for x in r.body.get("ignored_args") or []}:
+        return "queued"
+    # ops.capabilities listed the field, so another replica answered it: this one queued
+    # the call without the field.
+    queue_id = sanitize_display_title(str(r.body.get("queue_id") or "(no id)"))
+    session = sanitize_display_title(info.session_id)
+    print(EXTRACTION_MIXED.format(queue_id=queue_id, session=session, batch=t.batch))
+    return "ignored"
 
 
-def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) -> None:
+def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) -> _Imported:
     """Post the session's turns in order, queueing each window's extraction before its
     turns: a run that stops between the two leaves the turns unstored, so the rerun
     queues the window again, and a window whose turns are stored is never queued again.
-    A refused window ends the session with its turns and the rest unwritten."""
-    done = 0
-    for window in p.windows:
-        if run.extract:
-            _queue(run, info, p, window, tally)
-            if tally.rc or run.refused:
-                return
+    The turns after the last window, which no window extracts, go last. A window the
+    server cannot extract as `imported` sets `run.hold` and leaves the session's later
+    windows unwritten (`held`): a refused one with its own turns, an ignored one, which
+    is queued, after its turns."""
+    done, ignored = 0, False
+    for window in [*p.windows, None]:
+        if ignored and window is not None:
+            return "held"
+        queued: _Queued = _queue(run, info, p, window, tally) if window else "queued"
+        if queued == "failed":
+            return "stopped"
+        if queued == "refused":
+            run.hold = OFF
+            return "held"
+        if queued == "ignored":
+            run.hold, ignored = IGNORED, True
+        end = window.last + 1 if window else len(p.turns)
         import_turns(
             run.target,
             thread_id=info.session_id,
-            turns=p.turns[done : window.last + 1],
+            turns=p.turns[done:end],
             source=info.client,
             use_import=True,
             tally=tally,
             start=done,
         )
-        done = window.last + 1
+        done = end
         if tally.rc or tally.logging_off:
-            return
-    import_turns(
-        run.target,
-        thread_id=info.session_id,
-        turns=p.turns[done:],
-        source=info.client,
-        use_import=True,
-        tally=tally,
-        start=done,
-    )
+            return "stopped"
+    return "imported"
 
 
 def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:
@@ -1047,30 +1093,28 @@ def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:
 
 def _apply_session(run: _Run, head: str, info: SessionInfo, total: Tally) -> bool:
     """Import one session into `total` and print its line; whether it was imported in
-    full. Once the server refused extraction, a session to extract is held back
-    (`run.held`), and so is the rest of the one whose window it refused. A run stopping
-    (`total.rc`, or logging off) prints no line."""
-    if run.refused and extracts(info.client):
-        run.held += 1
-        print(f"{head}: skipped: {HELD_BACK}")
-        return False
+    full. A session to extract that the run holds back, and one whose window the server
+    could not extract as `imported`, count in `run.held`. A run stopping (`total.rc`, or
+    logging off) prints no line."""
     p = _prepare(run, info)
     run.status.clear()
     if p.skip:
+        run.held += p.held
         print(f"{head}: skipped: {sanitize_display_title(p.skip)}")  # can name the store's path
         return False
-    before, refused = replace(total), run.refused
-    _import_session(run, info, p, total)
-    if total.rc or total.logging_off:
+    before = replace(total)
+    imported = _import_session(run, info, p, total)
+    if imported == "stopped":
         return False
     progress = _progress_line(head, p, total, before)
-    if run.refused and not refused:  # this session's window was refused
-        run.held += 1
-        wrote = total.written > before.written
-        print(f"{progress}; the rest {HELD_BACK}" if wrote else f"{head}: skipped: {HELD_BACK}")
-        return False
-    print(progress)
-    return True
+    if imported == "imported":
+        print(progress)
+        return True
+    run.held += 1
+    wrote = total.written > before.written
+    rest = run.held_back
+    print(f"{progress}; the rest {rest}" if wrote else f"{head}: skipped: {rest}")
+    return False
 
 
 def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
@@ -1085,19 +1129,17 @@ def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
 
 def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     """The apply: every session in turn, oldest first, its progress line after it. The
-    extraction queue replays calls in the order they were queued, so a later statement
-    is extracted after an earlier one, as it was said. Once the server refuses
-    extraction (its setting off), the sessions to extract are held back, those that
-    import their turns only go on, and the run exits 4 with the line that names the
-    setting."""
+    extraction worker takes a namespace's queued calls by the date each carries, its last
+    turn's, then in the order queued, so a later statement is extracted after an earlier
+    one, as it was said. Once the server cannot store their memories `imported` (it does
+    not take the field, its setting is off, or a replica ignores it), the sessions to
+    extract are held back, those that import their turns only go on, and the run exits 4
+    with the line that names the cause and `--no-extract`."""
     t = run.target
     rc, fields = checked_ops(t.base, t.headers, "conversation.import", "importing sessions")
     if rc:
         return rc
-    if run.extract:
-        _takes_declared_class(run, fields)
-        if not run.extract:
-            print(EXTRACTION_UNSUPPORTED)
+    _takes_declared_class(run, fields)
     sessions = sorted(sessions, key=session_sort_key)
     print(f"importing {len(sessions)} session(s) into {t.namespace} ({past} past retention)")
     # One tally for the run, so a Ctrl-C mid-session counts what that session stored; a
@@ -1131,8 +1173,8 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     if total.written:
         print(undo_line(t.batch, t.namespace))
     _old_sessions_hint(imported)
-    if run.refused:
-        print(EXTRACTION_OFF.format(held=run.held), file=sys.stderr)
+    if run.held and run.hold is not None:
+        print(held_line(run.hold, run.held), file=sys.stderr)
         return 4
     return 0
 

@@ -162,8 +162,11 @@ tell a session the plugin recorded.
 A session whose last turn is less than five minutes old, or whose file changed in the
 last five minutes when the file holds that session alone, is taken for one its tool is
 still writing: it is left out and named on a `left out N session(s) still being written`
-line, unless `--since` or `--until` leaves it out anyway. Run the import again once the
-session is closed.
+line, unless `--since` or `--until` leaves it out anyway. A cursor-agent chat's
+`store.db` holds that chat alone, so its time counts, and so does the time of its
+`store.db-wal` beside it. Cursor's `state.vscdb` and an opencode database hold every
+session of their tool and change whenever it writes any of them, so for their sessions
+only the last turn's time counts. Run the import again once the session is closed.
 
 ### Memories from the imported sessions
 
@@ -174,18 +177,22 @@ earlier turns of the session as context. A window shorter than two turns, withou
 turn, or under 40 bytes of text is not sent. When the last window of a long session would
 be one of those (its 201st turn alone, or the turns after its last prompt), the window
 before it gives up as few turns as make it one the plugins send. The other clients'
-sessions import their turns only. `--apply` takes the sessions oldest first, so the
-server, which extracts queued calls in the order they arrived, reads what was said in the
-order it was said. The dry run says how many calls `--apply` would queue: each one calls
-the server's model. With a token and `--namespace` it first checks, as `--apply` does,
-that the server's build takes the declared class. Whether the server has the setting
-below on, no call of a dry run reads, so its count assumes it is.
+sessions import their turns only. `--apply` takes the sessions oldest first, and each
+session's windows in order. A call carries the date of its window's last turn, and the
+server extracts a namespace's queued calls by that date, then in the order queued, so it
+reads what was said in the order it was said. The dry run says how many calls `--apply`
+would queue: each one calls the server's model. With a token and `--namespace` it first
+checks, as `--apply` does, that the server's build takes the declared class, and names
+the sessions `--apply` would hold back when it does not (below). Whether the server has
+the setting below on, no call of a dry run reads, so its count assumes it is.
 
 Every memory the server stores from them carries `source_class` `imported` and the tags
-`source:<client>`, `import-batch:<batch id>` and, when the session's folder is still a
-checkout with a remote, the `repo:<id>` tag the plugins stamp from that remote.
-`LOOM_REPO_REMOTE` in the shell that runs the import names the remote of the checkout it
-runs in alone, as the plugin applies it to the session it runs in. The import does not
+`source:<client>` and `import-batch:<batch id>`. While the session's folder is still on
+this machine, they also carry the tags the plugins stamp in their default project scope:
+`project:<name>`, the name of the folder's checkout (or of the folder outside one), and,
+when the checkout has a remote, `repo:<id>` from that remote. `LOOM_PROJECT_NAME` and
+`LOOM_REPO_REMOTE` in the shell that runs the import apply to the checkout it runs in
+alone, as the plugin applies them to the session it runs in. The import does not
 know the branch a session ran on or its line of work, so it sends no `branch:` or
 `lineage:` tag and no run id. It sends no capture review fields either: a memory it stores
 is served without waiting for your review, even with capture review on
@@ -198,16 +205,19 @@ session's later windows, so a request to forget in a later window does not retir
 that window stores on its retry. A decision in an imported session is stored as a new
 memory rather than a new version of a stored idea.
 
-The server must have
+The server must take the declared class, and have
 [`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`](../reference/configuration.md#extraction)
-on. A later run does not extract turns it finds stored, so while the setting is off,
-`--apply` writes no turn it would extract: from the server's refusal of a window on, it
-skips each Claude Code, Codex and Cursor session as
-`not imported: extraction is off on this server`, imports the other clients' sessions,
-and exits with code 4 after a line that names the setting. Run it again once the setting
-is on, or with `--no-extract` to import the turns only. When the server is a build that
-does not take a declared class, the dry run and `--apply` say so, and `--apply` writes
-the turns without extraction. A rerun extracts only the turns the session gained since.
+on. A later run does not extract turns it finds stored, so `--apply` writes no turn it
+would extract while the server cannot store its memories `imported`. It learns that from
+the capability check before the first session, when the server's build does not take the
+field (`this server does not take source_class on memory.set_from_messages`), or from the
+answer to a window: the setting's refusal (`extraction is off on this server`), or a
+replica that ignored the field (below). From then on it skips each Claude Code, Codex and
+Cursor session as `not imported: <cause>`, and the rest of the session it was importing,
+imports the other clients' sessions, and exits with code 4 after a line that names the
+cause, the operator's step and `--no-extract`. Run it again once the server takes the field with the setting on, or with
+`--no-extract` to import the turns only. A rerun extracts only the turns the session
+gained since.
 
 A run that queued an extraction call and then stopped, after an error or Ctrl-C, still
 prints its `queued` line with the batch's tag: the server extracts those calls whatever
@@ -215,8 +225,10 @@ ended the run.
 
 During a rolling upgrade, the replica that answers the import's capability check may take
 the field while the one that takes a call does not. That replica queues the call, and the
-memories from it are stored `extracted`. The import names that call's queue id and stops
-extracting; those memories carry the batch's tag.
+memories from it are stored `extracted`. The import names that call's queue id, writes
+that window's turns, so a rerun does not queue it again, and holds back the rest as
+above, with the cause `a server replica does not take source_class on
+memory.set_from_messages`. The memories of that call carry the batch's tag.
 
 ### Undo an import
 

@@ -36,7 +36,7 @@ from server.cli._ingest_off_record import (
 )
 from server.cli._ingest_sessions import BATCH_RE, StatusLine
 from server.cli._transcripts import opencode
-from server.cli._transcripts.model import format_bytes
+from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
@@ -1255,6 +1255,8 @@ def _said(n: int, start: int = 0) -> list[tuple[str, str]]:
     ]
 
 
+# What a session to extract is skipped with once the server refused the declared class.
+OFF_HELD = "not imported: extraction is off on this server"
 # A dry run reads no call that says whether the server has the setting on.
 ASSUMES = "; the count assumes the server has LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on"
 
@@ -1347,34 +1349,47 @@ def test_the_end_of_a_long_session_is_extracted(home: Path, srv: Server) -> None
         assert [i for b in bodies for i in _ids(b["messages"])] == written
 
 
-def test_a_window_carries_the_checkouts_repo_tag(home: Path, srv: Server, tmp_path: Path) -> None:
-    """Fails when an imported window lacks the `repo:<id>` tag the plugins stamp on a
-    capture from the same checkout: its facts would be tied to no repository, and its
-    kept turns would carry no `metadata.repo` for session search to keep to."""
+def test_a_window_carries_the_plugins_project_and_repo_tags(
+    home: Path, srv: Server, tmp_path: Path
+) -> None:
+    """Fails when an imported window lacks a tag the plugins' default scope stamps on a
+    capture from the same folder: `project:<checkout name>` (the tag the plugin's file
+    lookup asks by for a checkout with no remote, and the server's repository scope
+    when no `repo:` tag is there), and `repo:<id>` from the checkout's remote (without
+    it the facts are tied to no repository, and the kept turns carry no
+    `metadata.repo` for session search to keep to). A folder that is gone gets
+    neither."""
     from server.code.domain.index.remote import repo_tag
 
-    checkout = tmp_path / "app"
+    checkout, local, plain = tmp_path / "app", tmp_path / "local", tmp_path / "notes"
     (checkout / "src").mkdir(parents=True)
+    plain.mkdir()
     remote = "git@github.com:acme/app.git"
     for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
         subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    local.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=local, check=True, capture_output=True)
     write_claude_session(home, "s1", _said(4), cwd=str(checkout / "src"))
-    write_codex_session(home, "x1", _said(4))  # /work/app: no checkout here
+    write_claude_session(home, "s2", _said(4), cwd=str(local))
+    write_claude_session(home, "s3", _said(4), cwd=str(plain))
+    write_codex_session(home, "x1", _said(4))  # /work/app: no such folder here
     assert _run("--discover", *APPLY) == 0
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
     assert tags == {
-        "s1": ["source:claude-code", repo_tag(remote), f"import-batch:{batch}"],
+        "s1": ["source:claude-code", "project:app", repo_tag(remote), f"import-batch:{batch}"],
+        "s2": ["source:claude-code", "project:local", f"import-batch:{batch}"],
+        "s3": ["source:claude-code", "project:notes", f"import-batch:{batch}"],
         "x1": ["source:codex", f"import-batch:{batch}"],
     }
 
 
-def test_the_shells_repo_remote_names_the_checkout_the_run_started_in_alone(
+def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_started_in_alone(
     home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when LOOM_REPO_REMOTE, which a shell sets for the checkout it is in (direnv),
-    tags the windows of every project a `--discover` run takes: their memories would be
-    tied to that one repository."""
+    """Fails when LOOM_PROJECT_NAME or LOOM_REPO_REMOTE, which a shell sets for the
+    checkout it is in (direnv), tags the windows of every project a `--discover` run
+    takes: their memories would be tied to that one project and repository."""
     from server.code.domain.index.remote import repo_tag
 
     remotes = {"here": "git@github.com:acme/here.git", "there": "git@github.com:acme/there.git"}
@@ -1385,10 +1400,14 @@ def test_the_shells_repo_remote_names_the_checkout_the_run_started_in_alone(
         write_claude_session(home, name, _said(4), cwd=str(tmp_path / name))
     override = "git@github.com:acme/override.git"
     monkeypatch.setenv("LOOM_REPO_REMOTE", override)
+    monkeypatch.setenv("LOOM_PROJECT_NAME", "renamed")
     monkeypatch.chdir(tmp_path / "here")
     assert _run("--discover", *APPLY) == 0
-    tags = {b["session_id"]: b["extra_tags"][1] for b in _queued(srv)}
-    assert tags == {"here": repo_tag(override), "there": repo_tag(remotes["there"])}
+    tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
+    assert tags == {
+        "here": ["project:renamed", repo_tag(override)],
+        "there": ["project:there", repo_tag(remotes["there"])],
+    }
 
 
 def test_windows_stay_within_the_ops_limits(home: Path, srv: Server) -> None:
@@ -1500,12 +1519,11 @@ def test_extraction_off_on_the_server_holds_back_the_sessions_it_would_extract(
     assert _run("--discover", *APPLY) == 4
     captured = capsys.readouterr()
     out = captured.out.splitlines()
-    held = _ingest_sessions.HELD_BACK
-    assert f"[2/4] claude-code s1: skipped: {held}" in out
-    assert f"[3/4] codex x1: skipped: {held}" in out
-    assert _ingest_sessions.EXTRACTION_OFF.format(held=2) in captured.err
-    assert "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS" in _ingest_sessions.EXTRACTION_OFF
-    assert "--no-extract" in _ingest_sessions.EXTRACTION_OFF
+    assert f"[2/4] claude-code s1: skipped: {OFF_HELD}" in out
+    assert f"[3/4] codex x1: skipped: {OFF_HELD}" in out
+    assert _ingest_sessions.held_line(_ingest_sessions.OFF, 2) in captured.err
+    for named in ("LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS", "--no-extract"):
+        assert named in _ingest_sessions.held_line(_ingest_sessions.OFF, 2)
     assert len(_queued(srv)) == 1  # the first window of s1 only
     assert {tid for tid, _ in srv.rows} == {"g1", "g2"}
     assert UNDO_LINE.match(out[-1])
@@ -1534,7 +1552,7 @@ def test_a_refusal_mid_session_holds_back_the_rest_of_it(
     assert len(srv.rows) == 200
     assert (
         "[1/1] claude-code s1: 200 new, 0 already stored, 0 skipped, 1 queued for "
-        f"extraction; the rest {_ingest_sessions.HELD_BACK}"
+        f"extraction; the rest {OFF_HELD}"
     ) in _out(capsys)
     srv.extraction_on = True
     assert _run("--discover", *APPLY) == 0
@@ -1603,40 +1621,121 @@ def test_a_stopped_run_names_the_extraction_it_queued(
 def test_a_server_without_the_field_gets_no_extraction(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the import sends `source_class` to a server that does not take it:
-    the memories would be stored `extracted`."""
+    """Fails when the import sends `source_class` to a server that does not take it (the
+    memories would be stored `extracted`), or writes the turns of a session it would
+    extract (a later run finds them stored and never extracts them). The sessions to
+    extract are held back, the Gemini CLI session is imported, and the run exits 4 with
+    the line that names the cause and `--no-extract`, which then imports the rest."""
     srv.takes_source_class = False
-    write_claude_session(home, "s1", _said(4))
-    assert _run("--discover", *APPLY) == 0
-    assert _ingest_sessions.EXTRACTION_UNSUPPORTED in _out(capsys)
-    assert _queued(srv) == [] and len(srv.rows) == 4
+    now = datetime.now(UTC)
+    write_claude_session(home, "s1", _said(4), start=now - timedelta(hours=3))
+    write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=2))
+    write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
+    assert _run("--discover", *APPLY) == 4
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    unsupported = _ingest_sessions.UNSUPPORTED
+    held = f"skipped: not imported: {unsupported.cause}"
+    assert f"[2/3] claude-code s1: {held}" in out and f"[3/3] codex x1: {held}" in out
+    assert _ingest_sessions.held_line(unsupported, 2) in captured.err
+    assert "would store their memories as extracted" in unsupported.fix
+    assert _queued(srv) == [] and {tid for tid, _ in srv.rows} == {"g1"}
+    assert _run("--discover", "--no-extract", *APPLY) == 0
+    assert _queued(srv) == [] and len(srv.rows) == 12
 
 
 def test_a_replica_that_ignores_the_field_is_named_with_its_queued_call(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when, in a fleet where ops.capabilities lists `source_class` but the replica
-    that takes the call ignores it, the import keeps extracting, or says nothing of the
-    call already queued, whose memories that replica stores `extracted`."""
+    that takes a call ignores it, the import says nothing of the call it queued (that
+    replica stores its memories `extracted`), or goes on to write turns it can no longer
+    extract as `imported`: the rest of that session and every later session to extract
+    are held back as on a refusal, the Gemini CLI session is imported, and the run exits
+    4. The queued window's turns are written, so a rerun does not queue it again."""
     srv.takes_source_class, srv.mixed_fleet = False, True
-    write_claude_session(home, "s1", _said(450))
-    assert _run("--discover", *APPLY) == 0
-    out = _out(capsys)
+    now = datetime.now(UTC)
+    write_claude_session(home, "s1", _said(450), start=now - timedelta(hours=3))
+    write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=2))
+    later = gemini_messages(_said(4), start=now - timedelta(hours=1))
+    write_gemini_json(home / ".gemini", "app", "g1", later)
+    assert _run("--discover", *APPLY) == 4
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     mixed = _ingest_sessions.EXTRACTION_MIXED.format(queue_id="q", session="s1", batch=batch)
-    assert mixed in out and _ingest_sessions.EXTRACTION_UNSUPPORTED not in out
     assert "queued extraction call q for s1: its memories are stored as extracted" in mixed
-    assert len(_queued(srv)) == 1 and len(srv.rows) == 450
+    ignored = _ingest_sessions.IGNORED
+    held = f"not imported: {ignored.cause}"
+    assert out[out.index(mixed) + 1] == (
+        "[1/3] claude-code s1: 200 new, 0 already stored, 0 skipped, 1 queued for "
+        f"extraction; the rest {held}"
+    )
+    assert f"[2/3] codex x1: skipped: {held}" in out
+    assert _ingest_sessions.held_line(ignored, 2) in captured.err
+    assert len(_queued(srv)) == 1
+    assert sorted({tid for tid, _ in srv.rows}) == ["g1", "s1"] and len(srv.rows) == 204
 
 
-def test_the_dry_run_promises_no_extraction_a_server_without_the_field_would_not_make(
+def test_a_replica_that_ignores_the_last_windows_field_leaves_no_session_held(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a session whose last window an older replica queued is reported held
+    back, or its turns after that window are left unwritten: no window of it is left to
+    extract, and the call it queued is named."""
+    srv.takes_source_class, srv.mixed_fleet = False, True
+    done = [("assistant", "ok")] * 3  # after the last window: too little to extract alone
+    write_claude_session(home, "s1", _said(4) + done)
+    assert _run("--discover", *APPLY) == 0
+    out = _out(capsys)
+    assert any(line.startswith("a server replica that does not take source_class") for line in out)
+    assert (
+        "[1/1] claude-code s1: 7 new, 0 already stored, 0 skipped, 1 queued for extraction" in out
+    )
+    assert len(_queued(srv)) == 1 and len(srv.rows) == 7
+
+
+def test_the_dry_run_names_the_sessions_a_server_without_the_field_holds_back(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     srv.takes_source_class = False
     write_claude_session(home, "s1", _said(4))
     assert _run("--discover", *LISTED) == 0
     out = _out(capsys)
-    assert out[-1] == f"would queue no extraction: {_ingest_sessions.EXTRACTION_UNSUPPORTED}"
+    cause = _ingest_sessions.UNSUPPORTED.cause
+    [line] = [x for x in out if x.startswith("  claude-code  s1  ")]
+    assert line.endswith(f"(skipped: not imported: {cause})")
+    assert out[-1] == (
+        f"would queue no extraction: {cause}, so --apply holds back 1 session(s) to extract; "
+        "--no-extract imports their turns only"
+    )
+
+
+def test_a_thread_that_cannot_be_read_stops_the_run_with_what_it_queued(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a failed read of a session's thread in the target is not reported with
+    its exit code, or when `--apply` stops without naming the extraction calls it
+    queued for the sessions before it (the server runs them anyway) and the undo line
+    of the turns they wrote."""
+    now = datetime.now(UTC)
+    write_claude_session(home, "s1", _said(4), start=now - timedelta(hours=2))
+    write_claude_session(home, "s2", _said(4), start=now - timedelta(hours=1))
+    srv.unreadable = {"s2"}
+    assert _run("--discover", *LISTED) == 6
+    assert "ERROR: could not read thread s2: HTTP 500" in capsys.readouterr().err
+    assert _queued(srv) == [] and srv.rows == {}
+    assert _run("--discover", *APPLY) == 6
+    applied = capsys.readouterr()
+    assert "ERROR: could not read thread s2: HTTP 500" in applied.err
+    out = applied.out.splitlines()
+    first = "[1/2] claude-code s1: 4 new, 0 already stored, 0 skipped, 1 queued for extraction"
+    assert first in out
+    assert re.fullmatch(
+        r"queued 1 extraction call\(s\): .* tagged import-batch:imp_[0-9a-f]{16}", out[-2]
+    )
+    assert UNDO_LINE.match(out[-1])
+    assert {tid for tid, _ in srv.rows} == {"s1"}
 
 
 def test_an_error_names_the_turn_by_its_place_in_the_session(
@@ -1799,15 +1898,18 @@ def test_a_session_still_being_written_is_left_out(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the import takes a session its tool may still be writing (the answer
-    would be stored cut short): a session file changed in the last five minutes, or a
-    session of a SQLite store whose last turn is that recent. A store changes with
-    every session its tool writes, so its file's time leaves no session out."""
+    would be stored cut short): a session whose file, a SQLite store of that one chat
+    included (cursor-agent's), changed in the last five minutes, or a session of a store
+    of many sessions whose last turn is that recent. Such a store changes with every
+    session its tool writes, so its file's time leaves no session out."""
     monkeypatch.setattr(_ingest_sessions, "STILL_WRITTEN_FOR", timedelta(minutes=5))
     now = datetime.now(UTC)
     old = (now - timedelta(days=1)).timestamp()
     write_claude_session(home, "live", _said(4), start=now - timedelta(days=1))
     done = write_claude_session(home, "done", _said(4), start=now - timedelta(days=1))
     os.utime(done, (old, old))
+    day_ago = ms(now - timedelta(days=1))
+    write_cursor_agent_store(home, "ca-live", cursor_agent_messages(_said(4)), created_ms=day_ago)
     write_opencode_db(
         home / ".local" / "share" / "opencode" / "opencode.db",
         v2=[
@@ -1818,10 +1920,31 @@ def test_a_session_still_being_written_is_left_out(
     assert _run("--discover", "--newest", "1", *APPLY) == 0
     out = _out(capsys)
     assert (
-        "left out 2 session(s) still being written (changed in the last 5 minutes): "
-        "opencode o-live, claude-code live"
+        "left out 3 session(s) still being written (changed in the last 5 minutes): "
+        "opencode o-live, cursor ca-live, claude-code live"
     ) in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"o-done"}
+
+
+def test_a_session_files_write_ahead_log_counts_and_a_shared_stores_time_does_not(
+    tmp_path: Path,
+) -> None:
+    """Fails when a SQLite file of one session in WAL mode, whose writes land in
+    `<file>-wal` first, reads as done while that log changes, or when a store of many
+    sessions leaves one out by its file's time."""
+    from dataclasses import replace
+
+    now = datetime.now(UTC)
+    store = tmp_path / "store.db"
+    store.write_bytes(b"")
+    old = (now - timedelta(days=1)).timestamp()
+    os.utime(store, (old, old))
+    day_ago = (now - timedelta(days=1)).isoformat()
+    info = SessionInfo("cursor", "c1", "/work/app", store, 0, day_ago, day_ago)
+    assert not _ingest_sessions.still_written(info, now)
+    (tmp_path / "store.db-wal").write_bytes(b"")
+    assert _ingest_sessions.still_written(info, now)
+    assert not _ingest_sessions.still_written(replace(info, shared_store=True), now)
 
 
 def test_a_session_the_dates_leave_out_is_not_named_as_still_being_written(

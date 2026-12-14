@@ -213,6 +213,7 @@ def test_a_declared_class_is_refused_while_off_and_once_on_stored_without_remove
         _declared_class(control_plane_url, True)
         _stored_with_the_class(control_plane_url, me)
         _no_removed_turn_extracted(control_plane_url, me, removed, ch_client)
+        _forget_retires_only_its_own_sessions_row(control_plane_url, me)
     finally:
         _declared_class(control_plane_url, None)
 
@@ -366,3 +367,44 @@ def _no_removed_turn_extracted(url: str, me: dict, session: str, ch_client) -> N
     queued = json.loads(payload)
     assert [m["msg_id"] for m in queued["messages"]] == ["live-1"]
     assert [m["msg_id"] for m in queued["last_messages"]] == ["ctx-live"]
+
+
+def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
+    """A request to forget in a declared window retires the row an earlier declared window
+    of its own session stored, which then reads as missing, and leaves the rows of the
+    same key that another session of the import's agent, and another agent, stored: what
+    the user said there may postdate the request. Every row is read back by its id."""
+    who = {"org": me["org"], "namespace": me["namespace"], "user_id": "-"}
+    window = {**who, "agent": "ingest-cli", "session_id": "s1", "source_class": "imported"}
+    stated = "My dog Bowie is seven years old."
+    said = [
+        {"role": "user", "content": f"We moved here last spring. {stated}"},
+        {"role": "assistant", "content": "Noted."},
+    ]
+    first = _post(url, "/v1/memory.set_from_messages", {**window, "messages": said}, me["token"])
+    assert first.status_code == 200, first.text
+
+    def read(memory_id: str) -> dict:
+        body = {"org": me["org"], "namespace": me["namespace"], "memory_id": memory_id}
+        r = _post(url, "/v1/memory.get_by_id", body, me["token"])
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    stored = [read(w["memory_id"]) for w in first.json()["written"]]
+    [own] = [row for row in stored if "Bowie" in str(row["value"])]
+    assert (own["session_id"], own["source_class"]) == ("s1", "imported"), own
+    key, kept = own["memory_key"], []
+    for agent, session in (("ingest-cli", "s2"), ("claude-code", "s1")):
+        body = {**who, "agent": agent, "session_id": session, "memory_key": key, "value": stated}
+        r = _post(url, "/v1/memory.set", body, me["token"])
+        assert r.status_code == 200, r.text
+        kept.append(r.json()["memory_id"])
+    asked = [{"role": "user", "content": "Please forget that my dog Bowie is seven years old."}]
+    forget = _post(url, "/v1/memory.set_from_messages", {**window, "messages": asked}, me["token"])
+    assert forget.status_code == 200, forget.text
+    out = forget.json()
+    assert (out["forgotten"], out["forgotten_keys"]) == (1, [key]), out
+    assert read(own["memory_id"])["found"] is False
+    for memory_id in kept:
+        row = read(memory_id)
+        assert (row["found"], row["memory_key"], row["value"]) == (True, key, stated), row
