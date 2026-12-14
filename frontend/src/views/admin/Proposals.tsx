@@ -156,7 +156,8 @@ function hashMiss(rows: MemoryProposal[], proposal: MemoryProposal, sha: string 
   const others = rows.filter((p) => p.memory_id !== proposal.memory_id && p.memory_key === proposal.memory_key);
   if (!sha || others.length === 0) return null;
   if (others.some((p) => p.content_sha256 === sha)) return HASH_LISTED_ELSEWHERE;
-  // The list serves no hash for a sensitive row, whose stored hash is that of its read.
+  // The list serves no hash for a sensitive row, so its own hash is not compared: a read
+  // whose hash is not the stored one answers `changed`.
   return proposal.content_sha256 && proposal.content_sha256 !== sha ? HASH_NOT_LISTED : null;
 }
 
@@ -661,8 +662,9 @@ export function ProposalsPanel() {
   });
   const selected = selection.selected;
   // The line under a row's key, by its id: a sensitive row has no checkbox, and a row whose
-  // key another row of a batch holds takes one of them. It stands whether or not a row is
-  // ticked, so a tick moves no row, and it describes a checkbox that is unavailable.
+  // key another row with a checkbox holds says a batch takes one of them. It stands whether
+  // or not a row is ticked, so a tick moves no row, and it describes a checkbox that is
+  // unavailable.
   const notes = useMemo(() => {
     const perKey = new Map<string, number>();
     for (const key of batchKeys.values()) perKey.set(key, (perKey.get(key) ?? 0) + 1);

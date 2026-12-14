@@ -2420,13 +2420,13 @@ and a full-read hash that is not the row's listed one, as for an object with a n
 names no row while another proposal holds the key; the row's checkbox rejects that text with
 the listed hash. The check compares the hashes the list served for the key, also for a
 writer, whose decision the server makes among their own session memories alone. A proposal
-on a page not yet loaded lists no hash, nor does a sensitive one, and a decision whose hash
-it holds lands on it, or on neither. A batch holds one row of a key: each row of a key that
-several rows hold says so under its key, and while one of them is selected, the checkboxes
-of the others are unavailable. The select-all checkbox takes one row of each key. A link
-that names a key several pending proposals hold opens none of them and says how many hold
-it. While rows are selected the toolbar holds **Reject…** and **Accept…**, and each opens a
-plan before anything is sent:
+whose hash the tab does not hold is not compared, and a decision whose hash that proposal
+stores lands on it, or on neither. A batch holds one row of a key: each row of a key that
+several rows with a checkbox hold says so under its key, and while one of them is selected,
+the checkboxes of the others are unavailable. The select-all checkbox takes one row of each
+key. A link that names a key several pending proposals hold opens none of them and says how
+many hold it. While rows are selected the toolbar holds **Reject…** and **Accept…**, and
+each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
