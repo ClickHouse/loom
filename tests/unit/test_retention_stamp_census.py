@@ -35,6 +35,7 @@ STAMPED_SITES = {
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
+    ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",

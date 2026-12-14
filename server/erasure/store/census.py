@@ -939,6 +939,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "An operator entry's retirement is a removed page row naming the repository and "
         "the admin who retired it."
     ),
+    "loom.control_state": (
+        "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
+        "names and ids of what the feature controls, holding no memory or source content; the "
+        "owning feature retires its subject's key."
+    ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------
     "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",

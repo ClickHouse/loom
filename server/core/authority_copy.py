@@ -32,6 +32,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",
     "memory_journal": "empty by design",
+    "control_state": "empty by design",
     "memory_journal_floor": "empty by design",
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
