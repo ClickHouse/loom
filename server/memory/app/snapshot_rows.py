@@ -239,8 +239,8 @@ async def insert_version_rows(
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
             await queue_written(rows[start : start + step], ch=ch)
         return False
-    # The whole payload before its first batch: each batch's commit checks only its own
-    # rows, after the batches before it are in.
+    # Every row of the call before its first batch: each batch's commit checks only its
+    # own rows, after the batches before it are in.
     await pg_publish.refuse_recheck_before_rollout(rows)
     publish_now = True
     step = settings.pg_restore_batch_rows

@@ -113,11 +113,9 @@ _recheck_kept_everywhere = False
 
 
 def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
-    """Whether a row holds a recheck time an older build would drop or fail to publish. A
-    delete never waits. A redacted row with a time waits like any other: `memory.redact`
-    rewrites a head in place and is never checked here, so what is checked is an
-    expiry's anonymized version, a later version over a redacted head, or a restore's or
-    an import's row, and each would leave a head that holds the time."""
+    """Whether a commit of `row` waits for the rollout: it holds a recheck time and is not a
+    delete, which no build serves and which carries only its head's time. A redacted row
+    waits too; `memory.redact` rewrites heads in place and never reaches here."""
     timed = row.get("recheck_at") is not None or bool(row.get("recheck_after_seconds"))
     return timed and row.get("tombstoned_at") is None
 

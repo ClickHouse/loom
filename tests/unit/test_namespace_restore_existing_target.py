@@ -801,7 +801,8 @@ async def test_a_restore_the_recheck_rollout_refuses_leaves_the_target_as_it_was
 ) -> None:
     """Fails when a Postgres restore that the recheck rollout refuses with a 503 first
     creates or reactivates its target, writes the caller's admin grant, commits a batch
-    of the payload or records itself as done: the same snapshot restores whole later."""
+    of the payload or records itself as done, or lets through a redacted row that holds
+    a time: the same snapshot restores whole later."""
     from server.core.errors import OverloadedError
 
     ch, inp, committed, audited = _rollout_restore(
