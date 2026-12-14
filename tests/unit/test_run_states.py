@@ -294,6 +294,19 @@ def test_two_reports_read_from_one_row_order_by_their_signals() -> None:
     assert stop["version"] > tool["version"]
 
 
+def test_two_reports_read_from_a_row_with_no_signal_tie() -> None:
+    """Before a run's first signal no gap orders two reports read from one row, so a
+    client sends its next report once the first answered (the SDK's run scope does):
+    built on the first's row, it takes a higher version and keeps the open turn."""
+    stored = {**STORED, "signal_seq": 0, "version": 7}
+    opened, _ = merge_progress(stored, {"turn_open": True}, NOW, signal_seq=5_000)
+    waited, _ = merge_progress(stored, {"waiting": "permission"}, NOW, signal_seq=5_001)
+    assert opened["version"] == waited["version"] == 8
+    after, _ = merge_progress(opened, {"waiting": "permission"}, NOW, signal_seq=5_001)
+    assert after["version"] > opened["version"]
+    assert (after["turn_open"], after["waiting"]) == (True, "permission")
+
+
 @pytest.mark.parametrize(
     ("caller", "run_actor", "spellings", "ok"),
     [

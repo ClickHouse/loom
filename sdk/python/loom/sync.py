@@ -408,31 +408,35 @@ class SyncAgent:
         self.close(failed=exc_type is not None)
 
 
-class SyncRunScope:
-    """Blocking `with` form of :class:`loom.run.RunScope`.
+class SyncRunScope(RunScope):
+    """Blocking `with` form of :class:`loom.run.RunScope`, and the scope its block holds.
 
     The run is opened and closed on the SyncAgent's loop; the active-run
     ContextVar is set in the *calling* thread, which is the context
     `run_coroutine_threadsafe` copies into every call the thread makes, so
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
-    run_id and `ask` credits its cited keys. Yields the underlying RunScope
-    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`);
-    its `progress()` is a coroutine, so a blocking caller reports live state with
-    `sa.run.progress(run.run_id, ...)`."""
+    run_id and `ask` credits its cited keys. Yields itself, the run's RunScope
+    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
+    whose `progress()` blocks."""
 
     def __init__(self, owner: SyncAgent, **begin_kwargs: Any) -> None:
+        super().__init__(owner._agent.run, **begin_kwargs)
         self._owner = owner
-        self._scope = RunScope(owner._agent.run, **begin_kwargs)
-        self._token: Any = None
 
-    def __enter__(self) -> RunScope:
-        scope = self._scope
-        turn = scope._opened(self._owner._run(scope._client.begin(**scope._begin_kwargs)))
+    def progress(self, **fields: Any) -> dict[str, Any] | None:  # type: ignore[override]
+        """`RunScope.progress`, blocking. It runs on the loop, so it takes the scope's
+        next signal and waits for the scope's entry report as the async form does."""
+        out: dict[str, Any] | None = self._owner._run(super().progress(**fields))
+        return out
+
+    def __enter__(self) -> SyncRunScope:
+        turn = self._opened(self._owner._run(self._client.begin(**self._begin_kwargs)))
         # Set in this thread first: the loop runs the turn report in a copy of this
-        # thread's context, so it carries the run's label, and the block never waits on it.
-        self._token = _ACTIVE_RUN.set(scope)
-        scope._turn = self._owner._submit(turn)
-        return scope
+        # thread's context, so it carries the run's label; only a report of the block's
+        # own waits on it.
+        self._token = _ACTIVE_RUN.set(self)
+        self._turn = self._owner._submit(turn)
+        return self
 
     def __exit__(
         self,
@@ -443,6 +447,6 @@ class SyncRunScope:
         if self._token is not None:
             _ACTIVE_RUN.reset(self._token)
             self._token = None
-        # RunScope.__aexit__ completes the run (its own token is unset here,
-        # so it touches no ContextVar) and never masks the block's exception.
-        self._owner._run(self._scope.__aexit__(exc_type, exc_val, exc_tb))
+        # RunScope.__aexit__ completes the run (the token is unset here, so it
+        # touches no ContextVar) and never masks the block's exception.
+        self._owner._run(self.__aexit__(exc_type, exc_val, exc_tb))

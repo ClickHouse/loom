@@ -372,6 +372,7 @@ class RunProgressInput(BaseModel):
 
 
 class RunProgressOutput(BaseModel):
+    # The run the report named.
     run_id: str
     # Whether the run's live state was written.
     state_recorded: bool = False
@@ -550,9 +551,13 @@ class RunStateView(BaseModel):
     repo: str = ""
     # The repository's 10-hex id; "" when the reference named none Loom can identify.
     repo_id: str = ""
+    # The branch the run reported; "" when none.
     branch: str = ""
+    # The commit the run's checkout is at, hex; "" when not reported.
     head_sha: str = ""
+    # The commit the run's work started from, hex; "" when not reported.
     base_commit: str = ""
+    # The task the run works on, a Loom task id or the team's own; "" when none.
     task_id: str = ""
     # True while a turn is open, false after the agent replied; null for a client that
     # does not report turns.
@@ -565,8 +570,9 @@ class RunStateView(BaseModel):
     live_signal_at: str = ""
     # When the run last reported anything, ISO UTC.
     last_activity_at: str = ""
-    # What the run said it is doing, and its last action.
+    # What the run said it is doing, one sentence.
     doing: str = ""
+    # The run's last action, a few words.
     last_action: str = ""
     # Whether the repository's maintainers may see the run's presence.
     presence: Presence = "off"

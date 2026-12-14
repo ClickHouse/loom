@@ -746,8 +746,8 @@ class RunScope:
 
     `run.begin` on entry, then a `run.progress` that opens the run's turn (its
     live state reads `working` until it is idle; `progress()` reports more),
-    sent beside the block, which never waits on it; on
-    exit `run.complete` with the keys the block's
+    sent beside the block, which waits on it only to send a report of its own;
+    on exit `run.complete` with the keys the block's
     `memory.ask` answers cited (plus anything passed to `used()`), the version
     of each where an answer or a hit named one, status
     `completed` (or `run.status` when the block set it), `failed` on an
@@ -886,9 +886,16 @@ class RunScope:
         """Report the run's live state (the fields of `RunClient.progress`; None
         keeps the stored value). A report of `turn_open` or `waiting` is stamped
         with a `signal_seq` above the last one this scope sent, so the server
-        applies them in the order they were taken. Best effort: None when the
+        applies them in the order they were taken. A report waits for the one the
+        scope sent on entry while that is in flight. Best effort: None when the
         report failed, never an exception."""
         signal = turn_open is not None or waiting is not None
+        if self._turn is not None and not self._turn.done():
+            # Until a run's first turn or wait value is stored, two reports read from one
+            # row take one version and the one that lands last stands, whatever its
+            # signal. The entry report is bounded by the transport's timeout and retries,
+            # as this one is; `wait` leaves it running if this call is cancelled.
+            await asyncio.wait({asyncio.wrap_future(self._turn)})
         return await self._report(
             signal_seq=self._next_signal() if signal else None,
             doing=doing,
@@ -917,9 +924,8 @@ class RunScope:
     def _opened(self, res: Mapping[str, Any]) -> Coroutine[Any, Any, dict[str, Any] | None]:
         """The step after `run.begin`, for the async and the blocking scope: take the
         run id and start the clock. The returned report opens the run's turn, with its
-        signal taken now, so a report the block sends later is applied after it,
-        whichever reaches the server first. The caller starts it beside the block, in
-        a context bound to the run, and keeps it in `_turn`."""
+        signal taken now. The caller starts it beside the block, in a context bound to
+        the run, and keeps it in `_turn`, which `progress` waits for."""
         self.run_id = str(res.get("run_id") or self.run_id)
         self._t0 = time.perf_counter()
         return self._report(turn_open=True, signal_seq=self._next_signal())
@@ -927,8 +933,8 @@ class RunScope:
     async def __aenter__(self) -> RunScope:
         turn = self._opened(await self._client.begin(**self._begin_kwargs))
         self._token = _ACTIVE_RUN.set(self)
-        # A task copies this context, so the report carries the run's label; the block
-        # never waits on it, however long its pacing, retries or answer take.
+        # A task copies this context, so the report carries the run's label; only a report
+        # of the block's own waits on it, however long its pacing, retries or answer take.
         self._turn = asyncio.ensure_future(turn)
         return self
 

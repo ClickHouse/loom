@@ -1,8 +1,8 @@
 """The SDK's run live state: `RunClient.begin` and `RunClient.progress` send only the
 fields given (a begin's presence choice is `on` unless told otherwise), and a run scope
 opens its turn once on entry, in the async and the blocking form, beside the block: a
-failed, cancelled or stalled report never fails or holds the block, and the close cancels
-one still in flight."""
+failed, cancelled or stalled report never fails or holds the block, a report the block
+sends waits for it, and the close cancels one still in flight."""
 
 from __future__ import annotations
 
@@ -26,6 +26,9 @@ class _Transport:
         self.progress_stall_s = progress_stall_s
         # Reports cancelled while they waited on their answer.
         self.cancelled = 0
+        # For each report, how many reports had answered when it was sent.
+        self.answered_before: list[int] = []
+        self.answered = 0
 
     async def post(
         self, op_path: str, payload: dict[str, Any], idempotency_key: Any = None, **_: Any
@@ -34,11 +37,13 @@ class _Transport:
         if op_path == "/v1/run.progress" and self.progress_error is not None:
             raise self.progress_error
         if op_path == "/v1/run.progress":
+            self.answered_before.append(self.answered)
             try:
                 await asyncio.sleep(self.progress_stall_s)
             except asyncio.CancelledError:
                 self.cancelled += 1
                 raise
+            self.answered += 1
         if op_path == "/v1/run.begin":
             return {"run_id": "run-1"}
         return {"run_id": payload.get("run_id", "")}
@@ -112,16 +117,31 @@ async def test_an_async_scope_opens_its_turn_once_with_a_signal() -> None:
 async def test_a_scopes_signals_keep_growing_within_one_millisecond(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The entry report takes its signal on entry, below the block's report's even within
+    one millisecond."""
     import loom.run
 
-    """The turn report takes its signal on entry, so the block's later report is applied
-    after it even when it reaches the server first."""
     monkeypatch.setattr(loom.run.time, "time_ns", lambda: 5_000_000_000)
     t = _Transport()
     async with _agent(t).run_scope(goal="g") as run:
         await run.progress(turn_open=False)
     seqs = {b["turn_open"]: b["signal_seq"] for b in t.bodies("/v1/run.progress")}
     assert seqs == {True: 5_000, False: 5_001}
+
+
+async def test_a_blocks_report_is_sent_once_the_entry_report_answered() -> None:
+    """Until a run's first signal is stored, two reports read from one row take one
+    version and the one that lands last stands: the block's report waits for the entry's,
+    which a cancelled wait leaves running."""
+    t = _Transport(progress_stall_s=0.05)
+    async with _agent(t).run_scope(goal="g") as run:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.01):
+                await run.progress(doing="x")
+        assert await run.progress(waiting="permission") == {"run_id": "run-1"}
+    opened, waited = t.bodies("/v1/run.progress")
+    assert (opened["turn_open"], waited["waiting"]) == (True, "permission")
+    assert t.answered_before == [0, 1] and t.cancelled == 0
 
 
 async def test_a_failed_report_never_fails_the_block() -> None:
@@ -136,6 +156,22 @@ async def test_a_misspelled_field_is_a_programming_error_not_a_failed_report() -
     async with _agent(t).run_scope(goal="g") as run:
         with pytest.raises(TypeError):
             await run.progress(doign="x")  # type: ignore[call-arg]
+
+
+def test_a_blocking_scopes_report_blocks_and_follows_the_entry_report() -> None:
+    """A blocking scope's `progress` shares the scope's signals and its wait for the
+    entry report."""
+    t = _Transport(progress_stall_s=0.05)
+    with SyncAgent("o", "n", "ag", base_url="http://x", api_key="k") as sa:
+        sa._agent.transport = t  # type: ignore[assignment]
+        with sa.run_scope(goal="g") as run:
+            assert run.progress(turn_open=False) == {"run_id": "run-1"}
+            with pytest.raises(TypeError):
+                run.progress(doign="x")
+    opened, closed = t.bodies("/v1/run.progress")
+    assert (opened["turn_open"], closed["turn_open"]) == (True, False)
+    assert closed["signal_seq"] > opened["signal_seq"]
+    assert t.answered_before == [0, 1]
 
 
 def test_a_blocking_scope_opens_its_turn_once() -> None:

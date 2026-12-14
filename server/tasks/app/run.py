@@ -85,7 +85,7 @@ from server.tasks.domain.session_runs import (
     SESSION_RUN,
     is_curator_run_id,
     is_request_run_id,
-    is_session_run_id,
+    is_reserved_run_id,
     pass_run_id,
     request_run_id,
     session_run_of,
@@ -620,7 +620,7 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     if named(supplied) is None:
         # A server-made id cannot collide: nothing to claim or check.
         return await _open_run(ch, input, uuid.uuid4().hex, None)
-    if is_session_run_id(supplied) or is_curator_run_id(supplied):
+    if is_reserved_run_id(supplied):
         # The MCP transport's session runs open only through begin_session_run, and the
         # row of a curator pass or of a request for opinions is the server's alone.
         run_id, existing = await _own_run(ch, input, supplied)

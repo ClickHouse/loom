@@ -60,7 +60,7 @@ from server.tasks.domain.run_states import (
     state_writer_ok,
 )
 from server.tasks.domain.run_text import clean
-from server.tasks.domain.session_runs import is_curator_run_id, is_session_run_id
+from server.tasks.domain.session_runs import is_reserved_run_id
 from server.tasks.store import repo as task_repo
 from server.tasks.store import run_state as state_store
 from server.tasks.store.rows import RunLedgerRow, RunStateRow
@@ -93,17 +93,13 @@ _TEXT_LIMITS = {"doing": DOING_CHARS, "last_action": LAST_ACTION_CHARS}
 _NAME_LIMITS = {"branch": BRANCH_CHARS, "task_id": TASK_ID_CHARS}
 
 
-def _reports_state(run_id: str) -> bool:
-    """Whether a run has live state: an MCP session's run and a curator's have none."""
-    return not (is_session_run_id(run_id) or is_curator_run_id(run_id))
-
-
 async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     """Record what the run reports about its live state. Fields are accepted on an active
     run from its own person, or from any writer for a service run; the rest are named in
     `skipped`. A run begun before its namespace's server wrote live state gets its row
     from the report (the first writer owns it)."""
     org, ns, run_id = input.org, input.namespace, clean_run_id(input.run_id)
+    # Before the gather, so a reserved id reads no live state either.
     refuse_reserved(run_id)
     ch = get_client()
     with own_write_reads():
@@ -248,7 +244,7 @@ async def write_begin_state(
     choice. `existing` is the run row the begin read: without one there is no state row
     to carry. An MCP session's run and a curator's get none."""
     run_id = str(row["run_id"])
-    if not _reports_state(run_id):
+    if is_reserved_run_id(run_id):
         return
     org = input.org
     stored: RunStateRow | None = None
@@ -321,7 +317,7 @@ async def write_close_state(ch: Any, existing: RunLedgerRow, status: str, *, idl
     run's usage, and every reader takes the status from the run row, so a failed write is
     noted and the close stands."""
     run_id = str(existing["run_id"])
-    if not _reports_state(run_id):
+    if is_reserved_run_id(run_id):
         return
     try:
         with own_write_reads():
@@ -359,7 +355,7 @@ async def state_view(ch: Any, existing: RunLedgerRow) -> tuple[RunStateView | No
     caller's own. None for a run with no live state (an MCP session's, a curator's); a run
     with no state row reads from its run row alone."""
     org, ns, run_id = str(existing["org"]), str(existing["namespace"]), str(existing["run_id"])
-    if not _reports_state(run_id):
+    if is_reserved_run_id(run_id):
         return None, False
     stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
     label, reason, since = state_of(

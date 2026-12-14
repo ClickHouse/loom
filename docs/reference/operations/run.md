@@ -247,7 +247,7 @@ Record what the run reports about its live state.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
 | `live_signal_at` | `str` | When the run first reported live state, ISO UTC; "" before. |
 | `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted` or `run already has a repository`. |

@@ -231,7 +231,9 @@ one of the caller's spellings.
   `signal_seq`, a number that grows within the run (milliseconds since the epoch). A
   value older than the stored one is not applied, and the call's other fields still are,
   so a tool report that arrives after the reply's report does not open the turn again.
-  Without `signal_seq` the values apply in the order they arrive.
+  Without `signal_seq` the values apply in the order they arrive, and so do two reports
+  sent at once before the run's first `signal_seq` is stored: a client sends its first
+  turn or wait report alone and waits for its answer, as the Python SDK's run scope does.
 - **Text.** `doing` and `last_action` lose their control characters, every
   credential-shaped span is replaced with `[redacted]`, and the text is cut to its limit.
   A text a blacklist pattern of the namespace matches is stored empty. `branch`, `task_id`
@@ -243,9 +245,8 @@ one of the caller's spellings.
 - **Retries and closes.** A `run.begin` sent again keeps what the run reported (its turn,
   wait, `doing` and when it first reported) and opens a closed run again. One from a
   writer other than the run's person opens it again and changes none of its live state,
-  its `presence` choice included. `run.complete`,
-  and the server's own close of an idle run, close the live state with the run: no turn
-  open and nothing waiting.
+  its `presence` choice included. `run.complete`, and the server's own close of an idle
+  run, close the live state with the run: no turn open and nothing waiting.
 - **A run begun elsewhere.** A run row with no live state (written by a server that
   predates it) gets one from its first `run.progress`, with `presence` `off` and the
   caller as its person.
@@ -285,7 +286,8 @@ the idle rule off. Loom reports a state; it never stops, reassigns or messages a
 - A client that sends no `run.progress` reads `unknown`. The coding plugins begin and
   complete their session's run and send no live state.
 - The Python SDK's `run.scope` reports an open turn as it enters, so its run reads
-  `working` until it goes idle; `RunScope.progress(...)` reports more.
+  `working` until it goes idle; `RunScope.progress(...)` reports more, and blocks in a
+  `SyncAgent` scope.
 - `mcp-`, `cur-` and `curq-` runs have no live state: `run.get` answers `state` null.
 
 ## Recalled is not relied on

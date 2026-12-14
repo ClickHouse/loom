@@ -64,9 +64,10 @@ Three writers write the row, each a whole row with every column:
   sends no `presence` keeps the stored choice, so a retry never turns presence on, and a
   run no begin chose for stores `off`: a client that never asked its person, such as a
   coding-agent plugin without the presence notice, publishes nothing. The Python SDK's
-  `RunClient.begin` and `RunScope` send `on` unless told otherwise. A begin sets the repository only while the
-  run has no repository id, as a report does: a reference that resolves to less, such
-  as an `owner/name` while the code registry cannot be read, never erases a known one.
+  `RunClient.begin` and `RunScope` send `on` unless told otherwise. A begin sets the
+  repository only while the run has no repository id, as a report does: a reference
+  that resolves to less, such as an `owner/name` while the code registry cannot be
+  read, never erases a known one.
 - `run.progress` (`handle_run_progress`): the reported fields over the stored row
   (`merge_progress` in `server/tasks/domain/run_states.py`), accepted on an active run
   from the run's own person in any of their spellings, or from any writer for a service
@@ -145,15 +146,22 @@ a version above the clock of another replica.
 client stamps each turn or wait change with a number that grows within the run
 (milliseconds since the epoch); a value with an older `signal_seq` than the stored one is
 not applied, and the stored `signal_seq` is the larger of the two. The gap
-(`signal_gap`) is the growth of the stored `signal_seq`, capped at one day, and 0 for a
-call without a signal or before the run's first: two reports computed from the same row
-then take different versions, and the newer signal wins under `FINAL`. The last tool of a
-turn and the turn's end race this way: the tool's report stamped 99 and the reply's
-stamped 100 leave the turn closed in either order. The gaps of a run sum to about its
-length in milliseconds, and versions are nanoseconds, so its reports stay far below the
-clock a later begin or close takes. Two reports with the same signal, or none, tie, and
-one of their other fields (`doing`, `last_action`) is lost; clients send those again with
-the next report, and the turn and wait values of a tie are equal.
+(`signal_gap`) is the growth of the stored `signal_seq`, capped at one day: two reports
+computed from the same row then take different versions, and the newer signal wins under
+`FINAL`. The last tool of a turn and the turn's end race this way: the tool's report
+stamped 99 and the reply's stamped 100 leave the turn closed in either order. The gaps of
+a run sum to about its length in milliseconds, and versions are nanoseconds, so its
+reports stay far below the clock a later begin or close takes. Two reports with the same
+signal, or none, tie, and one of their other fields (`doing`, `last_action`) is lost;
+clients send those again with the next report, and the turn and wait values of a tie are
+equal.
+
+Before the run's first signal is stored there is no stored `signal_seq` to grow from, so
+the gap is 0: two reports computed from that row take one version, and the one inserted
+last stands whatever its signal, its turn and wait values with it. A client therefore
+sends its first turn or wait report alone and sends the next once it has answered. The
+Python SDK's run scope does: `RunScope.progress` waits for the report the scope sent on
+entry while that report is in flight.
 
 ### Status comes from the run row
 
