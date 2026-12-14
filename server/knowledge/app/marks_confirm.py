@@ -28,7 +28,7 @@ from server.core.errors import AuthInsufficientError, BackendUnavailableError, V
 from server.knowledge.api.models_anchors import MarkRef
 from server.knowledge.app import mark_refs
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
-from server.knowledge.domain import marks
+from server.knowledge.domain import hidden_text, marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.domain.marks import ClientChannel, Close, Mark, open_parts
@@ -84,7 +84,7 @@ async def _sections(doc: DocumentRow) -> list[DocSection]:
     held = from_record(rec["sections"]) if rec is not None else []
     if document_parses.is_current(rec, content_sha256=doc.content_sha256, version=doc.version):
         return held
-    return keyed(doc.source_uri, doc.content, held)
+    return keyed(doc.source_uri, doc.content, held, shape=hidden_text.row_shape(doc))
 
 
 def _keys(

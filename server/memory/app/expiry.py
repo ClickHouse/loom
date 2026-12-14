@@ -42,19 +42,21 @@ from server.core import org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import caller_text
-from server.core.hashing import sha256_value as _sha
 from server.core.shielded import to_its_end
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import lock as _lock
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import (
+    ANONYMIZED_REASON,
+    ANONYMIZED_SHA,
+    ANONYMIZED_VALUE,
+    is_anonymized,
+)
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
 
 log = logging.getLogger(__name__)
 
 ACTIONS: tuple[str, ...] = ("tombstone", "demote", "anonymize")
 DEFAULT_ACTION = "tombstone"
-ANONYMIZED_VALUE = "[EXPIRED]"
-_ANONYMIZED_SHA = _sha(ANONYMIZED_VALUE)
 
 # Which lock class each action is, for memory_lock.assert_unlocked.
 _LOCK_CLASS: dict[str, str] = {"tombstone": "delete", "demote": "value", "anonymize": "value"}
@@ -135,7 +137,7 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
     return {
         "value": json.dumps(ANONYMIZED_VALUE),
         "value_json": "{}",
-        "content_sha256": _ANONYMIZED_SHA,
+        "content_sha256": ANONYMIZED_SHA,
         "entities": [],
         "expires_at": None,
         "on_expire": "",
@@ -483,8 +485,7 @@ async def apply_mirror(
 def _is_anonymized_shell(head: Any) -> bool:
     """A head the sweep anonymized and nothing has rewritten since: its marker value
     and the sweep's redaction reason (a write of the marker text has no reason)."""
-    reason = str(head.redaction_reason or "")
-    return head.content_sha256 == _ANONYMIZED_SHA and reason.startswith(ANONYMIZED_REASON)
+    return is_anonymized(head.content_sha256, str(head.redaction_reason or ""))
 
 
 async def replay_mirror(recorded: list[MirrorItem], *, ch: Any | None = None) -> None:

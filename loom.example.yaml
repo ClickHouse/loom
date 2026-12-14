@@ -5096,7 +5096,8 @@ settings:
 
   # Places a memory or knowledge search hit moves down within the served results when
   # its linked code (or a knowledge hit's section's described code) changed, was not
-  # found again or is gone (0 moves nothing). [live]
+  # found again or is gone, and a memory hit when a memory it rests on changed after it
+  # was written or last confirmed (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and

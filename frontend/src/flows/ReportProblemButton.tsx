@@ -43,15 +43,19 @@ export function ReportProblemButton({
   );
 }
 
-/** "Report missing knowledge…" under a search that abstained or found nothing: it opens
- *  the report dialog with no item, for the namespace the search read. It stays in view for
- *  a person who cannot write that namespace, unavailable with the role a report needs. */
-export function ReportMissingButton(report: Omit<ReportMissingProps, "onClose">) {
+/** "Report missing knowledge…" beside a search's answer: it opens the report dialog with no
+ *  item, for the namespace the search read. It stays in view for a person who cannot write
+ *  that namespace, unavailable with the role a report needs. `unavailable` is a reason of
+ *  the host's own, shown in place of the role's: a search that read several places. */
+export function ReportMissingButton({
+  unavailable,
+  ...report
+}: Omit<ReportMissingProps, "onClose"> & { unavailable?: string | null }) {
   const reason = useOpReason("knowledge.reports.submit", report.place.namespace);
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Unavailable reason={reason}>
+      <Unavailable reason={unavailable ?? reason}>
         <Button type="empty" htmlType="button" onClick={() => setOpen(true)}>
           Report missing knowledge…
         </Button>

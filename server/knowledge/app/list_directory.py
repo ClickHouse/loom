@@ -37,6 +37,7 @@ DIRECTORY_SHAPE = "directory"
 async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
     """The folder `input.uri_prefix` names ('' = the top) with the request's tag, date,
     namespace and include_superseded filters, `limit` entries a page."""
+    # served: hidden_text.served
     note_budget_shape(DIRECTORY_SHAPE)
     prefix = _folder(input.uri_prefix)
     dated = date_range(input.since, input.until)  # refuses `until` earlier than `since`

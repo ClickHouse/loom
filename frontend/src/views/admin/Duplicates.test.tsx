@@ -5,6 +5,7 @@ import * as api from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
+import { unlabeledControls } from "../../test/axe";
 import { DuplicatesPanel, keptAndCopies } from "./Duplicates";
 import { mergeResultWords } from "./NearDuplicateMerges";
 
@@ -275,8 +276,8 @@ const notReached = (c: api.ConsolidationCluster) => answerOf(c, "skipped", "not_
 const sent = () =>
   vi.mocked(api.consolidateApply).mock.calls.map(([, , clusters]) => clusters.map((c) => c.cluster_hash));
 
-/** The tab with `preview` on screen for the agent `claude-code`. */
-async function previewed(preview: api.ConsolidationPreview) {
+/** The tab with `preview` on screen for the agent `claude-code` and, when `user` is typed, that user. */
+async function previewed(preview: api.ConsolidationPreview, user = "") {
   vi.mocked(api.consolidateMemories).mockResolvedValue(preview);
   render(<DuplicatesPanel />);
   const button = await screen.findByRole("button", { name: "Preview merges" });
@@ -290,9 +291,14 @@ async function previewed(preview: api.ConsolidationPreview) {
   });
   expect(document.querySelector('[cui-select-item][data-value="-"]')).toBeNull();
   await userEvent.click(item);
+  if (user) await userEvent.type(screen.getByLabelText("User"), user);
   await userEvent.click(button);
-  await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledWith(scope, "claude-code"));
+  await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledWith(scope, "claude-code", user.trim()));
 }
+
+/** The note under the agent and the user, for a preview of no user's memories or of `user`'s. */
+const note = (whose: string) =>
+  `Previewing reads the newest 200 memories of the agent that belong to ${whose}. Memories written in the last hour are left out. Each cluster found costs one model call. Nothing is written.`;
 
 const box = (key: string) => screen.findByRole("checkbox", { name: `Merge into ${key}` });
 const mergeButton = (n: number) => screen.findByRole("button", { name: `Merge selected (${n})` });
@@ -343,7 +349,7 @@ describe("Near-duplicates to merge", () => {
     const reads = vi.mocked(api.listMemoryDuplicates).mock.calls.length;
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(2)]);
+    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(2)], "");
     expect(await screen.findByText("Merged into city/2; 2 memories deleted.")).toBeInTheDocument();
     // A merged cluster has no checkbox; the other keeps its own, still not ticked.
     expect(screen.queryByRole("checkbox", { name: "Merge into city/2" })).toBeNull();
@@ -585,6 +591,64 @@ describe("Near-duplicates to merge", () => {
     expect(sent()).toEqual([range(1, 50), range(51, 100), range(51, 100), range(101, 120)]);
     expect(screen.queryByRole("checkbox", { name: /Merge into/ })).toBeNull();
   }, 60_000);
+
+  // Fails when the note says "no user" of a preview that reads a user's memories.
+  it("the note says whose memories a preview reads", async () => {
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(note("no user"))).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("User"), "u-42");
+    expect(screen.getByText(note("u-42"))).toBeInTheDocument();
+    expect(screen.queryByText(note("no user"))).toBeNull();
+  });
+
+  // Fails when the tab previews or merges the memories of no user while a user is named,
+  // or merges under another user than the one previewed.
+  it("a preview and its merge carry the user", async () => {
+    await previewed(previewOf(1), "u-42");
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
+    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(1)], "u-42");
+    expect(api.consolidateMemories).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a space typed before or after the id reads another user's memories, or none.
+  it("a typed user is sent without its outer spaces", async () => {
+    await previewed(previewOf(1), " u-42 ");
+    expect(screen.getByText(note("u-42"))).toBeInTheDocument();
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
+    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(1)], "u-42");
+  });
+
+  // Fails when a preview made for one user stays on screen, mergeable, under another's name.
+  it("changing the user discards the preview and its selection", async () => {
+    await previewed(previewOf(1), "u-42");
+    await userEvent.click(await box("city/1"));
+    await userEvent.type(screen.getByLabelText("User"), "0");
+    await waitFor(() => expect(screen.queryByText("Lives in city 1.")).toBeNull());
+    expect(screen.queryByRole("button", { name: /Merge selected/ })).toBeNull();
+    expect(screen.getByLabelText("User")).toHaveValue("u-420");
+    expect(api.consolidateApply).not.toHaveBeenCalled();
+  });
+
+  // Fails when a user typed for one namespace is sent with a preview of the next.
+  it("opening another namespace clears the user", async () => {
+    render(<DuplicatesPanel />);
+    await userEvent.type(await screen.findByLabelText("User"), "u-42");
+    expect(screen.getByText(note("u-42"))).toBeInTheDocument();
+    act(() => useStore.setState({ identity: { org: "acme", namespace: "other", agent: "loom-ui" } }));
+    await waitFor(() => expect(screen.getByLabelText("User")).toHaveValue(""));
+    expect(screen.getByText(note("no user"))).toBeInTheDocument();
+  });
+
+  it("the User field has a name", async () => {
+    const { container } = render(<DuplicatesPanel />);
+    const field = await screen.findByLabelText("User");
+    expect(field).toHaveAttribute("placeholder", "No user");
+    expect(unlabeledControls(container)).toEqual([]);
+  });
 
   it("picking another agent discards the preview and its selection", async () => {
     vi.mocked(api.listMemoryAgents).mockResolvedValueOnce(["claude-code", "cursor"]);

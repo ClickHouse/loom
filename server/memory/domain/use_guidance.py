@@ -29,6 +29,8 @@ Reason = Literal[
     "code_recheck_needed",
     # A PR or issue the text calls unfinished merged or closed after it was written.
     "event_recheck_needed",
+    # A memory the row rests on changed after the row was written or last confirmed.
+    "upstream_recheck_needed",
     "review_pending",
     "review_hash_mismatch",
     "required_evidence_unknown",
@@ -54,6 +56,9 @@ CodeState = Literal[
     "fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"
 ]
 Dispute = Literal["unresolved", "none", "unknown"]
+# Whether a memory the row rests on (`depends_on`, `derived_from`) changed after the row
+# was written or last confirmed; `not_applicable` for a row that rests on none.
+UpstreamState = Literal["changed", "unchanged", "unknown", "not_applicable"]
 ProcedureState = Literal[
     "candidate", "exercised", "authored", "quarantined", "template", "not_applicable", "unknown"
 ]
@@ -71,12 +76,17 @@ class GuidanceFreshness(BaseModel):
     # `closed` when a PR or issue the text calls unfinished merged or closed after it was
     # written; left off the wire otherwise.
     event: EventFreshness = "not_applicable"
+    # `changed` when a memory the row rests on changed after the row was written or last
+    # confirmed; left off the wire for a row that rests on none.
+    upstream: UpstreamState = "not_applicable"
 
     @model_serializer(mode="wrap")
-    def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _omit_not_applicable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.event == "not_applicable":
             data.pop("event", None)
+        if self.upstream == "not_applicable":
+            data.pop("upstream", None)
         return data
 
 
@@ -162,11 +172,14 @@ def guidance_for_row(
     dispute: str = "unknown",
     stage: str = "",
     event_state: str = "not_applicable",
+    upstream_state: str = "not_applicable",
 ) -> UseGuidance:
     """Project facts selected for the served revision. A missing column has unknown coverage.
     `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
     `event_state` is `closed` when an event makes the revision out of date; an event that
-    could not be read is `not_applicable`, so it never makes the guidance uncertain."""
+    could not be read is `not_applicable`, so it never makes the guidance uncertain.
+    `upstream_state` is the row's upstream state (`upstream.notes_for_rows`): `changed`
+    asks for a recheck, `unknown` changes neither the step nor the reasons."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -201,6 +214,10 @@ def guidance_for_row(
             EventFreshness,
             event_state if event_state in get_args(EventFreshness) else "not_applicable",
         ),
+        upstream=cast(
+            UpstreamState,
+            upstream_state if upstream_state in get_args(UpstreamState) else "not_applicable",
+        ),
     )
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
@@ -226,9 +243,7 @@ def document_guidance(
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
     serves for a revision whose links were checked against another branch than its answer's."""
-    freshness = GuidanceFreshness(
-        source=guidance.freshness.source, code=code_state, event=guidance.freshness.event
-    )
+    freshness = guidance.freshness.model_copy(update={"code": code_state})
     return _decided(
         guidance.source_class,
         guidance.lifecycle,
@@ -290,6 +305,7 @@ def _decided(
         # Never in the unknown rules below: a repository with no out-of-date checks keeps
         # the guidance it had.
         (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
+        (freshness.upstream == "changed", "recheck_source", "upstream_recheck_needed"),
         (lifecycle.review_requirement == "pending", "obtain_review", "review_pending"),
         (review == "stale", "obtain_review", "review_hash_mismatch"),
         (

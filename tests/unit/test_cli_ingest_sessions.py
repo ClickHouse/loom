@@ -11,6 +11,7 @@ import io
 import itertools
 import json
 import re
+import shlex
 import sys
 import time
 import urllib.request
@@ -32,14 +33,21 @@ from server.cli._ingest_off_record import (
     LedgerMark,
     ledger_scope,
 )
-from server.cli._ingest_sessions import BATCH_RE, StatusLine
+from server.cli._ingest_sessions import (
+    BATCH_RE,
+    StatusLine,
+    import_target,
+    ingest_mode,
+    prepare_args,
+    undo_line,
+)
 from server.cli._transcripts import opencode
 from server.cli._transcripts.model import format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
-from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
-from tests.unit.transcript_fakes import Server
+from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
+from tests.unit.transcript_fakes import Server, http_error
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
     copilot_events,
@@ -92,11 +100,20 @@ def srv(monkeypatch: pytest.MonkeyPatch, home: Path, sleeps: list[float]) -> Ser
     return server
 
 
-def _args(*argv: str) -> argparse.Namespace:
+def _parse(*argv: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="loom")
     sub = parser.add_subparsers(dest="cmd", required=True)
     shell._add_shell_client_parsers(sub)
-    return parser.parse_args(["ingest-transcript", "--server-url", "http://x", "--org", "o", *argv])
+    return parser.parse_args(["ingest-transcript", *argv])
+
+
+def _args(*argv: str) -> argparse.Namespace:
+    return _parse("--server-url", "http://x", "--org", "o", *argv)
+
+
+def _printed(line: str, *more: str) -> argparse.Namespace:
+    """The command an `undo:` line prints, as a shell parses it: none of `_args`' flags."""
+    return _parse(*shlex.split(line)[3:], *more)
 
 
 def _run(*argv: str) -> int:
@@ -422,7 +439,7 @@ def test_apply_prints_progress_per_session(
         "[1/2] gemini g1: 3 new, 0 already stored, 0 skipped",
         "[2/2] claude-code c1: 2 new, 0 already stored, 0 skipped",
         "✓ imported 2 session(s) (5 new turns) into n",
-        f"undo: loom ingest-transcript --undo {batch} --namespace n",
+        f"undo: loom ingest-transcript --undo {batch} --namespace n --server-url http://x --org o",
     ]
 
 
@@ -472,7 +489,10 @@ def _interrupt(monkeypatch: pytest.MonkeyPatch, srv: Server, op: str, nth: int) 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
 
 
-UNDO_LINE = re.compile(r"^undo: loom ingest-transcript --undo imp_[0-9a-f]{16} --namespace n$")
+UNDO_LINE = re.compile(
+    r"^undo: loom ingest-transcript --undo imp_[0-9a-f]{16} --namespace n "
+    r"--server-url http://x --org o$"
+)
 
 
 @pytest.mark.parametrize(
@@ -562,7 +582,7 @@ def test_interrupting_a_file_import_prints_the_undo_line(
     batch = srv.calls[0]["metadata"]["import_batch"]
     assert out[-2:] == [
         "interrupted after 1 new turn(s)",
-        f"undo: loom ingest-transcript --undo {batch} --namespace n",
+        f"undo: loom ingest-transcript --undo {batch} --namespace n --server-url http://x --org o",
     ]
 
 
@@ -694,9 +714,10 @@ def test_jsonl_file_import_sends_source_timestamps(
     thread = shell._default_thread_id(src)
     out = _out(capsys)
     assert out[0] == f"✓ ingested 3 turns into thread {thread} on n"
+    batch = bodies[0]["metadata"]["import_batch"]
     assert (
         out[1]
-        == f"undo: loom ingest-transcript --undo {bodies[0]['metadata']['import_batch']} --namespace n"
+        == f"undo: loom ingest-transcript --undo {batch} --namespace n --server-url http://x --org o"
     )
 
 
@@ -1298,6 +1319,147 @@ def test_no_status_line_without_a_terminal(
     assert "\r" not in plain_err and plain_err == ""
     assert plain_out == tty_out
     assert plain_out.splitlines()[-1].startswith("would import 3 session(s)")
+
+
+# ---- the undo line ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("argv", "token", "named"),
+    [
+        pytest.param((), jwt({"org": "o"}), "--namespace n --server-url http://x", id="token_org"),
+        pytest.param((), TOKEN, "--namespace n --server-url http://x --org o", id="other_org"),
+        pytest.param(
+            ("--org", "dev"), TOKEN, "--namespace n --server-url http://x", id="default_org"
+        ),
+        pytest.param(
+            ("--server-url", "https://loom.example.com/", "--profile", "staging"),
+            jwt({"org": "o"}),
+            "--namespace n --server-url https://loom.example.com --profile staging",
+            id="profile",
+        ),
+        pytest.param(
+            (
+                "--namespace",
+                "team docs",
+                "--server-url",
+                "http://[::1]:7777",
+                "--profile",
+                "my staging",
+            ),
+            TOKEN,
+            "--namespace 'team docs' --server-url 'http://[::1]:7777' --profile 'my staging' "
+            "--org o",
+            id="quoted",
+        ),
+    ],
+)
+def test_the_undo_line_names_where_the_batch_is(
+    argv: tuple[str, ...], token: str, named: str
+) -> None:
+    """Fails when the line leaves out the server, the `--profile` the import was given or
+    an org that is not the token's, names an org the token alone gives, or prints a value
+    a shell would split."""
+    target = import_target(_args("--namespace", "n", *argv), token, UNDO)
+    line = undo_line(target)
+    assert line == f"undo: loom ingest-transcript --undo {UNDO} {named}"
+    later = _printed(line)
+    assert (later.undo, later.namespace, later.server_url, later.profile or "") == (
+        target.batch,
+        target.namespace,
+        target.base,
+        target.profile,
+    )
+    assert prepare_args(later) is None and ingest_mode(later) == "undo"
+
+
+@pytest.mark.parametrize("profile", ["default", "staging"])
+def test_the_undo_line_names_the_server_a_session_chose(
+    home: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    profile: str,
+) -> None:
+    """Fails when an import no flag gave a server prints a line without the server its
+    `loom login` session chose, or names a profile or an org no flag named."""
+    sign_in(empty_home(monkeypatch, home), **{profile: ("http://s.example", "T1")})
+    if profile != "default":
+        monkeypatch.setenv("LOOM_PROFILE", profile)
+    write_claude_session(home, "c1", TURNS)
+    args = _parse("--discover", "--namespace", "n", "--apply")
+    assert args.func(args) == 0
+    assert srv.headers[-1]["Authorization"] == "Bearer T1"
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert _out(capsys)[-1] == (
+        f"undo: loom ingest-transcript --undo {batch} --namespace n --server-url http://s.example"
+    )
+
+
+def test_an_import_stopped_by_an_error_prints_the_undo_line(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a session import a server error stops after it stored a turn ends
+    without the line that removes that turn."""
+    write_claude_session(home, "c1", TURNS)
+    answer, sent = srv.urlopen, itertools.count(1)
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        if req.full_url.endswith("/conversation.import") and next(sent) == 2:
+            raise http_error(req.full_url, 500)
+        return answer(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert _run("--discover", *APPLY) == 6
+    assert UNDO_LINE.match(_out(capsys)[-1])
+
+
+def test_the_printed_undo_asks_the_server_the_import_wrote_to(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the printed command, run in a shell whose `LOOM_BASE_URL` and session
+    name other servers, asks one of them, or sends another org than the import wrote
+    under: a server without the batch answers that it holds no turns, exit 0."""
+    empty_home(monkeypatch, home)
+    write_claude_session(home, "c1", TURNS)
+    assert _run("--discover", *APPLY) == 0
+    line = _out(capsys)[-1]
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    sign_in(home, default=("https://other.example", "T9"))
+    monkeypatch.setenv("LOOM_BASE_URL", "https://env.example")
+    srv.undo_answers = [(200, {}, {"turns_removed": 2, "threads": 1, "more": False})]
+    later = _printed(line, "--token", TOKEN)
+    assert later.func(later) == 0 and dry_run_hint(later, 0) == APPLY_HINT
+    assert later.server_url == "http://x"
+    assert srv.posted("conversation.undo_import") == [
+        {"org": "o", "namespace": "n", "batch_id": batch, "dry_run": True}
+    ]
+
+
+def test_the_printed_undo_signs_with_the_profile_the_import_was_given(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import signed by `--profile` prints a command the shell's default
+    session signs: another principal's undo removes nothing and exits 0."""
+    sign_in(
+        empty_home(monkeypatch, home),
+        default=("https://other.example", "T9"),
+        staging=("http://x", "T1"),
+    )
+    write_claude_session(home, "c1", TURNS)
+    assert _run("--discover", "--namespace", "n", "--profile", "staging", "--apply") == 0
+    line = _out(capsys)[-1]
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert line == (
+        f"undo: loom ingest-transcript --undo {batch} --namespace n --server-url http://x "
+        "--profile staging --org o"
+    )
+    srv.undo_answers = [(200, {}, {"turns_removed": 2, "threads": 1, "more": False})]
+    later = _printed(line)
+    assert later.func(later) == 0
+    assert later.server_url == "http://x"
+    assert srv.headers[-1]["Authorization"] == "Bearer T1"
+    assert srv.posted("conversation.undo_import")[-1]["org"] == "o"
 
 
 # ---- undo -------------------------------------------------------------------------------

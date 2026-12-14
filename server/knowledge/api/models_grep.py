@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.operations.base import MCP_HIDDEN
 
 
 class KnowledgeGrepInput(BaseModel):
@@ -34,8 +35,12 @@ class KnowledgeGrepInput(BaseModel):
     # At most this many matching lines a call (1-1,000, default 100); `next_cursor` continues.
     limit: int = Field(default=100, ge=1, le=1000)
     # The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case,
-    # uri_prefix and namespaces.
+    # uri_prefix, namespaces and include_hidden.
     cursor: str | None = None
+    # Hidden text
+    # Also grep the passages the original file hid; each line in one says why in `hidden`.
+    # A person's token over HTTP only; refused to agents and over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class GrepLine(BaseModel):
@@ -53,6 +58,9 @@ class GrepLine(BaseModel):
     context_before: list[str] = Field(default_factory=list)
     # The lines just after it, at most `context`, stopping before the next matching line.
     context_after: list[str] = Field(default_factory=list)
+    # Why the original hid the passage the line lies in (`hidden_slide`, `hidden_sheet`;
+    # any reason with include_hidden); '' for none.
+    hidden: str = ""
 
 
 class KnowledgeGrepOutput(BaseModel):

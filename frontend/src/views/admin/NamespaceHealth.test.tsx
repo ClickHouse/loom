@@ -307,10 +307,64 @@ describe("NamespaceHealthPanel", () => {
     expect(api.dismissUserCorrection).not.toHaveBeenCalled();
   });
 
+  /** One batch as `memory.extraction_status` answers it. */
+  const batch = (status: string, attempts: number, lastError: string) => ({
+    queue_id: `q-${status}`,
+    agent: "claude-code",
+    status,
+    attempts,
+    message_count: 12,
+    written: 0,
+    last_error: lastError,
+    enqueued_at: null,
+  });
+
+  /** The Status cell of the one batch the table lists. */
+  async function statusCell(batches: ReturnType<typeof batch>[]) {
+    vi.mocked(api.getExtractionBatches).mockResolvedValueOnce({ pending: 0, failed: 0, batches });
+    render(<NamespaceHealthPanel />);
+    const table = await screen.findByRole("table", { name: "Recent extractions" });
+    return within(within(table).getAllByRole("row")[1]).getAllByRole("cell")[1];
+  }
+
+  // Fails when a reader of a failed batch must call the op to learn how often it was
+  // tried and what the last attempt ended on.
+  it("a failed batch shows its attempt and its error", async () => {
+    const cell = await statusCell([batch("failed", 8, "RateLimitError")]);
+    expect(within(cell).getByText("failed · attempt 8")).toBeVisible();
+    expect(within(cell).getByText("RateLimitError")).toHaveClass("text-danger");
+  });
+
+  // Fails when a hold is shown without its reason, or with a count of attempts: a hold
+  // is not a failed attempt.
+  it("a held batch shows why it waits and no attempt", async () => {
+    const cell = await statusCell([batch("held", 0, "held: model calls are off")]);
+    expect(within(cell).getByText("held")).toBeVisible();
+    expect(cell).not.toHaveTextContent("attempt");
+    expect(within(cell).getByText("held: model calls are off")).toHaveClass("text-text-muted");
+    expect(within(cell).getByText("held: model calls are off")).not.toHaveClass("text-danger");
+  });
+
+  // Fails when a batch that never failed draws an empty error line or an attempt.
+  it("a batch with no error shows its status alone", async () => {
+    render(<NamespaceHealthPanel />);
+    const table = await screen.findByRole("table", { name: "Recent extractions" });
+    const cell = within(within(table).getAllByRole("row")[1]).getAllByRole("cell")[1];
+    // Click UI repeats the column's name in each cell, for its narrow layout.
+    expect(cell).toHaveTextContent(/^Statuspending$/);
+  });
+
   it("is axe-clean, and the window select has a name", async () => {
+    // A failed batch, so the error line is on screen.
+    vi.mocked(api.getExtractionBatches).mockResolvedValueOnce({
+      pending: 0,
+      failed: 1,
+      batches: [batch("failed", 8, "RateLimitError")],
+    });
     const { container } = render(<NamespaceHealthPanel />);
     await screen.findByText("25%");
     await screen.findByRole("table", { name: "Recent extractions" });
+    expect(screen.getByText("RateLimitError")).toBeVisible();
     await screen.findByRole("table", { name: "Your corrections" });
     await screen.findByRole("table", { name: "User corrections by ISO week (last 2)" });
     expect(screen.getByLabelText("Window")).toHaveTextContent("30 days");

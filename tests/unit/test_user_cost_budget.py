@@ -282,7 +282,7 @@ async def test_document_route_honors_the_named_users_cap(
             return SimpleNamespace(text="The report describes a deployment. [doc://report#0]")
 
     async def chunks(inp: Any) -> Any:
-        return [CorpusChunk(source_uri="doc://report", idx=0, text="Deployment report.")], 1
+        return [CorpusChunk(source_uri="doc://report", idx=0, text="Deployment report.")], 1, 0
 
     from server.settings import settings
 

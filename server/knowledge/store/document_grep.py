@@ -28,6 +28,7 @@ class GrepRow(NamedTuple):
     revision: int
     text_bytes: int  # length(content): the document text's size in bytes
     hit: bool  # whether the text satisfies the condition; the statement returns no text
+    hidden_json: str = ""  # the hit row's hidden spans (`hidden_text`); '' for any other row
 
 
 def _scope_sql(
@@ -100,10 +101,11 @@ async def grep_rows(
     ch: _CHClient | None = None,
 ) -> list[GrepRow]:
     """Every live document after `after` up to and including `through`, in path order
-    (Q-G2), with its size and whether its text satisfies `condition` (a term over
-    `content` whose parameters are `condition_params`). The closed key range makes the
-    primary key select the batch's granules alone. `bytes_max` sets max_bytes_to_read and
-    `seconds_max` max_execution_time, each with overflow mode `throw`."""
+    (Q-G2), with its size, whether its text satisfies `condition` (a term over `content`
+    whose parameters are `condition_params`) and a hit row's hidden spans. The closed key
+    range makes the primary key select the batch's granules alone. `bytes_max` sets
+    max_bytes_to_read and `seconds_max` max_execution_time, each with overflow mode
+    `throw`."""
     params: dict[str, Any] = {
         "org": org,
         "ns": list(namespaces),
@@ -115,7 +117,7 @@ async def grep_rows(
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, revision, length(content) AS text_bytes,
-               {condition} AS hit
+               {condition} AS hit, if(hit, hidden_json, '') AS hidden_json
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
           AND (namespace < {{zn:String}}
@@ -132,6 +134,7 @@ async def grep_rows(
             int(r["revision"]),
             int(r["text_bytes"]),
             bool(r["hit"]),
+            str(r["hidden_json"]),
         )
         for r in rows
     ]

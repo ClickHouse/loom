@@ -37,6 +37,7 @@ from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
+from server.knowledge.app.extractors import capabilities_refresh_loop
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration
 from server.observability import get_emitter, loop_lag
@@ -350,12 +351,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if lease_loop is not None:
         track(lease_loop)
 
-    if not get_model_work_gate().closed:
-        await boot.provider_report()
-        await boot.probe_vector_capabilities(ch)
-        await boot.calibrate_similarity_gates()
-
+    await boot.probe_providers(ch)
     track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh"))
+    # The hidden-text capability snapshot; with no extractor configured it holds none.
+    track(asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"))
     # SIGTERM: not ready first, the port closes LOOM_SHUTDOWN_READY_DELAY_S later.
     boot.install_drain_on_sigterm()
 

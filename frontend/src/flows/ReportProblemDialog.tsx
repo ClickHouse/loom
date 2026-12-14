@@ -175,7 +175,7 @@ async function readNow(
  * nothing else: the item stays as it is until an administrator of that namespace acts.
  *
  * Opened with a search and no item, it reports that knowledge is missing: it asks what is
- * missing, reads nothing, and files the report with the search's request id and verdict.
+ * missing, reads nothing, and files the report with the search as its host names it.
  *
  * After the submit it says what the server answered: a report that is filed, a report the
  * person filed before in the same words that is taken or waits for evidence, or nothing

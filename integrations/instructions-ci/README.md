@@ -63,6 +63,13 @@ its `push:` branch to your default branch, then:
    The runner needs Node, gh and git 2.38 or later (the workflow runs
    `git merge-tree --write-tree`).
 6. Route `AGENTS.md` to the people who own the rules with CODEOWNERS.
+7. Once the variables and secrets above are in place, turn the workflow on:
+   set the repository variable `LOOM_INSTRUCTIONS_ENABLED` to `true`. Without
+   it no job runs, so the workflow makes no Loom call, push, PR or comment.
+   Setting it to anything else, or deleting it, turns the workflow off again.
+   Turning it on starts nothing by itself: the next push that touches an
+   instruction file syncs, and the plan runs on Monday or from **Run
+   workflow**.
 
 LOOM_TARGET defaults to the instruction file your agents load; a repository
 with none gets `AGENTS.md`. Set the `LOOM_TARGET` variable to edit another

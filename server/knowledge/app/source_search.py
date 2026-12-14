@@ -43,6 +43,7 @@ async def collect_leg(
     counts only when the date and the address it is served under sort after the
     position (`search_order.copy_position`): a copy at the position's own address and
     second is left out whatever its version, as one answered or shadowed there."""
+    # served: hidden_text.served
     sources = {
         key: original
         for key, original in plan.discovery_sources.items()

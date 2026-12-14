@@ -183,6 +183,7 @@ async def heads_under_claim(
     (source_uri -> the row it read, None for none): one narrow read of every source's
     version, without its text, and the whole row read again only for the sources whose
     version differs. A source that did not move answers the row the caller read."""
+    # not served: a write's prior row; the write serves no text
     uris = list(read)
     versions = await documents_repo.document_heads(
         org, namespace, uris, deleted=True, own_write=True
