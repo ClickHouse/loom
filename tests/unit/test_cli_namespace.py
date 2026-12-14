@@ -321,7 +321,7 @@ def test_list_prints_the_column_from_the_served_field(
         "billing        viewer  memory      no",
         "col-research   writer  collection  -",
         "odd\\nname      viewer  memory      yes",
-        TAKE_UP + "billing",
+        TAKE_UP + "billing --org acme",
         "",
     ]
 
@@ -335,7 +335,7 @@ def test_a_row_that_reads_no_prints_the_take_up_line(
     wire = _wired(monkeypatch, tmp_path, _Wire(rows))
     code, out, err = _list(capsys)
     assert (code, err) == (0, "")
-    assert out[-2:] == [TAKE_UP + "billing", ""]
+    assert out[-2:] == [TAKE_UP + "billing --org acme", ""]
     assert sum(line.startswith("Take one up") for line in out) == 1
     assert CREATOR not in out
     wire.rows = [_row("team", True)]
@@ -353,7 +353,7 @@ def test_an_inherited_row_that_reads_no_names_the_creator(
     wire = _wired(monkeypatch, tmp_path, _Wire(rows))
     code, out, err = _list(capsys)
     assert (code, err) == (0, "")
-    assert out[-3:] == [TAKE_UP + "billing", CREATOR, ""]
+    assert out[-3:] == [TAKE_UP + "billing --org acme", CREATOR, ""]
     wire.rows = [_row("team", False, inherited=True)]
     code, out, err = _list(capsys)
     assert (code, err) == (0, "")
@@ -589,7 +589,10 @@ def test_set_with_nothing_to_change_sends_nothing(
     assert _run(capsys, *held, "--apply") == (0, said, "")
     # With `--json` standard output holds JSON or nothing.
     assert _run(capsys, *held, "--apply", "--json") == (0, "", said)
-    assert server.ops() == [GET, GET, GET]
+    # A single-precision column serves the 0.7 it stores as the nearest value it holds.
+    server.row["conflict_threshold"] = 0.699999988079071
+    assert _run(capsys, "set", "support", "conflict_threshold=0.7", "--apply") == (0, said, "")
+    assert server.ops() == [GET, GET, GET, GET]
 
 
 def test_set_refuses_what_is_not_a_setting(
@@ -793,7 +796,8 @@ def test_tune_sends_its_tokens_and_out_keeps_them_with_the_answer(
     assert out.split("\n") == [
         *LISTED,
         f"written to {quoted}; read the chosen drafts with "
-        f"`loom namespace tune support --from {quoted} --only INDEX`, then add --apply",
+        f"`loom namespace tune support --org acme --from {quoted} --only INDEX`, "
+        "then add --apply",
         "",
     ]
     # `--json` prints the answer and still writes the file.
@@ -804,6 +808,8 @@ def test_tune_sends_its_tokens_and_out_keeps_them_with_the_answer(
     calls = len(server.calls)
     missing = str(tmp_path / "none" / "drafts.json")
     _refused(capsys, "tune", f"--out: the folder of {missing} does not exist", "--out", missing)
+    # A folder is no file to write: refused before the request, not after the answer.
+    _refused(capsys, "tune", f"--out: {tmp_path} cannot be written", "--out", str(tmp_path))
     why = f"namespace is not a field of namespace.tune this command takes; {NOT_TAKEN}"
     _refused(capsys, "tune", why, "namespace=other")
     assert len(server.calls) == calls
@@ -1006,7 +1012,8 @@ def test_the_commands_the_output_prints_parse(
     server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a command the output tells the person to run is not one the parser
-    takes: the take-up line of `list` and the `--from` line of `tune --out`."""
+    takes, or reads another org than the command that printed it: the take-up line of
+    `list` and the `--from` line of `tune --out`."""
     server.rows = [_row("billing", False)]
     _, listed, _ = _list(capsys)
     take_up = next(line for line in listed if line.startswith("Take one up: "))
@@ -1020,7 +1027,15 @@ def test_the_commands_the_output_prints_parse(
         program, *words = shlex.split(command)
         parsed = parser.parse_args(words)
         assert (program, parsed.cmd, parsed.action) == ("loom", "namespace", action)
+        assert parsed.org == "acme"
     assert (parsed.namespace, parsed.drafts, parsed.only) == ("support", kept, [1])
+    # Run without `--org`, the commands name none: each reads the org as this one did.
+    assert cli.main(["namespace", "list"]) == 0
+    assert TAKE_UP + "billing" in capsys.readouterr().out.split("\n")
+    assert cli.main(["namespace", "tune", "support", "--out", kept]) == 0
+    assert f"`loom namespace tune support --from {shlex.quote(kept)} --only INDEX`" in (
+        capsys.readouterr().out
+    )
 
 
 def test_the_help_names_the_settings_and_the_two_forms_of_tune(

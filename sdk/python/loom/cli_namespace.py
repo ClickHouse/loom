@@ -29,8 +29,9 @@ never a text, so the server applies only a draft it still proposes.
 `take-up` records your visit to a namespace, which puts a namespace you hold a grant on
 in your sessions.
 
-Every action takes `--json`, which prints what the server answered, and `--org`,
-`--server` and `--profile`; `loom namespace <action> --help` describes each action.
+Every action takes `--json`, which prints what the server answered, or for a dry run of
+`set` and of `tune --from` the body `--apply` would send, and `--org`, `--server` and
+`--profile`; `loom namespace <action> --help` describes each action.
 
 Exit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change
 was applied or had nothing to change, every chosen draft is `applied` or `noop`, or the
@@ -45,6 +46,8 @@ import argparse
 import asyncio
 import difflib
 import json
+import math
+import os
 import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -52,12 +55,13 @@ from pathlib import Path
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_declaration import agent_options
 from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_skill import _shown
+from loom.cli_suites import _ask
 
 OP = "namespace.list_mine"
 GET_OP = "namespace.get"
@@ -145,14 +149,15 @@ _SHOW_DOC = """Print the settings a namespace's row holds.
   loom namespace show support
   loom namespace show support --json
 
-The command posts `namespace.get` and prints one line a field: its name, as
-`namespace.register` takes it, and its value as the token that sets it. A text is
-printed as it is; an empty text, a number, a switch, a list, an object and `null` are
-printed as JSON, the form `name:=json` takes. First come the owner, the tags, the
-visibility, the retention, the review rule, the curator's mode, the reminder inbox, the
-proposal rule, the user-correction switch and the coverage sweep; then, after a blank
-line, every other field the server answers, in its order. A field the server does not
-serve prints no line.
+The command posts `namespace.get` and prints one line a field: its name and its value.
+A setting is named as `namespace.register` takes it and its value is the token that sets
+it; the answer also holds fields no setting changes, such as `own`, `classification` and
+`guide_revision`. A text is printed as it is; an empty text, a number, a switch, a list,
+an object and `null` are printed as JSON, the form `name:=json` takes. First come the
+owner, the tags, the visibility, the retention, the review rule, the curator's mode, the
+reminder inbox, the proposal rule, the user-correction switch and the coverage sweep;
+then, after a blank line, every other field the server answers, in its order. A field
+the server does not serve prints no line.
 
 `--json` prints the operation's answer. The caller is a viewer of the namespace.
 
@@ -279,7 +284,7 @@ class _Usage(Exception):
 
 
 def _action(actions: Any, name: str, help: str, description: str) -> argparse.ArgumentParser:
-    """The parser of one action on a namespace: NS, `--json` and the session options."""
+    """The parser of one action on a namespace: NS, its first argument."""
     p: argparse.ArgumentParser = actions.add_parser(
         name,
         help=help,
@@ -394,19 +399,6 @@ def _json(shown: object) -> str:
     return json.dumps(shown, indent=2, default=str)
 
 
-def _call(
-    args: argparse.Namespace, base_url: str | None, op: str, body: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The answer of one call of `op` on NS."""
-
-    async def go() -> dict[str, Any]:
-        async with _session(args, base_url) as agent:
-            answer: dict[str, Any] = await agent.call(op, body)
-            return answer
-
-    return asyncio.run(go())
-
-
 async def _mine(args: argparse.Namespace, base_url: str | None) -> tuple[str, dict[str, Any]]:
     """The org asked about and what `namespace.list_mine` answers for it."""
     from loom.agent import Agent
@@ -447,10 +439,17 @@ def _role(row: Mapping[str, Any]) -> str:
     return role
 
 
-def render(org: str, rows: list[Any]) -> str:
+def _org_flag(org: str | None) -> str:
+    """` --org <org>` for a command the output prints, when this command was run with
+    `--org`: without it the printed command reads the org from the token, which may
+    name another."""
+    return f" --org {_line(shlex.quote(org))}" if org else ""
+
+
+def render(org: str, rows: list[Any], given_org: str | None) -> str:
     """The table, then who can approve each waiting request, then the command that takes
     up the first namespace that reads `no` and whose taking up is the caller's own act,
-    then who takes up an inherited one."""
+    then who takes up an inherited one. `given_org` is the `--org` of this command."""
     served = [r for r in rows if isinstance(r, Mapping)]
     if not served:
         return f"You reach no namespace in {_line(org)}."
@@ -474,7 +473,10 @@ def render(org: str, rows: list[Any]) -> str:
     missing = [r for r in served if r.get("in_sessions") is False]
     own = next((r for r in missing if not r.get("inherited")), None)
     if own is not None:
-        lines.append(f"Take one up: loom namespace take-up {_line(own.get('namespace'))}")
+        lines.append(
+            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}"
+            f"{_org_flag(given_org)}"
+        )
     if any(r.get("inherited") for r in missing):
         lines.append(
             "A namespace this token inherits is taken up by the person who made the token."
@@ -487,7 +489,7 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     served = answer.get("rows")
     rows = served if isinstance(served, list) else []
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
-    _say(_json(rows) if args.json else render(org, rows), answer)
+    _say(_json(rows) if args.json else render(org, rows, args.org), answer)
     return 0
 
 
@@ -557,6 +559,14 @@ def _refused_setting(given: Mapping[str, Any]) -> None:
             )
 
 
+def _same(before: object, after: object) -> bool:
+    """Whether the row holds `after`. `conflict_threshold` and `daily_cost_cap_usd` are
+    single-precision columns, so a stored 0.7 is served as 0.699999988079071."""
+    if isinstance(before, float) and isinstance(after, float):
+        return math.isclose(before, after, rel_tol=1e-6)
+    return before == after
+
+
 def _changes(
     stored: Mapping[str, Any], given: Mapping[str, Any]
 ) -> tuple[dict[str, tuple[str, Any]], list[str]]:
@@ -574,7 +584,7 @@ def _changes(
         after = value
         if isinstance(value, dict) and value and isinstance(before, dict):
             after = {**before, **value}
-        if after != before:
+        if not _same(before, after):
             changed[name] = (_value(before), after)
         else:
             held.append(name)
@@ -671,21 +681,21 @@ def _drafts(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [d for d in found if isinstance(d, Mapping)] if isinstance(found, list) else []
 
 
-def _count(n: int) -> str:
-    return f"{n} draft" if n == 1 else f"{n} drafts"
-
-
-def render_drafts(answer: Mapping[str, Any], namespace: str, out: str | None) -> str:
+def render_drafts(
+    answer: Mapping[str, Any], namespace: str, out: str | None, given_org: str | None
+) -> str:
     """One line for each draft `namespace.tune` answered: its place in `proposals`, from
     1, its target, its title and whether this command applies it; then the sections
-    that drafted nothing, then what to run next."""
+    that drafted nothing, then what to run next. `given_org` is the `--org` of this
+    command."""
     drafts = _drafts(answer)
     name = _line(namespace)
     lines = [f"No draft for {name}."]
     if drafts:
         index = len(str(len(drafts)))
         target = max(len(_line(d.get("target"))) for d in drafts)
-        lines = [f"{_count(len(drafts))} for {name}, read {_line(answer.get('computed_at'))}:"]
+        count = _plural(len(drafts), "draft")
+        lines = [f"{count} for {name}, read {_line(answer.get('computed_at'))}:"]
         for at, d in enumerate(drafts, 1):
             how = _how(d)
             said = (
@@ -703,7 +713,8 @@ def render_drafts(answer: Mapping[str, Any], namespace: str, out: str | None) ->
         file = _line(shlex.quote(out))
         lines.append(
             f"written to {file}; read the chosen drafts with "
-            f"`loom namespace tune {name} --from {file} --only INDEX`, then add --apply"
+            f"`loom namespace tune {name}{_org_flag(given_org)} --from {file} --only INDEX`, "
+            "then add --apply"
         )
     elif any(_applies(d) for d in drafts):
         lines.append("add --out FILE to keep the drafts: --from FILE applies the ones you choose")
@@ -718,16 +729,20 @@ def _tune_read(args: argparse.Namespace, base_url: str | None) -> int:
             raise _Usage(
                 f"{_line(name)} is not a field of {TUNE_OP} this command takes; {_NOT_A_SETTING}"
             )
-    if args.out is not None and not Path(args.out).parent.is_dir():
-        raise _Usage(f"--out: the folder of {_line(args.out)} does not exist")
-    answer = _call(args, base_url, TUNE_OP, inputs)
+    if args.out is not None:
+        folder = Path(args.out).parent
+        if not folder.is_dir():
+            raise _Usage(f"--out: the folder of {_line(args.out)} does not exist")
+        if Path(args.out).is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+            raise _Usage(f"--out: {_line(args.out)} cannot be written")
+    answer = _ask(args, base_url, TUNE_OP, inputs)
     if args.out is not None:
         kept = {"inputs": inputs, "answer": answer}
         _write_owner_only(args.out, json.dumps(kept, indent=2, ensure_ascii=False) + "\n")
     if args.json:
         print(_json(answer))
     else:
-        _say(render_drafts(answer, args.namespace, args.out), answer)
+        _say(render_drafts(answer, args.namespace, args.out, args.org), answer)
     return 0
 
 
@@ -899,7 +914,8 @@ def _applied(
             print(APPLY_HINT, file=sys.stderr)
             return 0
         lines = [line for at in chosen for line in _chosen_lines(at, drafts[at - 1])]
-        would = f"would send {TUNE_APPLY_OP} for {_count(len(chosen))} of {_line(args.namespace)}"
+        count = _plural(len(chosen), "draft")
+        would = f"would send {TUNE_APPLY_OP} for {count} of {_line(args.namespace)}"
         print("\n".join([*lines, would, APPLY_HINT]))
         return 0
     if args.json:
@@ -920,7 +936,7 @@ def _tune(args: argparse.Namespace, base_url: str | None) -> int:
 
 
 def _take_up(args: argparse.Namespace, base_url: str | None) -> int:
-    answer = _call(args, base_url, MARK_SEEN_OP, {})
+    answer = _ask(args, base_url, MARK_SEEN_OP, {})
     if args.json:
         print(_json(answer))
         return 0
