@@ -662,6 +662,65 @@ describe("Audit: filters the server applies", () => {
     expect(screen.queryByText("Created namespace late (private)")).toBeNull();
   });
 
+  // An answer of the read before can land while the filter change is applied (the same
+  // turn as the press) or after the new read started. Either way it belongs to the filter
+  // left: it draws no row, no cursor and no error under the new one.
+  describe.each([
+    ["after the new read started", false],
+    ["in the turn the filter changed", true],
+  ])("an answer of the filter left that lands %s", (_when, sameTurn) => {
+    /** Press "30 days", and let `late` land in the same turn or once the new rows are drawn. */
+    const changeFilter = async (late: () => void) => {
+      const press = () => fireEvent.click(within(period()).getByRole("button", { name: "30 days" }));
+      if (sameTurn) {
+        await act(async () => {
+          press();
+          late();
+        });
+        await screen.findByText("Created namespace two (private)");
+      } else {
+        press();
+        await screen.findByText("Created namespace two (private)");
+        await act(async () => late());
+      }
+    };
+
+    // Fails when an older page of the filter left is added under the new one.
+    it("drops an older page", async () => {
+      let land: (v: Awaited<ReturnType<typeof api.listAuditLog>>) => void = () => {};
+      vi.mocked(api.listAuditLog)
+        .mockResolvedValueOnce({ rows: [row("alice", '{"namespace":"one"}')], next_cursor: "c1" })
+        .mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+        .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"two"}')], next_cursor: "c2" });
+      render(<Audit />);
+      await screen.findByText("Created namespace one (private)");
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      await waitFor(() => expect(sent()).toHaveLength(2));
+      await changeFilter(() => land({ rows: [row("carol", '{"namespace":"late"}')], next_cursor: null }));
+      expect(sent()[1].signal?.aborted).toBe(true);
+      expect(daysBack(sent()[2].since)).toBe(30);
+      expect(screen.queryByText("Created namespace late (private)")).toBeNull();
+      expect(screen.queryByText("Created namespace one (private)")).toBeNull();
+      // The new list keeps its own cursor, and its button is idle.
+      expect(screen.getByRole("button", { name: "Load more" })).not.toHaveAttribute("aria-busy");
+      expect(toolbar()).toHaveTextContent("1+ events");
+    });
+
+    // Fails when the failure of the read before is drawn over the rows of the new one.
+    it("draws no error of a first page that failed", async () => {
+      let fail: (e: unknown) => void = () => {};
+      vi.mocked(api.listAuditLog)
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+        .mockResolvedValueOnce({ rows: [row("bob", '{"namespace":"two"}')] });
+      render(<Audit />);
+      await waitFor(() => expect(sent()).toHaveLength(1));
+      await changeFilter(() => fail(new ApiError({ status: 503, message: "audit store down" })));
+      expect(screen.queryByText("Couldn't load audit events")).toBeNull();
+      expect(screen.getByText("Created namespace two (private)")).toBeInTheDocument();
+      expect(toolbar()).toHaveTextContent("1 event");
+    });
+  });
+
   it("an unknown period in the address reads as 7 days", async () => {
     at("/admin/activity?period=365");
     render(<Audit />);
