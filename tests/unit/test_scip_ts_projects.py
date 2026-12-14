@@ -874,9 +874,17 @@ def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> N
             "configs/node/configs/tsconfig.json",
             "configs/node/tsconfig.json",
         ),
+        # the pattern, not the filled-in target, says whether the target is read as it is
+        (
+            "@org/config/base.js",
+            {"typesVersions": {"*": {"*": ["dist/*"]}}},
+            "dist/base.json",
+            "dist/base.js",
+        ),
     ],
     ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
-    + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"],
+    + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"]
+    + ["pattern-without-an-ending"],
 )
 def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
@@ -885,9 +893,9 @@ def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     through the package's `typesVersions`: the subpath, or in the directory it or a
     target names the file the `tsconfig` field names or `tsconfig`, by the key that names
     it or the pattern with the longest part before its star, and reads the first of its
-    targets that exists, never the path itself once a key matches. A window that edits only the path aliases
-    of the file it reads rebuilds every member, and one that edits a file it does not
-    read rebuilds none."""
+    targets that exists, never the path itself once a key matches. A window that edits
+    only the path aliases of the file it reads rebuilds every member, and one that edits a
+    file it does not read rebuilds none."""
     _versioned_package(tmp_path, spec, manifest)
     aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
     for name in (read, unread):
@@ -930,8 +938,15 @@ def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
             {"star.json"},
         ),
         ({">=6.0": {"base.json": ["six.json"]}}, None, {"six.json", "base.json"}),
+        # JavaScript visits a key that names an array index first: 5.9.3 reads five.json
+        (
+            {"*": {"base.json": ["star.json"]}, "5": {"base.json": ["five.json"]}},
+            None,
+            {"five.json", "star.json", "base.json"},
+        ),
     ],
-    ids=["ranged-first", "ranged-first-maps-nothing", "ranged-after", "ranged-alone"],
+    ids=["ranged-first", "ranged-first-maps-nothing", "ranged-after", "ranged-alone"]
+    + ["index-key-after"],
 )
 def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
     tmp_path: Path, versions: dict[str, Any], picked: str | None, counted: set[str]
@@ -942,7 +957,7 @@ def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
     is unknown and each target and the path count, and once `*`, the first key, matches,
     the path itself is never read."""
     _versioned_package(tmp_path, "@org/config/base.json", {"typesVersions": versions})
-    names = {"six.json", "star.json", "base.json"}
+    names = {"six.json", "five.json", "star.json", "base.json"}
     for name in names:
         _write(tmp_path, f"packages/config/{name}", "{}")
     _git(tmp_path, "init", "-q")
@@ -952,6 +967,33 @@ def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
     config = tmp_path / "apps/web/tsconfig.json"
     got = _MOD._extended_config(config, "@org/config/base.json")
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
+
+
+@pytest.mark.parametrize(
+    ("manifest", "read", "unread"),
+    [({}, "sub/own.json", "root.json"), ({"exports": None}, "root.json", "sub/own.json")],
+    ids=["no-exports", "null-exports"],
+)
+def test_a_subpath_s_own_manifest_is_read_only_where_the_package_has_no_exports_field(
+    tmp_path: Path, manifest: dict[str, Any], read: str, unread: str
+) -> None:
+    """TypeScript reads the `package.json` in the directory a package subpath names, and
+    not the package's `typesVersions`, only when the package's manifest holds no `exports`
+    field at all: one that is null resolves nothing but still sends the lookup through the
+    package's own manifest."""
+    versions = {"typesVersions": {"*": {"sub": ["root.json"]}}}
+    _versioned_package(tmp_path, "@org/config/sub", {**manifest, **versions})
+    _write(tmp_path, "packages/config/sub/package.json", json.dumps({"tsconfig": "./own.json"}))
+    for name in (read, unread):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    assert f"packages/config/{read}" in extended
+    assert f"packages/config/{unread}" not in extended
+    config = tmp_path / "apps/web/tsconfig.json"
+    got = _MOD._extended_config(config, "@org/config/sub")
+    assert got == tmp_path / "node_modules/@org/config" / read
 
 
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(

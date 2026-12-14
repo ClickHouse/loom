@@ -32,7 +32,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -302,12 +302,13 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
     """The configs TypeScript tries for an `extends` entry of a package without `exports`,
     in its order: the files the package's `typesVersions` maps the subpath to
     (`_versioned`), then the path and the path with `.json` added, then in the directory
-    the path names, the file the `tsconfig` field of its own `package.json` names, or the
-    files `typesVersions` maps that file or `tsconfig` to, and its tsconfig.json. A subpath
-    with a `package.json` of its own reads that one instead of the package's, and maps no
-    subpath. A `typesVersions` key that matches ends the list."""
+    the path names, the files `typesVersions` maps to the file the `tsconfig` field of its
+    own `package.json` names, or to `tsconfig`, then that file and its tsconfig.json. A
+    subpath with a `package.json` of its own, in a package whose manifest holds no
+    `exports` field at all (one that is null counts), reads that one instead of the
+    package's and maps no subpath. A `typesVersions` key that matches ends the list."""
     base = package / subpath if subpath else package
-    own = not subpath or (base / "package.json").is_file()
+    own = not subpath or ("exports" not in manifest and (base / "package.json").is_file())
     candidates: list[Path] = []
     if not own:
         mapped, final = _versioned(package, subpath, manifest, ranged, root=manifest)
@@ -345,22 +346,33 @@ def _versioned(
     maps nothing."""
     versions = manifest.get("typesVersions")
     found: list[Path] = []
-    for i, (key, paths) in enumerate(versions.items() if isinstance(versions, dict) else ()):
+    for i, key in enumerate(_in_js_order(versions) if isinstance(versions, dict) else ()):
         if key != "*" and not ranged:
             return found, False
+        paths = versions[key]
         targets = _mapped(paths, module) if isinstance(paths, dict) else None
-        for target in targets or []:
-            found += _substituted(directory, target, root, ranged)
+        for pattern, target in targets or []:
+            found += _substituted(directory, pattern, target, root, ranged)
         if key == "*":
             return found, i == 0 and targets is not None
     return found, False
 
 
-def _mapped(paths: dict[str, Any], module: str) -> list[str] | None:
+def _in_js_order(keys: Iterable[str]) -> list[str]:
+    """`keys` in the order JavaScript visits an object's own keys: those that name an
+    array index (a decimal with no leading zero below 2**32 - 1) ascending, then the others
+    as written."""
+    keys = list(keys)
+    index = [k for k in keys if k.isdecimal() and str(int(k)) == k and int(k) < 2**32 - 1]
+    return sorted(index, key=int) + [k for k in keys if k not in index]
+
+
+def _mapped(paths: dict[str, Any], module: str) -> list[tuple[str, str]] | None:
     """The targets of the `typesVersions` key TypeScript matches `module` to
-    (`matchPatternOrExact`): a key without a star that is `module`, else the first of the
-    patterns of one star whose part before it is longest, the star of each target filled
-    in with the part of `module` it stands for. None when no key matches."""
+    (`matchPatternOrExact`), each as written and with its star filled in with the part of
+    `module` the key's star stands for: a key without a star that is `module`, else the
+    first of the patterns of one star whose part before it is longest. None when no key
+    matches."""
     star = ""
     if "*" not in module and module in paths:
         key = module
@@ -379,20 +391,22 @@ def _mapped(paths: dict[str, Any], module: str) -> list[str] | None:
         head, _, tail = key.partition("*")
         star = module[len(head) : len(module) - len(tail)]
     targets = paths[key] if isinstance(paths[key], list) else []
-    return [t.replace("*", star, 1) if star else t for t in targets if isinstance(t, str)]
+    return [(t, t.replace("*", star, 1) if star else t) for t in targets if isinstance(t, str)]
 
 
 def _substituted(
-    directory: Path, target: str, root: dict[str, Any] | None, ranged: bool
+    directory: Path, pattern: str, target: str, root: dict[str, Any] | None, ranged: bool
 ) -> list[Path]:
-    """The files TypeScript tries for one `typesVersions` target in `directory`: the
-    target itself when it ends in a file extension (`_EXTENSIONS`), the `.json` file
-    beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), the target with `.json`
-    added, and in the directory it names, without reading a `package.json` there, the
-    files the `typesVersions` of `root` maps `tsconfig` to (a target of a subpath's map,
+    """The files TypeScript tries for one `typesVersions` target in `directory`, `pattern`
+    as the map writes it and `target` with its star filled in: the target itself when the
+    pattern ends in a file extension (`_EXTENSIONS`) or the target in `.json`, the `.json`
+    file beside a target ending in `.js`, `.ts` or `.d.ts` (`_CONFIG_BESIDE`), the target
+    with `.json` added,
+    and in the directory it names, without reading a `package.json` there, the files the
+    `typesVersions` of `root` maps `tsconfig` to (a target of a subpath's map,
     `_versioned`), then its tsconfig.json."""
     path = Path(os.path.normpath(directory / target))
-    files = [path] if path.suffix in _EXTENSIONS else []
+    files = [path] if Path(pattern).suffix in _EXTENSIONS or target.endswith(".json") else []
     if ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
         files.append(path.with_name(path.name.removesuffix(ending) + ".json"))
     files.append(path.with_name(path.name + ".json"))
@@ -498,9 +512,10 @@ def _package_config(package: Path) -> list[Path]:
 
 def _extended_config(config: Path, spec: str) -> Path | None:
     """The file an `extends` entry names, found as TypeScript finds a relative
-    path or a config under node_modules; None otherwise, and when a config that an
-    `exports` key for a range of TypeScript versions names (`types@`), which this does not
-    test, would come first."""
+    path or a config under node_modules; None otherwise, and when a config that a range of
+    TypeScript versions picks, which this does not test, would come first: one an `exports`
+    key for the range names (`types@`), or one a `typesVersions` range before `*` maps the
+    entry to, or the path itself, which such a range that maps nothing reads."""
 
     def first(ranged: bool) -> Path | None:
         candidates = _extends_candidates(config, spec, ranged=ranged)
@@ -793,8 +808,8 @@ def extended_configs(checkout: Path) -> set[str]:
 def _manifests_read(config: Path, spec: str) -> list[Path]:
     """The `package.json` files TypeScript reads to resolve a package `extends` entry, the
     package's own and one in the directory the entry names (`_exported`,
-    `_package_config`): one that gains, changes or drops its `exports` or `tsconfig`
-    field moves the config the entry names."""
+    `_package_config`, `_versioned`): one that gains, changes or drops its `exports`,
+    `tsconfig` or `typesVersions` field moves the config the entry names."""
     if spec.startswith(".") or os.path.isabs(spec):
         return []
     name, _ = _package_name(spec)
