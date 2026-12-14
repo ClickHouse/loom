@@ -86,7 +86,7 @@ class Lanes:
         back, or free ones taken, toward this process's share."""
         if self.presence is None or self.presence.lost:
             self.presence = await leases.take(
-                PRESENCE + self.holder, ttl_s=TTL_S, renew=True, row=True, holder=self.holder
+                PRESENCE + self.holder, ttl_s=TTL_S, renew=True, holder=self.holder
             )
             if self.presence is None:
                 return
@@ -102,9 +102,7 @@ class Lanes:
                 break
             if i in self.slots:
                 continue
-            taken = await leases.take(
-                f"{SLOT}{i}", ttl_s=TTL_S, renew=True, row=True, holder=self.holder
-            )
+            taken = await leases.take(f"{SLOT}{i}", ttl_s=TTL_S, renew=True, holder=self.holder)
             if taken is not None:
                 self._start(i, taken)
         await self._check_standbys()

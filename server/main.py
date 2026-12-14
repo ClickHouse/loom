@@ -334,9 +334,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         retirement.get_gate().track(mirror_loop)
     boot.publish_frontend_assets(ch)
     boot.mark_process_start(ch)
-    # The tracker registry, the runtime overrides and this build's bundle
-    # load before the first request (bounded; readiness stays false until the
-    # first two do).
+    # The tracker registry, the runtime overrides and this build's bundle load before the
+    # first request (bounded; readiness stays false until the first two do).
     await boot.await_warm_up(
         settings.boot_warmup_timeout_s,
         ("tracker_registry", "runtime_overrides", "frontend_assets"),
@@ -344,8 +343,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
     boot.build_embedder()
-    # Postgres mode: this process's share of the publication lanes.
-    pg_lanes.start()
+    pg_lanes.start()  # Postgres mode: this process's share of the publication lanes
     if lease.held:
         supervisor.start_all()
     else:

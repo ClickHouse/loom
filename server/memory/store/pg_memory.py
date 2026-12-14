@@ -1695,15 +1695,16 @@ async def claim_due(
     seqs: Sequence[int] | None = None,
     alone: int | None = None,
 ) -> list[Claimed]:
-    """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
-    lease token each, skipping locked and parked ones and those of the `refused` orgs
-    and of deleted ones (`org_registry.work_refused`); one out of attempts is parked
-    here or comes back for its stub, and one whose revision's payload was cleared sends
-    its head's row, or is parked here when the revision is no longer the head
-    (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
-    journal order, and of `seqs` alone when given (`seqs` needs a `scope`). Those sent
-    alone, isolated or taken over from a publish that stopped, come on top: up to `alone` of
-    them (None: any number) among the oldest `limit` due."""
+    """Take up to `limit` deliveries to send together whose lease ran out and, on top, up
+    to `alone` to send alone (isolated, or taken over from a publish that stopped) among
+    the oldest `limit` due; `alone` None takes all of those, up to twice `limit` in all.
+    Oldest first, under a new lease token each, skipping locked and parked ones and those
+    of the `refused` orgs and of deleted ones (`org_registry.work_refused`); one out of
+    attempts is parked here or comes back for its stub, and one whose revision's payload
+    was cleared sends its head's row, or is parked here when the revision is no longer
+    the head (storage-authority.md, "Delivery"). `scope`: only those of one (org,
+    namespace), in journal order, and of `seqs` alone when given (`seqs` needs a
+    `scope`)."""
     started = time.monotonic()
     args: list[Any] = [
         limit,

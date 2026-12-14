@@ -200,6 +200,7 @@ def _claims(monkeypatch: pytest.MonkeyPatch, publish: Any) -> list[Any]:
 
     monkeypatch.setattr(pg_memory, "renew", renew)
     monkeypatch.setattr(pg_memory, "release", release)
+    monkeypatch.setattr(pg_memory, "hold_back", release)
     monkeypatch.setattr(app, "_publish_marked", publish)
     claim = {"org": "o", "attempts": 0, "taken_over": False, "isolate": False}
     return [

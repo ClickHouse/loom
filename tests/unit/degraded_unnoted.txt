@@ -447,7 +447,6 @@ server/memory/app/pg_delivery.py::_publish_audits::1                            
 server/memory/app/pg_delivery.py::_retire_old_vectors::1                               write
 server/memory/app/pg_delivery.py::_try::1                                              write
 server/memory/app/pg_delivery.py::deliver_namespace::1                                 write
-server/memory/app/pg_delivery.py::deliver_namespace::timeout::1                        deadline  # cut at the admission's wait, which answers PROJECTION_BEHIND if still behind
 server/memory/app/pg_lanes.py::Lanes.run::1                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::Lanes.run::2                                            logged_only_nonanswer
 server/memory/app/pg_lanes.py::_pass::1                                                logged_only_nonanswer

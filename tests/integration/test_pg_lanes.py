@@ -4,9 +4,9 @@ vectors it staged, and raises the write stamp the evidence rule reads; the deliv
 completion drops its staged vectors and the retention sweep the ones no delivery owes; the
 statements that hand back a send with no answer (fenced, isolated, counted) or a claim held
 back unsent, and a claim that takes no more deliveries to send alone than it has room for;
-suspects beside a revision that hangs land; an admission's help ends with its wait; parked
-deliveries are released with their attempts at 0; and two processes share the lane slots
-(server/memory/app/pg_lanes.py)."""
+suspects beside a revision that hangs land; an admission's help ends with its wait and
+leaves nothing leased past it; parked deliveries are released with their attempts at 0; and
+two processes share the lane slots (server/memory/app/pg_lanes.py)."""
 
 from __future__ import annotations
 
@@ -187,8 +187,8 @@ async def test_a_claim_takes_no_more_to_send_alone_than_it_has_room_for(stores: 
 async def test_suspects_beside_a_revision_that_hangs_land(
     stores: None, monkeypatch: pytest.MonkeyPatch, ch_client: Any
 ) -> None:
-    """Three suspects, one of which ClickHouse never answers: the two others land in the
-    first pass, and the silent one counts nothing."""
+    """Three suspects, one of which ClickHouse never answers: split with it alone, the two
+    others land in the pass, and the silent one counts nothing."""
     org = unique_org("lanes")
     committed = await drain.stage([(org, f"ns{i}") for i in range(3)], 3)
     claims = await pg_memory.claim_due(10, refused=[])
@@ -202,6 +202,7 @@ async def test_suspects_beside_a_revision_that_hangs_land(
         return await publish(claims, **kw)
 
     monkeypatch.setattr(pg_delivery, "_publish", hangs_on_ns0)
+    monkeypatch.setattr(pg_delivery.random, "shuffle", lambda parts: None)  # ns0 first
     done = await pg_delivery.lane_pass()
     assert (done.claimed, done.published, done.failed, done.unanswered) == (3, 2, 0, 1)
     versions = {
@@ -219,6 +220,8 @@ async def test_suspects_beside_a_revision_that_hangs_land(
 async def test_an_admission_helping_is_cut_at_its_wait(
     stores: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The send cut at the admission's wait is handed back as one with no outcome: fenced
+    at its lease end and due again within seconds, not a lease later."""
     from server.memory.app import pg_admission
 
     org = (await _stage(1))[0]["org"]
@@ -234,7 +237,25 @@ async def test_an_admission_helping_is_cut_at_its_wait(
         await pg_admission.wait_searchable(org, "ns0", 2**62)
     assert time.monotonic() - started < 2
     released = await _delivery(org)
-    assert not released["held"] and released["attempts"] == 0
+    assert not released["held"] and released["attempts"] == 0 and not released["isolate"]
+    assert released["fenced_until"] is not None and 0 < released["due_in"] <= 5
+
+
+@pytest.mark.parametrize("left_ms", [1, 3])
+async def test_help_with_its_wait_nearly_up_leaves_nothing_leased(
+    stores: None, left_ms: int
+) -> None:
+    """Help that starts with milliseconds left, as a later namespace of a search does,
+    hands back whatever it claimed, due again within seconds."""
+    org = (await _stage(20))[0]["org"]
+    await pg_delivery.deliver_namespace(org, "ns0", deadline=time.monotonic() + left_ms / 1000)
+    rows = await pg.fetch(
+        "SELECT held, extract(epoch FROM lease_until - now()) AS due_in "
+        "FROM loom.memory_deliveries WHERE org = $1",
+        org,
+    )
+    assert not any(r["held"] for r in rows)
+    assert all(r["due_in"] <= 5 for r in rows)
 
 
 async def test_a_parked_delivery_is_released_with_its_attempts_at_0(stores: None) -> None:
