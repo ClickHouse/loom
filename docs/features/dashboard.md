@@ -2418,7 +2418,8 @@ a batch rejection the hash the list served. While another proposal holds the key
 whose hash would name another proposal, or none ([deciding proposals from a
 script](memory/writing.md#deciding-proposals-from-a-script)), offers no decision and says
 why, and an **Accept…** plan leaves such a text out. A text whose full-read hash is not its
-listed one can then be rejected only from its checkbox, or decided once it is the key's only
+listed one may have changed since the list was read: after a fresh list, if it still
+differs, it can be rejected only from its checkbox, or decided once it is the key's only
 proposal. The check compares the hashes the list served for the key, also for a writer,
 whose decision the server makes among their own session memories alone, and does not see a
 proposal whose hash the tab does not hold. A batch holds one row of a key: each row of a key
