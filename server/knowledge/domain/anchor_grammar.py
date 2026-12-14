@@ -48,7 +48,7 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
 # Raised by one each time what a parse yields changes, so stored records re-parse.
-PARSE_VERSION = 3
+PARSE_VERSION = 4
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
 EXPLICIT_ANCHORS_MAX = 500  # not a setting: bounds one document's declarations and its write

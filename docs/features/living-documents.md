@@ -843,6 +843,50 @@ and name cannot have them on and shows neither. A namespace's settings hold **Au
 anchors** and **Documents here describe repository** for its own documents, with the
 chosen repository's exclusions shown read-only.
 
+## The document check
+
+`knowledge.inspect` checks a namespace's documents for anchors and links that lead
+nowhere. Each check is a finding in `findings`, after the chunk checks, a clean one at
+`info` with count 0, and each place it found is in `sections`: the document, the
+section's address (`"(preamble)"` above the first heading, `""` for the whole document),
+a `detail` and, for a link, its `line`.
+
+| Code                   | Finds                                                                                                                                                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchor_broken`        | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
+| `anchor_invalid`       | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
+| `document_link_broken` | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
+| `derived_from_gone`    | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `anchor_precision_low` | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+
+A link is checked from the record a write or the anchor worker stores for the document's
+text: a document whose record is older than the links (written by an earlier release) or
+behind its text is counted in `skipped` as not checked, never as clean, and so are the
+links of a document past its first 500 and, for `anchor_broken` and
+`anchor_precision_low`, the repositories past the first 200 by id that the documents are
+scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
+is not checked: an agent is never shown it. A detail names an anchor as declared and its
+state, never a code path, commit or author.
+
+`finding: <code>` reports that one check alone, with `sample_limit` places a page;
+`next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a
+document whose address is too long for a cursor, which `skipped` names), and passing it
+as `sample_cursor` with the same `finding` returns the next ones (422 `VALIDATION_FAILED`
+with `reason` `bad_cursor` for a cursor another finding answered, `unknown_finding` for a
+code that is not one of the five, `field_combination` for a cursor without `finding`).
+With `source_uri` the checks cover that one document, and `anchor_precision_low` is not
+judged.
+
+Each repository in `repositories` carries `precision`: the closed code marks of the last
+30 days by channel, state, change kind, definition kind and who closed them, each with
+the closes by a text change and by a confirm and the ratio of the two (null under 10),
+apart from text changes that changed no visible word, marks whose code returned and
+other closes; the confirms by a person and by an agent; and the marks open for longer
+than the window, which never close and so are never judged.
+
+The dashboard's document card lists the checks under **Anchors and links**, each place
+by document and section.
+
 ## Related
 
 - [Code anchors](./knowledge.md#code-anchors): declaring anchors and what a write answers.
@@ -852,3 +896,5 @@ chosen repository's exclusions shown read-only.
   the reads, the redaction point and the review of write routes.
 - [Built from, architecture](../architecture/living-documents.md#built-from): the edge
   tables, the write effects and the links pass.
+- [The document check, architecture](../architecture/living-documents.md#the-document-check):
+  what each rule reads, paging and flag precision.

@@ -661,9 +661,54 @@ interface FindingFields {
   uncertainty: string;
 }
 
+/** One place a document-check finding names: a document and a section of it. */
+export interface FindingSection {
+  source_uri: string;
+  /** The section's address; "(preamble)" above the first heading, "" the whole document. */
+  section: string;
+  /** What is wrong there, in one line. */
+  detail: string;
+  /** The link's 1-based line; 0 when the finding has none. */
+  line: number;
+}
+
+/** One repository and kind whose marks were mostly confirmed rather than fixed. */
+export interface LowPrecision {
+  repo: string;
+  dimension: "channel" | "change_kind";
+  value: string;
+  /** Closes by a text or anchor change over those and confirms, 0 to 1. */
+  precision: number;
+  closed: number;
+  remedy: string;
+}
+
 export interface DocumentFinding extends FindingFields {
   ingested: number;
   ingested_samples: string[];
+  /** The document check's places, in order; absent from a server without the check. */
+  sections?: FindingSection[];
+  /** Pass with `finding` as `sample_cursor` for the next places; null when none remain. */
+  next_sample_cursor?: string | null;
+  repositories?: LowPrecision[];
+}
+
+/** The live anchors of one state and channel. */
+export interface AnchorStateCount {
+  state: string;
+  channel: string;
+  anchors: number;
+  /** Of them, the ones that track code. */
+  tracking: number;
+}
+
+/** The namespace's anchors and open marks; a count is null when its read failed. */
+export interface AnchorTotals {
+  anchored_documents: number | null;
+  anchors: AnchorStateCount[];
+  open_marks: number | null;
+  /** By cause and state ("code.changed": 3). */
+  open_marks_by_state: Record<string, number>;
 }
 
 export interface IngestFinding extends FindingFields {
@@ -748,6 +793,8 @@ export interface KnowledgeInspection {
   extraction: { documents: number | null; incomplete: number | null; lost: DocumentCount[] };
   ingest_findings: IngestFinding[];
   memory_findings: MemoryFindingRef[];
+  /** Absent from a server that does not report anchors. */
+  anchors?: AnchorTotals;
   skipped: string[];
 }
 

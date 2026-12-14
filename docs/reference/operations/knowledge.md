@@ -614,7 +614,9 @@ Report a namespace's documents, read-only.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `20` | Newest live documents listed with their chunks and decisions, and the most sample URIs per finding, 0 to 100 (default 20). |
-| `source_uri` | `str` | `''` | Report this one document, live or deleted, with its `revisions`; every other section is left unread and named in `skipped`. |
+| `source_uri` | `str` | `''` | Report this one document, live or deleted, with its `revisions` and the document check's findings over it; every other section, the chunk checks among them, is left unread and named in `skipped`. |
+| `finding` | `str` | `''` | Report this one document-check code alone (anchor_broken, anchor_invalid, document_link_broken, derived_from_gone, anchor_precision_low), its places paged from `sample_cursor`; with `source_uri`, over that one document. |
+| `sample_cursor` | `str \| None` | `None` | Where the places of `finding` resume: a finding's `next_sample_cursor`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -627,7 +629,7 @@ Report a namespace's documents, read-only.
 | `decisions` | `DecisionTotals` | Decision rows citing a document of the namespace, by stage. |
 | `listed` | `list[InspectDocument]` | The newest live documents, at most `sample_limit`, newest first. |
 | `listed_complete` | `bool` | True when `listed` holds every live document and the count was read, and, under the Postgres authority, every document commit of the namespace was published and the listed rows were checked against it. |
-| `findings` | `list[DocumentFinding]` | One per check that ran over the documents and chunks; a clean check is an `info` finding with count 0. |
+| `findings` | `list[DocumentFinding]` | One per check that ran over the documents and chunks, then one per document-check code; a clean check is an `info` finding with count 0. |
 | `coverage` | `ReportCoverage` | Which document checks ran and which were skipped. |
 | `ingestions` | `IngestionTotals` | knowledge.ingest jobs by state, and the sources with a job and no live document (a first ingest, or one after a delete, queued or failed). |
 | `extraction` | `ExtractionTotals` | What the extractor kept of the live ingested documents. |

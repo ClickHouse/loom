@@ -479,9 +479,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
-([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
-(below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+applies `conflicts.resolve`. Its tabs include **Learnings**
+([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
+and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
+each is shown.
 
 The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
 judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
@@ -597,8 +598,9 @@ owed the same way.
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists the records of the last 30 days (or since `since`), one row per retired memory,
 newest record first: its ids, keys and identity, the reason, `unconfirmed` and the
-conflict resolver's `judge_*` fields. A caller whose read is narrowed to one user or
-session gets only that user's or session's rows. A page holds about `limit` rows (50 by
+conflict resolver's `judge_*` fields. A token pinned to one user (`read_user_id`) gets only
+that user's rows; a token narrowed to one session, or to its own user without a pin, is
+refused, since the op takes no `user_id` or `session_id`. A page holds about `limit` rows (50 by
 default): a record is never split across pages, and one whose rows the read scope leaves
 out still moves `next_cursor`. `memory.statuses` reads which retirements still stand.
 
