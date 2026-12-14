@@ -320,11 +320,13 @@ async def _key_locks(
     """The rows of `rows` whose key write lock was taken, the locks held over the mark and
     its audit row: a writer of a restater that takes its lock (the conflict resolver
     settling it, another probe's mark) writes it wholly before the mark's read or after its
-    insert. Taken in lock-name order, as `conflict_resolver._pair_locks` takes a pair's,
-    and all within one of the lock's waits: the marks that share a restater land in turn,
-    and a mark whose restaters are busy waits one wait in all, not one for each, while it
-    holds the locks it took. A row whose lock is not taken in time is left out; the locks
-    after it are still tried in order, each for what is left of the wait."""
+    insert. Under Postgres that holds for a writer in this process: one on another replica
+    can land between, and the mark's commit then refuses (a `failed` drop). Taken in
+    lock-name order, as `conflict_resolver._pair_locks` takes a pair's, and all within one
+    of the lock's waits: the marks that share a restater land in turn, and a mark whose
+    restaters are busy waits one wait in all, not one for each, while it holds the locks it
+    took. A row whose lock is not taken in time is left out; the locks after it are still
+    tried in order, each for what is left of the wait."""
     locks, org, ns = key_write_lock.key_write_locks, probe.org, probe.namespace
     keys = sorted(
         {key_identity(r) for r in rows}, key=lambda k: key_write_lock.lock_name(org, ns, *k)

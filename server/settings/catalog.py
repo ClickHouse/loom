@@ -2078,6 +2078,9 @@ class CodeSettings(BaseModel):
     # `retrieval_confidence`: it blends the top cosine, its margin over the second
     # hit, route agreement and the pool size. The deployment sets 0.30.
     code_search_abstain_confidence_below: float = 0.35
+    # Probes `code.calibrate` samples from a namespace's documented functions, three embeddings
+    # each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus.
+    code_calibrate_probes: int = Field(default=200, ge=20, le=1000)
     # The `retrieval_confidence` from which a code.search result reads
     # `retrieval_risk` "medium"; below it the result reads "high". In the measurement
     # behind the default about half of the prompts sent to another repository's index
@@ -7151,7 +7154,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Probes the live embedder over the whole corpus: slow by design.
+    # Three ClickHouse reads (~3 s over 330k functions) and the sampling; the probes'
+    # embedding calls are provider waits, which the budget does not judge
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,

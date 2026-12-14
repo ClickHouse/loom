@@ -281,12 +281,17 @@ and the capture at the end of the reply keeps it as a span (`noteLineSpans`): th
 goes off with no answer, after what its tool calls sent before then. An `on-record` line
 never closes a span, and the capture hooks return while the session is off, so it stays
 off until the prompt hook is trusted and `loom: on-record` is typed again: the safe side.
-An untrusted tool hold lets the agent call Loom tools while off.
+An untrusted tool hold lets the agent call Loom tools while off. An untrusted start hook
+writes no record, so a fork or a `/clear` of an off session starts on the record.
 Each Codex hook touches a marker per script and event under `~/.loom/state/hooks/`;
 `loom-status` compares the markers of the scripts one event starts together and warns
 about one that has not run since its neighbours did. The tool hold runs only before a
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
-the hold has not run since.
+the hold has not run since. The start hook runs with a session's first prompt and writes
+its record, so a prompt hook that finds the session with no record marks that prompt, and
+`loom-status` warns when the start hook has not run since. A later prompt of the session
+leaves the mark: a session started before the hooks were trusted has no record until it
+resumes or compacts.
 
 The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
 `no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
@@ -496,21 +501,24 @@ all land, and the marks of other restaters run at once. A mark waits for all its
 within one of the lock's waits, each lock for what the ones before it left. A row whose
 lock is not taken in that time is left out of the mark, the probe's other rows are
 flagged, and the rows left out are logged and recorded as a `restates.mark` drop
-(`lock_busy`).
+(`lock_busy`). Under the Postgres authority the lock is the process's alone: a write on
+another replica orders against the mark at the commit, which writes the mark only over
+the heads it read, and a mark refused there is recorded as a drop (`failed`).
 
 **Cost.** A replacement that probes adds one text to its embed request and, before it
 answers, the head read (two statements) and the peer read (two or three), run together.
 When a row is flagged, the mark after the response adds each flagged row's key write
-lock (three statements, taken one after another), the guarded write of the flagged rows
-(about fifteen statements, one insert) and one audit row. Under `append_only` a point
-write still adds the replaced text to its embed request, since it reads the policy
-beside that request, and probes nothing; a batch reads its namespace row before its
-embed request and adds none. `memory.update_by_id` runs the probe's reads beside
-same-key supersession (`update._supersede_and_probe`), and `memory.set` beside its
-projections and chunks. A batch probes at most its conflict-check cap of revisions and
-other-session retirements together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time,
-after the settlement of its own verdicts, which can write the same rows. The retired
-rows' texts take one more embed request after the insert.
+lock (taken one after another; three statements each under the ClickHouse authority,
+none under Postgres), the guarded write of the flagged rows (about fifteen statements,
+one insert) and one audit row. Under `append_only` a point write still adds the replaced
+text to its embed request, since it reads the policy beside that request, and probes
+nothing; a batch reads its namespace row before its embed request and adds none.
+`memory.update_by_id` runs the probe's reads beside same-key supersession
+(`update._supersede_and_probe`), and `memory.set` beside its projections and chunks. A
+batch probes at most its conflict-check cap of revisions and other-session retirements
+together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time, after the settlement of its
+own verdicts, which can write the same rows. The retired rows' texts take one more embed
+request after the insert.
 
 **Failure.** The probe never raises: a failed read leaves the rows unflagged and the
 write's answer as it was, and the response's `degraded` names `restates_unflagged`. A

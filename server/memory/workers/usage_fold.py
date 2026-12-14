@@ -93,7 +93,13 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
-from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
+from server.memory.store.usage import (
+    LABEL_KEPT,
+    USAGE_WINDOW,
+    newest_key_ids,
+    record_usage_for_rows,
+    usage_window_params,
+)
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -837,11 +843,10 @@ def _pair_sha256(pair: _Pair) -> str:
 async def _lookup_org_ids(
     ch: _CHClient, pairs: Iterable[_Pair], pass_budget_s: float
 ) -> dict[str, list[dict[str, Any]]]:
-    """The ids each org's keys resolve to, one lookup per org, within a quarter of the pass's
-    time budget. The orgs whose lookup failed are tried once more after the others; an org
-    missing from the answer failed twice or was skipped when the budget ran out."""
-    from server.memory.store.usage import newest_key_ids
-
+    """The ids each org's keys resolve to, one lookup per org, none started once the lookups
+    have run for a quarter of the pass's time budget. The orgs whose lookup failed are tried
+    once more after the others; an org missing from the answer failed twice or was skipped
+    when the budget ran out."""
     keys_by_org: dict[str, dict[str, set[str]]] = {}
     for org, ns, _run, key in pairs:
         keys_by_org.setdefault(org, {}).setdefault(ns, set()).add(key)
@@ -941,8 +946,8 @@ async def acted_pass(
     now: datetime | None = None,
 ) -> UsageFoldResult:
     """Derive and emit this pass's `acted` events. One join statement, one key→id
-    lookup per org (two for a failed one) within a quarter of `pass_budget_s`, buffered
-    inserts."""
+    lookup per org (two for a failed one), none started once the lookups have run for a
+    quarter of `pass_budget_s`, buffered inserts."""
     global _acted_watermark, _acted_watermark_derived, _acted_recent
     result = result or UsageFoldResult()
     now = now or datetime.now(UTC)
@@ -972,9 +977,8 @@ async def acted_pass(
     pending: dict[tuple[str, str], list[tuple[_Pair, dict[str, Any]]]] = {}
     for r in rows_taken:
         pair = (str(r["org"]), str(r["namespace"]), str(r["run_id"]), str(r["acted_key"]))
-        repeated = pair in _acted_recent or pair in seen_now
         seen_now.add(pair)
-        if repeated:
+        if pair in _acted_recent:
             continue
         mark = {
             "pair_sha256": _pair_sha256(pair),
@@ -988,14 +992,14 @@ async def acted_pass(
     # past the new watermark (ACTED_WRITE_LAG_SECONDS back, or a full page's last second):
     # its older pairs are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
+    # A leader stopped during the lookups writes no mark and no event.
+    pass_context.check_stop()
     # The marks are read after the lookups, so they also hold what a leader overlapping
     # this one marked meanwhile: those credits are its own.
     taken = await _credited_pairs(ch, since) if ids_by_org else set()
     marks, emits = _credits_to_give(pending, ids_by_org, taken)
     if marks:
         await _record_credits(ch, marks)
-    from server.memory.store.usage import record_usage_for_rows
-
     # A pass that stops between the marks and the events loses those credits.
     for org, agent, ids in emits:
         result.acted_emitted += await record_usage_for_rows(
