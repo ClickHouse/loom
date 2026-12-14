@@ -22,7 +22,7 @@ import { Alert } from "./ui";
 type Read =
   | { state: "loading" }
   | { state: "failed"; message: string }
-  | { state: "read"; then: string; now: string | null };
+  | { state: "read"; text: string; successor: string | null };
 type Upstream = { org: string; namespace: string; agent: string; user_id: string; session_id: string };
 
 /**
@@ -55,50 +55,13 @@ export function UpstreamCompare({
       />
     );
   }
-  if (c.change === "revised" && !c.version_then) return <NewTextCompare change={c} upstream={upstream} />;
-  return <ReplacedCompare change={c} upstream={upstream} onOpenSuccessor={onOpenSuccessor} />;
+  return <TextCompare change={c} upstream={upstream} onOpenSuccessor={onOpenSuccessor} />;
 }
 
-/** A revised upstream with no version the rows stood behind: its key held no live row then,
- *  so this says so, then shows the text now. */
-function NewTextCompare({ change: c, upstream }: { change: UpstreamChange; upstream: Upstream }) {
-  const [read, setRead] = useState<
-    { state: "loading" } | { state: "failed"; message: string } | { state: "read"; text: string }
-  >({ state: "loading" });
-  const { org, namespace, agent, user_id, session_id } = upstream;
-  useEffect(() => {
-    let live = true;
-    setRead({ state: "loading" });
-    getMemory({ org, namespace, agent, user_id, session_id }, c.key, c.version_now ? { version: c.version_now } : {})
-      .then((now) => {
-        if (live) setRead({ state: "read", text: now.found ? formatValue(now.value) : "" });
-      })
-      .catch((err: unknown) => {
-        if (live) setRead({ state: "failed", message: errorLine(err, { read: true }) });
-      });
-    return () => {
-      live = false;
-    };
-  }, [org, namespace, agent, user_id, session_id, c.key, c.version_now]);
-
-  if (read.state === "loading")
-    return (
-      <p role="status" className="text-sm text-text-muted">
-        {READING}
-      </p>
-    );
-  if (read.state === "failed") return <Alert role="alert" state="danger" size="small" text={read.message} />;
-  return (
-    <div className="space-y-2 rounded-md bg-surface-2 p-2">
-      <p className="m-0 text-sm">{NO_TEXT_THEN}</p>
-      <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{nowTextLabel(c)}</p>
-      <pre className="whitespace-pre-wrap break-words text-sm">{read.text}</pre>
-    </div>
-  );
-}
-
-/** The text the rows stood behind, and what replaced it when that is live and readable. */
-function ReplacedCompare({
+/** The text the rows stood behind, and what replaced it when that is live and readable. A
+ *  revised upstream with no version they stood behind (its key held no live row then) says
+ *  so, then shows the text now. */
+function TextCompare({
   change: c,
   upstream,
   onOpenSuccessor,
@@ -109,21 +72,23 @@ function ReplacedCompare({
 }) {
   const [read, setRead] = useState<Read>({ state: "loading" });
   const { org, namespace, agent, user_id, session_id } = upstream;
-  const successorId = c.successor?.memory_id ?? null;
+  const noTextThen = c.change === "revised" && !c.version_then;
+  const version = noTextThen ? c.version_now : c.version_then;
+  const successorId = noTextThen ? null : (c.successor?.memory_id ?? null);
   useEffect(() => {
     let live = true;
     setRead({ state: "loading" });
     const id = { org, namespace, agent, user_id, session_id };
     Promise.all([
-      getMemory(id, c.key, c.version_then ? { version: c.version_then } : {}),
+      getMemory(id, c.key, version ? { version } : {}),
       successorId ? getMemoryById(org, successorId, { omit_high_value: true }) : Promise.resolve(null),
     ])
-      .then(([then, successor]) => {
+      .then(([row, successor]) => {
         if (!live) return;
         setRead({
           state: "read",
-          then: then.found ? formatValue(then.value) : "",
-          now: successor?.found ? formatValue(successor.value) : null,
+          text: row.found ? formatValue(row.value) : "",
+          successor: successor?.found ? formatValue(successor.value) : null,
         });
       })
       .catch((err: unknown) => {
@@ -132,7 +97,7 @@ function ReplacedCompare({
     return () => {
       live = false;
     };
-  }, [org, namespace, agent, user_id, session_id, c.key, c.version_then, successorId]);
+  }, [org, namespace, agent, user_id, session_id, c.key, version, successorId]);
 
   if (read.state === "loading")
     return (
@@ -141,7 +106,15 @@ function ReplacedCompare({
       </p>
     );
   if (read.state === "failed") return <Alert role="alert" state="danger" size="small" text={read.message} />;
-  if (c.successor && read.now !== null) {
+  if (noTextThen)
+    return (
+      <div className="space-y-2 rounded-md bg-surface-2 p-2">
+        <p className="m-0 text-sm">{NO_TEXT_THEN}</p>
+        <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{nowTextLabel(c)}</p>
+        <pre className="whitespace-pre-wrap break-words text-sm">{read.text}</pre>
+      </div>
+    );
+  if (c.successor && read.successor !== null) {
     return (
       <div className="space-y-2 rounded-md bg-surface-2 p-2">
         <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">
@@ -151,8 +124,8 @@ function ReplacedCompare({
           </Link>
         </p>
         <DiffView
-          prev={read.then}
-          next={read.now}
+          prev={read.text}
+          next={read.successor}
           prevLabel={restedOn(c.key)}
           nextLabel={replacedWith(c.successor.key)}
         />
@@ -162,7 +135,7 @@ function ReplacedCompare({
   return (
     <div className="space-y-2 rounded-md bg-surface-2 p-2">
       <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{lastTextLabel(c)}</p>
-      <pre className="whitespace-pre-wrap break-words text-sm">{read.then}</pre>
+      <pre className="whitespace-pre-wrap break-words text-sm">{read.text}</pre>
       <p className="m-0 text-sm">{c.change === "retired" ? retiredLine(c) : goneSuccessor(c.key)}</p>
     </div>
   );

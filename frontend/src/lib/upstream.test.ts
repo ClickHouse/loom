@@ -184,6 +184,13 @@ describe("upstream words", () => {
       "This memory also rests on assumption/cache (revised 3 Dec). Saving a change settles that too.",
     );
     expect(U.editLine([change()], "assumption/pg")).toBe(U.editLine([change()]));
+    // One clause per upstream key, its newest change: two changed rows at a key, or one key
+    // reached by two relations, name it once.
+    const older = change({ memory_id: "u-3", change: "superseded", changed_at: "2026-12-10 10:00:00" });
+    const derived = change({ relation: "derived_from" });
+    expect(U.editLine([change(), older, derived, other])).toBe(
+      "This memory rests on assumption/pg (revised 12 Dec) and assumption/cache (revised 3 Dec). Saving a change settles those notes too.",
+    );
     // One upstream per edge: two changed rows at one key count once, the unserved ones too.
     expect(U.changedUpstreams([change(), change({ memory_id: "u-3" }), other], 5)).toBe(7);
     expect(U.refusedAfter(["u2"], U.GONE_LINK)).toBe(`Now rests on u2; ${U.GONE_LINK}`);

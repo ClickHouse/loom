@@ -31,11 +31,21 @@ vi.mock("../api", async (importOriginal) => ({
   listMine: vi.fn(async () => []),
 }));
 vi.mock("../api/upstream", () => ({ linkEdge: vi.fn(), countDependents: vi.fn(async () => 0) }));
+vi.mock("../api/memoryLifecycle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/memoryLifecycle")>()),
+  memoryBacklinks: vi.fn(),
+}));
+vi.mock("../api/search", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/search")>()),
+  searchMemory: vi.fn(),
+}));
 vi.mock("../lib/upstream", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/upstream")>()),
   rememberRow: vi.fn(),
 }));
 import * as api from "../api";
+import { memoryBacklinks } from "../api/memoryLifecycle";
+import { searchMemory } from "../api/search";
 import { linkEdge } from "../api/upstream";
 import { confirmAction } from "./ConfirmDialog";
 import { toast } from "./Toast";
@@ -257,6 +267,31 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     });
     await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
     expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(U.stillTrueLine(5));
+  });
+
+  it("reads the links again after a re-point, so Rests on… cannot link the new upstream again", async () => {
+    const links = (key: string) => ({
+      found: true,
+      digests: [],
+      links_in: [],
+      links_out: [{ memory_key: key, relation: "depends_on", created_at: "" }],
+    });
+    vi.mocked(memoryBacklinks).mockResolvedValueOnce(links("assumption/x")).mockResolvedValue(links("assumption/x2"));
+    vi.mocked(searchMemory).mockResolvedValue({ results: [{ memory_key: "assumption/x2" }] } as Awaited<
+      ReturnType<typeof searchMemory>
+    >);
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    const section = await open();
+    await userEvent.click(screen.getByRole("button", { name: /Links/ }));
+    expect(await screen.findByRole("button", { name: "No longer rests on assumption/x" })).toBeInTheDocument();
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Rest on assumption/x2 instead of assumption/x" }),
+    );
+    expect(await screen.findByRole("button", { name: "No longer rests on assumption/x2" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: U.RESTS_ON }));
+    await userEvent.type(screen.getByLabelText(U.RESTS_ON_LABEL), "assumption");
+    expect(await screen.findByText(U.ALREADY)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: U.restOnName("assumption/x2") })).toBeNull();
   });
 
   it("names the other upstreams above Save when the tab's group opened the editor", async () => {

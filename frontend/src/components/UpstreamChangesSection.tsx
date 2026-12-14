@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Title } from "@clickhouse/click-ui/Title";
@@ -94,16 +94,19 @@ export const otherSuccessors = (r: LinkResult) =>
   r.kept_old_edge?.reason === "other_successors" ? r.kept_old_edge.other_successors : [];
 
 /** A re-point's notice: its words (`children`), then one Rest on X too for each other row
- *  that replaced the upstream, which sends the same re-point to that row. */
+ *  that replaced the upstream, which sends the same re-point to that row. `onRested` runs
+ *  after each one the server answers. */
 export function RepointNotice({
   scope,
   notice,
   linkReason,
+  onRested,
   children,
 }: {
   scope: Scope;
   notice: Notice;
   linkReason: string | null;
+  onRested?: () => void;
   children: ReactNode;
 }) {
   // The rows rested on from this notice; a new notice starts with none.
@@ -111,12 +114,33 @@ export function RepointNotice({
   const done = rested.notice === notice ? rested.keys : [];
   const also = notice.also.filter((s) => !done.includes(s));
   const [busy, setBusy] = useState(false);
+  // A Rest on X too that answers leaves while focused: focus goes to the button now in its
+  // place, else the last one, else the notice's words.
+  const box = useRef<HTMLDivElement>(null);
+  const words = useRef<HTMLSpanElement>(null);
+  const focusAt = useRef<number | null>(null);
+  useEffect(() => {
+    const at = focusAt.current;
+    if (at === null || busy) return;
+    focusAt.current = null;
+    const buttons = box.current?.querySelectorAll("button") ?? [];
+    (buttons[Math.min(at, buttons.length - 1)] ?? words.current)?.focus();
+  });
   const restOnToo = async (to: string) => {
     if (busy || linkReason) return;
     setBusy(true);
     try {
       const r = await linkEdge(scope.org, U.alsoRestOnCall(notice.change, to, notice.from, scope.namespace));
       U.rememberSettled(r.notes_settled, { namespace: scope.namespace, fromKey: notice.from });
+      onRested?.();
+      // A server a release behind ran a plain link to the upstream: the row does not rest on
+      // `to`, so its button stays.
+      const behind = U.behindLine(r, notice.change.key);
+      if (behind) {
+        toast(behind, "error");
+        return;
+      }
+      focusAt.current = also.indexOf(to);
       setRested((prev) => ({ notice, keys: [...(prev.notice === notice ? prev.keys : []), to] }));
       toast(U.nowRestsOn([to]), "ok");
     } catch (e) {
@@ -126,8 +150,10 @@ export function RepointNotice({
     }
   };
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
-      <span>{children}</span>
+    <div ref={box} className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
+      <span ref={words} tabIndex={-1}>
+        {children}
+      </span>
       {also.map((to) => (
         <Unavailable key={to} reason={linkReason} tip={to}>
           <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void restOnToo(to)}>
@@ -305,7 +331,7 @@ export function UpstreamChangesSection({
             })}
           </ul>
           {notice && (
-            <RepointNotice scope={scope} notice={notice} linkReason={linkReason}>
+            <RepointNotice scope={scope} notice={notice} linkReason={linkReason} onRested={onSettled}>
               {notice.line}
             </RepointNotice>
           )}

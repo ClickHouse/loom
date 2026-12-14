@@ -218,6 +218,36 @@ describe("the Upstream changes tab", () => {
     expect(screen.getByText("decisions/cache")).toBeInTheDocument();
   });
 
+  it("moves focus to the next group's header when a settle empties a group", async () => {
+    const rows = [entry("decisions/db"), entry("plans/q1", { key: "assumption/region" })];
+    vi.mocked(listUpstreamChanges)
+      .mockResolvedValueOnce(list(rows))
+      .mockResolvedValue(list([rows[1]]));
+    vi.mocked(linkEdge).mockResolvedValue(settled(rows[0]));
+    seed("writer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Still holds after this change: decisions/db, upstream assumption/pg",
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole("heading", { name: /^assumption\/region/ })).toHaveFocus());
+  });
+
+  it("moves focus to the empty line when a settle empties the last group", async () => {
+    const rows = [entry("decisions/db")];
+    vi.mocked(listUpstreamChanges).mockResolvedValueOnce(list(rows)).mockResolvedValue(list([]));
+    vi.mocked(linkEdge).mockResolvedValue(settled(rows[0]));
+    seed("writer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Still holds after this change: decisions/db, upstream assumption/pg",
+      }),
+    );
+    await waitFor(() => expect(screen.getByText(U.EMPTY)).toHaveFocus());
+  });
+
   it("asks before a step's settle, sends one call per key and lists each refusal", async () => {
     const rows = [entry("decisions/db"), entry("decisions/cache")];
     vi.mocked(listUpstreamChanges).mockResolvedValue(list(rows));
@@ -306,7 +336,8 @@ describe("the Upstream changes tab", () => {
       }),
     );
     await waitFor(() => expect(screen.queryByRole("button", { name: "Rest on assumption/pg3 too" })).toBeNull());
-    expect(screen.getByRole("button", { name: "Rest on assumption/pg4 too" })).toBeInTheDocument();
+    // The button that answered leaves while focused: focus goes to the one now in its place.
+    expect(screen.getByRole("button", { name: "Rest on assumption/pg4 too" })).toHaveFocus();
   });
 
   it("lists one upstream's memories from the address, with Back to all upstreams", async () => {

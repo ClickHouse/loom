@@ -130,7 +130,7 @@ export const lastTextLabel = (c: UpstreamChange) => capital(textOf(c.version_the
 /** A revised upstream's Compare when its key held no live row while the rows rested on it:
  *  that line, then the text now under its label, "The text of 12 Dec by bob". */
 export const NO_TEXT_THEN = "No live text stood at this key when these memories rested on it.";
-export const nowTextLabel = (c: UpstreamChange) => capital(revisedSides(c)[1]);
+export const nowTextLabel = (c: UpstreamChange) => capital(textOf(c.changed_at, c.changed_by));
 export const restedOn = (key: string) => `${key} (what these rested on)`;
 export const replacedWith = (key: string) => `${key} (what replaced it)`;
 export const goneSuccessor = (key: string) =>
@@ -305,8 +305,10 @@ export function stillTrueDone(n: number, opts: { outOfDate?: boolean; moved?: st
  *  that note too." Opened from the tab's group for upstream `from`, it names the others:
  *  "This memory also rests on B (revised 3 Dec). Saving a change settles that too." */
 export function editLine(changes: UpstreamChange[], from?: string | null): string {
-  const others = from ? changes.filter((c) => c.key !== from) : [];
-  const named = (others.length ? others : changes).map((c) => `${c.key} (${c.change} ${dayOf(c.changed_at)})`);
+  // One clause per upstream key, its newest change (the list is newest first).
+  const upstreams = changes.filter((c, i) => changes.findIndex((d) => d.key === c.key) === i);
+  const others = from ? upstreams.filter((c) => c.key !== from) : [];
+  const named = (others.length ? others : upstreams).map((c) => `${c.key} (${c.change} ${dayOf(c.changed_at)})`);
   const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
   if (others.length)
     return `This memory also rests on ${list}. Saving a change settles ${named.length > 1 ? "those" : "that"} too.`;
@@ -332,7 +334,7 @@ export const restOnName = (key: string) => `Rest on ${key}`;
 /** A picked key the row rests on whose upstream changed: a link to its line in the Upstream
  *  changes section. */
 export const SEE_CHANGE = "It changed: see Upstream changes";
-export const seeChangeName = (key: string) => `${key} changed: see Upstream changes`;
+export const seeChangeName = (key: string) => `${SEE_CHANGE}, ${key}`;
 /** The confirm before a link of the Links section goes; `c` is its upstream change when the
  *  link is flagged, whose note the removal settles. */
 export function removeLinkConfirm(
@@ -621,12 +623,21 @@ export type LinkCall =
   | KeepCallArguments
   | { namespace: string; from_key: string; to_key: string; relation: string; tombstone: true };
 
-/** The call `kind` sends for a change's edge from `fromKey`, in `namespace`. A re-affirm
- *  takes the change's own keep call when it has one. */
+/** The re-affirm of a change's edge from `fromKey`, in `namespace`: the change's own keep
+ *  call when it has one. */
+const keepCall = (c: UpstreamChange, fromKey: string, namespace: string): KeepCallArguments => ({
+  namespace,
+  from_key: fromKey,
+  to_key: c.key,
+  relation: c.relation,
+  reaffirm: true,
+  ...(c.keep_call?.arguments ?? {}),
+});
+
+/** The call `kind` sends for a change's edge from `fromKey`, in `namespace`. */
 export function callFor(kind: SettleKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
-  const base = { namespace, from_key: fromKey, to_key: c.key, relation: c.relation };
-  if (kind === "remove") return { ...base, tombstone: true };
-  const keep: KeepCallArguments = { ...base, reaffirm: true, ...(c.keep_call?.arguments ?? {}) };
+  if (kind === "remove") return { namespace, from_key: fromKey, to_key: c.key, relation: c.relation, tombstone: true };
+  const keep = keepCall(c, fromKey, namespace);
   if (kind === "repoint" && replacedElsewhere(c)) return { ...keep, successor_key: c.successor.key };
   const { successor_key: _dropped, ...plain } = keep;
   return plain;
@@ -635,8 +646,12 @@ export function callFor(kind: SettleKind, c: UpstreamChange, fromKey: string, na
 /** The call that also rests the edge from `fromKey` on `other`, another row that replaced
  *  the upstream (`kept_old_edge.other_successors`): the same re-point, to `other`. The call
  *  that covers the last such row removes the edge to the upstream. */
-export const alsoRestOnCall = (c: UpstreamChange, other: string, fromKey: string, namespace: string): LinkCall =>
-  callFor("repoint", { ...c, successor: c.successor ? { ...c.successor, key: other } : null }, fromKey, namespace);
+export const alsoRestOnCall = (
+  c: UpstreamChange,
+  other: string,
+  fromKey: string,
+  namespace: string,
+): KeepCallArguments => ({ ...keepCall(c, fromKey, namespace), successor_key: other });
 
 const callId = (c: LinkCall) =>
   JSON.stringify([

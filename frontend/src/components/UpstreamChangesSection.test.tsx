@@ -161,10 +161,42 @@ describe("the drawer's Upstream changes section", () => {
     );
     // A refused one stays offered; one that answers leaves.
     expect(screen.getByRole("button", { name: "Rest on assumption/x3 too" })).toBeInTheDocument();
+    onSettled.mockClear();
     await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x4 too" }));
     expect(vi.mocked(linkEdge).mock.calls[2][1]).toMatchObject({ successor_key: "assumption/x4" });
     expect(screen.queryByRole("button", { name: "Rest on assumption/x4 too" })).toBeNull();
     expect(toast).toHaveBeenLastCalledWith("Now rests on assumption/x4", "ok");
+    // The drawer reads the row and its links again, and focus goes to the button left.
+    expect(onSettled).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Rest on assumption/x3 too" })).toHaveFocus();
+  });
+
+  it("keeps Rest on X too offered when a server a release behind ran it as a plain link", async () => {
+    vi.mocked(linkEdge)
+      .mockResolvedValueOnce({
+        linked: true,
+        from_key: "decisions/db",
+        to_key: "assumption/x",
+        relation: "depends_on",
+        repointed_to: "assumption/x2",
+        kept_old_edge: { reason: "other_successors", other_successors: ["assumption/x3"] },
+        notes_settled: [],
+      })
+      .mockResolvedValueOnce({
+        linked: true,
+        from_key: "decisions/db",
+        to_key: "assumption/x",
+        relation: "depends_on",
+        ignored_args: ["reaffirm", "successor_key"],
+      });
+    section();
+    await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x2 instead of assumption/x" }));
+    await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x3 too" }));
+    expect(toast).toHaveBeenLastCalledWith(
+      "Settled by a server a release behind: this link's explanation and evidence were not kept, and it still rests on assumption/x.",
+      "error",
+    );
+    expect(screen.getByRole("button", { name: "Rest on assumption/x3 too" })).toBeInTheDocument();
   });
 
   it("asks first when the settle also settles other writers' rows", async () => {

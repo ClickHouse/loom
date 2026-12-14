@@ -978,6 +978,8 @@ export function MemoryInspector({
     });
     if (!ok) return;
     const moved = n > 0 ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
+    // An edge moved, or one was refused after others moved.
+    if (moved === null || moved.length > 0) rereadLinks();
     if (moved === null) {
       await reread();
       return;
@@ -1348,6 +1350,8 @@ export function MemoryInspector({
     const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
     const settles = upstreamNow.length > 0 && collapse(draft) !== collapse(formatValue(detail.value));
     const moved = settles ? await repointFirst(identity, memoryKey, repoints.ticked) : [];
+    // An edge moved, or one was refused after others moved.
+    if (moved === null || moved.length > 0) rereadLinks();
     if (moved === null) return;
     try {
       // Parse JSON if it looks like an object/array; else keep the string.
@@ -1498,9 +1502,10 @@ export function MemoryInspector({
     }
   };
 
-  // Rests on… links a key and a link's removal unlinks it: the Links section reads again, and
-  // the row too, whose upstream changes the removal may settle.
-  const reloadLinks = () => {
+  // A write that moved an edge: the Links section reads again, once it has been read (an
+  // unread one reads when it opens).
+  const rereadLinks = () => {
+    if (!requested.current.has("links")) return;
     const mine = inspection.current;
     memoryBacklinks(identity, memoryKey)
       .then((r) => {
@@ -1509,6 +1514,12 @@ export function MemoryInspector({
       .catch(() => {
         /* the section keeps what it shows */
       });
+  };
+  // Rests on… links a key, a link's removal unlinks it, and a settle in the Upstream changes
+  // section re-affirms, moves or removes one: the Links section reads again, and the row
+  // too, whose upstream changes the write may settle.
+  const reloadLinks = () => {
+    rereadLinks();
     void reread();
   };
   const onRemoveLink = async (key: string) => {
@@ -1754,7 +1765,7 @@ export function MemoryInspector({
                       </Unavailable>
                     }
                     onOpen={openRow}
-                    onSettled={() => void reread()}
+                    onSettled={reloadLinks}
                   />
                 )}
                 {renaming && (
