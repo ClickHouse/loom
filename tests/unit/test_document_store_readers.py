@@ -307,6 +307,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
     "knowledge.app.inspect._Inspect.documents": "count",
+    "knowledge.app.inspect._Inspect.history": ("inner", "knowledge.app.inspect._Inspect.one"),
     "knowledge.app.inspect._Inspect.served": ("inner", "knowledge.app.inspect._Inspect.listed"),
     "knowledge.app.inspect._Inspect.unpublished": "count",
     "knowledge.app.move._arrived_s": "writer",

@@ -9,12 +9,20 @@ from typing import Any, cast
 
 import pytest
 
+from server.code.app.memory_links import IndexedFile
 from server.code.app.repo_scope import Repository
 from server.code.domain.anchor import Definition, names_symbol, path_matches
 from server.knowledge.app import covering, marks_read
-from server.knowledge.app.marks_read import DocumentMarks, PageMarks, ServedDocumentMarks
+from server.knowledge.app.marks_read import (
+    DocumentMarks,
+    PageMarks,
+    SectionIndex,
+    ServedDocumentMarks,
+)
 from server.knowledge.domain.anchor_check import CheckState
-from server.knowledge.domain.mark_notes import ServedMark
+from server.knowledge.domain.mark_notes import CheckView, ServedMark
+from server.knowledge.domain.section_split import hashed_sections, text_sha256
+from server.knowledge.domain.sections import SectionCol
 from server.knowledge.store.documents import PageDocument
 from server.knowledge.store.pg_documents import Serving
 
@@ -68,6 +76,38 @@ def page_document(uri: str, *, namespace: str = SESSION, **over: Any) -> PageDoc
     return cast(PageDocument, doc | over)
 
 
+def indexed(text: str, keys: dict[tuple[str, ...], str]) -> tuple[SectionIndex, dict[str, str]]:
+    """The current parse record of `text` (content hash `c`*64), each section keyed by its
+    path in `keys` (else `k<n>`), and each key's text hash."""
+    cols = [
+        SectionCol(
+            keys.get(h.path, f"k{i}"),
+            list(h.path),
+            h.ordinal,
+            h.depth,
+            h.start,
+            h.end,
+            h.body_sha256,
+            h.anchor_id,
+            h.subtree_sha256,
+            h.token_sha256,
+        )
+        for i, h in enumerate(hashed_sections(text))
+    ]
+    index = SectionIndex.of(
+        {
+            "content_sha256": "c" * 64,
+            "doc_version": 1,
+            "repo_ids": [RID],
+            "scope_via": "frontmatter",
+            "scope_ref": "",
+            "sections": cols,
+        }
+    )
+    hashes = {c.key: text_sha256(h) for c, h in zip(cols, hashed_sections(text), strict=True)}
+    return index, hashes
+
+
 @dataclass
 class World:
     repo: Repository | None = WIDGETS
@@ -81,6 +121,15 @@ class World:
     definitions: list[Definition] = field(default_factory=list)  # the index's, any order
     definitions_cut: bool = False  # a read held more rows than these collapse to
     unreadable: set[str] = field(default_factory=set)
+    # the documents' parse records and texts, the indexed files, the check views a
+    # document's marks name, whether the caller administers the trunk and whether the
+    # repository's Markdown files are documents
+    indexes: dict[tuple[str, str], SectionIndex] = field(default_factory=dict)
+    texts: dict[tuple[str, str], str] = field(default_factory=dict)
+    files: dict[str, IndexedFile] = field(default_factory=dict)
+    checks: dict[str, CheckView] = field(default_factory=dict)
+    admin: bool = False
+    documents_off: bool = False
     calls: list[tuple[str, Any]] = field(default_factory=list)
 
     def asked(self, name: str) -> list[Any]:
@@ -127,7 +176,12 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
 
     def served(page: PageMarks) -> dict[tuple[str, str], ServedDocumentMarks]:
         """Every document of the page, as `marks_read.served` answers it."""
-        return {k: ServedDocumentMarks(k, None, world.marks.get(k, ()), (), {}) for k in page.docs}
+        return {
+            k: ServedDocumentMarks(
+                k, world.indexes.get(k), world.marks.get(k, ()), (), dict(world.checks)
+            )
+            for k in page.docs
+        }
 
     async def check_states(org: str, repo_ids: list[str]) -> dict[str, CheckState]:
         return {
@@ -137,6 +191,7 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
                 state="checked",
                 checked_commit="f" * 40,
                 indexed_head="f" * 40,
+                documents_off=world.documents_off,
             )
             for rid in repo_ids
         }
@@ -162,6 +217,25 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
         )
         return named[:limit], world.definitions_cut or len(named) > limit
 
+    async def file_definitions(org: str, ns: str, path: str, **kw: Any) -> list[Definition]:
+        world.calls.append(("file_definitions", (path, kw)))
+        return [d for d in world.definitions if d.path == path]
+
+    async def section_slice(org: str, ns: str, uri: str, start: int, end: int) -> str | None:
+        world.calls.append(("section_slice", (ns, uri, start, end)))
+        text = world.texts.get((ns, uri))
+        return None if text is None else text[start:end]
+
+    async def indexed_files(org: str, ns: str, paths: list[str]) -> dict[str, IndexedFile]:
+        return {p: world.files[p] for p in paths if p in world.files}
+
+    async def row_reach(org: str, ns: str, role: Any) -> bool:
+        world.calls.append(("row_reach", (ns, role)))
+        return world.admin
+
+    monkeypatch.setattr(covering.documents, "section_slice", section_slice)
+    monkeypatch.setattr(covering.memory_links, "indexed_files", indexed_files)
+    monkeypatch.setattr(covering.authz, "row_reach", row_reach)
     monkeypatch.setattr(covering.code_readers, "readable_repo", readable_repo)
     monkeypatch.setattr(covering.namespace_membership, "taken_up_document_namespaces", taken_up)
     monkeypatch.setattr(covering, "readable_namespaces", readable)
@@ -173,6 +247,7 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
     monkeypatch.setattr(covering.pg, "enabled", lambda: world.postgres)
     monkeypatch.setattr(covering.pg_documents, "serving", serving)
     monkeypatch.setattr(covering.memory_links, "symbol_definitions", definitions)
+    monkeypatch.setattr(covering.memory_links, "file_candidates", file_definitions)
     return world
 
 

@@ -5039,6 +5039,13 @@ export interface DocumentCurrent {
   written_at: string | null;
 }
 
+export interface MarkRef {
+  mark_id: string;
+  section: string;
+  cause: "code" | "source";
+  parts?: string[];
+}
+
 export interface AnchorWarningOut {
   code: "bad_syntax" | "no_repository_scope" | "limit_exceeded" | "glob_matches_nothing" | "repository_unknown" | "symbol_unresolved";
   declared?: string;
@@ -5054,6 +5061,8 @@ export interface KnowledgeAddOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   note?: string;
   doc_id: string;
   chunks_created: number;
@@ -5114,6 +5123,8 @@ export interface KnowledgeBulkEntryOutcome {
   refused?: KnowledgeEntryRefusal | null;
   anchor_warnings?: AnchorWarningOut[];
   properties_skipped?: string[];
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
 }
 
 export interface KnowledgeEntryRefusal {
@@ -5707,6 +5718,7 @@ export interface MarkOut {
   trust?: "possibly_stale" | "code_changed_body" | "code_moved" | "back";
   cannot_check_note?: string;
   line?: number;
+  closed?: CloseOut | null;
 }
 
 export interface PartOut {
@@ -5739,9 +5751,9 @@ export interface PlaceOut {
 
 export interface CloseOut {
   at: string; // date-time
-  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed";
+  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed" | "interrupted";
   by: string;
-  by_kind: "person" | "agent" | "worker";
+  by_kind: "person" | "agent" | "worker" | "";
   by_channel?: string;
   note?: string;
   revision?: number;
@@ -5896,6 +5908,8 @@ export interface KnowledgeDeleteOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   deleted: boolean;
   chunks_tombstoned: number;
 }
@@ -6195,6 +6209,8 @@ export interface InspectDocument {
   jobs?: SourceJobs | null;
   revisions?: DocumentRevision[] | null;
   deleted_at?: string | null;
+  stale_history?: MarkOut[] | null;
+  stale_history_more?: boolean;
 }
 
 export interface DocumentChunks {
@@ -6457,6 +6473,7 @@ export interface OutlineEntry {
   address?: string;
   section_sha256?: string;
   anchors?: AnchorOut[];
+  mark?: MarkOut | null;
 }
 
 export interface AnchorOut {
@@ -6497,6 +6514,7 @@ export interface KnowledgeOutlineOutput {
   section_content?: string | null;
   section_chunk_idxs?: number[];
   document_anchors?: AnchorOut[];
+  document_marks?: MarkOut[];
   anchor_warnings?: AnchorWarningOut[];
   scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default";
   repositories?: string[];
@@ -8550,6 +8568,11 @@ export interface KnowledgeSynthesizeOutput {
   model?: string;
 }
 
+export interface ConfirmIn {
+  section: string;
+  seen_commit?: string;
+}
+
 export interface KnowledgeUpdateMetadataInput {
   org: string;
   namespace: string;
@@ -8560,6 +8583,18 @@ export interface KnowledgeUpdateMetadataInput {
   auto_anchors?: boolean | null;
   reindex?: boolean;
   expected_revision?: number | null;
+  confirm?: ConfirmIn[] | null;
+  note?: string;
+  client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
+}
+
+export interface ConfirmResultOut {
+  index: number;
+  section: string;
+  mark_id?: string;
+  result: "cleared" | "conflict" | "skipped" | "not_open";
+  latest_commit?: string;
+  state?: string;
 }
 
 export interface KnowledgeUpdateMetadataOutput {
@@ -8568,12 +8603,16 @@ export interface KnowledgeUpdateMetadataOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   updated: boolean;
   title?: string;
   description?: string;
   tags?: string[];
   auto_anchors?: boolean;
   chunks_reindexed?: number;
+  confirm_results?: ConfirmResultOut[];
+  note?: string;
 }
 
 export interface KnowledgeUpsertInput {
@@ -8602,6 +8641,8 @@ export interface KnowledgeUpsertOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   note?: string;
   doc_id: string;
   chunks_created: number;
@@ -10324,6 +10365,9 @@ export interface MemoryForFileInput {
   include_conflicted?: boolean;
   extra_namespaces?: string[];
   include_taken_up?: boolean;
+  include_documents?: boolean;
+  document_token_budget?: number;
+  session_document_tokens?: number;
 }
 
 export interface MemoryForFileHit {
@@ -10361,6 +10405,93 @@ export interface MemoryForFilePrintedRow {
   binding?: boolean;
 }
 
+export interface HookDocumentRow {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  text_owner: TextOwner;
+  location: string;
+  section: string;
+  section_path?: string[];
+  section_ordinal?: number;
+  section_sha256: string;
+  anchor: CoveringAnchor;
+  rank_class: "symbol" | "file" | "glob";
+  mark?: MarkOut | null;
+  use_guidance: UseGuidance;
+  in_hook: boolean;
+  not_in_hook?: "" | "not_taken_up" | "host_loaded" | "glob_without_prefix";
+  line: string;
+  short_line: string;
+  text?: string;
+  substituted?: string;
+  author_kind?: "person" | "agent" | "worker";
+  source_class?: string;
+  pointer: string;
+  note?: string;
+  checkout?: CheckoutLinesOut | null;
+  local_path?: string;
+}
+
+export interface CheckoutLinesOut {
+  marking_commit: string;
+  gone_names?: string[];
+  changes: string;
+  still_names?: Record<string, string>;
+  predates: string;
+}
+
+export interface HookMarkRow {
+  location: string;
+  section: string;
+  section_path?: string[];
+  section_ordinal?: number;
+  section_sha256: string;
+  line: string;
+  short_line: string;
+  mark: MarkOut;
+  checkout: CheckoutLinesOut;
+}
+
+export interface AnchoredSymbol {
+  symbol: string;
+  qualified_name: string;
+  name: string;
+  start_line: number;
+  end_line: number;
+  blob_sha: string;
+  indexed_commit: string;
+  sections: AnchoredSection[];
+}
+
+export interface AnchoredSection {
+  namespace: string;
+  source_uri: string;
+  section: string;
+  location: string;
+  section_path?: string[];
+  ordinal?: number;
+  text_owner: TextOwner;
+  mark?: MarkOut | null;
+  write_mode: "publish" | "draft" | "protected" | "repository" | "source" | "source_draft" | "source_protected" | "file" | "file_protected" | "file_refused";
+  edit_line: string;
+  edit_line_short: string;
+}
+
+export interface AnchoredMoreOut {
+  one: string;
+  many: string;
+}
+
+export interface RepositoryDocumentsOut {
+  repo: string;
+  repo_id: string;
+  state: "off";
+  can_enable: boolean;
+  notice: string;
+  agent_note: string;
+}
+
 export interface MemoryForFileOutput {
   path: string;
   total: number;
@@ -10372,6 +10503,17 @@ export interface MemoryForFileOutput {
   stale_dropped?: number;
   in_instruction_file_dropped?: number;
   namespaces_skipped?: string[];
+  documents?: HookDocumentRow[];
+  documents_header?: string;
+  documents_rendered?: string;
+  documents_more?: string;
+  documents_tokens_estimate?: number;
+  document_marks?: HookMarkRow[];
+  document_marks_header?: string;
+  document_marks_more?: string;
+  anchored_symbols?: AnchoredSymbol[];
+  anchored_more?: AnchoredMoreOut | null;
+  repository_documents?: RepositoryDocumentsOut | null;
 }
 
 export interface MemoryGetInput {
@@ -18095,7 +18237,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
-  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "expected_revision": "outcome"} },
+  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "confirm": "confirm_results", "expected_revision": "outcome"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -18141,7 +18283,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.extraction_retry_mine", group: "memory", method: "extractionRetryMine", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
-  { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"include_documents": ""} },
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage" },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },

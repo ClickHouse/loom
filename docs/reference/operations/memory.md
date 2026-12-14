@@ -1113,6 +1113,9 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |
 | `extra_namespaces` | `list[str]` | *(computed)* | The repository's primary code namespace (its team file rules and design decisions), read beside `namespace`. |
 | `include_taken_up` | `bool` | `False` | Also read the first three memory namespaces the caller took up, beyond `namespace` and `extra_namespaces`, for rows about the file: at most two of each, after the other rows and on top of `top_k`. |
+| `include_documents` | `bool` | `False` | Also answer the document sections that cover the file (`documents`), the symbols sections describe in it (`anchored_symbols`) and, for a repository's Markdown file, its open marks (`document_marks`), in the repository the request is about… |
+| `document_token_budget` | `int` | `300` | Cap in tokens on the documents part of `rendered` (0-2,000, default 300). 0 serves no `documents` and still serves `anchored_symbols`. |
+| `session_document_tokens` | `int` | `0` | Document tokens the calling plugin has printed in this session so far (sections and edit lines). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1126,6 +1129,17 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
 | `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
+| `documents` | `list[HookDocumentRow]` | The covering sections the documents part of `rendered` prints (at most three), nearest first. |
+| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty. |
+| `documents_rendered` | `str` | The documents part as it ends `rendered`, after a blank line. |
+| `documents_more` | `str` | `N more covering sections: loom_op knowledge.covering {...}`. |
+| `documents_tokens_estimate` | `int` | Size of `documents_rendered` at 4 chars per token. |
+| `document_marks` | `list[HookMarkRow]` | The open marks of the repository document read, in text order. |
+| `document_marks_header` | `str` | `Marked sections in <path> (Loom):` when `document_marks` is not empty. |
+| `document_marks_more` | `str` | `N more marked sections: loom_op knowledge.outline {...}`. |
+| `anchored_symbols` | `list[AnchoredSymbol]` | The symbols of the file that sections describe, in line order, each with the line to print before an edit of it. |
+| `anchored_more` | `AnchoredMoreOut \| None` | The edit line's call for the sections it leaves out. |
+| `repository_documents` | `RepositoryDocumentsOut \| None` | The repository's Markdown files are not documents: what the person is told once. |
 
 ## `memory.get`
 

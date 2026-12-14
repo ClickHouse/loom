@@ -304,6 +304,27 @@ def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None)
     return attach(out, block)
 
 
+# The memory.for_file fields the MCP result leaves out: `printed` and the documents
+# fields repeat lines of `rendered`, for a reader that takes lines out and for the
+# plugins' own block; the anchored symbols and the documents-off notice only the plugins
+# print.
+_FOR_FILE_NOT_IN_MCP = frozenset(
+    {
+        "printed",
+        "documents",
+        "documents_header",
+        "documents_more",
+        "documents_rendered",
+        "document_marks",
+        "document_marks_header",
+        "document_marks_more",
+        "anchored_symbols",
+        "anchored_more",
+        "repository_documents",
+    }
+)
+
+
 def mcp_op_result(
     op_name: str,
     result: Any,
@@ -321,8 +342,7 @@ def mcp_op_result(
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):
-        # `printed` repeats each row's line of `rendered`, for a reader that takes lines out.
-        out = {k: v for k, v in out.items() if k != "printed"}
+        out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
         out = lean_memberships(out)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):
