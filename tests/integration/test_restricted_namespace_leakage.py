@@ -48,6 +48,10 @@ _SKIP = {
     # ADMIN-gated); nothing of a restricted index can come back from it
     "code.repo.add",
     "code.repo.add_branch",
+    # Setting or deleting a repository group is a write, gated on admin of every member
+    # (test_repo_groups_http); code.repo_group.list is a read and stays
+    "code.repo_group.set",
+    "code.repo_group.delete",
     # Asks GitHub (git ls-remote) about a repository named in
     # the body and reads no loom table — nothing of a restricted index can
     # come back from it, and the test server has no GitHub to ask
@@ -302,13 +306,15 @@ def _hints(seed: _Seed) -> dict[str, Any]:
         "claims": [],
         "text": seed.nonce,
         "consumer": "leak-suite",
+        # code.session_timeline reads one session: exactly one of session_id and run_id
+        "session_id": "leak-suite",
         # code.tests_for needs at least one facet; the nonce
         # as a setting name must come back as no rows, never as a leak
         "facets": [{"kind": "setting", "name": seed.nonce}],
     }
 
 
-_IDENTITY_KEYS = {"org", "namespace", "agent", "consumer"}
+_IDENTITY_KEYS = {"org", "namespace", "agent", "session_id", "consumer"}
 
 
 def _payload(model: type, seed: _Seed, *, identity_only: bool = False) -> dict[str, Any] | None:

@@ -108,8 +108,14 @@ async def _written(indexed: _Indexed, ns: str, level: str) -> tuple[str, str]:
     """Write BODY in `ns` where `level` turns automatic anchors off, a repository's own
     file in its trunk: (namespace, source_uri)."""
     from server.code.store.index import CodeRepo
-    from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
-    from server.knowledge.app.writes import handle_knowledge_update_metadata
+    from server.knowledge.api.models_knowledge import (
+        KnowledgeUpdateMetadataInput,
+        KnowledgeUpsertInput,
+    )
+    from server.knowledge.app.writes import (
+        handle_knowledge_update_metadata,
+        handle_knowledge_upsert,
+    )
 
     rid = indexed.rid
     tagged = {"tags": [f"repo:{rid}"]}
@@ -138,7 +144,13 @@ async def _written(indexed: _Indexed, ns: str, level: str) -> tuple[str, str]:
         await _upsert(ns, uri, BODY, **tagged)
     elif level in ("CHANGELOG.md", "docs/adr/x.md"):  # excluded by default
         ns, uri = indexed.trunk, repo_documents.address(rid, level)
-        await _upsert(ns, uri, BODY, **own)
+        # Written as the repository's mirror writes it: its text is refused to anyone else.
+        await handle_knowledge_upsert(
+            KnowledgeUpsertInput(
+                org=INDEXED_ORG, namespace=ns, source_uri=uri, content=BODY, title="Guide", **own
+            ),
+            review_route="internal:repo-documents",
+        )
     else:  # a Loom document whose address the default exclusions name
         assert level == "adr/x.md"
         await _rules(ns, repo=indexed.name)
