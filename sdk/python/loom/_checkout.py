@@ -15,6 +15,7 @@ from typing import Literal
 from loom._section_split import hashed_sections, text_sha256
 
 GIT_TIMEOUT_S = 1.0  # one read of local refs or config; a hung git never holds a command
+LIST_TIMEOUT_S = 30.0  # a listing of a large checkout's files or changes, or a walk of its history
 # A larger file is not read, so its sections are not compared.
 LOCAL_FILE_MAX_BYTES = 1024 * 1024
 # A commit as a person or the server names one; any other text is never passed to git,
@@ -80,6 +81,47 @@ def trunk_ref(root: str | None = None) -> str:
     if git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], root) is not None:
         return "origin/main"
     return "main"
+
+
+def branch_base(root: str, base: str) -> str | None:
+    """The commit HEAD and `base` share; None when the checkout does not hold `base` or the
+    history down to it (a shallow clone)."""
+    if base.startswith("-"):  # a ref git would read as an option
+        return None
+    return git(["merge-base", "HEAD", base], root, LIST_TIMEOUT_S) or None
+
+
+def _paths(listing: str | None) -> list[str] | None:
+    return None if listing is None else [p for p in listing.split("\0") if p]
+
+
+def changed_files(root: str, since: str) -> list[str] | None:
+    """The files of the checkout at `root` added or changed since commit `since`, the
+    working tree's changes included and deletions left out, then the untracked files git
+    does not ignore; paths from the root. None when git cannot list them."""
+    changed = _paths(
+        git(
+            ["diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", since],
+            root,
+            LIST_TIMEOUT_S,
+        )
+    )
+    untracked = listed_files(root, others_only=True)
+    if changed is None or untracked is None:
+        return None
+    return list(dict.fromkeys([*changed, *untracked]))
+
+
+def listed_files(
+    cwd: str | None, paths: Sequence[str] = (), *, others_only: bool = False
+) -> list[str] | None:
+    """The files of the checkout holding `cwd` that git tracks or would (untracked and not
+    ignored), at or under `paths` (from `cwd`; all of them for none), as paths from the
+    checkout root. `others_only`: the untracked ones alone. None when git cannot list
+    them."""
+    which = ["--others"] if others_only else ["--cached", "--others"]
+    args = ["ls-files", *which, "--exclude-standard", "--full-name", "-z", "--", *paths]
+    return _paths(git(args, cwd, LIST_TIMEOUT_S))
 
 
 def commits_ahead(root: str | None, commit: str, ref: str) -> int | None:

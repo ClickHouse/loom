@@ -2643,8 +2643,8 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a suite's pending drafts: one suite's with their text (all of them,
-    the ids a publish names), the count for every suite and for one, and the ids a
-    dismissal names."""
+    the ids a publish names), the count for every suite and for one, the suites that
+    hold one with the oldest first, and the ids a dismissal names."""
     from server.knowledge.store import suite_drafts
 
     ids = ["draft-0123456789ab", "draft-ba9876543210"]
@@ -2652,6 +2652,7 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_drafts.pending(ORG, NS, "billing", ids, ch=ch)
     await suite_drafts.pending_counts(ORG, NS, ch=ch)
     await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending_suites(ORG, NS, limit=10, ch=ch)
     await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
 
 

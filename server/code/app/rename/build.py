@@ -10,6 +10,7 @@ and no table stores columns. The index answers what the parse cross-checks again
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
@@ -67,6 +68,11 @@ logger = logging.getLogger(__name__)
 
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
+# The first line of every star import: `import *`, or `import \` that a backslash continues
+# onto the star's line. One in a comment or a string matches too: it adds a read, or a
+# star_import site past MAX_FOLLOW.
+_STAR_IMPORT = r"import[[:space:]]*[*\\]"
+_STAR_GREP_PATHS = 1_000  # not a setting: importers one star grep names, far under ARG_MAX
 # (git dir, as_of, old name, the entry's path prefixes) -> the paths that hold the name
 _CANDIDATES: TtlCache[tuple[str, str, str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
     900, name="code.rename_candidates", maxsize=256
@@ -254,6 +260,10 @@ class _Build:
     parse_deadline: float = 0.0  # set when the first parse starts
     late: list[str] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
+    # the module-set files whose importers were read, and each importer the build had not
+    # read when it found it -> whether its text at as_of holds a star import
+    importers_of: set[str] = field(default_factory=set)
+    importers: dict[str, bool] = field(default_factory=dict)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -277,11 +287,16 @@ class _Build:
         assert self.ix is not None
         return replace(self.ix, includes=dict(self.includes), roots=self.roots(), indexed=self.live)
 
+    def stars(self) -> list[str]:
+        """The importers of the module set the build had not read whose text holds a star
+        import (`_star_importers`)."""
+        return sorted(p for p, star in self.importers.items() if star)
+
 
 async def build(req: Request, t: Target, head: str) -> tuple[Plan, dict[str, bytes]]:
-    """The plan of `t` at `head`, and the old content of each code candidate it read, by
-    blob id. A plan a later call may answer otherwise (no mirror yet, a parse past the
-    deadline) is served and not kept (`degradations.unkeepable`)."""
+    """The plan of `t` at `head`, and the old content of every file it read, by blob id.
+    A plan a later call may answer otherwise (no mirror yet, a parse past the deadline)
+    is served and not kept (`degradations.unkeepable`)."""
     cfg = repo_for_namespace(req.org, req.ns)
     git_dir, _why = await history_dir(cfg, clone=False)
     if not git_dir or not await holds(cfg, head):
@@ -351,7 +366,7 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         resolve=resolve,
         sources=dict(b.sources),
         texts=texts,
-        unparsed=states.unparsed | notebooks,
+        unparsed=states.unparsed | notebooks | _unchecked(b, late),
         denied=states.denied,
         late=late,
         causes=tuple(b.causes),
@@ -716,7 +731,8 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
     """The module set of the old name (a member target: of its owner) and the resolver it
     was built with, reading the files it follows up to MODULE_ROUNDS times; a file still
     asked for after that is followed and not read, so the imports through it are
-    unbound."""
+    unbound. A module target's rounds follow the files that star-import a file of its set
+    too, which its shadowing check reads (`_star_importers`)."""
     if placed.scope == "nested":
         ix = b.index()
         return _NO_MODULES, resolver(ix.includes, ix.roots, ix.indexed)
@@ -727,16 +743,83 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
     with code_span("rename.modules"):
         for _ in range(MODULE_ROUNDS):
             found, resolve = await _module_set(b, name, decls, followed)
-            if not found.follow:
+            if not member:
+                await _star_importers(b, found.paths)
+            skip = followed | {p for p, _ in found.follow}
+            code = [
+                p
+                for p in b.stars()
+                if p not in skip and assemble.file_kind(p, b.t.grammar) == "code"
+            ]
+            # as many as the follow budget leaves; the rest stay unread, `star_import` sites
+            room = max(0, MAX_FOLLOW - b.followed - len(found.follow))
+            asks = [*found.follow, *((p, ()) for p in code[:room])]
+            if not asks:
                 return found, resolve
-            await _follow(b, found.follow)
-            followed.update(p for p, _ in found.follow)
+            await _follow(b, asks)
+            followed.update(p for p, _ in asks)
         found, resolve = await _module_set(b, name, decls, followed)
         if found.follow:  # asked for past MODULE_ROUNDS: followed and not read
             found, resolve = await _module_set(
                 b, name, decls, followed | {p for p, _ in found.follow}
             )
+        if not member:  # the star importers of files the last round added stay unread
+            await _star_importers(b, found.paths)
         return found, resolve
+
+
+async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
+    """Record in `b.importers` each file the build has not read, candidates aside, whose
+    include edges reach a file of `paths`, the module set, with whether its text at as_of
+    holds a star import: the shadowing check reads every file that star-imports a file of
+    the set, those that never name the old name included (`conflicts.shadowing`). An edge
+    read cut at its bound leaves importers unchecked, so the plan is `edges_capped`. A
+    notebook is grepped too and never followed (`_unchecked`). Each grep names at most
+    _STAR_GREP_PATHS files; one that fails or runs out of time answers 503
+    (`mirror_in_time`)."""
+    new = sorted(set(paths) - b.importers_of)
+    if not new:
+        return
+    b.importers_of.update(new)
+    req = b.req
+    found, cut = await index_reads.importers(req.repo, req.org, req.ns, new)
+    if cut and "edges_capped" not in b.causes:
+        b.causes.append("edges_capped")
+    # a candidate has its facts or its own site; a notebook (`unsupported`) is grepped too
+    unread = sorted(
+        p
+        for p in found.difference(b.importers, b.facts, b.sources, b.meta)
+        if assemble.file_kind(p, b.t.grammar) != "text"
+    )
+    if not unread:
+        return
+    stars: list[str] = []
+    # on the grep's own timeout, as the blob reads are: one bound by what the build
+    # deadline leaves would answer 503 after a parse that used the window
+    with code_span("rename.stars"), mirror_in_time():
+        for part in itertools.batched(unread, _STAR_GREP_PATHS):
+            stars += await gitrepo.grep_paths(
+                b.git_dir,
+                b.head,
+                _STAR_IMPORT,
+                part,
+                limit=len(part),
+                literal_paths=True,
+                extended=True,
+            )
+    b.importers.update(dict.fromkeys(unread, False) | dict.fromkeys(stars, True))
+
+
+def _unchecked(b: _Build, late: Collection[str]) -> dict[str, tuple[str, bytes]]:
+    """A `star_import` site at line 0 of each star importer of the module set the build
+    did not parse (`_Build.stars`): a notebook, past MAX_FOLLOW or the read cap, over the
+    size limit, not UTF-8, or a parse that failed. The shadowing check did not read what
+    it binds or reads under the new name. One parsed late has its `parse_deadline` site."""
+    return {
+        p: ("star_import", b"")
+        for p in b.stars()
+        if p not in late and ((ff := b.facts.get(p)) is None or ff.status != "ok")
+    }
 
 
 async def _module_set(

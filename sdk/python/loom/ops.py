@@ -7228,8 +7228,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
     },
-    "knowledge.source.add": {"repo": ""},
-    "knowledge.source.update": {"repo": ""},
+    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
+    "knowledge.source.update": {"repo": "", "members_notified": ""},
     "knowledge.add": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
@@ -7240,6 +7240,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
+        "check_texts": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",
@@ -16149,6 +16150,15 @@ class KnowledgeInspectInput(TypedDict, total=False):
     sample_cursor: NotRequired[Optional[str]]
     document_budget_bytes: NotRequired[int]
     section_budget_bytes: NotRequired[int]
+    check_texts: NotRequired[list["CheckTextIn"]]
+
+
+class CheckTextIn(TypedDict, total=False):
+    "One Markdown file of a checkout, checked as the repository mirror would store it."
+
+    repo: Required[str]
+    repo_path: Required[str]
+    content: Required[str]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -16162,6 +16172,7 @@ class KnowledgeInspectBody(TypedDict, total=False):
     sample_cursor: NotRequired[Optional[str]]
     document_budget_bytes: NotRequired[int]
     section_budget_bytes: NotRequired[int]
+    check_texts: NotRequired[list["CheckTextIn"]]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -16183,6 +16194,7 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     hidden_text: NotRequired["HiddenTextTotals"]
     anchors: NotRequired["AnchorTotals"]
     repositories: NotRequired[list["RepoAnchorTotals"]]
+    check_results: NotRequired[list["CheckTextResult"]]
     skipped: NotRequired[list[str]]
 
 
@@ -16618,6 +16630,48 @@ class ConfirmShares(TypedDict, total=False):
     by_person: Required[int]
     by_agent: Required[int]
     agent_share: NotRequired[Optional[float]]
+
+
+class CheckTextResult(TypedDict, total=False):
+    "What one checked text holds, in the order `check_texts` sent it."
+
+    repo: Required[str]
+    repo_path: Required[str]
+    known: Required[bool]
+    selected: NotRequired[bool]
+    indexed_commit: NotRequired[str]
+    anchors: NotRequired[list["CheckTextAnchor"]]
+    warnings: NotRequired[list["CheckTextWarning"]]
+    links_broken: NotRequired[list["CheckTextLink"]]
+
+
+class CheckTextAnchor(TypedDict, total=False):
+    "One anchor of a checked text, as resolved at the trunk's indexed head."
+
+    section: Required[str]
+    anchor: Required["AnchorOut"]
+    glob_re2: NotRequired[str]
+    declared_path: NotRequired[str]
+    finding: NotRequired[Literal["", "anchor_broken"]]
+
+
+class CheckTextWarning(TypedDict, total=False):
+    "An anchor declaration a write of the text could not use (anchor_invalid)."
+
+    code: Required[str]
+    declared: Required[str]
+    channel: Required[str]
+    section: Required[str]
+    text: Required[str]
+
+
+class CheckTextLink(TypedDict, total=False):
+    "A Markdown link of a checked text to a Loom document that does not exist for you."
+
+    section: Required[str]
+    line: Required[int]
+    link: Required[str]
+    target_path: NotRequired[str]
 
 
 class KnowledgeListInput(TypedDict, total=False):
@@ -17791,6 +17845,8 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    members_notified: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
     dry_run: NotRequired[bool]
 
 
@@ -17824,6 +17880,8 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    members_notified: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
     dry_run: NotRequired[bool]
 
 
@@ -17839,6 +17897,9 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
     repo: NotRequired[str]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -17858,6 +17919,18 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     sample: NotRequired[list[str]]
     checked: NotRequired[int]
     sampled: NotRequired[bool]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    participants: NotRequired[Literal["", "available", "unavailable"]]
+    missing_scope: NotRequired[str]
+
+
+class KnowledgeSourceChannel(TypedDict, total=False):
+    "One channel of a slack source."
+
+    id: Required[str]
+    name: NotRequired[str]
+    status: NotRequired[str]
+    read_from: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -17896,6 +17969,9 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     sampled: NotRequired[bool]
     summary: NotRequired[str]
     checked_at: NotRequired[str]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    participants: NotRequired[Literal["", "available", "unavailable"]]
+    missing_scope: NotRequired[str]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -17968,6 +18044,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -18100,6 +18179,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     repo: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -18346,6 +18428,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
+    members_notified: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -18363,6 +18446,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
+    members_notified: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -18378,6 +18462,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies: NotRequired[str]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

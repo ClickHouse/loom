@@ -105,11 +105,12 @@ LABELS: dict[str, Text] = {
     ),
     "integrations/claude-code-plugin/skills/loom-code": Text(
         operation=_names(
-            "code.callers code.enclosing code.grep code.history code.impact code.outline",
-            "code.pr_check code.search code.symbol code.test_gate code.trace code.verify",
+            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
+            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
+            "code.symbol code.test_gate code.trace code.verify",
             "loom_code_ask loom_code_callers loom_code_context_pack loom_code_enclosing",
-            "loom_code_grep loom_code_impact loom_code_outline loom_code_search",
-            "loom_code_symbol loom_op",
+            "loom_code_grep loom_code_impact loom_code_outline loom_code_rename_plan",
+            "loom_code_search loom_code_symbol loom_op",
         ),
     ),
     "integrations/claude-code-plugin/skills/loom-memory": Text(
@@ -218,11 +219,12 @@ LABELS: dict[str, Text] = {
     # The three portable copies add a connection check, which names `mentor.guide`.
     "skills/loom-code": Text(
         operation=_names(
-            "code.callers code.enclosing code.grep code.history code.impact code.outline",
-            "code.pr_check code.repos code.search code.symbol code.test_gate code.trace",
-            "code.verify mentor.guide loom_code_ask loom_code_callers loom_code_context_pack",
-            "loom_code_enclosing loom_code_grep loom_code_impact loom_code_outline",
-            "loom_code_search loom_code_symbol loom_op",
+            "code.callers code.diagram code.enclosing code.grep code.history code.impact",
+            "code.outline code.pr_check code.read code.rename_plan code.repos code.search",
+            "code.symbol code.test_gate code.trace code.verify mentor.guide loom_code_ask",
+            "loom_code_callers loom_code_context_pack loom_code_enclosing loom_code_grep",
+            "loom_code_impact loom_code_outline loom_code_rename_plan loom_code_search",
+            "loom_code_symbol loom_op",
         ),
     ),
     "skills/loom-memory": Text(

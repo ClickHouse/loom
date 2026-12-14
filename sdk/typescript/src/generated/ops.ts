@@ -6333,6 +6333,12 @@ export interface KnowledgeIngestStatusOutput {
   updated_at?: string | null;
 }
 
+export interface CheckTextIn {
+  repo: string;
+  repo_path: string;
+  content: string;
+}
+
 export interface KnowledgeInspectInput {
   org: string;
   namespace: string;
@@ -6342,6 +6348,7 @@ export interface KnowledgeInspectInput {
   sample_cursor?: string | null;
   document_budget_bytes?: number;
   section_budget_bytes?: number;
+  check_texts?: CheckTextIn[];
 }
 
 export interface DocumentTotals {
@@ -6706,6 +6713,40 @@ export interface ConfirmShares {
   agent_share?: number | null;
 }
 
+export interface CheckTextResult {
+  repo: string;
+  repo_path: string;
+  known: boolean;
+  selected?: boolean;
+  indexed_commit?: string;
+  anchors?: CheckTextAnchor[];
+  warnings?: CheckTextWarning[];
+  links_broken?: CheckTextLink[];
+}
+
+export interface CheckTextAnchor {
+  section: string;
+  anchor: AnchorOut;
+  glob_re2?: string;
+  declared_path?: string;
+  finding?: "" | "anchor_broken";
+}
+
+export interface CheckTextWarning {
+  code: string;
+  declared: string;
+  channel: string;
+  section: string;
+  text: string;
+}
+
+export interface CheckTextLink {
+  section: string;
+  line: number;
+  link: string;
+  target_path?: string;
+}
+
 export interface KnowledgeInspectOutput {
   org: string;
   namespace: string;
@@ -6725,6 +6766,7 @@ export interface KnowledgeInspectOutput {
   hidden_text?: HiddenTextTotals;
   anchors?: AnchorTotals;
   repositories?: RepoAnchorTotals[];
+  check_results?: CheckTextResult[];
   skipped?: string[];
 }
 
@@ -7574,11 +7616,11 @@ export interface KnowledgeSourceAddInput {
   namespace: string;
   /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. */
   name: string;
-  /** The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases) or `recording */
+  /** The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases), `recording`  */
   kind: string;
-  /** The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear and 1-20 for notion; gdrive: {type: folder, id, recursive (default  */
+  /** The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, rec */
   items?: Array<Record<string, unknown>> | null;
-  /** Links to folders, files, documents, slides, pages, databases or projects, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (B */
+  /** Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link ref */
   links?: string[] | null;
   /** What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, */
   config?: Record<string, unknown> | null;
@@ -7594,6 +7636,10 @@ export interface KnowledgeSourceAddInput {
   mine_decisions?: boolean;
   /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
   repo?: string;
+  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recor */
+  members_notified?: boolean;
+  /** slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added */
+  backfill_days?: number | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -7611,6 +7657,16 @@ export interface KnowledgeSourceProbe {
   sample?: string[];
   checked?: number;
   sampled?: boolean;
+  channels?: KnowledgeSourceChannel[];
+  participants?: "" | "available" | "unavailable";
+  missing_scope?: string;
+}
+
+export interface KnowledgeSourceChannel {
+  id: string;
+  name?: string;
+  status?: string;
+  read_from?: string;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -7633,6 +7689,10 @@ export interface KnowledgeSourceAddOutput {
   dry_run?: boolean;
   access_rule?: KnowledgeSourceAccessRule | null;
   repo?: string;
+  channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  /** slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread */
+  notice?: string;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -7654,6 +7714,9 @@ export interface KnowledgeSourceCheckOutput {
   sampled?: boolean;
   summary?: string;
   checked_at?: string;
+  channels?: KnowledgeSourceChannel[];
+  participants?: "" | "available" | "unavailable";
+  missing_scope?: string;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -7801,6 +7864,9 @@ export interface KnowledgeSourceInspectOutput {
   worker?: KnowledgeSourceWorker | null;
   assignment?: KnowledgeSourceAssignment | null;
   exclusions?: KnowledgeSourceExclusion[];
+  channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  notice?: string;
 }
 
 export interface KnowledgeSourceListInput {
@@ -7835,6 +7901,9 @@ export interface KnowledgeSourceEntry {
   repo?: string;
   worker?: KnowledgeSourceWorker | null;
   excluded?: number;
+  channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  notice?: string;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -8055,6 +8124,8 @@ export interface KnowledgeSourceUpdateInput {
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
   repo?: string | null;
+  /** slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the */
+  members_notified?: boolean | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -8073,6 +8144,8 @@ export interface KnowledgeSourceUpdateOutput {
   copies_withheld_at?: string;
   /** With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_delete_at?: string;
+  channels?: KnowledgeSourceChannel[];
+  notice?: string;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -18710,7 +18783,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
-  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
+  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "property_equals": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
@@ -18730,7 +18803,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"include_hidden": ""} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": ""} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -18743,7 +18816,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

@@ -164,15 +164,17 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the place it shows
   // (`?collection=`, or `?place=all`), whether its Sources section is open
-  // (`?sources=open`), how a connection of the person's own worker account ended
-  // (`?worker_account=`, which the section says once and drops), the list's date range
-  // (`from`, `to`) and the filter row of its passage search (the `passage_` keys).
+  // (`?sources=open`), whether its document check is open (`?checks=1`), how a connection
+  // of the person's own worker account ended (`?worker_account=`, which the section says
+  // once and drops), the list's date range (`from`, `to`) and the filter row of its
+  // passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
     "collection",
     "place",
     "sources",
+    "checks",
     "worker_account",
     "from",
     "to",
@@ -195,9 +197,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
-  // The regression suite whose page is open, and the past revision of it on screen
-  // (`?revision=`; without it the page shows the current one).
-  "admin:suites": ["suite", "revision"],
+  // The regression suite whose page is open, the past revision of it on screen
+  // (`?revision=`; without it the page shows the current one), and the shared collection
+  // whose suites the page reads in place of the namespace's (`?suites_of=`).
+  "admin:suites": ["suite", "revision", "suites_of"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -382,15 +385,18 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
-  // The Library's open Sources section lists one namespace's sources, and how a connection
-  // of a worker account ended is about one namespace's collection.
+  // The Library's open Sources section lists one namespace's sources, its open Checks one
+  // namespace's findings, and how a connection of a worker account ended is about one
+  // namespace's collection.
   "sources",
+  "checks",
   "worker_account",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
-// and only the person's own switch of namespace leaves it.
-const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
+// and only the person's own switch of namespace leaves it, in the Library (`collection`)
+// and on the Regression suites page (`suites_of`).
+const PICK_CLEARS = [...SWITCH_CLEARS, "collection", "suites_of"];
 
 /** The namespace the current history entry was made in: the app's stamp, else the one its
  *  address names (the entry a link opened, which boot rewrites and never stamps). */
@@ -733,7 +739,7 @@ export const useStore = create<AppState>((set, get) => ({
     ),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`, `?suites_of=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.

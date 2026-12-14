@@ -102,6 +102,7 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "proposal": ("proposals show REF --namespace {ns}", ""),
     "correction": ("corrections show REF --namespace {ns}", ""),
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
+    "suite_draft": ("suites show REF --namespace {ns}", ""),
 }
 
 

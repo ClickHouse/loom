@@ -191,14 +191,16 @@ on the namespace its documents live in, so whoever reads the namespace sees wher
 documents come from; only its admins and each connected source's owner change that. Any
 shared namespace can hold sources: a team's, a shared collection, or a repository's trunk
 code namespace, whose sources' documents also carry the repository's `repo:<id>` tag so
-the repository's documentation legs read them. Four kinds are served: `gdrive`, a shared
+the repository's documentation legs read them. Five kinds are served: `gdrive`, a shared
 folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents, read with a service
 account the folders are shared to read-only, whose credential is the account's JSON key;
 `linear`, the documents of a project tracker's projects, read with a read-only API key of
 an account that sees the projects; `notion`, a page store's pages and databases, read with
 an integration that has read content access and that the pages and databases are shared
-with, whose credential is the integration's token; and `recording`, the transcripts of a
-meeting store's recordings ([recordings](#a-recording-source)). The
+with, whose credential is the integration's token; `recording`, the transcripts of a
+meeting store's recordings ([recordings](#a-recording-source)); and `slack`, named public
+channels of a Slack workspace, read with the bot token of an internal app
+([Slack channels](#a-slack-source)). The
 `knowledge_source_sync` worker pulls each source's files into the namespace's documents
 ([syncing](#syncing-a-source)); `list` says whether this deployment runs it (`enabled`,
 `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, off by default).
@@ -259,7 +261,9 @@ fields in place of a kind and content
 ([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)). For
 every kind but `recording`, Select content then takes pasted links or
 ids: a `gdrive` folder or a `notion` page or database may be given as a link. A
-`recording` source takes Zoom meeting ids instead. With pasted links, Check first shows
+`recording` source takes Zoom meeting ids instead, and a `slack` source its channels'
+links or ids, one per line, with the notice to post in them
+([a Slack source](#a-slack-source)). With pasted links, Check first shows
 what each one resolves to, then checks access. Edit items adds pasted links to a source
 or removes its items. The form checks the server's rules for those ids before Check is
 offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
@@ -2123,6 +2127,50 @@ request, as `sync_now(full=true)` does; run again while that request is unfinish
 goes on with it, so repeated runs work through a large folder rather than starting
 over.
 
+### A Slack source
+
+A `slack` source reads named public channels of one workspace through the bot token of
+an internal app the operator creates for its own Loom; the [Slack channels
+guide](../guides/slack-channels.md) has the app's manifest and every surface's steps.
+Adding one needs the namespace's `admin` and a shared credential: the `xoxb-` bot token,
+bare or as `{"bot_token": "xoxb-…"}`. Its items are channels, given as links
+(`https://<workspace>.slack.com/archives/C…`) or as `{type: channel, id: C…}`, 1 to 50.
+A message link is refused: link the channel. Each channel is read from the time it was
+added (`read_from`, which the server stamps), and `backfill_days` (0 to 365, 30 by
+default, fixed once the source is added) also reads the threads started that many days
+before; a thread started earlier is never read, even when people reply to it later.
+
+The token is checked on every probe and every turn. It must hold `channels:history` and
+`channels:read`, and may hold `users:read`, `users:read.email` and `reactions:read`; any
+other scope, an app installed for a whole Enterprise org, a rotating token and a user
+token are refused (`CREDENTIAL_REFUSED`, with the reason and the scope in `detail`), so
+a stored token can never read a private channel or a direct message, or write. Without
+`users:read` or `users:read.email` the answer says so (`participants: "unavailable"`,
+`missing_scope`). A check answers each channel's name and status (`channels`): `ok`,
+`archived`, `not_in_channel`, `channel_private`, `channel_external` (shared with another
+organisation) or `channel_not_found`. `add`, and an update that adds channels, refuse
+every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
+`detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
+
+Before a channel is read its members are told. `add` without `dry_run`, and an update
+that names channels to add, need `members_notified: true`: the caller's statement that
+they posted the notice Loom wrote in each channel. Without it the call checks the
+channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the notice in
+`detail.notice`, and writes nothing. A dry run, `add`, `update` and `list` answer the
+notice as `notice`. It names the namespace's title and the window, and says whether a
+language model reads the messages. The audit row records the statement and the notice's
+SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
+and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refuses
+`members_notified: true` with `OP_NOT_ON_MCP`, so an agent can check a Slack source and
+never confirm for a person.
+
+`add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
+until every live Loom process runs the build that knows the kind. A sync turn checks the
+token and each channel: a channel turned private, shared with another organisation or
+deleted is stopped and not asked again, and one the app left fails the turn with
+`not_in_channel: #<name>`. A `Retry-After` ends the turn `rate_limited`, and the next
+turn sends nothing before it passes.
+
 ### Syncing a project's documents
 
 A `linear` source's turn follows the rules above, with three differences. Every turn
@@ -3666,8 +3714,11 @@ verdicts their own token computes, and for a found quote the passage around it
 
 `knowledge.inspect` (viewer) reports what a namespace's documents are, which of their
 versions ClickHouse reads as live, what was extracted from them, and where their
-`knowledge.ingest` jobs stand. It reads what is stored, never parses a document, never
-calls an extractor and writes nothing. It is in the [assistant
+`knowledge.ingest` jobs stand. It reads what is stored, parses only the texts
+`check_texts` sends (a branch's Markdown files, checked against the trunk and answered in
+`check_results` alone; see [the document
+check](./living-documents.md#a-branchs-markdown-files-check_texts)), never calls an
+extractor and writes nothing. It is in the [assistant
 toolset](../reference/mcp.md#the-assistant-toolset), and the dashboard's assistant panel
 shows it as the card of its "What documents does it hold?" starter. `sample_limit` (0–100,
 default 20) bounds the listed documents and every finding's samples.
