@@ -56,7 +56,17 @@ _GET_PAST = (
 )
 _HIT_PAST = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
 # The get fields that describe the document now: null on a read at a past time.
-_GET_NOW = ("text_owner", "write_note", "stale_sections", "derived_from", "replaces")
+_GET_NOW = (
+    "text_owner",
+    "write_note",
+    "stale_sections",
+    "derived_from",
+    "replaces",
+    "protected",
+    "protected_by",
+    "protected_at",
+    "protected_prefix",
+)
 
 GIRAFFES = "Teal giraffes graze on the north ridge."
 HERONS = "Ochre herons nest by the weir."

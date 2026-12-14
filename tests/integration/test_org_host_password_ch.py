@@ -1,8 +1,8 @@
 """A password on an org host signs in only to that org's account, against a real ClickHouse
 (LOOM_CELL unset, the ClickHouse authority): one person with accounts in two orgs under one
-password signs in to the host's org whichever row the unfiltered read lists first, a host
-of an org they have no account in answers as wrong credentials, and the deployment's own
-host reads the accounts of LOOM_SELF_SIGNUP_ORG alone. Needs LOOM_CH_HOST."""
+password signs in to the host's org, a host of an org they have no account in answers
+as wrong credentials, and the deployment's own host reads the accounts of
+LOOM_SELF_SIGNUP_ORG alone. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 

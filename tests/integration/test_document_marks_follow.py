@@ -164,6 +164,7 @@ async def test_a_class_anchor_marks_an_edit_of_a_method_its_section_cites_alone(
     await indexed.follow()
     marks = await indexed.marks()
     assert set(marks) == {"Invoices"}
+    assert len(marks["Invoices"].parts) == 2
     parts = {p["channel"]: p for p in marks["Invoices"].parts}
     assert set(parts) == {"inline", "automatic"}
     for channel, name in (

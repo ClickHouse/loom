@@ -49,7 +49,8 @@ _SKIP = {
     "code.repo.add",
     "code.repo.add_branch",
     # Setting or deleting a repository group is a write, gated on admin of every member
-    # (test_repo_groups_http); code.repo_group.list is a read and stays
+    # (tests/unit/test_repo_groups_handlers.py); its refusal names the group sent, so
+    # the suite's nonce would come back as an echo. code.repo_group.list is a read and stays
     "code.repo_group.set",
     "code.repo_group.delete",
     # Asks GitHub (git ls-remote) about a repository named in
