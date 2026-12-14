@@ -355,9 +355,9 @@ def test_a_role_map_that_names_only_the_placeholder_reads_no_namespace() -> None
 
 def test_only_a_server_without_sign_in_takes_the_unscoped_org_filter() -> None:
     """The org-wide rollup's unscoped filter belongs to a server without sign-in, where no
-    context is bound. A bound context reads as a member, with a subject or without: a flat
-    one without a subject is a member of nothing. Fails when a context that names no one
-    is answered the filter of the control below."""
+    context is bound. A bound context reads by its role or as a member, with a subject or
+    without: a flat one without a subject is a member of nothing. Fails when a context that
+    names no one is answered the filter of the control below."""
     from server.auth import context
     from server.core.naming import not_reserved_sql
 
