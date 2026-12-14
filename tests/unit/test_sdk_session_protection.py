@@ -135,6 +135,17 @@ def test_ambiguous_or_unbounded_envelopes_withhold_and_protect(
     assert family.protected
 
 
+@pytest.mark.parametrize("value", [[{"mirrored": True}], '{"mirrored":true}', None, 1])
+def test_a_value_that_is_not_an_object_is_withheld_and_protects(
+    family: SessionProtection, value: object
+) -> None:
+    """An answer is one JSON object: any other value cannot be checked, so ``observe``
+    withholds it and protects the capsule."""
+    with pytest.raises(SessionProtectionUnavailable):
+        family.observe(value)
+    assert family.protected
+
+
 def test_nested_nontext_blocks_share_one_observation_work_budget(family: SessionProtection) -> None:
     blocks = [{"type": "image"}] * 4999
     with pytest.raises(SessionProtectionUnavailable):
@@ -325,15 +336,66 @@ async def test_malformed_json_is_withheld_before_typed_errors(
 
 
 @pytest.mark.asyncio
-async def test_marked_error_is_observed_before_retry(family: SessionProtection) -> None:
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+async def test_a_body_with_a_constant_that_is_not_json_is_withheld(
+    family: SessionProtection, constant: str
+) -> None:
+    """``NaN`` and the infinities are not JSON: a body that holds one is withheld as any
+    other body that does not parse, and the capsule is protected."""
+    transport = Transport("http://inert.invalid", session_protection=family)
+    transport._client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            content=f'{{"found":false,"score":{constant}}}'.encode(),
+            headers={"content-type": "application/json"},
+        )
+    )
+    try:
+        with pytest.raises(SessionProtectionUnavailable):
+            await transport.post("/v1/knowledge.get", {})
+        assert family.protected
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_a_number_of_any_size_is_read(family: SessionProtection) -> None:
+    """A number too large for a float is still JSON: the body parse and the walk's parse
+    of a text block both read it, and neither protects the capsule."""
+    transport = Transport("http://inert.invalid", session_protection=family)
+    transport._client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            content=b'{"found":false,"value":1e999}',
+            headers={"content-type": "application/json"},
+        )
+    )
+    try:
+        body = await transport.post("/v1/knowledge.get", {})
+        assert body == {"found": False, "value": float("inf")}
+        assert not family.protected
+    finally:
+        await transport.close()
+    answer = {"content": [{"type": "text", "text": '{"value":1e999}'}]}
+    assert family.observe(answer) is answer
+    assert not family.protected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"mirrored": True, "detail": {"code": "INTERNAL_ERROR", "message": "example"}},
+        {"error": {"code": -32000, "message": "example", "data": {"mirrored": True}}},
+    ],
+)
+async def test_marked_error_is_observed_before_retry(family: SessionProtection, body: dict) -> None:
     transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
     seen = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(
-            500, json={"mirrored": True, "detail": {"code": "INTERNAL_ERROR", "message": "example"}}
-        )
+        return httpx.Response(500, json=body)
 
     transport._client._transport = httpx.MockTransport(respond)
     try:

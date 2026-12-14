@@ -57,6 +57,69 @@
       "expect": "mirrored"
     },
     {
+      "name": "content-text-padded-vt-ff",
+      "envelope": { "content": [{ "type": "text", "text": "\u000b\u000c{\"mirrored\":true}\u000c\u000b" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-separators",
+      "envelope": {
+        "content": [{ "type": "text", "text": "\u001c\u001d\u001e\u001f{\"mirrored\":true}\u001f\u001e\u001d\u001c" }]
+      },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-next-line",
+      "envelope": { "content": [{ "type": "text", "text": "\u0085{\"mirrored\":true}\u0085" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-no-break-spaces",
+      "envelope": {
+        "content": [{ "type": "text", "text": "\u00a0\u2007\u202f{\"mirrored\":true}\u202f\u2007\u00a0" }]
+      },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-unicode-spaces",
+      "envelope": {
+        "content": [
+          {
+            "type": "text",
+            "text": "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2008\u2009\u200a\u205f\u3000{\"mirrored\":true}\u3000\u205f\u200a\u2009\u2008\u2006\u2005\u2004\u2003\u2002\u2001\u2000\u1680"
+          }
+        ]
+      },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-line-separators",
+      "envelope": { "content": [{ "type": "text", "text": "\u2028\u2029{\"mirrored\":true}\u2029\u2028" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-byte-order-mark",
+      "envelope": { "content": [{ "type": "text", "text": "\ufeff{\"mirrored\":true}\ufeff" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-nul",
+      "envelope": { "content": [{ "type": "text", "text": "\u0000{\"mirrored\":true}\u0000" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-mixed",
+      "envelope": {
+        "content": [{ "type": "text", "text": " \ufeff\n\u0000\t\u00a0{\"mirrored\":true}\u00a0\r\u0000 \u001c" }]
+      },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-padded-no-mark",
+      "envelope": { "content": [{ "type": "text", "text": "\u00a0{\"mirrored\":false}\u00a0" }] },
+      "expect": "clean"
+    },
+    {
       "name": "content-text-nested",
       "envelope": { "content": [{ "type": "text", "text": "{\"result\":{\"mirrored\":true}}" }] },
       "expect": "mirrored"
@@ -64,6 +127,21 @@
     {
       "name": "content-text-plain",
       "envelope": { "content": [{ "type": "text", "text": "mirrored: true" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-padding-only",
+      "envelope": { "content": [{ "type": "text", "text": "\u00a0\ufeff\u0000 \u001c" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-zero-width-space-is-text",
+      "envelope": { "content": [{ "type": "text", "text": "\u200b{" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-escape-is-text",
+      "envelope": { "content": [{ "type": "text", "text": "\u001b{" }] },
       "expect": "clean"
     },
     {
@@ -103,6 +181,26 @@
     {
       "name": "content-text-truncated-json",
       "envelope": { "content": [{ "type": "text", "text": "{\"mirrored\":true" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-padded-truncated-json",
+      "envelope": { "content": [{ "type": "text", "text": "\u0000{\"mirrored\":true" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-nan",
+      "envelope": { "content": [{ "type": "text", "text": "{\"score\":NaN}" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-infinity",
+      "envelope": { "content": [{ "type": "text", "text": "{\"score\":Infinity}" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-negative-infinity",
+      "envelope": { "content": [{ "type": "text", "text": "{\"score\":-Infinity}" }] },
       "expect": "refused"
     },
     {
