@@ -6,8 +6,9 @@ A defect these fail on: a code detail (place, name, line, commit, author, check 
 lag, error) of a repository the caller cannot read served to them, a stored repository
 id printed as a name, a check view of a repository only the document's scope names, a
 hit on a duplicate heading or below an empty-bodied heading that misses its section's
-mark, a section named by its key that reads a sibling's or the preamble's mark, or a
-section that reads fresh while its repository is not checked."""
+mark, a section named by its key that reads a sibling's or the preamble's mark, a
+section that reads fresh while its repository is not checked, or a `replaced` close
+whose history names no replacer, or names one its reader cannot read."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from typing import Any
 
 from server.code.app.repo_scope import Repository
 from server.knowledge.app import marks_read
-from server.knowledge.app.links_read import NO_LINKS
+from server.knowledge.app.links_read import NO_LINKS, PageLinks, ServedLinks
 from server.knowledge.app.marks_read import (
     AnchorView,
     DocumentMarks,
@@ -30,6 +31,7 @@ from server.knowledge.app.marks_read import (
 from server.knowledge.domain import hidden_text, mark_notes, marks, sections
 from server.knowledge.domain.anchor_check import CheckState
 from server.knowledge.domain.hidden_text import Part
+from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store.document_marks import OpenRead
@@ -489,7 +491,7 @@ def _install_reads(monkeypatch: Any, links: Any = None) -> dict[str, frozenset[s
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
     monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
-    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", {}))
+    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", PageLinks({})))
     monkeypatch.setattr(marks_read.links_read, "serve", step("sources", NO_LINKS))
     return began
 
@@ -592,13 +594,16 @@ async def test_an_empty_page_reads_nothing(monkeypatch: Any) -> None:
     assert page.docs == {} and marks_read.served(page) == {}
 
 
-def _history_page(*reads: OpenRead, reads_code: dict[str, bool] | None = None) -> list[Any]:
+def _history_page(
+    *reads: OpenRead, reads_code: dict[str, bool] | None = None, links: ServedLinks = NO_LINKS
+) -> list[Any]:
     page = PageMarks(
         org="acme",
         docs={KEY: DocumentMarks(KEY, _index(), tuple(reads), ())},
         code_reads={"widgets": True} if reads_code is None else reads_code,
         checks={"r1": _check()},
         names={"r1": "widgets"},
+        links=links,
     )
     owner = TextOwner(kind="loom")
     return marks_read.mark_outs(marks_read.served(page)[KEY], owner=owner, mode="publish")
@@ -645,6 +650,39 @@ def test_history_serves_when_and_how_each_episode_closed() -> None:
     assert part.closed is not None and part.closed.commit_author == AUTHOR
     open_out = _history_page(_read(_mark()))[0]
     assert open_out.closed is None and open_out.note
+
+
+def test_history_names_the_replacer_of_a_replaced_close_as_its_reader_may_know_it() -> None:
+    close = marks.Close(
+        how="replaced", by="human:ada", by_kind="person", channel="cli", at=AT, replaced_edge="e9"
+    )
+    m = _mark()
+    replaced = marks.close_parts(m, {p["key"] for p in m.parts}, close)
+    assert replaced is not None
+
+    def served(replacer: ServedReplacer) -> Any:
+        links = ServedLinks({}, {}, replacer_of_edge={"e9": replacer})
+        (out,) = _history_page(_read(replaced), links=links)
+        assert out.closed is not None and out.parts[0].closed is not None
+        got = out.closed.replaced_by
+        assert got is not None and out.parts[0].closed.replaced_by == got
+        return got.model_dump()
+
+    new = ServedReplacer(True, NS, "doc://new.md", "doc://new.md", "New")
+    assert served(new) == {
+        "readable": True,
+        "namespace": NS,
+        "source_uri": "doc://new.md",
+        "title": "New",
+    }
+    assert served(ServedReplacer(False)) == {
+        "readable": False,
+        "namespace": "",
+        "source_uri": "",
+        "title": "",
+    }
+    (text,) = _history_page(_read(_closed_by_text()), links=ServedLinks({}, {}))
+    assert text.closed is not None and text.closed.replaced_by is None
 
 
 def test_history_redacts_a_close_commit_for_non_readers() -> None:
@@ -711,7 +749,7 @@ async def test_history_reads_the_episodes_beside_the_open_marks(monkeypatch: Any
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
     monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
-    monkeypatch.setattr(marks_read.links_read, "page_links", step("links", {}))
+    monkeypatch.setattr(marks_read.links_read, "page_links", step("links", PageLinks({})))
     monkeypatch.setattr(marks_read.links_read, "serve", step("sources", NO_LINKS))
     page = await marks_read.marks_for("acme", [KEY], history=True)
     assert began["history"] == frozenset() and began["tracking"] >= {"marks", "history"}

@@ -126,8 +126,13 @@ async def test_a_metadata_write_inserts_no_parse_row(monkeypatch: pytest.MonkeyP
     assert _inserts(ch) == []
 
 
+def _unlinked(ch: RecordingCH) -> RecordingCH:
+    """A delete reads its document's edges to end its replaces links."""
+    return ch.on("FROM loom.document_links", [])
+
+
 async def test_deletes_run_in_the_same_waves(monkeypatch: pytest.MonkeyPatch) -> None:
-    ch = _ch(monkeypatch)
+    ch = _unlinked(_ch(monkeypatch))
     planner = _Planner().install(monkeypatch)
     ctxs = [_ctx(i, deleted=True) for i in range(150)]
     await document_effects.after_delete_many(ctxs)
@@ -143,7 +148,7 @@ async def test_deletes_run_in_the_same_waves(monkeypatch: pytest.MonkeyPatch) ->
 async def test_a_failed_plan_defers_only_its_document_and_each_is_counted_by_outcome(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = _ch(monkeypatch)
+    ch = _unlinked(_ch(monkeypatch))
     failed = {"doc://d1.md": RuntimeError("index read failed")}
     _Planner(failed, current=frozenset({"doc://d3.md"})).install(monkeypatch)
     counted: list[tuple[str, int]] = []

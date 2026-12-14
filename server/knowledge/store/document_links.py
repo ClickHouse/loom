@@ -48,6 +48,7 @@ COLUMNS = (
     "version",
 )
 _DERIVED_FROM: tuple[Kind, ...] = ("derived_from",)
+BOTH_KINDS: tuple[Kind, ...] = ("derived_from", "replaces")
 EDGES_PER_DOCUMENT = 60  # not a setting: 50 derived_from and 10 replaces a document
 NAMING_MAX = 10_000  # not a setting: the edges naming some documents one read takes
 _HISTORY_MAX = 10_000  # not a setting: every version of one document's edges
@@ -173,14 +174,17 @@ async def naming(
     kind: Kind,
     limit: int,
     per_target: int | None = None,
+    include_ended: bool = False,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
-    """S2: the live edges of `kind` whose newest version names one of `targets`, at most
-    `limit` however many statements the list takes: keys from the reverse table's point
-    ranges, decided on this table's newest versions, the exact address matched (a key
-    collision names nothing). With `per_target`, at most that many of each target's, the
-    first by declaring address, so one target cannot take another's share of `limit`."""
+    """S2: the live edges of `kind` whose newest version names one of `targets` (or every
+    such edge with `include_ended`: a history names ended ones), at most `limit` however
+    many statements the list takes: keys from the reverse table's point ranges, decided on
+    this table's newest versions, the exact address matched (a key collision names
+    nothing). With `per_target`, at most that many of each target's, the first by declaring
+    address, so one target cannot take another's share of `limit`."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
+    live = "" if include_ended else " AND tombstoned_at IS NULL"
     each, bound = "", {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
@@ -195,9 +199,9 @@ async def naming(
                   SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
                   WHERE org = {{org:String}}
                     AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
-                    AND kind = {{kind:String}} AND tombstoned_at IS NULL)
-              AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}
-              AND tombstoned_at IS NULL{each}
+                    AND kind = {{kind:String}}{live})
+              AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
+              {each}
             LIMIT {{limit:UInt32}}
             """,
             {
@@ -219,6 +223,29 @@ def _naming_widths(pair: tuple[tuple[str, str], tuple[str, int]]) -> tuple[int, 
     """What a target adds to `naming`'s two list parameters: its key, then its address."""
     target, key = pair
     return ch_params.rendered_width(key), ch_params.rendered_width(target)
+
+
+async def replaced(
+    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """S2 for replaces: those of `docs` a live replaces edge names."""
+    edges = await naming(org, docs, kind="replaces", limit=NAMING_MAX, ch=ch)
+    return {(e["target_namespace"], e["target_uri"]) for e in edges}
+
+
+# S5: `AND` the documents of the listed namespaces ({ns:Array(String)}) that no live
+# replaces edge names. Keys come from the reverse table's (org, target_namespace) range,
+# decided on this table's newest versions; the replacer's liveness is not joined (a live
+# edge implies a live replacer).
+REPLACED_TARGETS_SQL = f"""
+    AND (namespace, source_uri) NOT IN (
+        SELECT target_namespace, target_uri FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND kind = 'replaces'
+          AND target_namespace IN {{ns:Array(String)}} AND tombstoned_at IS NULL
+          AND (org, namespace, source_uri, kind, edge_id) IN (
+              SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
+              WHERE org = {{org:String}} AND target_namespace IN {{ns:Array(String)}}
+                AND kind = 'replaces' AND tombstoned_at IS NULL))"""
 
 
 async def indexed_keys(

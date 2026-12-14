@@ -1,13 +1,14 @@
-"""The read side of the pages built from other documents: a page of documents' edges,
-and what one reader may know of their sources (FR-37, FR-37a).
+"""The read side of document links: a page of documents' edges, and what one reader may
+know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 
-`page_links` reads the edges the documents declare; `serve` decides, in one readability
-read for every source on the page and one title read for the readable live ones, what
-each edge says to the reader: a source they cannot read, or one that is no longer
-available, is named by its state alone. `page_served` does both for a read of marks, and
-a failed read serves the page without its sources. `derived_from` serves the same
-sources to a read without marks, and `derived_into` lists the readable live pages built
-from a document.
+`page_links` reads the edges the documents declare and the replaces edges naming them;
+`serve` decides, in one readability read for every document those name and one read of
+the live ones, what each edge says to the reader: a source they cannot read, or one that
+is no longer available, is named by its state alone, and so is a replacer they cannot
+read. `page_served` does both for a read of marks, and a failed read serves the page
+without its sources and replacers. `derived_from` serves the same sources to a read
+without marks, `derived_into` lists the readable live pages built from a document, and
+`replacers` each document's live replacer.
 """
 
 from __future__ import annotations
@@ -15,17 +16,23 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
 from server.core import ch_params
 from server.core.error_summary import error_summary
-from server.knowledge.api.models_anchors import DerivedFromOut, DerivedIntoOut
+from server.knowledge.api.models_anchors import (
+    DerivedFromOut,
+    DerivedIntoOut,
+    ReplacedByOut,
+    ReplacesOut,
+)
 from server.knowledge.app import link_targets
 from server.knowledge.app.link_targets import Address
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain import marks
-from server.knowledge.domain.mark_notes import ServedSource
+from server.knowledge.domain.document_links import Kind
+from server.knowledge.domain.mark_notes import ServedReplacer, ServedSource
 from server.knowledge.domain.marks import Part
 from server.knowledge.store import document_links, document_marks, documents
 from server.knowledge.store.document_links import LinkRow
@@ -39,12 +46,25 @@ DERIVED_INTO_LISTED = 100  # not a setting: the pages built from a document insp
 
 
 @dataclass(frozen=True)
+class PageLinks:
+    """The edges a page of documents declares, by document, and the replaces edges naming
+    one of them."""
+
+    declared: Mapping[Key, Sequence[LinkRow]]
+    naming: Sequence[LinkRow] = ()
+
+
+@dataclass(frozen=True)
 class ServedLinks:
     """A page's edges as one reader is told them."""
 
-    by_edge: Mapping[str, ServedSource]  # edge id -> its source
-    derived_from: Mapping[Key, tuple[str, ...]]  # page -> its live edges' ids
-    read: bool = True  # False: the read failed, and the pages' sources are unknown
+    by_edge: Mapping[str, ServedSource]  # derived_from edge id -> its source
+    derived_from: Mapping[Key, tuple[str, ...]]  # page -> its live derived_from edges' ids
+    read: bool = True  # False: the read failed: the pages' sources and replacers are unknown
+    replaced_by: Mapping[Key, ServedReplacer] = field(default_factory=dict)
+    replaces: Mapping[Key, tuple[ReplacesOut, ...]] = field(default_factory=dict)
+    # replaces edge id -> its replacer, live or not: what a `replaced` close names
+    replacer_of_edge: Mapping[str, ServedReplacer] = field(default_factory=dict)
 
     def sources_total(self, key: Key) -> int:
         return len(self.derived_from.get(key, ()))
@@ -76,14 +96,36 @@ LINKS_UNREAD = ServedLinks({}, {}, read=False)
 
 
 async def page_links(
-    org: str, docs: Sequence[Key], *, include_ended: bool = False
-) -> dict[Key, list[LinkRow]]:
-    """The derived_from edges each of `docs` declares: its live ones, or with
-    `include_ended` each edge's newest version (a history names ended ones)."""
+    org: str,
+    docs: Sequence[Key],
+    *,
+    include_ended: bool = False,
+    replaces: bool = False,
+    replaced_by: bool = False,
+) -> PageLinks:
+    """The derived_from edges each of `docs` declares, and with `replaces` its replaces
+    edges: its live ones, or with `include_ended` each edge's newest version (a history
+    names ended ones). With `replaced_by`, the replaces edges naming one of `docs`, the
+    same way."""
+    kinds: tuple[Kind, ...] = document_links.BOTH_KINDS if replaces else ("derived_from",)
+    rows, naming = await asyncio.gather(
+        document_links.of_documents(org, docs, kinds=kinds, include_ended=include_ended),
+        _naming(org, docs, include_ended=include_ended) if replaced_by else _nothing(),
+    )
     out: dict[Key, list[LinkRow]] = defaultdict(list)
-    for r in await document_links.of_documents(org, docs, include_ended=include_ended):
+    for r in rows:
         out[(r["namespace"], r["source_uri"])].append(r)
-    return dict(out)
+    return PageLinks(dict(out), naming)
+
+
+async def _naming(org: str, docs: Sequence[Key], *, include_ended: bool = False) -> list[LinkRow]:
+    return await document_links.naming(
+        org, docs, kind="replaces", limit=document_links.NAMING_MAX, include_ended=include_ended
+    )
+
+
+async def _nothing() -> list[LinkRow]:
+    return []
 
 
 def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]) -> ServedSource:
@@ -104,37 +146,136 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
 
 
 async def _titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
-    """The titles of the live documents of `targets`, a read per form field's worth."""
+    """The live documents among `targets`, each with its title, a read per form field's
+    worth."""
     rows = [
         r for part in ch_params.chunks(targets) for r in await documents.page_documents(org, part)
     ]
     return {(r["namespace"], r["source_uri"]): r["title"] for r in rows}
 
 
-async def serve(org: str, derived: Mapping[Key, Sequence[LinkRow]]) -> ServedLinks:
-    """What the reader may know of every edge of `derived`: one readability read for
-    every source, one title read for the readable ones."""
-    edges = [e for rows in derived.values() for e in rows]
+def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:
+    return [e for e in rows if e["kind"] == kind]
+
+
+async def serve(org: str, links: PageLinks) -> ServedLinks:
+    """What the reader may know of every edge of `links`: one readability read for every
+    document they name, one read of the live ones among the readable ones and the
+    replacers (a replacer must be live to be served)."""
+    edges = [e for rows in links.declared.values() for e in rows]
     targets = {(e["target_namespace"], e["target_uri"]) for e in edges if e["target_key"]}
-    if not targets:
+    replacers = {(e["namespace"], e["source_uri"]) for e in links.naming}
+    if not targets | replacers:
         readable: set[Address] = set()
-        titles: dict[Address, str] = {}
+        live: dict[Address, str] = {}
     else:
-        readable = await link_targets.readable(org, targets)
-        titles = await _titles(org, sorted(readable))
-    by_edge = {e["edge_id"]: _served(e, readable, titles) for e in edges}
-    live = {
+        readable = await link_targets.readable(org, targets | replacers)
+        live = await _titles(org, sorted(readable | replacers))
+    derived = {k: _of_kind(rows, "derived_from") for k, rows in links.declared.items()}
+    by_edge = {e["edge_id"]: _served(e, readable, live) for rows in derived.values() for e in rows}
+    sources = {
         k: tuple(e["edge_id"] for e in rows if e["tombstoned_at"] is None)
         for k, rows in derived.items()
     }
-    return ServedLinks(by_edge, {k: v for k, v in live.items() if v})
+    replaces = {
+        k: _replaces(_of_kind(rows, "replaces"), readable, live)
+        for k, rows in links.declared.items()
+    }
+    return ServedLinks(
+        by_edge,
+        {k: v for k, v in sources.items() if v},
+        replaced_by=_replaced_by(links.naming, readable, live),
+        replaces={k: v for k, v in replaces.items() if v},
+        replacer_of_edge={e["edge_id"]: _replacer(e, readable, live) for e in links.naming},
+    )
 
 
-async def page_served(org: str, docs: Sequence[Key], *, include_ended: bool = False) -> ServedLinks:
-    """`serve` of the edges `docs` declare (`page_links`); LINKS_UNREAD when a read failed,
-    after a degradation note."""
+def _replaced_by(
+    naming: Sequence[LinkRow], readable: set[Address], live: Mapping[Address, str]
+) -> dict[Key, ServedReplacer]:
+    """Each replaced document's replacer: of the live ones with a live edge, one the
+    reader reads first, then the newest edge."""
+
+    def rank(e: LinkRow) -> tuple[bool, int, str]:
+        return ((e["namespace"], e["source_uri"]) in readable, int(e["version"]), e["edge_id"])
+
+    chosen: dict[Key, LinkRow] = {}
+    for e in naming:
+        target = (e["target_namespace"], e["target_uri"])
+        if e["tombstoned_at"] is not None or (e["namespace"], e["source_uri"]) not in live:
+            continue
+        if target not in chosen or rank(e) > rank(chosen[target]):
+            chosen[target] = e
+    return {t: _replacer(e, readable, live) for t, e in chosen.items()}
+
+
+def _replacer(edge: LinkRow, readable: set[Address], live: Mapping[Address, str]) -> ServedReplacer:
+    at = (edge["namespace"], edge["source_uri"])
+    if at not in readable:
+        return ServedReplacer(False)
+    shown = rules.display(*at, edge["target_namespace"])
+    return ServedReplacer(True, at[0], at[1], shown, live.get(at, ""))
+
+
+def _replaces(
+    rows: Sequence[LinkRow], readable: set[Address], live: Mapping[Address, str]
+) -> tuple[ReplacesOut, ...]:
+    """A document's live replaces edges on the wire: the readable ones by address, then
+    the others."""
+    out = []
+    for e in rows:
+        if e["tombstoned_at"] is not None:
+            continue
+        target = (e["target_namespace"], e["target_uri"])
+        declared_by = cast(Literal["field", "frontmatter"], e["declared_by"])
+        if not e["target_key"] or target not in readable:
+            out.append(ReplacesOut(readable=False, declared_by=declared_by))
+            continue
+        out.append(
+            ReplacesOut(
+                readable=True,
+                declared_by=declared_by,
+                namespace=target[0],
+                source_uri=target[1],
+                title=live.get(target, ""),
+                live=target in live,
+            )
+        )
+    return tuple(sorted(out, key=lambda r: (not r.readable, r.namespace, r.source_uri)))
+
+
+def replaced_by_out(r: ServedReplacer | None) -> ReplacedByOut | None:
+    """A replacer on the wire."""
+    if r is None:
+        return None
+    return ReplacedByOut(
+        readable=r.readable, namespace=r.namespace, source_uri=r.source_uri, title=r.title
+    )
+
+
+async def replacers(org: str, docs: Sequence[Key]) -> Mapping[Key, ServedReplacer]:
+    """Each of `docs` a live document replaces: that replacer, as the reader may know of
+    it (`serve`). One reverse read for all of `docs`, at most `NAMING_MAX` edges; none
+    when a read failed, after a degradation note."""
+    if not docs:
+        return {}
     try:
-        return await serve(org, await page_links(org, docs, include_ended=include_ended))
+        return (await serve(org, PageLinks({}, await _naming(org, docs)))).replaced_by
+    except Exception as e:  # noqa: BLE001 — a failed links read leaves the replacers out, never the rows
+        degradations.partial("knowledge", "links_unread", error_summary(e))
+        return {}
+
+
+async def page_served(
+    org: str, docs: Sequence[Key], *, include_ended: bool = False, replaces: bool = False
+) -> ServedLinks:
+    """`serve` of the edges `docs` declare and the replaces edges naming them
+    (`page_links`); LINKS_UNREAD when a read failed, after a degradation note."""
+    try:
+        links = await page_links(
+            org, docs, include_ended=include_ended, replaces=replaces, replaced_by=True
+        )
+        return await serve(org, links)
     except Exception as e:  # noqa: BLE001 — a failed links read leaves the sources out, never the marks
         degradations.partial("knowledge", "links_unread", error_summary(e))
         return LINKS_UNREAD
@@ -166,7 +307,7 @@ async def derived_from(org: str, docs: Sequence[Key]) -> dict[Key, list[DerivedF
     edges."""
     derived = await page_links(org, docs)
     served, held = await asyncio.gather(
-        serve(org, derived), document_marks.open_of_documents(org, list(derived))
+        serve(org, derived), document_marks.open_of_documents(org, list(derived.declared))
     )
     return {
         k: derived_from_out(served.sources(k, marks.open_source_parts(held.get(k, ()))))

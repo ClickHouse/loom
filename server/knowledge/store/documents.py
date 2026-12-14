@@ -1025,6 +1025,16 @@ def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
     )
 
 
+def not_replaced_sql(exclude_replaced: bool) -> str:
+    """S5's term over the `org` and `ns` parameters when `exclude_replaced`, else ''."""
+    if not exclude_replaced:
+        return ""
+    # Imported here: the links store imports this module.
+    from server.knowledge.store.document_links import REPLACED_TARGETS_SQL
+
+    return REPLACED_TARGETS_SQL
+
+
 def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
     """' AND <term>' for the term `exclude` returns over `namespace` and `source_uri`,
     which sets its values in `params`; '' for no `exclude` or an empty term."""
@@ -1113,6 +1123,7 @@ async def list_with_chunk_counts(
     order: str = "ingested",
     cursor: Position | None = None,
     limit: int = 50,
+    exclude_replaced: bool = False,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     property_equals: Mapping[str, str] | None = None,
     hidden: Collection[HiddenFilter] = (),
@@ -1122,7 +1133,8 @@ async def list_with_chunk_counts(
     with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
     of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
-    `hidden` keeps the hidden-text documents it names (`hidden_sql`).
+    `exclude_replaced` leaves out the documents a live replaces edge names. `hidden` keeps
+    the hidden-text documents it names (`hidden_sql`).
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
     `property_equals` keeps the documents whose current parse record holds every pair,
@@ -1162,6 +1174,7 @@ async def list_with_chunk_counts(
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
     extra_where += property_equals_sql(params, org, namespaces, property_equals)
+    extra_where += not_replaced_sql(exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -1199,6 +1212,7 @@ async def directory_entries(
     tag_filter: TagFilter | None = None,
     tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
+    exclude_replaced: bool = False,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DirectoryEntry]:
@@ -1226,6 +1240,7 @@ async def directory_entries(
         tags_none=tags_none,
         dated=dated,
     )
+    where += not_replaced_sql(exclude_replaced)
     where += excluded_sql(params, exclude)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.

@@ -1,7 +1,8 @@
-"""What a page of knowledge hits says of the code its sections describe and of the
-documents it was built from: each hit's code state, the anchors that left fresh, its
-changed sources, where its text is fixed and the note that words it, and stale hits
-ranked below their fresh peers by the memory rule (`code_change.rank_down`)."""
+"""What a page of knowledge hits says of the code its sections describe, of the
+documents it was built from and of the document that replaces it: each hit's code state,
+the anchors that left fresh, its changed sources, its replacer, where its text is fixed
+and the note that words it, and stale or replaced hits ranked below their fresh peers by
+the memory rule (`code_change.rank_down`)."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from server.knowledge.app.code_readers import repo_display_names
 from server.knowledge.app.hit_documents import page_rows, stored_at
 from server.knowledge.app.marks_read import EMPTY_VIEW, Key, SectionView, ServedDocumentMarks
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.mark_notes import ServedPart
+from server.knowledge.domain.mark_notes import ServedPart, ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, text_owner
 from server.knowledge.store.documents import PageDocument
@@ -112,7 +113,9 @@ def _moved(p: ServedPart) -> CodeLink | None:
     )
 
 
-def _set_fields(hit: _SearchHit, view: SectionView, owner: TextOwner) -> None:
+def _set_fields(
+    hit: _SearchHit, view: SectionView, owner: TextOwner, replacer: ServedReplacer | None
+) -> None:
     # a returned part reads fresh: it names nothing to check
     parts = [
         p for m in view.marks if m.cause == "code" for p in m.open_parts if p.state != "returned"
@@ -132,12 +135,14 @@ def _set_fields(hit: _SearchHit, view: SectionView, owner: TextOwner) -> None:
         for p in m.open_parts
         if p.source is not None
     ]
+    hit.replaced_by = links_read.replaced_by_out(replacer)
     hit.stale_note = mark_notes.hit_note(
         view.marks,
         view.checks,
         owner=owner,
         mode=mark_notes.write_mode(owner),
         draft_clears=False,
+        replaced_by=replacer,
     )
 
 
@@ -148,9 +153,10 @@ def apply(
     *,
     order: str,
 ) -> list[_SearchHit]:
-    """Set each hit's text owner, code fields, note and use guidance; in relevance order,
-    move each hit whose section ranks lower below its fresh peers. A page whose marks
-    were not read serves every hit's code as unknown. Answers the hits in served order."""
+    """Set each hit's text owner, code fields, replacer, note and use guidance; in
+    relevance order, move each hit whose section ranks lower, or that a live document
+    replaces, below its fresh peers. A page whose marks were not read serves every hit's
+    code as unknown. Answers the hits in served order."""
     marks = page.marks
     demoted: list[bool] = []
     for hit in hits:
@@ -165,18 +171,20 @@ def apply(
             )
             demoted.append(False)
             continue
-        view = _view(hit, row, marks.get(key))
-        _set_fields(hit, view, owner)
+        doc = marks.get(key)
+        view = _view(hit, row, doc)
+        replacer = doc.replaced_by if doc is not None and row is not None else None
+        _set_fields(hit, view, owner, replacer)
         lowering = next((m for m in view.marks if m.demotes), None)
         hit._lowered_by = lowering.section_key if lowering is not None else None
-        doc = marks.get(key)
         hit.use_guidance = document_guidance(
             hit.source_class,
             hit._source_state,
             code_state=view.code_state,
             built_from=doc.built_from if doc is not None and row is not None else None,
+            replaced=replacer is not None,
         )
-        demoted.append(view.demotes)
+        demoted.append(view.demotes or replacer is not None)
     return _demoted(hits, demoted) if order == "relevance" else hits
 
 

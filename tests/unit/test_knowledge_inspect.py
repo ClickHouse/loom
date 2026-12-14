@@ -390,7 +390,10 @@ class Stubs:
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
         # The reads behind a listed document's links: it names none and none names it.
-        self.answers |= {"page_links": {}, "serve": ki.links_read.NO_LINKS}
+        self.answers |= {
+            "page_links": ki.links_read.PageLinks({}),
+            "serve": ki.links_read.NO_LINKS,
+        }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
 

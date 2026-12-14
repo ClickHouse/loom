@@ -3,13 +3,14 @@
 `marks_for` reads in two dependent rounds of concurrent statements: the open marks and
 the parse records first, then, from the repositories and code namespaces those name, the
 sections that track code, whether the caller reads each repository, and each
-repository's check state; the documents' edges to the documents they were built from
-are read and served beside them (`links_read.page_served`), and a failed links read
-leaves the sources out and the marks in. `served` turns what it read into the reader's
-view: it is the one place that leaves out a repository's code details (places, names,
-lines, commits, authors, check commits, lag, errors) for a caller who cannot read that
-repository, and it runs no statement. `section_view` is what one search hit's section
-reads as, and `section_view_by_key` what a section named by its key reads as.
+repository's check state; the documents' edges to the documents they were built from,
+and the live documents that replace them, are read and served beside them
+(`links_read.page_served`), and a failed links read leaves the sources and replacers out
+and the marks in. `served` turns what it read into the reader's view: it is the one place
+that leaves out a repository's code details (places, names, lines, commits, authors,
+check commits, lag, errors) for a caller who cannot read that repository, and it runs no
+statement. `section_view` is what one search hit's section reads as, and
+`section_view_by_key` what a section named by its key reads as.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from server.knowledge.api.models_anchors import (
     MarkOut,
     PartOut,
     PlaceOut,
+    ReplacesOut,
     ServedCloseHow,
 )
 from server.knowledge.app import check_state, links_read
@@ -45,6 +47,7 @@ from server.knowledge.domain.mark_notes import (
     ServedMark,
     ServedPart,
     ServedPlace,
+    ServedReplacer,
     ServedSource,
     WriteMode,
 )
@@ -145,7 +148,7 @@ class PageMarks:
     checks: Mapping[str, CheckState]  # repo id -> its check state
     names: Mapping[str, str]  # repo id -> its display name (trunk code namespace)
     owners: Mapping[str, str] = field(default_factory=dict)  # repo id -> owner/name
-    links: ServedLinks = NO_LINKS  # the documents' sources, as the caller may know of them
+    links: ServedLinks = NO_LINKS  # their sources and replacers, as the caller may know of them
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,8 @@ class ServedDocumentMarks:
     tracking: tuple[AnchorView, ...]
     checks: Mapping[str, CheckView]  # by repo id
     sources: tuple[ServedSource, ...] | None = ()  # its live edges' sources; None: unread
+    replaced_by: ServedReplacer | None = None  # the live document that replaces it
+    replaces: tuple[ReplacesOut, ...] = ()  # read only when `marks_for` was asked
 
     @property
     def built_from(self) -> SourceState | None:
@@ -195,16 +200,18 @@ async def marks_for(
     tracking: bool = True,
     history: bool = False,
     repos: Collection[str] = (),
+    replaces: bool = False,
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements, and beside them what the
-    reader may know of the documents' sources; `repos` adds repositories whose check
-    state and readability are read with no document naming them. Without `tracking` (a
-    get, an outline or a history, whose answer names no tracking section) round two
-    reads only for the repositories the code marks name and `repos`; a page where nothing
-    names a repository has no round two. With `history`, each document's marks are its
-    episodes, open and closed, newest first, at most HISTORY_MAX + 1 (`with_history`),
-    and its ended edges are read too."""
+    reader may know of the documents' sources and of the live documents that replace
+    them; `repos` adds repositories whose check state and readability are read with no
+    document naming them. Without `tracking` (a get, an outline or a history, whose answer
+    names no tracking section) round two reads only for the repositories the code marks
+    name and `repos`; a page where nothing names a repository has no round two. With
+    `history`, each document's marks are its episodes, open and closed, newest first, at
+    most HISTORY_MAX + 1 (`with_history`), and its ended edges are read too; with
+    `replaces`, the documents each replaces are read too."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
@@ -213,7 +220,7 @@ async def marks_for(
         return PageMarks(org, {}, {}, {}, names, owners)
     page, links = await asyncio.gather(
         _code_marks(org, keys, names, owners, repos, tracking=tracking, history=history),
-        links_read.page_served(org, keys, include_ended=history),
+        links_read.page_served(org, keys, include_ended=history, replaces=replaces),
     )
     return replace(page, links=links)
 
@@ -345,9 +352,17 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
             label = declared_label(doc.index, rid)
             checks[rid] = check_view(state, label, readable=False)
     open_parts = marks.open_source_parts(r.mark for r in doc.marks)
-    sources = page.links.sources(doc.key, open_parts) if page.links.read else None
+    links = page.links
+    sources = links.sources(doc.key, open_parts) if links.read else None
     return ServedDocumentMarks(
-        doc.key, doc.index, tuple(served_marks), doc.tracking, checks, sources
+        doc.key,
+        doc.index,
+        tuple(served_marks),
+        doc.tracking,
+        checks,
+        sources,
+        links.replaced_by.get(doc.key),
+        links.replaces.get(doc.key, ()),
     )
 
 
@@ -422,7 +437,8 @@ def _place(p: Place | None) -> ServedPlace | None:
     return ServedPlace(p["path"], p["name"], int(p["start_line"]), int(p["end_line"]))
 
 
-def _close_of(p: Part, readable: bool) -> ServedClose | None:
+def _close_of(page: PageMarks, p: Part, readable: bool) -> ServedClose | None:
+    """How `p` closed; a `replaced` close with the document whose link closed it."""
     if p["closed_at"] is None:
         return None
     return ServedClose(
@@ -435,6 +451,7 @@ def _close_of(p: Part, readable: bool) -> ServedClose | None:
         revision=int(p["revision"]),
         commit=p["commit"] if readable else "",
         commit_author=p["commit_author"] if readable else "",
+        replaced_by=page.links.replacer_of_edge.get(p["replaced_edge"]),
     )
 
 
@@ -466,7 +483,7 @@ def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
         was=_place(p["was"]) if readable else None,
         opened_at=parsed_at(p["opened_at"]),
         returned_at=parsed_at(p["returned_at"]) if p["returned_at"] else None,
-        closed=_close_of(p, readable),
+        closed=_close_of(page, p, readable),
         source=source,
     )
 
@@ -611,6 +628,7 @@ def _close_out(c: ServedClose | None) -> CloseOut | None:
         revision=c.revision,
         commit=c.commit,
         commit_author=c.commit_author,
+        replaced_by=links_read.replaced_by_out(c.replaced_by),
     )
 
 
