@@ -6,15 +6,24 @@ import type { Identity } from "../api";
 import { amendMemory } from "../api/memoryLifecycle";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
+import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { AMEND_OP_ABSENT, AMEND_STALE, amendedToast } from "../lib/pastTimeWords";
 import { toast } from "./Toast";
 import { Alert, fieldError } from "./ui";
 
 /** The codes of a refusal that concerns the corrected text; any other 422 concerns the period. */
 const TEXT_CODES = new Set(["CHAR_LIMIT_EXCEEDED", "BLACKLISTED"]);
 
-type Refusal = { field: "period" | "text" | "form"; line: string };
+/** `stale`: the server refused the hash sent, so the row on screen is no longer current. */
+type Refusal = { field: "period" | "text" | "form"; line: string; stale?: boolean };
 
 function refusal(err: unknown): Refusal {
+  // The value moved since the drawer read it: the hash sent names a text no longer current.
+  if (err instanceof ApiError && err.status === 409 && err.code === "PRECONDITION_FAILED")
+    return { field: "form", line: AMEND_STALE, stale: true };
+  // memory.amend answers a missing key with `amended: false`, so a 404 with no code is a
+  // server that does not serve the op.
+  if (isOpAbsentNotMissing(err)) return { field: "form", line: AMEND_OP_ABSENT };
   const line = errorLine(err);
   if (!(err instanceof ApiError) || err.status !== 422) return { field: "form", line };
   return { field: TEXT_CODES.has(err.code) ? "text" : "period", line };
@@ -24,15 +33,23 @@ function refusal(err: unknown): Refusal {
  * History's "Correct a past period": memory.amend records the corrected text for a past
  * period of the key and keeps the current text. `id` is the row's own identity, so a key
  * live under several writers is not ambiguous. `onAmended` runs once the correction is in.
+ * `headSha256` goes with the call, so a value the reader never saw is not amended over;
+ * `onStale` runs when the server refuses it as moved, and the form stays open as typed.
  */
 export function AmendPastPeriod({
   id,
   memoryKey,
+  headSha256,
   onAmended,
+  onStale,
 }: {
   id: Identity;
   memoryKey: string;
+  /** The hash of the value the drawer shows; none when the row carries none. */
+  headSha256?: string;
   onAmended: () => void;
+  /** The value changed since it was read: the caller reads the row and its versions again. */
+  onStale: () => void;
 }) {
   const field = useId();
   const [open, setOpen] = useState(false);
@@ -55,12 +72,19 @@ export function AmendPastPeriod({
     setBusy(true);
     setRefused(null);
     try {
-      const answer = await amendMemory(id, memoryKey, { from: from.trim(), to: to.trim() }, text, reason.trim());
+      const answer = await amendMemory(
+        id,
+        memoryKey,
+        { from: from.trim(), to: to.trim() },
+        text,
+        reason.trim(),
+        headSha256,
+      );
       if (!answer.amended) {
         setRefused({ field: "form", line: "No live memory carries this key any more." });
         return;
       }
-      toast("Corrected the period", "ok");
+      toast(amendedToast(answer.head_valid_from), "ok");
       setOpen(false);
       setFrom("");
       setTo("");
@@ -68,7 +92,9 @@ export function AmendPastPeriod({
       setReason("");
       onAmended();
     } catch (err) {
-      setRefused(refusal(err));
+      const refused = refusal(err);
+      setRefused(refused);
+      if (refused.stale) onStale();
     } finally {
       setBusy(false);
     }
@@ -113,7 +139,7 @@ export function AmendPastPeriod({
         The current text is kept. If the period ends after the current text's start, or the text has no known start,
         that start moves to the end of the period.
       </p>
-      {at("form") && <Alert state="danger" text={at("form") ?? ""} />}
+      {at("form") && <Alert role="alert" state="danger" text={at("form") ?? ""} />}
       <div className="flex justify-end gap-2">
         <Button type="secondary" htmlType="button" disabled={busy} onClick={() => setOpen(false)}>
           Cancel
