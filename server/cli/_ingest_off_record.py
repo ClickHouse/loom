@@ -119,17 +119,25 @@ def _closing_turns(
     return out
 
 
-def kept_turns(turns: list[ExportTurn], view: OffView) -> tuple[list[ExportTurn], int]:
+def kept_turns(
+    turns: list[ExportTurn], view: OffView, said: Sequence[str] | None = None
+) -> tuple[list[ExportTurn], int]:
     """The turns to send and how many were off the record (the plugin's `keptTurns`). A
     user turn whose first line is a switch loses that line, and an `off-record` line is
     dropped whole, as is the loom-switch skill's body; a turn inside a recorded span is
     off, except the text typed after the `on-record` that ended it. An `off-record` line
     no span accounts for (its prompt hook did not run) keeps what follows off until an
     `on-record` line; one a span accounts for is off as far as the span reaches, since the
-    bare `on-record` that ended it may leave no turn."""
+    bare `on-record` that ended it may leave no turn. `said`, one per turn, is the text a
+    switch is read from (default: each turn's content), and a switch turn keeps the rest
+    of it."""
     record = view.record
     ms = [turn_ms(t.ts) for t in turns]
-    switches = [switch_word(t.content) if t.role == "user" else None for t in turns]
+    texts = said if said is not None else [t.content for t in turns]
+    switches = [
+        switch_word(text) if t.role == "user" else None
+        for t, text in zip(turns, texts, strict=True)
+    ]
     closers = _closing_turns(turns, ms, switches, record) if record else set()
     kept: list[ExportTurn] = []
     off = 0

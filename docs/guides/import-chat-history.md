@@ -197,17 +197,19 @@ rest are read.
 
 A Claude Code or Codex session's turns are the person's prompts, the assistant's text,
 and the rows Claude Code writes as user turns: the body of a slash command or a skill the
-person ran, and the notes of an active goal (`Goal check-in: …`). A pasted image is an
-`[image: <media type>]` line, with its URL after the type when it was given by URL, and
-the images a tool returned are one `tool` turn,
+person ran, and the notes of an active goal (`Goal check-in: …`). In a Claude Code
+session, a pasted image is an `[image: <media type>]` line, with its URL after the type
+when it was given by URL, and the images a tool returned are one `tool` turn,
 `[image: <N> image results returned by a tool]` (for one image,
-`[image: 1 image result returned by a tool]`). Left out are tool calls and their other
-results, a subagent's turns, the summary a compaction writes, hook feedback, the caveat
-Claude Code writes before a local command's output, a row Claude Code writes that opens
-with a `loom:` switch (only the person's own prompt turns the record off or on), the
-blocks the client wraps around a prompt (`<system-reminder>`, `<command-name>`, bash
-mode's `<bash-input>` and `<bash-stdout>`), and the `AGENTS.md` instructions Codex sends
-as a user message.
+`[image: 1 image result returned by a tool]`). A `loom:` switch is read from a prompt's
+text, so an image pasted before it does not hide it. An image in a Codex session leaves
+no line, and a Codex message of images alone is not a turn. Left out are tool calls and
+their other results, a subagent's turns, the summary a compaction writes, hook feedback,
+the caveat Claude Code writes before a local command's output, a row Claude Code writes
+that opens with a tag or with a `loom:` switch (only the person's own prompt turns the
+record off or on), the blocks the client wraps around a prompt (`<system-reminder>`,
+`<command-name>`, bash mode's `<bash-input>` and `<bash-stdout>`), and the `AGENTS.md`
+instructions Codex sends as a user message.
 
 ## One file
 

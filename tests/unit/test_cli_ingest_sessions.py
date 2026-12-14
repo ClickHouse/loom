@@ -828,6 +828,33 @@ def test_a_client_row_sets_no_switch_and_the_switch_skill_body_is_dropped(
     ]
 
 
+def test_an_image_pasted_before_a_switch_line_does_not_hide_it(home: Path, srv: Server) -> None:
+    """A switch is read from a prompt's text blocks, as the plugin's `keptObjs` reads it, so
+    the `[image: …]` line of an image pasted before `loom: off-record` is not the line read:
+    the prompt is off whether its hook did not run or recorded the span a moment after it."""
+    at = times(6)
+    turns = [
+        ("user", "loom: off-record\nthe secret"),
+        ("assistant", "noted"),
+        ("user", "more secret"),
+        ("assistant", "kept"),
+        ("user", "loom: on-record\nback"),
+        ("assistant", "welcome"),
+    ]
+    path = write_claude_session(home, "s1", turns, start=at[0])
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png"}}
+    for i in (0, 4):
+        rows[i]["message"]["content"] = [image, {"type": "text", "text": turns[i][1]}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [("user", "back"), ("assistant", "welcome")]
+    write_session_record(home, "s1", spans=[(ms(at[0]) + 500, ms(at[4]))])
+    srv.requests.clear()
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [("user", "back"), ("assistant", "welcome")]
+
+
 def test_a_recorded_switch_line_is_off_as_far_as_its_span(home: Path, srv: Server) -> None:
     """An `off-record` line a span accounts for (the span starts within the plugin's skew
     after it) is off as far as the span reaches: the bare `on-record` that ended the span
