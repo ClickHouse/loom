@@ -1487,13 +1487,13 @@ that cross the stores](#statements-that-cross-the-stores)):
 
 ### How a table moves
 
-Tables move only in a Postgres-mode deployment. A deployment that opts into Postgres
-while it holds memory under the ClickHouse authority moves its memory first with the
-authority migration command, then, with the same mover, the tables of every wave already
-shipped, before its first Postgres-mode boot. The layout depends on it: `memory` is
-derived from `memory_current`, `shared` and records join the journal, and the code-link
-worker reads `memory_revisions`. A ClickHouse-only deployment moves no table, and every
-build keeps the ClickHouse-only path.
+Tables move only in a Postgres-mode deployment. A deployment whose ClickHouse records
+the `clickhouse` authority moves to Postgres with the [authority
+migration](authority-migration.md) command, which a process configured for Postgres
+names on that record. The layout depends on it: `memory` is derived from
+`memory_current`, `shared` and records join the journal, and the code-link worker reads
+`memory_revisions`. A ClickHouse-only deployment moves no table, and every build keeps
+the ClickHouse-only path.
 
 A move is one table, or a group that flips together: the tables one statement reads in
 one store, and the tables a cache reads with the counter that invalidates it
@@ -1509,9 +1509,13 @@ the first wave's pull request designs it.
 A wave that ships in the first release after 1.4 moves its tables in that release's
 [full stop](../operations/upgrades.md#the-full-stop-from-14): the new build's migration
 step, at its first boot or in `loom migrate`, moves them while no process serves, so
-requirement 2's window, requirement 3's acknowledgements and requirement 7's
-availability budget do not apply to it, and the rest of each requirement does. A move
-made in a later release rolls, with N-1 serving beside N, and meets all of them:
+requirement 2's window, requirement 3's acknowledgements, and requirement 7's
+availability budget, pre-copy and cache bound do not apply to it, and the rest do. A
+deployment that moves to Postgres after a wave has shipped moves that wave's tables with
+the same mover inside the authority migration's freeze, with the source's writes stopped
+and before its first Postgres-mode boot, so requirement 2's window and requirement 3's
+acknowledgements do not apply to it either. A move made in a later release rolls, with
+N-1 serving beside N, and meets all of them:
 
 1. **One authority at a time.** Until a table's flip, every build reads, decides, claims
    and writes it on ClickHouse exactly as today, and no reader serves a Postgres copy.
@@ -1598,15 +1602,15 @@ made in a later release rolls, with N-1 serving beside N, and meets all of them:
    ClickHouse-only path stays. A fresh Postgres-mode install records every move as
    flipped and has the refusing views, the shape of an upgraded deployment.
 
-In Postgres mode every caller of `server/core/leases.py` takes a `loom.leases` row
-instead of a key of `loom._migration_lock`, and the keys no request path takes stay in
-KeeperMap in both modes ([leases](#leases)). Among them, the probe and nonce keys the
-`loom cell` commands write ([cells](cells.md)) prove the ClickHouse service is the
-cell's own and live, and are checked at boot (`require_keeper` in `server/boot.py`) and
-by `loom doctor`. A ClickHouse-only deployment keeps every key in KeeperMap, and
-`run_pass` in `server/workers/keeper_sweep.py` sweeps the dead ones. `idempotency` does
-not move: under the Postgres authority every idempotent write op records in Postgres
-already (`server/transport/gates.py`), identity and admin ops included. A table that a
+The probe and nonce keys the `loom cell` commands write ([cells](cells.md)) prove the
+ClickHouse service is the cell's own and live, so they stay in KeeperMap in both modes
+with the other keys no request path takes ([leases](#leases)), and a ClickHouse-only
+deployment keeps every key there. `_migration_lock` stays a KeeperMap table, checked at
+boot (`require_keeper` in `server/boot.py`) and by `loom doctor`, and `run_pass` in
+`server/workers/keeper_sweep.py` sweeps its dead keys in both modes and, in Postgres
+mode, the dead `loom.leases` rows too. `idempotency` does not move: under the Postgres
+authority every idempotent write op records in Postgres already
+(`server/transport/gates.py`), identity and admin ops included. A table that a
 Postgres-mode deployment deletes rather than moves while a build still reads or feeds it
 retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
 N-1 may read it, and a later release drops it in that mode alone.
