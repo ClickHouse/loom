@@ -293,81 +293,88 @@ test("a subagent's loom: off-record row sets no span and holds back no turn afte
   removeTmp(dir);
 });
 
-test("an off-record line after a pasted image holds off the prompt and what follows it", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-image-"));
-  const transcript = path.join(dir, "t.jsonl");
-  const ms = (s) => Date.UTC(2026, 0, 1, 0, 0, s);
-  const at = (s) => new Date(ms(s)).toISOString();
-  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
-  // The image block comes first, so the prompt's content reads "[image: image/png]" first.
-  const pasted = (uuid, s, text) => ({
-    type: "user",
-    uuid,
-    timestamp: at(s),
-    message: { content: [image, { type: "text", text }] },
-  });
-  const said = (uuid, s, text) => ({
-    type: "assistant",
-    uuid,
-    timestamp: at(s),
-    message: { content: [{ type: "text", text }] },
-  });
-  const rows = [
-    { type: "user", uuid: "u0", timestamp: at(0), message: { content: "prompt 0" } },
-    said("a1", 1, "reply 1"),
-    pasted("u2", 2, "loom: off-record\nOFF-SECRET in the prompt"),
-    said("a3", 3, "OFF-SECRET in the reply"),
-    { type: "user", uuid: "u4", timestamp: at(4), message: { content: "OFF-SECRET typed later" } },
-    pasted("u5", 5, "loom: on-record\nback"),
-    said("a6", 6, "welcome"),
-  ];
-  fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const home = { env: { HOME: dir } };
-  // The prompt hook stamps its span and its end a moment after each switch row.
-  const end = ms(5) + 300;
-  writeDurable(durablePath("sessions", "conv-img-hook", home), {
-    ...newRecord({ session_id: "conv-img-hook" }, ms(0), "claude-code"),
-    ever_off: true,
-    spans: [[ms(2) + 300, end]],
-    closes: [[end, restKey("back")]],
-  });
-  await withLoom(async (url, appended) => {
-    const env = hostEnv({
-      PATH: process.env.PATH,
-      HOME: dir,
-      TMPDIR: dir,
-      LOOM_BASE_URL: url,
-      LOOM_API_KEY: fakeToken(),
+const pngBlock = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+// The block Claude Code writes before a prompt typed with a file open in the IDE.
+const ideFileBlock = {
+  type: "text",
+  text: "<ide_opened_file>The user opened the file /w/app.py in the IDE. This may or may not be related to the current task.</ide_opened_file>",
+};
+
+for (const [what, lead] of [
+  ["a pasted image", pngBlock],
+  ["an IDE's open-file block", ideFileBlock],
+]) {
+  test(`an off-record line after ${what} holds off the prompt and what follows it`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-lead-"));
+    const transcript = path.join(dir, "t.jsonl");
+    const ms = (s) => Date.UTC(2026, 0, 1, 0, 0, s);
+    const at = (s) => new Date(ms(s)).toISOString();
+    // The lead block comes first, so the prompt's content does not start with its text.
+    const user = (uuid, s, blocks) => ({ type: "user", uuid, timestamp: at(s), message: { content: blocks } });
+    const said = (uuid, s, text) => ({
+      type: "assistant",
+      uuid,
+      timestamp: at(s),
+      message: { content: [{ type: "text", text }] },
     });
-    env.LOOM_CONV_SETTLE_MS = "0";
-    // With the span the prompt hook recorded, and with none (its hook did not run).
-    for (const sid of ["conv-img-hook", "conv-img-no-hook"]) {
-      await stop(env, { session_id: sid, transcript_path: transcript, cwd: dir });
-      // The flusher writes the cursor once every append landed.
-      assert.ok(await until(() => fs.existsSync(path.join(dir, `loom-conv-${sid}.offset`))), sid);
-      const sent = appended.bodies
-        .map((b) => JSON.parse(b))
-        .filter((b) => b.thread_id === sid)
-        .map((b) => [b.msg_id, b.content])
-        .sort();
-      assert.deepEqual(
-        sent,
-        [
-          ["a1", "reply 1"],
-          ["a6", "welcome"],
-          ["u0", "prompt 0"],
-          ["u5", "back"],
-        ],
-        sid,
+    const rows = [
+      // A prompt with an image and no switch keeps the image's line.
+      user("u0", 0, [pngBlock, { type: "text", text: "prompt 0" }]),
+      said("a1", 1, "reply 1"),
+      user("u2", 2, [lead, { type: "text", text: "loom: off-record\nOFF-SECRET in the prompt" }]),
+      said("a3", 3, "OFF-SECRET in the reply"),
+      { type: "user", uuid: "u4", timestamp: at(4), message: { content: "OFF-SECRET typed later" } },
+      user("u5", 5, [lead, { type: "text", text: "loom: on-record\nback" }]),
+      said("a6", 6, "welcome"),
+    ];
+    fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const home = { env: { HOME: dir } };
+    // The prompt hook stamps its span and its end a moment after each switch row.
+    const end = ms(5) + 300;
+    writeDurable(durablePath("sessions", "conv-lead-hook", home), {
+      ...newRecord({ session_id: "conv-lead-hook" }, ms(0), "claude-code"),
+      ever_off: true,
+      spans: [[ms(2) + 300, end]],
+      closes: [[end, restKey("back")]],
+    });
+    await withLoom(async (url, appended) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: fakeToken(),
+      });
+      env.LOOM_CONV_SETTLE_MS = "0";
+      // With the span the prompt hook recorded, and with none (its hook did not run).
+      for (const sid of ["conv-lead-hook", "conv-lead-no-hook"]) {
+        await stop(env, { session_id: sid, transcript_path: transcript, cwd: dir });
+        // The flusher writes the cursor once every append landed.
+        assert.ok(await until(() => fs.existsSync(path.join(dir, `loom-conv-${sid}.offset`))), sid);
+        const sent = appended.bodies
+          .map((b) => JSON.parse(b))
+          .filter((b) => b.thread_id === sid)
+          .map((b) => [b.msg_id, b.content])
+          .sort();
+        assert.deepEqual(
+          sent,
+          [
+            ["a1", "reply 1"],
+            ["a6", "welcome"],
+            ["u0", "[image: image/png]\nprompt 0"],
+            ["u5", "back"],
+          ],
+          sid,
+        );
+      }
+      assert.equal(
+        appended.bodies.some((b) => b.includes("OFF-SECRET")),
+        false,
       );
-    }
-    assert.equal(
-      appended.bodies.some((b) => b.includes("OFF-SECRET")),
-      false,
-    );
-    // The line the prompt hook did not see is kept as a span of the record.
-    const noted = readDurable(durablePath("sessions", "conv-img-no-hook", home));
-    assert.deepEqual(noted.value?.spans, [[ms(2), ms(5)]]);
+      // The line the prompt hook did not see is kept as a span of the record.
+      const noted = readDurable(durablePath("sessions", "conv-lead-no-hook", home));
+      assert.deepEqual(noted.value?.spans, [[ms(2), ms(5)]]);
+    });
+    removeTmp(dir);
   });
-  removeTmp(dir);
-});
+}

@@ -35,7 +35,15 @@ import {
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
-import { isSwitchRow, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
+import {
+  isSwitchRow,
+  keptTurns,
+  noteLineSpans,
+  offView,
+  parseSwitch,
+  personRow,
+  promptText,
+} from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 import { fileSize, readLinesFrom } from "../lib/transcript.mjs";
 import { appendTurn, journalCursorPath, readJournal, readJournalCursor, rowsSince } from "../lib/turn-journal.mjs";
@@ -72,15 +80,15 @@ function turnFrom(obj) {
       const image = toolImageTurn(msg.content);
       return image && { ...image, ...at };
     }
+    // A switch row keeps only the text its switch is read from, as `keptObjs`
+    // reads a row, so neither an image nor an IDE's open-file block before
+    // `loom: off-record` hides the switch.
+    const typed = promptText(msg.content);
+    if (parseSwitch(typed).kind) return { role: "user", content: typed, ...at };
     const content = contentText(msg.content).trim();
     // Skip empties and system-injected/meta turns (<command…>, <system…>).
     if (!content || content.startsWith("<")) return null;
-    // A switch row keeps only its text blocks, as `keptObjs` reads a row, so
-    // an image pasted before `loom: off-record` cannot hide the switch.
-    const typed = Array.isArray(msg.content)
-      ? contentText(msg.content.filter((b) => b?.type === "text")).trim()
-      : content;
-    return { role: "user", content: isSwitchRow(typed) ? typed : content, ...at };
+    return { role: "user", content, ...at };
   }
   if (obj.type === "assistant" && Array.isArray(msg.content)) {
     const text = contentText(msg.content).trim();

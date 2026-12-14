@@ -56,6 +56,11 @@ const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
 const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
 const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
+// The context a client writes before or around a typed prompt: the IDE's open
+// file and selection, a system reminder, Codex's environment and instructions.
+// The skill's command echo (`<command-name>`) is not context: SKILL_ECHO_RE reads it.
+const INJECTED_CONTEXT_RE =
+  /<(system-reminder|ide_opened_file|ide_selection|ide_context|environment_context|user_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi;
 
 // --- the words the person and the agent read ----------------------------------
 
@@ -431,26 +436,31 @@ export function keptTurns(turns, view) {
   return out;
 }
 
-/** A raw transcript row's user text (Claude Code or Codex shape), or null for another row. */
-function userText(o) {
-  if (o?.type === "user" && o.message) {
-    const c = o.message.content;
-    if (typeof c === "string") return c;
-    return Array.isArray(c)
-      ? c
-          .filter((b) => b?.type === "text" && typeof b.text === "string")
-          .map((b) => b.text)
-          .join("\n")
-      : "";
-  }
-  const p = o?.payload;
-  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) {
-    return p.content
-      .filter((b) => b?.type === "input_text" && typeof b.text === "string")
-      .map((b) => b.text)
+/** The text a prompt's switch is read from: a string, or the text blocks
+ *  (`text`, Codex `input_text`) of its content, each trimmed and joined by
+ *  newlines, without the context blocks a client writes around a prompt.
+ *  Neither a pasted image nor an IDE's open-file block before
+ *  `loom: off-record` hides the switch. */
+export function promptText(content) {
+  let text = "";
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    text = content
+      .filter((b) => (b?.type === "text" || b?.type === "input_text") && typeof b.text === "string")
+      .map((b) => b.text.trim())
+      .filter(Boolean)
       .join("\n");
   }
-  if (p?.type === "user_message") return String(p.message ?? "");
+  return text.replace(INJECTED_CONTEXT_RE, "").trim();
+}
+
+/** A raw transcript row's user text (Claude Code or Codex shape, read by
+ *  `promptText`), or null for another row. */
+function userText(o) {
+  if (o?.type === "user" && o.message) return promptText(o.message.content);
+  const p = o?.payload;
+  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) return promptText(p.content);
+  if (p?.type === "user_message") return promptText(String(p.message ?? ""));
   return null;
 }
 

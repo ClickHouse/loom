@@ -24,6 +24,7 @@ import {
   offView,
   parseSwitch,
   promptKey,
+  promptText,
   restKey,
   stripSwitch,
 } from "../lib/session-switches.mjs";
@@ -677,6 +678,31 @@ test("keptObjs keeps whole raw rows of both hosts and drops every switch row", (
   ];
   const kept = keptObjs(objs, view);
   assert.deepEqual(kept, [objs[0], objs[3]]);
+});
+
+test("promptText reads a prompt's text blocks without the context a client writes around them", () => {
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } };
+  const text = (t) => ({ type: "text", text: t });
+  const ide = text("<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>");
+  const selection = '<ide_selection path="/w/a.py">line 3</ide_selection>';
+  assert.equal(promptText(" loom: off-record \n"), "loom: off-record");
+  assert.equal(promptText([image, text(" loom: off-record\nX ")]), "loom: off-record\nX");
+  assert.equal(promptText([ide, text("loom: off-record\nX")]), "loom: off-record\nX");
+  assert.equal(promptText([text(`${selection}\nloom: on-record`), image]), "loom: on-record");
+  assert.equal(
+    promptText([{ type: "input_text", text: "<environment_context>cwd</environment_context>" }, text("hi")]),
+    "hi",
+  );
+  // The skill's command echo is no context: it stays, for isSwitchRow to read.
+  const echo = "<command-name>/clickhouse-loom:loom-switch</command-name>\n<command-args>off-record</command-args>";
+  assert.equal(promptText([text(echo)]), echo);
+  assert.equal(promptText(null), "");
+  // A raw row with such a block before its switch is a switch row and takes the session off.
+  const objs = [
+    { type: "user", timestamp: at(1000), message: { content: [ide, text("loom: off-record\nOFF-TEXT")] } },
+    { type: "assistant", timestamp: at(1100), message: { content: [text("OFF-TEXT")] } },
+  ];
+  assert.deepEqual(keptObjs(objs, view0), []);
 });
 
 test("a subagent's prompt or injected text is no switch of the person's", () => {
