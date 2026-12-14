@@ -167,12 +167,12 @@ function readTab(): QueueTab | null {
 
 export function ReviewQueue() {
   const identity = useIdentity();
-  // Probe whether the niche sub-tabs (Learnings, Exceptions, and Auto-resolved below) have
+  // Probe whether the two niche sub-tabs (Learnings, Exceptions) have
   // any content before showing them. Learnings is empty by default in
   // single-user / dev mode. Exceptions fills only when an admin allows a
   // pair, of conflicting memories or of definitions. Hiding empty sub-tabs until they have
-  // content reduces noise; they reappear at the next probe (a namespace load, or an allow
-  // for Exceptions).
+  // content reduces noise; they reappear at the next probe (a namespace load, or for
+  // Exceptions an allow).
   // The probe's answers seed the panels, so opening a tab does not ask the same question
   // a second time.
   const [probedLearnings, setProbedLearnings] = useState<LearningEntry[] | null>(null);
