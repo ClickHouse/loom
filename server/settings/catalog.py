@@ -6595,7 +6595,7 @@ class StorageSettings(BaseModel):
     # leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`).
     pg_lease_margin_seconds: float = Field(default=1.0, ge=0)
     # Revisions a waiting admission publishes itself for a writer that stopped before
-    # publishing them; the delivery worker publishes the rest.
+    # publishing them; the publication lanes publish the rest.
     pg_admission_help_rows: int = Field(default=20, ge=1)
     # Milliseconds a read or a check waits for earlier commits in its scope to reach
     # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
@@ -6608,26 +6608,31 @@ class StorageSettings(BaseModel):
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Seconds the writing request holds its revisions' delivery; past it, the delivery
-    # worker or a waiting admission in the namespace publishes them instead.
+    # Seconds the writing request holds its revisions' delivery; past it, a publication
+    # lane or a waiting admission in the namespace publishes them instead.
     pg_request_lease_seconds: int = Field(default=5, ge=1)
     # Average ms between a process's publication flushes (one insert per table each),
     # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
+    # Also the ms between the starts of a publication lane's passes.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=250, ge=0, le=2000)
+    # Publication lanes a cell runs, which publish the revisions a request did not; a
+    # process holds at most this many divided by the live processes, rounded up.
+    pg_publish_lanes: int = Field(default=2, ge=1)
     # Seconds the delivery workers hold a memory revision's or a knowledge document's
     # delivery before another may take it; also how long the conflict resolver sets aside
     # a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
     # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
-    # sweep workers run whatever it says.
+    # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
+    # workers). The retention sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
     # Seconds between delivery and retention sweep passes that found nothing.
     pg_delivery_idle_interval_seconds: int = 10
-    # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
-    # and the revisions one payload clearing batch checks.
+    # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
+    # one delivery pass publishes, the rows one retention sweep batch deletes, and the
+    # revisions one payload clearing batch checks.
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Seconds between a retention sweep's walks from the head of its index, which find the
     # rows left below its cursor (one a concurrent sweep skipped, a job saved with an

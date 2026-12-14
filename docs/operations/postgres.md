@@ -444,34 +444,21 @@ or search document (`targets` holds 1 or 2) and its revision is its key's live h
 `memory.search` of its namespace answers with `memory.search: writes_parked` in `degraded`;
 a search with a time field does so for any revision that owes its memory row (`targets`
 holds 1) and whose payload is not cleared
-([search](../architecture/storage-authority.md#search)). This statement retries one (never a
-reconcile hold, which `loom reconcile` releases itself):
+([search](../architecture/storage-authority.md#search)). Once what refused them is fixed,
+`loom deliveries release --parked --apply` makes the parked deliveries due again with their
+attempts at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts
+them). It leaves out the deliveries `loom reconcile` holds, which it releases itself, and
+those whose payload was cleared (below).
 
-```sql
-UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …
-```
+A publish that ends its process (out of memory on a huge value) counts as an attempt when a
+lane takes its claim over (`last_error` `stopped mid-publish`): at the limit the revision is
+parked, or, when all it still owes is its search document, gets a stub the embedding worker
+fills.
 
-Once the [payload clearing](../architecture/storage-authority.md#payload-clearing) pass
-has run, a build without `010_revision_delivered_at.sql` cannot send a revision whose
-payload was cleared: while such a build serves, a retry leaves those out, adding this to
-its `WHERE` (one primary-key probe per delivery):
-
-```sql
-AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r
-                WHERE r.org = memory_deliveries.org
-                  AND r.namespace = memory_deliveries.namespace
-                  AND r.seq = memory_deliveries.seq
-                  AND r.row IS NULL)
-```
-
-A publish that ends the worker process (out of memory on a huge value) counts as an
-attempt when the next pass takes its claim over (`last_error` `stopped mid-publish`):
-at the limit the revision is parked, or, when all it still owes is its search
-document, gets a stub the embedding worker fills.
-
-A publish that runs past its ClickHouse statement deadline counts as the rows' own
-failure, since ClickHouse still answers: after a slowdown that parked healthy
-revisions, the retry statement above with `WHERE attempts >= …` retries them all.
+A send that ClickHouse does not answer by its deadline counts nothing unless the revision
+was sent alone and other inserts landed meanwhile (`last_error` `no answer to a send of this
+row alone while other inserts landed`), so a ClickHouse that is down or hangs every insert
+parks no revision ([delivery](../architecture/storage-authority.md#delivery)).
 
 One parked with `last_error` `payload cleared, nothing to send` is a version whose
 payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)

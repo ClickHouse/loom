@@ -15,14 +15,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
+import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import pg, pg_lease, rmt_carry
-from server.core.ch_writes import batched_insert_settings
+from server.core.ch_writes import batched_insert_settings, partition_blocks
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -44,6 +46,69 @@ from server.observability import pg_pipeline
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# A row's partition in a table (`partition_of`).
+Partition = Callable[[Mapping[str, Any]], Hashable]
+# The tables a delivery's send inserts into.
+SENT_TABLES = ("memory", "audit_log", "memory_embeddings")
+_MONTH = re.compile(r"toYYYYMM\(\s*(\w+)\s*\)")
+_COLUMN = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()")
+# When a send of publication rows last landed whole in this process (monotonic): the
+# evidence a send with no outcome is judged by (`landed_since`).
+_landed_at = -math.inf
+
+
+def note_landed() -> None:
+    """A send of publication rows landed whole: ClickHouse takes inserts now."""
+    global _landed_at
+    _landed_at = time.monotonic()
+
+
+def landed_since(started: float) -> bool:
+    """Whether a send landed whole in this process since `started` (monotonic)."""
+    return _landed_at > started
+
+
+def partition_of(key: str) -> Partition | None:
+    """A row's partition under a table's partition key (`system.tables.partition_key`),
+    for `partition_blocks`; None for an unpartitioned table. Each column the key names
+    stands for itself, and one under `toYYYYMM` for its month: two rows that differ in
+    no such value share a partition, so a block of at most 100 of these spans at most 100
+    partitions, whatever the key computes from them."""
+    if key.strip() in ("", "tuple()"):
+        return None
+    months = sorted(set(_MONTH.findall(key)))
+    columns = sorted(set(_COLUMN.findall(_MONTH.sub("", key))))
+
+    def partition(row: Mapping[str, Any]) -> Hashable:
+        return (
+            *(str(row.get(c) or "")[:7] for c in months),
+            *(row.get(c) for c in columns),
+        )
+
+    return partition
+
+
+async def read_partitions() -> dict[str, Partition | None]:
+    """Each sent table's partition, from its live partition key
+    (`table_rebuild.live_layout`): what a publication lane reads once at its start."""
+    from server.core.schema.migrate import client
+    from server.core.schema.table_rebuild import live_layout
+
+    def keys() -> dict[str, str]:
+        ch = client(connect_timeout_s=5, retries=False, session=False)
+        try:
+            return {t: getattr(live_layout(ch, t), "partition_key", "") for t in SENT_TABLES}
+        finally:
+            ch.close()
+
+    return {t: partition_of(k) for t, k in (await asyncio.to_thread(keys)).items()}
+
+
+def blocks(rows: list[dict[str, Any]], partition: Partition | None) -> list[list[dict[str, Any]]]:
+    """`rows` in one insert, or for a partitioned table in blocks of at most 100
+    partitions (`partition_blocks`)."""
+    return [rows] if partition is None else partition_blocks(rows, partition)
 
 
 class WriterNotWired(RuntimeError):
@@ -183,6 +248,7 @@ async def publish_rows(
     deadline: float,
     retried: bool,
     ch: _CHClient | None = None,
+    partitions: Mapping[str, Partition | None] | None = None,
 ) -> BaseException | None:
     """The memory rows and the audit rows of these deliveries into ClickHouse, then
     each target cleared under its holder's token. The audit rows are already durable
@@ -191,13 +257,21 @@ async def publish_rows(
     fails the call; the audit rows' error is returned, for the delivery worker to count
     once its search documents are in (LOOM_PG_DELIVERY_MAX_ATTEMPTS). `retried`: an
     earlier attempt may have stored some of the audit rows, which are not inserted
-    again."""
+    again. `partitions`: a partitioned table's rows go in blocks (`blocks`)."""
     ch = ch or _default_client()
+    split = partitions or {}
+
+    async def memory_rows() -> None:
+        for block in blocks([dict(r) for r in rows], split.get("memory")):
+            await insert_memory_versions(block, ch=ch, published=True)
+
+    async def audit_rows() -> None:
+        for block in blocks([dict(a) for a in audits], split.get("audit_log")):
+            await insert_audit_rows(block, ch=ch, retried=retried)
+
     with pg_lease.leased(deadline):
         memory_done, audit_done = await asyncio.gather(
-            insert_memory_versions(rows, ch=ch, published=True),
-            insert_audit_rows(audits, ch=ch, retried=retried),
-            return_exceptions=True,
+            memory_rows(), audit_rows(), return_exceptions=True
         )
     if isinstance(memory_done, BaseException):
         raise memory_done

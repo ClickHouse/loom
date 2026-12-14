@@ -521,6 +521,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         (idempotency, "sweep_expired", "expired_age"),
         (pg_memory, "sweep_erasure_evidence", "erasure_evidence_age"),
         (pg_memory, "sweep_settled", "settled_age"),
+        (pg_memory, "sweep_staged", "staged_age"),
         (pg_documents, "sweep_erasure_evidence", "erasure_evidence_age"),
         (pg_documents, "sweep_settled", "settled_age"),
         (pg_jobs, "expire", "expired_age"),
@@ -543,7 +544,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
     [
         (
             "server.memory.workers.pg_retention_sweep",
-            ["expired_keys", "expired_evidence", "swept_settled"],
+            ["expired_keys", "expired_evidence", "swept_settled", "swept_staged"],
         ),
         (
             "server.knowledge.workers.pg_retention_sweep",

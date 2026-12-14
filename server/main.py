@@ -39,7 +39,7 @@ from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
 from server.knowledge.app.extractors import capabilities_refresh_loop
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
-from server.memory.app import embedder_calibration
+from server.memory.app import embedder_calibration, pg_lanes
 from server.observability import get_emitter, loop_lag
 from server.operations.capabilities import operation_rows
 from server.operations.registry import retains_no_payload
@@ -121,6 +121,8 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
         with contextlib.suppress(TimeoutError):
             # not a setting: one shutdown step
             await asyncio.wait_for(mcp_runs.drain_ledger_writes(), 5.0)
+        # The publication lanes end their passes and give up their slots.
+        await pg_lanes.stop()
         await boot.drain_writes()
         # The judge emits a cost event and posts scores: it stops before the
         # emitter and the score queue drain, and both before the HTTP clients close.
@@ -342,6 +344,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
     boot.build_embedder()
+    # Postgres mode: this process's share of the publication lanes.
+    pg_lanes.start()
     if lease.held:
         supervisor.start_all()
     else:
