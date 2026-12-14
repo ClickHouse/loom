@@ -544,6 +544,12 @@ ROW_LIVE_NAMED = (
     "SELECT count(*) FROM loom.leases "
     "WHERE name = ANY($1::text[]) AND renewed_at + make_interval(secs => ttl_s) >= now()"
 )
+# The names under a prefix renewed within a window, live or not: presence rows whose
+# holder may have restarted (`names_renewed_within`).
+ROW_RENEWED_WITHIN = (
+    "SELECT name FROM loom.leases "
+    "WHERE starts_with(name, $1) AND renewed_at >= now() - make_interval(secs => $2)"
+)
 ROW_SWEEP = (
     "DELETE FROM loom.leases "
     "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour'"
@@ -645,6 +651,16 @@ async def live_rows(prefix: str) -> int:
 async def live_named(names: Sequence[str]) -> int:
     """How many of the lease rows `names` are live (Postgres mode)."""
     return int(await pg.fetchval(ROW_LIVE_NAMED, list(names)))
+
+
+async def names_renewed_within(prefix: str, within_s: float) -> list[str]:
+    """The names starting with `prefix` whose row was renewed within `within_s` seconds on
+    the Postgres clock, expired or not (Postgres mode): the rows stay until the sweep, an
+    hour past their expiry. LeaseUnavailable when the store cannot answer."""
+    _storable([prefix])
+    with _store_call(prefix):
+        rows = await pg.fetch(ROW_RENEWED_WITHIN, prefix, float(within_s))
+    return sorted(str(row["name"]) for row in rows)
 
 
 async def forget_rows_after_restore() -> None:
@@ -1616,6 +1632,7 @@ __all__ = [
     "keeper_holding",
     "key_exists",
     "lost_race",
+    "names_renewed_within",
     "release_as",
     "sweep_dead_keys",
     "take",

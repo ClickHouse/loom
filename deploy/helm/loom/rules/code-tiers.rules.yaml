@@ -80,6 +80,41 @@ groups:
           summary: "{{ $value }} entries running the {{ $labels.tier }} code-index tier have no known lag"
           description: "The ingest pass has not fetched them within two of its passes: it falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status."
           runbook_url: __RUNBOOK_URL__#loomcodetierlagsunmeasured
+      # Each process sums the last runs of the entries it runs (in Postgres mode, a workers
+      # pod's shard): an active sweep past 3.5 hours for a working day means the pod's
+      # entries wait that long between runs, and another workers pod would split them.
+      - alert: LoomCodeTierSweepHigh
+        expr: |
+          max by (tier) (loom_code_tier_sweep_seconds{job="__JOB__",scope="active"}) > 12600
+        for: 8h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "One sweep of the {{ $labels.tier }} code-index tier takes {{ $value }} s on a workers pod"
+          description: "The entries that ran in the last 7 days wait that long between runs of the tier. In Postgres mode, add workers pods (workers.replicaCount): each runs the entries it owns."
+          runbook_url: __RUNBOOK_URL__#loomcodetiersweephigh
+      # A workers pod's mirrors plus the most one lost peer would hand it (`heir` is the
+      # pod's host, `instance` its host:pid), over the disk they are on.
+      - alert: LoomCodeMirrorClaimFilling
+        expr: |
+          (
+            max by (pod) (label_replace(loom_code_mirror_bytes{job="__JOB__",heir="all"}, "pod", "$1", "instance", "(.+):[0-9]+"))
+            + (
+              max by (pod) (label_replace(loom_code_mirror_bytes{job="__JOB__",heir!="all"}, "pod", "$1", "heir", "(.+)"))
+              or 0 * max by (pod) (label_replace(loom_code_mirror_bytes{job="__JOB__",heir="all"}, "pod", "$1", "instance", "(.+):[0-9]+"))
+            )
+          )
+          / max by (pod) (label_replace(loom_code_mirror_disk_bytes{job="__JOB__"}, "pod", "$1", "instance", "(.+):[0-9]+"))
+          > 0.8
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $labels.pod }}'s git mirrors would pass 80% of its disk after one workers pod is lost"
+          description: "Its mirrors plus the most one other workers pod would hand it pass 80% of its claim. Grow the claim (it grows online) or add workers pods."
+          runbook_url: __RUNBOOK_URL__#loomcodemirrorclaimfilling
       - alert: LoomMemoryCodeLinksBehindRose
         expr: |
           max(loom_memory_code_link_repos_behind{job="__JOB__"}) - max(loom_memory_code_link_repos_behind{job="__JOB__"} offset 1h)

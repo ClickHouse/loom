@@ -323,11 +323,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.code.app.index import repo_registry as _repo_registry
 
     track(await _repo_registry.start_refresher(ch))
-    from server.code.app.index import mirrors as _mirrors
-
-    mirror_loop = _mirrors.start_warmup()
-    if mirror_loop is not None:
-        retirement.get_gate().track(mirror_loop)
+    for loop in boot.start_mirror_loops():
+        track(loop)
     boot.publish_frontend_assets(ch)
     boot.mark_process_start(ch)
     # The tracker registry, the runtime overrides and this build's bundle load before the
@@ -342,7 +339,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     pg_lanes.start()  # Postgres mode: this process's share of the publication lanes
     if lease.held:
         supervisor.start_all()
-    else:
+    elif not boot.start_sharded_workers():
         logging.getLogger(__name__).info(
             "WorkerSupervisor: not started in pid %s — %s", os.getpid(), lease.reason
         )

@@ -493,6 +493,15 @@ class FakeLeaseRows:
                 for n in args[0]
                 if (row := self.rows.get(n)) is not None
             ]
+        if sql == leases.ROW_RENEWED_WITHIN:
+            self.sent.append("renewed_within")
+            prefix, within = args
+            since = self.now() - within
+            return [
+                {"name": n}
+                for n, row in self.rows.items()
+                if n.startswith(prefix) and row["renewed"] >= since
+            ]
         if sql == leases.ROW_TAKE_WAVE:
             self.sent.append("take_wave")
             names, holder, nonce, ttl = args

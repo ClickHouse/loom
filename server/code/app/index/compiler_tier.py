@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
-from server.code.app.index import erasing, tier_health
+from server.code.app.index import erasing, shards, tier_health
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
@@ -107,7 +107,8 @@ async def run_tier[R: TierResult](
     extras: Callable[[R], dict[str, Any]] | None = None,
     health_tier: str = "",
 ) -> R:
-    """One pass of a compiler tier over every configured entry it owns.
+    """One pass of a compiler tier over every configured entry it owns, of those this
+    process runs: on a workers pod in Postgres mode, its shard's (`shards.owned`).
 
     The pass starts at the entry the last one left as its cursor, and ends, marked behind,
     before an entry whose last run would not fit the time it has left, the cursor on that
@@ -167,6 +168,8 @@ async def run_tier[R: TierResult](
                 configured_repos(), await org_registry.work_refused(), lambda c: c.org
             )
         )
+        # A workers pod in Postgres mode runs only the entries its shard owns.
+        entries = await shards.owned(entries)
         _keep_runs(tier, entries)
         entries = rotate_to(entries, pass_context.resume_cursor(), key=cut_key)
         started_one = False

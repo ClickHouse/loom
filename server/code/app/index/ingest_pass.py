@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, tier_lags
+from server.code.app.index import erasing, history_bound, shards, tier_lags
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -165,6 +165,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # A deleted directory row means retired — the worker must
     # not keep fetching and indexing it.
     repos = [c for c in selected_repos(org, namespace) if (c.org, c.namespace) not in inactive]
+    if not (org and namespace):
+        # A workers pod in Postgres mode runs only the entries its shard owns; a
+        # code.refresh of one entry runs it wherever it lands.
+        repos = await shards.owned(repos)
     # An org that is not active on this cell waits, watermark unmoved; a shut cell gate
     # takes no entry.
     repos = list(org_registry.taken(repos, await org_registry.work_refused(), lambda c: c.org))

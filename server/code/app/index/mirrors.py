@@ -30,7 +30,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
-from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox
+from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox, shards
 from server.code.app.index.bootstrap import (
     clone_and_pin,
     history_enabled,
@@ -49,7 +49,7 @@ from server.core import readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
 from server.core.ttl_cache import TtlCache
-from server.observability import degradations
+from server.observability import degradations, metrics_gauges
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
@@ -267,6 +267,7 @@ def start_warmup() -> asyncio.Task[None] | None:
     process); None when there is nothing to keep (code intel or history off)."""
     global _TASK
     if not (settings.code_intel_enabled and history_enabled()):
+        shards.warmed()  # nothing to clone before a workers pod joins the shards
         return None
     if _TASK is None or _TASK.done():
         _TASK = detached_task(_run(), name="loom-mirror-warmup")
@@ -291,6 +292,7 @@ async def _run() -> None:
                 e,
             )
             await asyncio.sleep(settings.code_mirror_warmup_retry_s)
+    shards.warmed()
     interval = float(settings.code_mirror_fetch_interval_s)
     if interval <= 0:
         return
@@ -304,10 +306,11 @@ async def _run() -> None:
 
 async def _clone_candidates() -> list[Any]:
     """One entry per mirror this host lacks and may clone, of entries already indexed
-    (an entry still building is the leader's to clone; nothing reads its history)."""
+    (an entry still building is the leader's to clone; nothing reads its history). A
+    workers pod in Postgres mode clones only the mirrors of its shard (`shards.kept`)."""
     await repo_registry.refresh_db_repos()
     repo, out = code_store.CodeRepo(), []
-    for git_dir, cfgs in _groups(repos.configured_repos()).items():
+    for git_dir, cfgs in _groups(await shards.kept(repos.configured_repos())).items():
         cfg = cfgs[0]
         if await asyncio.to_thread(os.path.isdir, git_dir) or _absent_reason(cfg):
             continue
@@ -362,6 +365,7 @@ async def host_round() -> None:
                 if held:
                     await gc_if_due(git_dir)
     await sweep()  # derives the entries itself: it reads the errors of that derivation
+    await _publish_mirror_bytes(repos.configured_repos())
 
 
 @contextlib.asynccontextmanager
@@ -531,6 +535,36 @@ def _tree_bytes(path: str) -> int:
     return total
 
 
+def _pack_bytes(git_dir: str) -> int:
+    """The bytes of a mirror's packs: what `git count-objects -v` reports as size-pack."""
+    total = 0
+    with contextlib.suppress(OSError), os.scandir(os.path.join(git_dir, "objects", "pack")) as it:
+        for entry in it:
+            if entry.name.endswith(".pack"):
+                total += entry.stat().st_size
+    return total
+
+
+async def _publish_mirror_bytes(cfgs: list[Any]) -> None:
+    """On a workers pod in Postgres mode, `loom.code.mirror_bytes`: the pack bytes of the
+    mirrors it keeps, by the member that would own each were this pod lost and in total,
+    and the size of the disk they are on. Nothing elsewhere."""
+    heirs = await shards.heirs(cfgs)
+    if heirs is None:
+        return
+
+    def _measure() -> tuple[dict[str, int], int]:
+        sizes = {key: _pack_bytes(key) for key in heirs if os.path.isdir(key)}
+        return sizes, shutil.disk_usage(settings.code_repos_root).total
+
+    sizes, disk = await asyncio.to_thread(_measure)
+    by_heir: Counter[str] = Counter()
+    for key, size in sizes.items():
+        if heirs[key]:  # a mirror no other member would take is counted in the total only
+            by_heir[heirs[key]] += size
+    metrics_gauges.set_code_mirror_bytes(dict(by_heir), total=sum(sizes.values()), disk=disk)
+
+
 # ---- the sweep ----------------------------------------------------------------
 
 
@@ -552,6 +586,11 @@ async def _named_paths() -> tuple[set[str], set[str]] | None:
     except Exception as e:  # noqa: BLE001 — unknown registry: sweep nothing
         logger.info("mirror sweep skipped: registry unreadable (%s)", e)
         return None
+    # A workers pod in Postgres mode drops the mirrors and checkouts of the entries it has
+    # not kept for the shards' grace: another pod owns them now.
+    gone = {shards.mirror_key(c) for c in await shards.long_unkept(cfgs)}
+    cfgs = [c for c in cfgs if shards.mirror_key(c) not in gone]
+    rows = [r for r in rows if repo_registry.git_dir_for(str(r["repo"])) not in gone]
     mirrors = {c.git_dir for c in cfgs} | {repo_registry.git_dir_for(str(r["repo"])) for r in rows}
     # An entry naming no producer runs whichever tiers its tree calls for, so every
     # tier's tree is named; one naming its producer runs that tier and its extras.

@@ -685,7 +685,10 @@ certificate.
 among themselves. The web pods run no workers. Use it to run the
 [compiler tiers](#compiler-tiers) at all, when the workers need more memory than a web pod,
 or to scale them apart from it. With `replicaCount: 2` the second pod is a standby with warm
-mirrors, and a PodDisruptionBudget keeps one of the two through a drain.
+mirrors, and a PodDisruptionBudget keeps one of the two through a drain. Under the Postgres
+authority every workers pod also runs `code_ingest` and the compiler tiers over the code
+entries it owns and keeps only their mirrors, so the code workers scale with the pods:
+`max(2, ceil(entries / 250))` ([entry shards](code-index-operations.md#entry-shards)).
 
 The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each old
 pod before it starts the replacement, so a claim is never attached on two nodes. With

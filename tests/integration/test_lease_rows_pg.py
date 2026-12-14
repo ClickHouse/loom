@@ -2,7 +2,8 @@
 racing for a free name one wins; a take refused by a live row draws no token and locks
 nothing; a taker after the expiry gets the name with a larger token while the first
 holder's renewal and release find nothing of theirs; the holder reads see a live row
-only; a takeover that asked `may_take_over` replaces only the expired row it read; a wave
+only; the rows of a prefix renewed within a window are read, expired ones too; a takeover
+that asked `may_take_over` replaces only the expired row it read; a wave
 lands every name or none, and its release deletes only its own rows; the refusal fences
 and the ordered take hold rows; a release by holder name deletes only that holder's row;
 two processes contending for a lease, a claim or the provider configuration lock hold it
@@ -121,6 +122,19 @@ async def _seed(name: str, holder: str, *, idle_s: float, ttl_s: float = 60) -> 
         float(idle_s),
         float(ttl_s),
     )
+
+
+async def test_the_rows_renewed_within_a_window_are_read_expired_ones_too(dsn: str) -> None:
+    """The entry shards' members (server/code/app/index/shards.py): a row whose holder
+    stopped renewing still counts within the window."""
+    await _seed("code_shard/live", "a", idle_s=0)
+    await _seed("code_shard/expired", "b", idle_s=120)
+    await _seed("code_shard/gone", "c", idle_s=700)
+    await _seed("other/live", "d", idle_s=0)
+    assert await leases.names_renewed_within("code_shard/", 600) == [
+        "code_shard/expired",
+        "code_shard/live",
+    ]
 
 
 @pytest.mark.parametrize("meanwhile", ["replaced", "renewed", "unchanged"])

@@ -98,6 +98,12 @@ One lease for the whole deployment, so N replicas with `uvicorn --workers N`
 each run one copy of every worker between them, not one per process. A leader
 that dies leaves its key to expire after `LOOM_SUPERVISOR_LEASE_TTL_S`.
 
+Under the Postgres authority, a process that serves no traffic, contends for the lease
+(`auto`) and runs its workers in process (a workers pod) also runs `code_ingest` and the
+five compiler tiers, leader or not, each over the code entries it owns
+([entry shards](../operations/code-index-operations.md#entry-shards)). Every other worker
+runs on the leader alone.
+
 The shipped compose files split the two roles into containers from one image.
 `dev/docker-compose.cloud.yml` runs the `loom` service (container
 `loom-server`, the web tier, `LOOM_BACKGROUND_WORKERS=off`) and `loom-workers` (one process, `on`, no

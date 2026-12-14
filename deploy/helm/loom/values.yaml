@@ -421,6 +421,8 @@ workers:
   # One leader runs the workers; a second pod is a warm standby that takes the
   # lease within seconds of a graceful stop (30 s after a crash) and gets a PDB.
   # With 1, every rollout stops the workers while the only pod is replaced: run 2.
+  # Under the Postgres authority every workers pod also runs code_ingest and the
+  # compiler tiers over the code entries it owns: max(2, ceil(entries / 250)) pods.
   replicaCount: 1
   # Sized for the C++ compiler tier: scip-clang runs `scipClangJobs` translation
   # units at once, a few GiB each on a large tree. Without a C++ entry 2 CPUs

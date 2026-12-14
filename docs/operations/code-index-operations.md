@@ -561,6 +561,36 @@ that worker.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
+### Entry shards
+
+Under the Postgres authority, with the workers on pods of their own
+([separate workers](kubernetes.md#separate-workers)), every workers pod runs `code_ingest`
+and the compiler tiers over the code entries it owns, whether or not it holds the workers
+lease; every other worker runs on the leader alone. An entry's owner is the
+rendezvous-hash winner of its mirror among the member pods, so the branches of one
+repository share a pod, and a pod that joins or leaves moves only the entries it wins or
+won. Each run still takes its entry's lease, so two pods whose reads of the members differ
+never run one entry at once.
+
+A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and
+then keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member
+while that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a
+rollout within the grace moves no entry, and the entries of a pod gone for longer go to
+the others. A pod standing aside for a drifted configuration or a shut cell gate gives
+up its row at once.
+
+A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
+clones only those, and the mirror sweep removes the ones it has not kept for the grace.
+`loom.code.mirror_bytes` gives a pod's mirror bytes by `heir`, the pod that would take
+them were this one lost, and in total (`heir="all"`); `loom.code.mirror_disk_bytes` gives
+the size of its disk. [`LoomCodeMirrorClaimFilling`](alerts.md#loomcodemirrorclaimfilling)
+fires when a pod's mirrors plus the most one other pod would hand it pass 80% of its disk,
+and [`LoomCodeTierSweepHigh`](alerts.md#loomcodetiersweephigh) when one pod's active
+sweep of a tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))`
+workers pods.
+
+ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
+
 ## Compiler tier
 
 The parser tier answers from tree-sitter. Where a compiler-grade (SCIP) index exists, its
@@ -1474,12 +1504,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
-or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
-rewrite gets
-`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
-leaves the large one, under the same room check as the gc (without room it logs a
-warning and tries again next round). The
+every host, not only the one `code.repo.remove` reached. A workers pod under the Postgres
+authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
+Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
+(500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
+merges the small packs its fetches write and leaves the large one, under the same room
+check as the gc (without room it logs a warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage

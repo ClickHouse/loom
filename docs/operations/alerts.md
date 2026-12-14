@@ -281,6 +281,24 @@ of its passes. It falls behind its entries, their fetches fail, or nothing runs 
 
 First step: the `code_ingest` worker in `/v1/admin/workers.status`.
 
+## LoomCodeTierSweepHigh
+
+One sweep of a compiler tier on one process, over the entries that ran in the last 7 days,
+takes more than 3.5 hours for 8 hours: each of those entries waits that long between runs
+of the tier.
+
+First step: in Postgres mode, raise `workers.replicaCount`; each workers pod runs the
+entries it owns ([entry shards](code-index-operations.md#entry-shards)). ClickHouse-only,
+one process runs every entry: lower the tier's work with its `LOOM_CODE_SCIP_*` settings.
+
+## LoomCodeMirrorClaimFilling
+
+A workers pod's git mirrors plus the most that one other workers pod would hand it, were
+that pod lost, pass 80% of the disk they are on, for 30 minutes.
+
+First step: grow the pod's claim ([the workers claims](kubernetes.md#the-workers-claims))
+or add workers pods, which take entries from every pod.
+
 ## LoomMemoryCodeLinksBehindRose
 
 More repositories' memory links trail their indexed head than an hour ago: the memory link
