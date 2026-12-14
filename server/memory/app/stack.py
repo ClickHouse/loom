@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import usage_counters
+from server.core import scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -522,10 +522,13 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
-            # two read nothing of each other, so they are collected together.
-            _, knowledge = await asyncio.gather(
-                _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
-            )
+            # two read nothing of each other, so they are collected together. Both search:
+            # under the Postgres authority their reads share one claim on the org's scan
+            # slots, in a pack the pack's.
+            with scan_slots.counting(input.org):
+                _, knowledge = await asyncio.gather(
+                    _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
+                )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 

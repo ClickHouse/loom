@@ -14,7 +14,7 @@ from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
 from server.auth.fanout import namespaces_to_search
-from server.core import request_work
+from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
@@ -281,6 +281,13 @@ class SearchRequest:
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    # Under the Postgres authority every ClickHouse read below counts on one of the org's
+    # scan slots, as a memory search's do.
+    with scan_slots.counting(input.org):
+        return await _knowledge_search(input)
+
+
+async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.known_as_of is not None:
         from server.knowledge.app import past_time
 
@@ -477,7 +484,9 @@ async def checked_knowledge_search(input: KnowledgeSearchInput) -> CheckedSearch
 async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
-    with private_work() if plan.marked else nullcontext():
+    # The search's reads count on the org's scan slots for the ops that search documents
+    # without the knowledge.search op (loom_search, memory.ask, source passages).
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
         return await _run_search(request, plan)
 
 

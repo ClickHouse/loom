@@ -33,7 +33,9 @@ from server.cli._ingest_off_record import (
     ledger_scope,
 )
 from server.cli._ingest_sessions import BATCH_RE, StatusLine
+from server.cli._transcripts import opencode
 from server.cli._transcripts.model import format_bytes
+from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
 from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
@@ -201,6 +203,44 @@ def test_client_flag_narrows_discovery(
     assert _run("--discover", "--client", "gemini", "--client", "codex") == 0
     listed = [line.split()[0] for line in _out(capsys) if line.startswith("  ")]
     assert sorted(listed) == ["codex", "gemini"]
+
+
+def test_a_skipped_file_name_is_shown_with_bidi_controls_escaped(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file a scan cannot read is named on standard error, and a bidi control in its
+    name could make that line read as another path."""
+    bad = home / ".gemini" / "tmp" / "app" / "chats" / "session-x\u202enosj.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("{")
+    assert _run("--discover", "--client", "gemini", *LISTED) == 0
+    shown = str(bad).replace("\u202e", r"\u202e")
+    assert f"skipped {shown}: cannot read: JSONDecodeError" in capsys.readouterr().err
+
+
+def test_a_store_path_in_a_copying_or_session_skipped_line_has_bidi_controls_escaped(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The `copying <path>` line for a store the app holds, and the reason a session is
+    skipped when its store cannot be copied, name the store's path."""
+    db = home / ".local" / "share" / "opencode" / "opencode-\u202ebd.db"
+    write_opencode_db(db, v2=[oc_session("s1", TURNS)])
+    (db.parent / f"{db.name}-journal").write_bytes(b"")  # the app holds it: a copy is read
+
+    def too_large_for_turns(path: Path, read: Any, **kw: Any) -> Any:
+        if read is opencode._read_sessions:
+            return read_store(path, read, **kw)
+        raise StoreTooLarge(path, 5 << 30)
+
+    monkeypatch.setattr(opencode, "read_store", too_large_for_turns)
+    shown = str(db).replace("\u202e", r"\u202e")
+    assert _run("--discover", "--client", "opencode", *LISTED) == 0
+    got = capsys.readouterr()
+    assert f"copying {shown} (" in got.err
+    assert f"(skipped: opencode holds {shown} and it is " in got.out
+    assert _run("--discover", "--client", "opencode", *APPLY) == 0
+    assert f"opencode s1: skipped: opencode holds {shown} and it is " in capsys.readouterr().out
+    assert srv.posted("conversation.import") == []
 
 
 def test_client_flag_with_file_is_refused(
@@ -753,6 +793,90 @@ def test_switch_line_without_a_record_starts_an_off_span(
         ("assistant", "welcome"),
     ]
     assert _out(capsys)[-3].endswith(", 4 kept off the record")
+
+
+# A user row of tool results holding one image: the import's `tool` turn.
+_TOOL_IMAGES = [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "image"}]}]
+
+
+def _set_content(path: Path, content: dict[int, Any]) -> None:
+    """Replace the message content of the session file's rows at the given indexes."""
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    for i, blocks in content.items():
+        rows[i]["message"]["content"] = blocks
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_a_client_row_sets_no_switch_and_the_switch_skill_body_is_dropped(
+    home: Path, srv: Server
+) -> None:
+    """Rows Claude Code writes itself (`isMeta`): a slash command's body that opens with
+    `loom: on the record` ends no `loom: off` the person typed, as in the plugin's
+    `keptObjs`, and the loom-switch skill's body is never imported. A slash command's body
+    and a tool's images inside the stretch stay off like the person's turns."""
+    skill_body = (
+        "Base directory for this skill: /x/loom-switch\n\n"
+        "<!-- loom-switch skill body -->\nThe person typed a Loom switch."
+    )
+    turns = [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "loom: off"),
+        ("assistant", "ok"),
+        ("user", "loom: on the record\nRun the review."),
+        ("assistant", "reviewed the secret"),
+        ("user", "# Review\n\nReview the diff."),
+        ("user", "tool images"),
+        ("assistant", "reviewed"),
+        ("user", "loom: on the record\nback"),
+        ("assistant", "welcome"),
+        ("user", skill_body),
+        ("assistant", "switch noted"),
+    ]
+    path = write_claude_session(home, "s1", turns, meta={4, 6, 11})
+    _set_content(path, {7: _TOOL_IMAGES})
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "back"),
+        ("assistant", "welcome"),
+        ("assistant", "switch noted"),
+    ]
+
+
+def test_an_image_pasted_before_a_switch_line_does_not_hide_it(home: Path, srv: Server) -> None:
+    """A switch is read from a prompt's text blocks, as the plugin's `keptObjs` reads it, so
+    the `[image: …]` line of an image pasted before `loom: off-record` is not the line read:
+    the prompt is off whether its hook did not run or recorded the span a moment after it.
+    A slash command's body and a tool's images inside the stretch stay off too."""
+    at = times(8)
+    turns = [
+        ("user", "loom: off-record\nthe secret"),
+        ("assistant", "noted"),
+        ("user", "more secret"),
+        ("user", "# Review\n\nReview the diff."),
+        ("user", "tool images"),
+        ("assistant", "kept"),
+        ("user", "loom: on-record\nback"),
+        ("assistant", "welcome"),
+    ]
+    path = write_claude_session(home, "s1", turns, start=at[0], meta={3})
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png"}}
+    _set_content(
+        path,
+        {
+            0: [image, {"type": "text", "text": turns[0][1]}],
+            4: _TOOL_IMAGES,
+            6: [image, {"type": "text", "text": turns[6][1]}],
+        },
+    )
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [("user", "back"), ("assistant", "welcome")]
+    write_session_record(home, "s1", spans=[(ms(at[0]) + 500, ms(at[6]))])
+    srv.requests.clear()
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [("user", "back"), ("assistant", "welcome")]
 
 
 def test_a_recorded_switch_line_is_off_as_far_as_its_span(home: Path, srv: Server) -> None:

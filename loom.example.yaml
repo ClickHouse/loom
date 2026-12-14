@@ -5286,8 +5286,23 @@ settings:
   # memory_search_private_first_stop_similarity: 0.3
 
   # An org's requests scanning memory vectors past which a new one answers 429, across
-  # the deployment (each process takes its share). 0 = no cap. [live]
+  # the deployment (each process takes its share). Under the Postgres authority, the
+  # org's own scan slots, counted across the cell, which every statement of its searches
+  # holds (server/core/scan_slots.py). 0 = no cap. [live]
   # memory_search_org_vector_slots: 128
+
+  # Under the Postgres authority, the cell's pool of scan slots that an org claims once
+  # its own are all held. 0 = no pool. [live]
+  # memory_search_cell_pool_slots: 0
+
+  # Under the Postgres authority, milliseconds a request keeps its scan slot after its
+  # last statement ends, so a statement that starts meanwhile sends no claim. 0 = none.
+  # [live]
+  # memory_search_slot_linger_ms: 25
+
+  # Under the Postgres authority, statements of one request that run at once under its
+  # scan slot. 0 = no limit. [live]
+  # memory_search_slot_statements: 0
 
   # Tier waterfall stop: a per-tier best similarity at or above this stops the search
   # before lower-priority tiers. A control cutoff, not a return filter
@@ -5421,10 +5436,10 @@ settings:
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
 
-  # `max_threads` pin on the main fact statement; 0 = no pin (threads follow the marks);
-  # 4 bounds each statement to four threads. Unpinned costs more CPU and peak memory per
-  # statement. [live]
-  # memory_search_fact_leg_max_threads: 0
+  # `max_threads` of the main fact statement and, under the Postgres authority, of every
+  # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
+  # more CPU and peak memory per statement. [live]
+  # memory_search_scan_max_threads: 0
 
   # --- timeouts, budgets and caches ---
 
