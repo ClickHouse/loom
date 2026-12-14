@@ -160,7 +160,7 @@ async def notes_for_rows(
     return out
 
 
-def _note_unknown(op: str, progress: Iterable[_Progress], failure: str = "") -> None:
+def _note_unknown(op: str, progress: Iterable[Progress], failure: str = "") -> None:
     """A read's one `upstream_unavailable` note: the kind of the failure that ended it
     (`failure`) and each namespace's own reason a row answered unknown, joined. A read
     with neither notes nothing."""
