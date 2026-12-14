@@ -408,6 +408,10 @@ def test_a_secret_file_that_cannot_be_read_or_is_empty_sends_nothing(
     assert _run(_by_secret(missing)) == 2
     out, err = capsys.readouterr()
     assert out == "" and err == "--signing-secret-file: cannot read the file it names\n"
+    # A path that exists and cannot be read is named, with the reader's reason.
+    assert _run(_by_secret(str(tmp_path))) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err == f"--signing-secret-file: cannot read {tmp_path} (Is a directory)\n"
     blank = tmp_path / "blank"
     blank.write_text("  \n", encoding="utf-8")
     assert _run(_by_secret(str(blank))) == 2
@@ -419,8 +423,8 @@ def test_a_secret_file_that_cannot_be_read_or_is_empty_sends_nothing(
     shorter = [*_by_secret(SECRET)[:-2], "--signing-secret", SECRET]
     for argv in (_by_secret(SECRET), shorter, _by_secret(SECRET * 20)):
         assert _run(argv) == 2
-        err = capsys.readouterr().err
-        assert "--signing-secret-file: cannot read" in err and SECRET not in err
+        out, err = capsys.readouterr()
+        assert "--signing-secret-file: cannot read" in err and SECRET not in out + err
     assert sent == []
 
 
