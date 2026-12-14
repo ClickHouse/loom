@@ -18,10 +18,12 @@ from typing import Any, Final
 from server.cli._transcript_exports import ExportTurn
 from server.memory.domain.memory_stage import is_coding_capture
 
-# not a setting: the plugins' window: MAX_TURNS turns, each cut to MAX_MESSAGE_CHARS, and
-# MAX_TOTAL_CHARS in all
+# The window the plugins send, so an imported session is extracted as a captured one is.
+# not a setting: the plugins' turns per window
 MAX_TURNS: Final = 200
+# not a setting: the plugins' cut of one message
 MAX_MESSAGE_CHARS: Final = 6000
+# not a setting: the plugins' characters per window
 MAX_TOTAL_CHARS: Final = 120_000
 # not a setting: the turns before a window that ride as `last_messages`, as the plugins send
 MAX_CONTEXT_TURNS: Final = 20
