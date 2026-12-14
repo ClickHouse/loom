@@ -35,6 +35,7 @@ ErasureStatus = Literal["in_progress", "completed", "failed"]
 
 
 # The most namespaces one `namespace_list` erasure names.
+# not a setting: the wire reference states it; code.repo.remove_all's request schema too
 NAMESPACE_LIST_MAX = 500
 
 
