@@ -100,11 +100,11 @@ _BRANCHES = frozenset(
 )
 _OTHER_TYPES = frozenset(
     "call argument_list keyword_argument attribute subscript dotted_name relative_import"
-    " wildcard_import decorated_definition decorator named_expression assignment"
+    " wildcard_import decorated_definition named_expression assignment"
     " augmented_assignment for_statement for_in_clause as_pattern as_pattern_target"
     " delete_statement global_statement nonlocal_statement type generic_type"
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
-    " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
+    " dictionary_splat_pattern comment dictionary_splat case_pattern"
     " keyword_pattern future_import_statement pair conditional_expression"
     " comparison_operator".split()
 )
@@ -125,7 +125,7 @@ NODE_TYPES = IDENT_TYPES.union(
 )
 FIELDS = frozenset(
     "name body parameters type_parameters return_type superclasses value type left right"
-    " function object attribute module_name arguments subscript definition key".split()
+    " function object attribute module_name arguments subscript key".split()
 ).union(_RECEIVER_PARTS.values())
 # Calls whose string argument is a type: annotations by another spelling.
 _FORWARD_REFS = frozenset({"cast", "TypeVar", "TypeAliasType"})

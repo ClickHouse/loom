@@ -120,6 +120,8 @@ def _use(source: str) -> dict[int, str]:
         ("import pkg.models\npkg.models.Foo\n", {2: "edit"}),
         # `pkg/__init__.py` is not read: it may bind `models`, which the read finds first
         ("from pkg import models\nmodels.Foo\n", {2: "unbound_import"}),
+        # the star import may bind `models`
+        ("from pkg import *\nmodels.Foo()\n", {2: "star_import"}),
         # a receiver bound other than by its import too may be any object
         ("from pkg import models\nmodels = load()\nmodels.Foo()\n", {3: "dynamic_dispatch"}),
         (
@@ -1349,6 +1351,25 @@ def test_a_subclass_with_another_base_leaves_the_familys_receivers_to_check(
     if calls:
         expected["pkg/models.py", 9] = "dynamic_dispatch"
     assert labels == expected
+
+
+def test_a_read_of_the_member_on_its_own_def_line_is_no_declaration() -> None:
+    # on a Sub, the recursive call runs Mixin.save, which comes first in Sub's method order
+    models = (
+        "class Owner:\n"
+        "    def save(self, n): return self.save(n - 1) if n else 0\n"
+        "class Mixin:\n"
+        "    def save(self, n): pass\n"
+        "class Sub(Mixin, Owner):\n"
+        "    pass\n"
+    )
+    sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=5)
+    family = Family(OWNER, (sub,), (), (), (), (), True)
+    labels = _member("", family=family, files={"pkg/models.py": models})
+    assert labels == {
+        ("pkg/models.py", 2): "dynamic_dispatch+edit",  # the call, and the def token
+        ("pkg/models.py", 5): "override_family",
+    }
 
 
 MIXED_MODELS = (

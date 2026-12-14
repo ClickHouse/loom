@@ -178,11 +178,12 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
     """The target's declaration tokens in its definition files: binding tokens of the
     old name whose enclosing classes and functions are its qualified name's, and whose
     own kind fits the kind of a target row in their file (a stub folded into the target
-    may declare a class that its module assigns). A Python instance attribute is declared
-    by `self.x = ...` on its row's line. Any other binding of the same variable
-    (`Foo = wrap(Foo)`, a try/except fallback import) declares nothing, and `certain`
-    leaves the variable to the agent; nor does a type parameter, which the index does
-    not hold. None when no token is found (`definition_not_placed`)."""
+    may declare a class that its module assigns). A Python instance attribute, a row of a
+    field kind, is declared by `self.x = ...` on its row's line; a method by its def
+    alone, so a read on the def's line passes `certain`. Any other binding of the same
+    variable (`Foo = wrap(Foo)`, a try/except fallback import) declares nothing, and
+    `certain` leaves the variable to the agent; nor does a type parameter, which the
+    index does not hold. None when no token is found (`definition_not_placed`)."""
     head = ix.target[0]
     owners = head.qualified_name.split("::")[1:-1]
     decls, variables, scopes = set(), set(), set()
@@ -201,6 +202,8 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
                     decls.add((d.path, i))
                     variables.add((d.path, v.id))
                     scopes.add((d.path, v.scope))
+        if d.kind not in _FIELD_KINDS:
+            continue
         for i, o in enumerate(ff.occs):
             if o.role == "member" and o.name == head.name and o.line == d.start_line:
                 method = method_of(ff, o)
@@ -927,11 +930,13 @@ def _reexport(f: _File, i: int, o: Occ) -> Verdict:
 def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     """`pm.Foo`: the target's when every import of the receiver names a module in the
     set; left to the agent when only some do, when it starts with a module imported by
-    a computed name (`importlib.import_module(x).Foo`), or when its root's bindings were
-    not read."""
+    a computed name (`importlib.import_module(x).Foo`), when its root's bindings were
+    not read, or when its root is free and a star import may supply it (`certain`)."""
     dynamic = o.receiver.partition("(")[0].strip() in DYNAMIC_IMPORTS
     if dynamic or o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
+    if o.receiver_var == ROOT_FREE and f.ff.star_specs:
+        return EDIT, f.plan.new
     if o.receiver_var < 0:
         return _OTHER
     v = f.ff.variables[o.receiver_var]
