@@ -277,10 +277,18 @@ function nearMiss(norm) {
   return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
 }
 
-/** A mistyped off-record form, or a no-recall one edit off. */
+/** A mistyped off-record form whose first word is `off` or one edit from it, or a
+ *  no-recall one edit off whose first word is `no`; either may be typed as one word.
+ *  `now recall`, `ok record` and `soft record` are text. */
 function heldForm(norm) {
-  const word = norm.replaceAll(" ", "");
-  return HELD_FORMS.some((form) => editDistance(word, form, 2) <= 2) || editDistance(word, "norecall", 1) <= 1;
+  const parts = norm.split(" ");
+  const word = parts.join("");
+  const off = parts.length === 1 || osaDistance(parts[0], "off") <= 1;
+  const no = parts.length === 1 || parts[0] === "no";
+  return (
+    (off && HELD_FORMS.some((form) => editDistance(word, form, 2) <= 2)) ||
+    (no && editDistance(word, "norecall", 1) <= 1)
+  );
 }
 
 /** A near miss whose text after it on its line must not run: running it would keep or
@@ -293,7 +301,9 @@ function heldNearMiss(norm) {
 // What a refusal may quote of a switch argument: no quotes or control characters, at most 40.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
 const quotable = (text) => text.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
-const TRAILING_PUNCTUATION = /[,:;.!?—–]+$/;
+// What separates the words of a switch argument: spaces and the punctuation SWITCH_HEAD
+// accepts after a switch word, so `of-record,keep this` reads `of-record` first.
+const WORD_BREAK = /[\s,:;.!?—–]+/;
 
 /**
  * The switch a prompt's first non-blank line names:
@@ -301,9 +311,10 @@ const TRAILING_PUNCTUATION = /[,:;.!?—–]+$/;
  *  typed, rest, skill}. `rest` is what follows the switch: the rest of its
  * line after any punctuation, then the lines after it. A one-word form (`off`,
  * `on`, `help`) with text after it on its line is refused, since that line
- * may be ordinary text, and so is a line whose first one to three words are a
- * near miss. A `loom:` line that names no switch and is no near miss is null:
- * pasted text such as `loom: Node.js 18+ is required` passes through.
+ * may be ordinary text, and so is a near miss (`nearMiss`), or, with text after
+ * it on its line, a held near miss in the first one to three words
+ * (`heldNearMiss`). A `loom:` line that names no switch and is no near miss is
+ * null: pasted text such as `loom: Node.js 18+ is required` passes through.
  */
 export function parseSwitch(prompt) {
   const none = { kind: null, typed: "", rest: "", skill: false };
@@ -338,25 +349,29 @@ export function parseSwitch(prompt) {
     if (text && !form.includes(" ")) return { kind: "refused", typed: `${head[1]} …`, rest: after, skill };
     return { kind: SWITCH_FORMS[form], typed, rest: [text, after].filter(Boolean).join("\n"), skill };
   }
-  const norm = arg
-    .toLowerCase()
-    .replace(/[-\s]+/g, " ")
-    .trim();
-  if (skill || nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
   // A held near miss in the first one to three words, with text after it on its line,
   // refuses the line, quoting the shortest lead that is still a mistyped form.
-  const words = arg.trim().split(/\s+/);
-  const lead = (n) => words.slice(0, n).join(" ").replace(TRAILING_PUNCTUATION, "");
-  const leadNorm = (n) =>
+  const words = arg.split(WORD_BREAK).filter(Boolean);
+  const lead = (n) => words.slice(0, n).join(" ");
+  const fold = (n) =>
     lead(n)
       .toLowerCase()
       .replace(/[-\s]+/g, " ")
       .trim();
-  for (let n = Math.min(3, words.length - 1); n >= 1; n -= 1) {
-    if (!heldNearMiss(leadNorm(n))) continue;
-    while (n > 1 && heldForm(leadNorm(n - 1))) n -= 1;
-    return { kind: "refused", typed: quotable(lead(n)), rest: after, skill };
+  let held = 0;
+  for (let n = Math.min(3, words.length - 1); n >= 1 && !held; n -= 1) {
+    if (heldNearMiss(fold(n))) held = n;
   }
+  while (held > 1 && heldForm(fold(held - 1))) held -= 1;
+  const norm = arg
+    .toLowerCase()
+    .replace(/[-\s]+/g, " ")
+    .trim();
+  if (!skill && nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
+  // A refusal quotes no more than the mistyped words: the text after them may be private.
+  if (held) return { kind: "refused", typed: quotable(lead(held)), rest: after, skill };
+  if (skill)
+    return { kind: "refused", typed: words.length > 1 ? quotable(`${words[0]} …`) : typed, rest: after, skill };
   return none;
 }
 

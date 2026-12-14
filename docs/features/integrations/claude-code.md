@@ -292,7 +292,8 @@ session is on the record after the switch, Loom's search leaves that reply out a
 own words. `loom: off`, `loom: on` and `loom: help` followed by more text on their line,
 a near miss such as `loom: offrecrd`, and a mistyped `off-record` or `no-recall` with text
 after it on its line, such as `loom: of-record keep this`, are refused with a list of the
-switches. Loom keeps none of a refused line: typed alone it does not run, and with more
+switches; so is a line that starts with a one-edit typo of `off`, such as
+`loom: of course`. Loom keeps none of a refused line: typed alone it does not run, and with more
 lines after it only those lines are sent to Loom (the agent still sees the whole prompt).
 A `loom:` line that names no switch is passed to the agent as typed.
 

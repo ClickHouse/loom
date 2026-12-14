@@ -368,6 +368,13 @@ SWITCH_CASES = [
     ("loom: of-record keep this", ("refused", "")),
     ("loom: no-recal why does it fail\nmore", ("refused", "more")),
     ("loom: of course it fails", ("refused", "")),
+    ("loom: fof keep this", ("refused", "")),  # a transposition is one edit
+    ("loom: hlep", ("refused", "")),
+    ("loom: of-record,keep this", ("refused", "")),
+    ("$loom-switch of-record my salary", ("refused", "")),
+    ("loom: now recall the retry decision", None),
+    ("loom: to recall, we chose Postgres", None),
+    ("loom: ok record this decision", None),
     ("loom: recall what we decided", None),
     ("loom: for the record, we deploy on Fridays", None),
     ("loom: helm chart fails", None),
@@ -405,6 +412,15 @@ def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
     texts = [text for text, _ in SWITCH_CASES]
     plugin = [tuple(r) if r else None for r in _plugin(script, json.dumps(texts), tmp_path)]
     assert dict(zip(texts, plugin, strict=True)) == {t: cs.switch_word(t) for t in texts}
+
+
+def test_near_miss_forms_match_the_plugin() -> None:
+    """Fails when the plugin's `NEAR_FORMS` or `HELD_FORMS` literal and the Python tuple differ."""
+    src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
+    for name, forms in (("NEAR_FORMS", cs._NEAR_FORMS), ("HELD_FORMS", cs._HELD_FORMS)):
+        body = re.search(rf"const {name} = \[(.*?)\];", src)
+        assert body is not None, name
+        assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name
 
 
 def test_switch_forms_match_the_plugin() -> None:
@@ -471,6 +487,7 @@ KEPT_CASES: dict[str, dict[str, Any]] = {
     # a mistyped off-record with text after it on its line is held; the lines after it run
     "refused_line_is_held": {
         "spans": [],
+        "want": [["user", "fix the login"], ["user", "loom: recall what we decided"]],
         "turns": [
             ["user", "loom: of-record my salary is 1234", T0],
             ["user", "loom: of-record keep this\nfix the login", T0 + 60_000],
@@ -575,6 +592,8 @@ def test_kept_turns_agree_with_the_plugin(tmp_path: Path, case: str) -> None:
     plugin = [tuple(t) for t in _plugin(script, json.dumps(c), tmp_path)]
     assert [(t.role, t.content) for t in kept] == plugin
     assert plugin, "every case keeps a turn"
+    if "want" in c:
+        assert plugin == [tuple(t) for t in c["want"]]
 
 
 def _claude_row(kind: str, content: Any, **extra: Any) -> dict[str, Any]:

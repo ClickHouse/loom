@@ -158,14 +158,16 @@ switch words in any case and spacing, then any punctuation and the prompt's text
 multi-word form or one edit of `off` or `help`), which is refused rather than passed to the
 model as text. A one-word form (`off`, `on`, `help`) with text after it on its line is
 refused too, since the line may be ordinary text, and its refusal quotes the word alone
-(`"off …"`). With text after it on its line, a near miss refuses the line only when running
-that text would keep or search what the person meant to hide: a mistyped off-record form in
-the first one to three words, a no-recall one edit off, or a one-edit typo of `off`
-(`loom: of-record keep this`); the refusal quotes the mistyped words. Words such as
-`recall`, `record` or `held` at the start of a line stay text. No send keeps a refused
-line, and the importer reads it the same way; a host cannot rewrite a prompt, so with more
-lines the agent still sees it. A `loom:` line that names no switch passes through. Claude Code's
-launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
+(`"off …"`). Past a whole-argument near miss, text after the first one to three words
+refuses the line only when running it would keep or search what the person meant to hide:
+a mistyped off-record form whose first word is `off` or one edit from it, a no-recall one
+edit off whose first word is `no`, or a one-edit typo of `off`
+(`loom: of-record keep this`); words end at spaces and at the punctuation a switch word
+may take, and the refusal quotes the mistyped words. Lines such as `loom: recall …`,
+`loom: now recall …`, `loom: ok record …` or `loom: held …` stay text. No send keeps a
+refused line, and the importer reads it the same way; a host cannot rewrite a prompt, so
+with more lines the agent still sees it. A `loom:` line that names no switch passes
+through. Claude Code's launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
 (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes the record and
 returns one line for the person and one for the agent. An `off-record` that neither the
 record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
@@ -776,9 +778,10 @@ span accounts for up to the next `on-record` line (`switch_word`, which reads a 
 the plugin's `parseSwitch` does, refusals included; a span accounts for a line it covers or
 starts within two minutes after, as the plugin's `lineRecorded` reads it). It keeps the
 text typed after an `on-record` whose `closes` key matches the span it ended, and strips
-the switch lines, the lines the plugin refuses and the switch skill's body. A 429 from `run.list` is waited out, up to
-six times. `tests/unit/test_client_state.py` runs the plugin's `parseSwitch`, `restKey`
-and `keptTurns` over the cases the Python twins are tested with.
+the switch lines, the lines the plugin refuses and the switch skill's body. A 429 from
+`run.list` is waited out, up to six times. `tests/unit/test_client_state.py` runs the
+plugin's `parseSwitch`, `restKey` and `keptTurns` over the cases the Python twins are
+tested with.
 
 ### Batch and undo
 
