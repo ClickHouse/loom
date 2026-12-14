@@ -911,6 +911,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "when this cell's org registry became required and was backfilled; no tenant data. "
         "Move class: the cell's."
     ),
+    "loom.control_state": (
+        "versioned control state of a feature, one JSON document per key (names and ids): no "
+        "memory content; the owning feature retires its subject's key."
+    ),
     "loom.cell_readers": (
         "each process's last read of the cell state and the org change it had applied; "
         "no tenant data; swept a day after the process stops reading."

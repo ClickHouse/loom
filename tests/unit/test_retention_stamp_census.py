@@ -35,6 +35,7 @@ STAMPED_SITES = {
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
+    ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
     ("server/code/store/index/seed_copy.py", "seed_copy_table"): (
         "a code index table's rows copied to another namespace: every column, the stamps "

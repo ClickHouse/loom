@@ -184,7 +184,7 @@ full stop covers it.
    (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
    watermark published with the seed still armed; `seed_from` stays as the record of the base. An
    add asks the fleet nothing, but the copy does: it runs only while every live replica carries
-   migration 239 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
+   migration 240 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
    read of a namespace being seeded (`gates.refuse_unpublished`), and drops the answer of a read that
    a seed started, went on or ended under (`gates.serve_published`, by the version of the seed cursor
    row). A build without it never sees

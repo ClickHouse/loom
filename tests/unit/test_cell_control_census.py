@@ -204,6 +204,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("SeedCopyMixin.seed_copy_table", "INSERT INTO", "{t.table}"): 1,
         ("SeedCopyMixin.seed_discard", "INSERT INTO", "{t.table}"): 1,
     },
+    # Versioned control state, one Keeper key per subject: a create, a compare-and-set on the
+    # revision and a delete at the revision.
+    "server/core/control_state.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("", "ALTER TABLE", "{TABLE}"): 2,
+    },
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {

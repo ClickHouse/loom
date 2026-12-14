@@ -289,7 +289,8 @@ def test_the_journal_files() -> None:
         "236_code_repo_indexing_fields.sql",
         "237_slack_source_gate.sql",
         "238_document_protection.sql",
-        "239_code_seed_publication_gate.sql",
+        "239_control_state.sql",
+        "240_code_seed_publication_gate.sql",
     ]
 
 

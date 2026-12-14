@@ -45,7 +45,15 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from server.core import cell, cell_router, deployment_config, org_registry, pg, readiness
+from server.core import (
+    cell,
+    cell_router,
+    control_state,
+    deployment_config,
+    org_registry,
+    pg,
+    readiness,
+)
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
@@ -385,6 +393,10 @@ async def _prune(ch: Any) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("cell heartbeat sweep failed: %s", e)
+    try:
+        await control_state.sweep_dead(ch)
+    except Exception as e:  # noqa: BLE001 — a later sweep retries
+        log.warning("control state sweep failed: %s", e)
 
 
 async def tick(ch: Any, *, leader: bool) -> None:
