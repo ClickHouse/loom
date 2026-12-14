@@ -322,6 +322,8 @@ export interface KnowledgeSourceAddResult {
   dry_run: boolean;
   /** Who would read the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
+  /** The request fields the server did not know: a build a release behind names `repo`. */
+  ignored_args?: string[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -1004,6 +1006,8 @@ export interface SourceForm {
   credential: string;
   /** Shared credential only: whether decisions are mined from the documents. */
   mineDecisions: boolean;
+  /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
+  repo: string;
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -1028,6 +1032,7 @@ export function emptySourceForm(): SourceForm {
     meetings: "",
     credential: "",
     mineDecisions: true,
+    repo: "",
   };
 }
 
@@ -1251,8 +1256,12 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // On is the server's default, so only off is sent.
-        { credential: f.credential.trim(), ...(f.mineDecisions ? {} : { mine_decisions: false }) }),
+      : // On is the server's default, so only off is sent; no repository is its default too.
+        {
+          credential: f.credential.trim(),
+          ...(f.mineDecisions ? {} : { mine_decisions: false }),
+          ...(f.repo ? { repo: f.repo } : {}),
+        }),
     dry_run: dryRun,
   };
 }

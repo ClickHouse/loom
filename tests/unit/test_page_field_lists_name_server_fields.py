@@ -37,6 +37,7 @@ def test_every_page_field_list_is_a_subset_of_its_row_model() -> None:
             conversations.ConversationThreadSummary,
         ),
         ("frontend/src/views/Documents.tsx", "LIBRARY_LIST_FIELDS", knowledge._KnowledgeListEntry),
+        ("frontend/src/views/RepoDocumentsPanel.tsx", "FIELDS", knowledge._KnowledgeListEntry),
         (
             "frontend/src/views/memoryListReads.ts",
             "MEMORIES_LIST_FIELDS",

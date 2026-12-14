@@ -42,12 +42,13 @@ from server.code.domain.anchor_globs import (
 from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repo_documents import Options
 from server.knowledge.domain.frontmatter import TOO_LARGE, Frontmatter
+from server.knowledge.domain.hidden_text import blank_ranges
 from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, keyed
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
 # Raised by one each time what a parse yields changes, so stored records re-parse.
-PARSE_VERSION = 2
+PARSE_VERSION = 3
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
 EXPLICIT_ANCHORS_MAX = 500  # not a setting: bounds one document's declarations and its write
@@ -296,11 +297,15 @@ def capped_scope(scope: RepoScope) -> RepoScope:
     return RepoScope(scope.repo_ids[:SCOPE_REPOS_MAX], scope.via, scope.ref)
 
 
-def row_inputs(tags: Sequence[str], auto_anchors_off: int | bool) -> str:
+def row_inputs(tags: Sequence[str], auto_anchors_off: int | bool, hidden_json: str) -> str:
     """The SHA-256 of what of the document row beside its text decides a parse: the
-    sorted `repo:` tags and the document's automatic-anchors switch."""
+    sorted `repo:` tags, the document's automatic-anchors switch and its hidden spans
+    (a row without spans digests as before they were stored, so an older build's
+    digest of it agrees)."""
     repo_tags = sorted(t for t in tags if _REPO_TAG.fullmatch(t))
     seed = "\n".join([*repo_tags, f"auto_anchors_off={int(auto_anchors_off)}"])
+    if hidden_json not in ("", "[]"):
+        seed += "\nhidden_json=" + hidden_json
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()
 
 
@@ -529,12 +534,18 @@ def parse_document(
     document_flag_off: bool,
     previous_sections: Sequence[DocSection],
     previous_text: str = "",
+    hidden: Sequence[tuple[int, int]] = (),
 ) -> ParsedDocument:
     """The sections (keys carried from `previous_sections`), the repository scope, the
     explicit anchors, the automatic candidates and the text warnings of one revision.
     `frontmatter` is `read_frontmatter(text)`, read once by the caller; `repo_path` the
-    file's path for a repository's own document ('' otherwise)."""
-    sections = keyed(source_uri, text, previous_sections, previous_text=previous_text)
+    file's path for a repository's own document ('' otherwise). `hidden`: the ranges of
+    the passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were
+    cut apart at. Headings, markers and names are read with them blanked, so hidden text
+    opens no section and declares or anchors nothing; bodies and their hashes come from
+    `text`."""
+    seen = blank_ranges(text, hidden)  # `text` itself when nothing is hidden
+    sections = keyed(source_uri, text, previous_sections, previous_text=previous_text, shape=seen)
     fm = frontmatter
     scope = repository_scope(
         trunk_repo=trunk_repo,
@@ -551,7 +562,7 @@ def parse_document(
     if len(scope.repo_ids) > SCOPE_REPOS_MAX:
         scope = capped_scope(scope)
         decl.limit(f"repositories:{SCOPE_REPOS_MAX}")
-    decl.inline(text)
+    decl.inline(seen)
     explicit = decl.bounded()
     if explicit and scope.via == "none":
         decl.warnings.append(AnchorWarning("no_repository_scope"))
@@ -563,10 +574,10 @@ def parse_document(
         document_flag_off=document_flag_off,
         frontmatter=fm.auto_anchors,
     )
-    off = auto_off_sections(text, sections)
+    off = auto_off_sections(seen, sections)
     # with automatic anchors on, any section's names may be read: a candidate that
     # resolves to a container follows them, and a frontmatter file tracks them
-    cited = cited_by_section(text, sections if auto.allowed else _citing(sections, explicit))
+    cited = cited_by_section(seen, sections if auto.allowed else _citing(sections, explicit))
     return ParsedDocument(
         fm,
         sections,
@@ -575,6 +586,6 @@ def parse_document(
         cited,
         decl.warnings,
         auto,
-        _automatic(text, sections, explicit, off) if auto.allowed else [],
+        _automatic(seen, sections, explicit, off) if auto.allowed else [],
         off,
     )

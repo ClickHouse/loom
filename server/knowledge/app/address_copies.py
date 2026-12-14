@@ -23,6 +23,7 @@ async def page(org: str, namespace: str, prefix: str, after: str, limit: int) ->
 async def held(org: str, namespace: str, uri: str) -> DocumentRow | None:
     """The live document at `uri`, None when the address is free. Under the Postgres
     authority the source's head answers for a commit ClickHouse does not hold yet."""
+    # not served: whether the address is held
     with sequential_reads():
         return await documents.get_one(org, namespace, uri)
 

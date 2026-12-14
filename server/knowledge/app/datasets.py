@@ -273,6 +273,7 @@ async def _samples(rows: list[dict[str, Any]], n: int) -> dict[str, list[dict[st
 async def handle_knowledge_dataset_get(
     input: KnowledgeDatasetGetInput,
 ) -> KnowledgeDatasetGetOutput:
+    # not served: the revision alone; datasets come from the artifact
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
@@ -312,6 +313,7 @@ async def _table(row: dict[str, Any], fmt: str) -> Table:
 async def handle_knowledge_dataset_approve(
     input: KnowledgeDatasetApproveInput,
 ) -> KnowledgeDatasetApproveOutput:
+    # not served: the revision alone; datasets come from the artifact
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
     from server.memory.app.provenance import writer_actor
@@ -400,6 +402,7 @@ async def _switch(
     may have committed (sent, its answer lost). Once committed, the replaced snapshot's
     rows go, unless the projection into loom.datasets failed: that table still names
     them."""
+    # not served: the revision alone; datasets come from the artifact
     from server.knowledge.store import documents as documents_repo
 
     org, ns, uri = input.org, input.namespace, input.source_uri

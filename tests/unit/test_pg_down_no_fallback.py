@@ -384,6 +384,7 @@ _DOCUMENT = {
     "revision": 1,
     "text_bytes": 10,
     "hit": 1,
+    "hidden_json": "",
     "content": "a document",
 }
 _OFFERS = [

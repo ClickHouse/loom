@@ -374,6 +374,7 @@ describe("searchKnowledge", () => {
         recent: true,
         allWords: true,
         contains: "ERR-4012",
+        folder: "docs/guides/",
         cursor: "c-1",
       },
     });
@@ -387,10 +388,21 @@ describe("searchKnowledge", () => {
       order: "recent",
       match: "all",
       contains: "ERR-4012",
+      // One prefix: the folder typed.
+      uri_prefix: ["docs/guides/"],
       cursor: "c-1",
     });
     await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, {
-      filters: { since: "", until: "", tagsEvery: [], words: false, recent: false, allWords: false, contains: "" },
+      filters: {
+        since: "",
+        until: "",
+        tagsEvery: [],
+        words: false,
+        recent: false,
+        allWords: false,
+        contains: "",
+        folder: "",
+      },
     });
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).sort()).toEqual([
       "consumer",
@@ -400,6 +412,28 @@ describe("searchKnowledge", () => {
       "query",
       "top_k",
     ]);
+  });
+
+  // Fails when the wrapper drops the callback (a report of the search could then name no
+  // response), or sends it in the body.
+  it("hears the response's request id", async () => {
+    const heard: string[] = [];
+    const onRequestId = (requestId: string) => heard.push(requestId);
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [] }), { "X-Request-Id": "req-9" });
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, { onRequestId });
+    expect(heard).toEqual(["req-9"]);
+    expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
+      "consumer",
+      "namespace",
+      "namespace_scope",
+      "org",
+      "query",
+      "top_k",
+    ]);
+    // A response without the header is heard as "".
+    stubFetch(200, JSON.stringify({ results: [] }));
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, { onRequestId });
+    expect(heard).toEqual(["req-9", ""]);
   });
 });
 
@@ -443,6 +477,34 @@ describe("searchKnowledgeLive", () => {
       liveSources: picked.slice(0, 1),
     });
     expect(found.live).toBeNull();
+  });
+
+  // Fails when a search with live sources picked cannot be reported: its wrapper drops the
+  // callback, or sends it in the body.
+  it("hears the response's request id", async () => {
+    const heard: string[] = [];
+    const onRequestId = (requestId: string) => heard.push(requestId);
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [] }), { "X-Request-Id": "req-9" });
+    await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      liveSources: picked.slice(0, 1),
+      onRequestId,
+    });
+    expect(heard).toEqual(["req-9"]);
+    expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
+      "consumer",
+      "live_sources",
+      "namespace",
+      "namespace_scope",
+      "org",
+      "query",
+      "top_k",
+    ]);
+    stubFetch(200, JSON.stringify({ results: [] }));
+    await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      liveSources: picked.slice(0, 1),
+      onRequestId,
+    });
+    expect(heard).toEqual(["req-9", ""]);
   });
 });
 

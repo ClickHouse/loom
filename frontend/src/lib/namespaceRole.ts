@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
@@ -128,4 +128,16 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
  *  personal collection; an unknown role reads. */
 export function canEditGuide(role: NamespaceRole | null, namespace: string): boolean {
   return (role === "writer" || role === "admin") && !isPersonalCollection(namespace);
+}
+
+/** Why the caller cannot write each namespace, for controls that send a write to documents
+ *  of several (a group confirm): `needsRole("writer", ns)` for a known viewer, else null, so
+ *  an unknown role never locks a control. */
+export function useWriterReason(): (namespace: string) => string | null {
+  const whoami = useStore((s) => s.whoami);
+  const { rows } = useNamespaceRoleRead(undefined);
+  return useCallback(
+    (namespace: string) => (canWrite(roleOnNamespace(whoami, rows, namespace)) ? null : needsRole("writer", namespace)),
+    [whoami, rows],
+  );
 }

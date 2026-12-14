@@ -3,6 +3,7 @@ a parse. CH-free."""
 
 from __future__ import annotations
 
+import hashlib
 import time
 
 import pytest
@@ -170,11 +171,21 @@ def test_repo_ref_shape(value: str, shaped: bool) -> None:
 
 
 def test_row_inputs_hash_the_sorted_repo_tags_and_the_document_switch() -> None:
-    assert row_inputs([f"repo:{REPO_B}", f"repo:{REPO_A}", "x"], 0) == row_inputs(
-        [f"repo:{REPO_A}", f"repo:{REPO_B}"], 0
+    assert row_inputs([f"repo:{REPO_B}", f"repo:{REPO_A}", "x"], 0, "") == row_inputs(
+        [f"repo:{REPO_A}", f"repo:{REPO_B}"], 0, ""
     )
-    assert row_inputs([], 0) != row_inputs([f"repo:{REPO_A}"], 0)
-    assert row_inputs([f"repo:{REPO_A}"], 0) != row_inputs([f"repo:{REPO_A}"], 1)
+    assert row_inputs([], 0, "") != row_inputs([f"repo:{REPO_A}"], 0, "")
+    assert row_inputs([f"repo:{REPO_A}"], 0, "") != row_inputs([f"repo:{REPO_A}"], 1, "")
+
+
+def test_row_inputs_hash_the_hidden_spans_only_when_there_are_some() -> None:
+    # No span digests as an older build digests the row, so the two agree mid-upgrade.
+    seed = "\n".join([f"repo:{REPO_A}", "auto_anchors_off=0"])
+    before = hashlib.sha256(seed.encode()).hexdigest()
+    assert row_inputs([f"repo:{REPO_A}"], 0, "") == before
+    assert row_inputs([f"repo:{REPO_A}"], 0, "[]") == before
+    spans = '[{"end":9,"passage_sha256":"ab","place":"","reason":"display_none","start":0}]'
+    assert row_inputs([f"repo:{REPO_A}"], 0, spans) != before
 
 
 def test_frontmatter_and_inline_declarations_land_in_their_sections() -> None:

@@ -33,7 +33,7 @@ from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _Outli
 from server.knowledge.app.anchoring import decode_warnings, rules_now
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import anchor_grammar as grammar
-from server.knowledge.domain import mark_notes
+from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
     PARSE_VERSION,
     AnchorWarning,
@@ -369,10 +369,11 @@ async def _automatic(
         document_flag_off=bool(doc.auto_anchors_off),
         frontmatter=None if fm < 0 else bool(fm),
     )
+    seen = hidden_text.row_shape(doc)
     if not current:
-        sections = keyed(doc.source_uri, doc.content, sections)
+        sections = keyed(doc.source_uri, doc.content, sections, shape=seen)
     where = SectionLookup(sections)
-    off = grammar.auto_off_sections(doc.content, sections)
+    off = grammar.auto_off_sections(seen, sections)
     automatic = AutomaticOut(
         allowed=policy.allowed and DOCUMENT_KEY not in off,
         off_by=policy.off_by,
