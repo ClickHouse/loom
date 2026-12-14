@@ -569,14 +569,19 @@ jobs:
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
-          # The Cloud overlay layers on the EKS one; the cell overlay on both, or on the EKS one alone.
-          for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml" "values-eks.yaml values-cell.yaml"; do
+          # The Cloud overlay layers on the EKS one; the cell overlay on both, or on the EKS one
+          # alone; the Postgres cell's on all three.
+          for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml" "values-eks.yaml values-cell.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml values-cell-postgres.yaml"; do
             args=(--set secrets.jwtSecret="$secret")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
+            # A publish runs every web pod twice over, which the Postgres cell's connection
+            # budget holds at 131 pods with the analytics export on, not its 211.
+            publish=()
+            if [[ $overlays == *values-cell-postgres.yaml ]]; then publish=(--set autoscaling.maxReplicas=131); fi
             helm lint --strict "$chart" "${args[@]}"
-            helm lint --strict "$chart" "${args[@]}" "${all[@]}"
+            helm lint --strict "$chart" "${args[@]}" "${all[@]}" "${publish[@]}"
             helm template loom "$chart" "${args[@]}" | kubeconform -strict -summary -kubernetes-version 1.30.0
-            helm template loom "$chart" "${args[@]}" "${all[@]}" | kubeconform -strict -summary -kubernetes-version 1.30.0 -schema-location default -schema-location "$crd"
+            helm template loom "$chart" "${args[@]}" "${all[@]}" "${publish[@]}" | kubeconform -strict -summary -kubernetes-version 1.30.0 -schema-location default -schema-location "$crd"
             helm lint --strict "$chart" "${args[@]}" "${tls[@]}"
             helm template loom "$chart" "${args[@]}" "${tls[@]}" | kubeconform -strict -summary -kubernetes-version 1.30.0
           done
@@ -1728,6 +1733,7 @@ jobs:
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
+          tests/integration/test_identity_index_pg.py
           tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_budget_warning_claims_pg.py

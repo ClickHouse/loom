@@ -11,7 +11,8 @@ org that pages again at once after a quiet cycle, a probe that walks the org's d
 from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
 an erasure's focus that binds every address in one list, focus items served past the
 pass's budget, a setter's item served from rules a replica has not seen yet, a wave that
-reads more than 32 MiB of text, a wave whose plans each read their own parse record and
+reads more than 32 MiB of text, a wave that plans more documents at once than its
+concurrency setting, a wave whose plans each read their own parse record and
 targets, a document that fails to plan without the pass counting the failure, an org's
 failure that stops the other orgs or leaves its text out of the log, a document parsed
 before frontmatter links whose `replaces` never gets its edge, or whose key an older

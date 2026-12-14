@@ -19753,6 +19753,137 @@
       }
      ]
     },
+    "identity": {
+     "prog": "loom identity",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "identity_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "identity_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "reindex": {
+         "prog": "loom identity reindex",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.identity:_cmd_reindex"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Only this org (default: every org)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "reindex": "loom identity reindex"
+       },
+       "choices_help": [
+        {
+         "dest": "reindex",
+         "help": "Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more.",
+         "metavar": "reindex"
+        }
+       ]
+      }
+     ]
+    },
     "doctor": {
      "prog": "loom doctor",
      "usage": null,
@@ -21371,11 +21502,142 @@
            "metavar": null
           }
          ]
+        },
+        "identity": {
+         "prog": "loom router identity",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "router_identity_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "router_identity_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "check-key": {
+             "prog": "loom router identity check-key",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.router:_cmd_check_key"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "key_id"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "key_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": true,
+               "help": "the key's id in LOOM_ROUTER_IDENTITY_LOOKUP_KEYS",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "check-key": "loom router identity check-key"
+           },
+           "choices_help": [
+            {
+             "dest": "check-key",
+             "help": "Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; fails while rows remain (run `loom identity reindex` on every cell first) and for the newest key.",
+             "metavar": "check-key"
+            }
+           ]
+          }
+         ]
         }
        },
        "aliases_of": {
         "serve": "loom router serve",
-        "migrate": "loom router migrate"
+        "migrate": "loom router migrate",
+        "identity": "loom router identity"
        },
        "choices_help": [
         {
@@ -21387,6 +21649,11 @@
          "dest": "migrate",
          "help": "Apply the directory's pending migrations.",
          "metavar": "migrate"
+        },
+        {
+         "dest": "identity",
+         "help": "The email-to-org index's lookup keys.",
+         "metavar": "identity"
         }
        ]
       }
@@ -27858,6 +28125,7 @@
     "revoke-token": "loom revoke-token",
     "sso": "loom sso",
     "bot": "loom bot",
+    "identity": "loom identity",
     "doctor": "loom doctor",
     "report": "loom report",
     "drops": "loom drops",
@@ -28130,6 +28398,11 @@
      "dest": "bot",
      "help": "Bots and CI jobs that sign in with a key or their CI's identity.",
      "metavar": "bot"
+    },
+    {
+     "dest": "identity",
+     "help": "The router's email-to-org index for this cell.",
+     "metavar": "identity"
     },
     {
      "dest": "doctor",

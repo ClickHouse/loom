@@ -352,7 +352,6 @@ test.describe("Markdown files as documents", () => {
   test.use({ viewport: { width: 1360, height: 900 } });
 
   const OPTION = { paths: ["docs/**/*.md"], link_template: "https://example.com/blob/{commit}/{path}" };
-  const NOT_LISTED = "Markdown files of this repository are searched as documents and are not listed here.";
 
   test("a maintainer sees the option, turns it off through the confirm, and the focus lands on the switch", async ({
     page,
@@ -387,7 +386,8 @@ test.describe("Markdown files as documents", () => {
     const toggle = section.getByRole("switch", { name: "Markdown files as documents" });
     await expect(toggle).toBeChecked();
     await expect(section).toContainText("1,234 files are documents, at commit 0123456789ab");
-    await expect(card(page).getByText(NOT_LISTED)).toBeVisible();
+    const documents = card(page).getByRole("region", { name: "Documents", exact: true });
+    await expect(documents).toBeVisible();
     expect(await violations(page)).toEqual([]);
 
     // Declined: nothing is sent, and the focus is back on the button that asked.
@@ -412,7 +412,7 @@ test.describe("Markdown files as documents", () => {
     expect(saves[0]).toMatchObject({ org: "dev", namespace: "code-clickhouse", enabled: false, ...OPTION });
     await expect(toggle).not.toBeChecked();
     await expect(toggle).toBeFocused();
-    await expect(card(page).getByText(NOT_LISTED)).toHaveCount(0);
+    await expect(documents).toHaveCount(0);
     expect(await violations(page)).toEqual([]);
     expect(errors).toEqual([]);
   });

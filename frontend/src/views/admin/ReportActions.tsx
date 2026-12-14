@@ -1,4 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type FormEvent,
+} from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -18,6 +28,7 @@ import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { TARGET_ROW_UNSERVED, TARGET_UNREADABLE } from "../../lib/reportReasons";
 import {
+  ADD_SUITE_CASE,
   CHANGED_ELSEWHERE,
   DISMISS_LEAVES_OPEN,
   OPEN_STATES,
@@ -28,11 +39,26 @@ import {
 import { useOpReason } from "../../lib/useOpReason";
 import { ReportResolveDialog } from "./ReportResolveDialog";
 
+// The suite picker, with the suites client, loads when an administrator presses its action.
+const ReportSuiteCaseDialog = lazy(() =>
+  import("./ReportSuiteCaseDialog").then((m) => ({ default: m.ReportSuiteCaseDialog })),
+);
+
 /** What an opened report offers: a maintainer's six actions, a link to another report,
- *  and the reporter's evidence. */
-type Control = "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | "link" | "evidence";
-/** The controls this component sends itself. Resolve opens a dialog, which sends its own. */
-type Sent = Exclude<Control, "resolve">;
+ *  the start of a regression suite case, and the reporter's evidence. */
+type Control =
+  | "take"
+  | "release"
+  | "request_evidence"
+  | "resolve"
+  | "dismiss"
+  | "reopen"
+  | "link"
+  | "suite_case"
+  | "evidence";
+/** The controls this component sends itself. Resolve opens a dialog, which sends its own;
+ *  the suite case opens a picker and sends nothing to the report. */
+type Sent = Exclude<Control, "resolve" | "suite_case">;
 type Reasoned = "request_evidence" | "dismiss" | "reopen";
 type EvidenceKind = "run" | "gap" | "reflection";
 
@@ -50,6 +76,7 @@ const MAINTAINER: readonly [Exclude<Control, "evidence">, readonly ReportState[]
   ["dismiss", OPEN_STATES],
   ["reopen", ["resolved", "dismissed"]],
   ["link", null],
+  ["suite_case", null],
 ];
 
 const LABEL: Record<Control, string> = {
@@ -60,6 +87,7 @@ const LABEL: Record<Control, string> = {
   dismiss: "Dismiss",
   reopen: "Reopen",
   link: "Link a related report",
+  suite_case: ADD_SUITE_CASE,
   evidence: "Add evidence",
 };
 
@@ -142,6 +170,9 @@ export interface ReportActionsProps {
  * Resolve opens its own dialog (`ReportResolveDialog`), which reads the reported item and
  * sends the resolve. It is unavailable, with the reason, for a report whose item the caller
  * cannot read and for a memory report whose row the server does not name.
+ * Add a suite case, offered in every state, opens a picker (`ReportSuiteCaseDialog`) that
+ * lists the namespace's regression suites and opens the chosen suite's page with a new case
+ * that names this report. It writes nothing to the report and never reads it again.
  *
  * The server holds every rule. A button is in view for what the report's state allows, and
  * the reporter's for a report the server says the caller filed (`filed_by_me`): no name is
@@ -165,8 +196,11 @@ export interface ReportActionsProps {
 export function ReportActions({ org, namespace, report, correctionOpen, onChanged }: ReportActionsProps) {
   const updateReason = useOpReason("knowledge.reports.update", namespace);
   const evidenceReason = useOpReason("knowledge.reports.evidence", namespace);
+  // The picker's read is the suites list, which takes its own role.
+  const suitesReason = useOpReason("knowledge.suites.list", namespace);
   const [form, setForm] = useState<Exclude<Sent, "take" | "release"> | null>(null);
   const [resolving, setResolving] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<EvidenceKind>("run");
   const [invalid, setInvalid] = useState(false);
@@ -370,6 +404,18 @@ export function ReportActions({ org, namespace, report, correctionOpen, onChange
                 {LABEL[control]}
               </Button>
             </Unavailable>
+          ) : control === "suite_case" ? (
+            <Unavailable key={control} reason={suitesReason ?? (locked ? WRITING : null)}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                data-control={control}
+                aria-haspopup="dialog"
+                onClick={() => setPicking(true)}
+              >
+                {LABEL[control]}
+              </Button>
+            </Unavailable>
           ) : (
             <Unavailable key={control} reason={reasonOf(control) ?? (locked ? WRITING : null)}>
               <Button
@@ -478,6 +524,16 @@ export function ReportActions({ org, namespace, report, correctionOpen, onChange
           onChanged={readAfterResolve}
           onClose={closeResolve}
         />
+      )}
+      {picking && (
+        <Suspense fallback={null}>
+          <ReportSuiteCaseDialog
+            org={org}
+            namespace={namespace}
+            reportId={report.report_id}
+            onClose={() => setPicking(false)}
+          />
+        </Suspense>
       )}
     </fieldset>
   );

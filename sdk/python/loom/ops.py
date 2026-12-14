@@ -27902,7 +27902,7 @@ class OrgListInput(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service", "jit"]]]
     unclaimed_before: NotRequired[str]
 
 
@@ -27911,7 +27911,7 @@ class OrgListBody(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service", "jit"]]]
     unclaimed_before: NotRequired[str]
 
 

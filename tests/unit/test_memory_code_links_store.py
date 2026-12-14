@@ -5,7 +5,6 @@ drop counts as holding no links is real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
-import re
 import uuid
 from typing import Any
 
@@ -253,7 +252,7 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "session_id": "s",
         "memory_key": "k",
     }
-    ch = _CH({"loom.memory": [[key], [key]]})
+    ch = _CH({"UNION DISTINCT": [[key]], "FROM loom.memory FINAL": [[key]]})
     cursor = ("o", "n", "a", "u", "s", "j")
     idents, heads = await store.backfill_page(cursor, 50, ["code-a"], ch=ch)
     assert idents == [("o", "n", "a", "u", "s", "k")] and heads == [key]
@@ -269,21 +268,16 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "memory_key > {a5:String}))))))))))"
     )
     page = "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {lim:UInt32}"
-    # Keep string values while removing whitespace and comments around SQL tokens.
-    trivia = re.compile(r"('(?:[^'\\]|\\.|'')*')|--[^\n]*|/\*.*?\*/|\s+", re.DOTALL)
-    statement = trivia.sub(r"\1", sql)
-    outer_page = trivia.sub(r"\1", ")" + page)
-    assert statement.endswith(outer_page)
-    memory_leg, link_leg = statement.removesuffix(outer_page).split("UNIONDISTINCT")
-    memory_filter = (
-        "tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, 'repo:'), tags)"
-        " OR namespace IN {cns:Array(String)})"
-    )
-    for leg, filter_sql in ((memory_leg, memory_filter), (link_leg, "tombstoned_at IS NULL")):
-        assert leg.partition("WHERE")[2] == trivia.sub(
-            r"\1", f"{filter_sql} AND {predicate} {page}"
-        )
+    flat = " ".join(sql.split())
+    bound = f"{predicate} {page}"
+    assert flat.endswith(f") {page}")  # the union's own page, which `backfill` counts
+    assert (
+        "FROM loom.memory WHERE tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, "
+        f"'repo:'), tags) OR namespace IN {{cns:Array(String)}}) AND {bound}"
+    ) in flat
+    assert f"FROM loom.memory_code_links FINAL WHERE tombstoned_at IS NULL AND {bound}" in flat
     assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
+    assert ch.sql[1][1] == {"ident": idents}  # heads of the page's identities alone
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
     )

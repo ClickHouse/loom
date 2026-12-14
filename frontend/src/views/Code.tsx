@@ -68,7 +68,7 @@ import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
 import {
-  listCodeReposPage,
+  codeRepos,
   codeRefresh,
   codeSearch,
   codeSymbol,
@@ -228,7 +228,7 @@ export function CodeView() {
   const seen = useRef<CodeRepoSummary[] | null>(null);
   const load = useCallback(
     (signal?: AbortSignal, live: () => boolean = () => true) => {
-      listCodeReposPage(identity.org, { signal })
+      codeRepos(identity.org, { signal })
         .then(({ repos: rows, self_service }) => {
           if (!live()) return;
           for (const f of stageFlips(seen.current, rows)) {
@@ -3960,9 +3960,8 @@ export function AccessTab({
                   <b>
                     {repoRow.repo} @ {repoRow.branch}
                   </b>
-                  : readers lose access, tokens naming it stop working, everything in its namespace (the index, and any
-                  memories and documents there) is erased in the background, which you can follow under Audit log →
-                  Erasures
+                  : readers lose access, tokens naming it stop working, the index and the memories and documents Loom
+                  stores in its namespace are erased in the background, which you can follow under Audit log → Erasures
                   {repoRow.source === "registry" ? ", and the mirror is deleted when no other branch uses it" : ""}.
                   Adding it again re-indexes from scratch.
                   {repoRow.source !== "registry" && ` ${CONFIGURED_NOTE}`}

@@ -1316,6 +1316,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
         ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
+        # (the scope's protection refused the change; this picks whether it is named)
+        ("server/knowledge/app/document_rules.py", "_scope_refusal", never),
         # (the inbox is taken either way; this picks whether its owner is named)
         ("server/tasks/app/inboxes.py", "handle_inbox_register", never),
         # A task's owner side, which marks only where it alone refused.
@@ -1360,6 +1362,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
+        ("server/knowledge/app/protection.py", "_require_remover", never),
         # (the report queue's role, which decides whose reports are listed)
         ("server/knowledge/app/reports.py", "_administers", never),
         # A repository's documents-off notice is answered either way; this picks whether

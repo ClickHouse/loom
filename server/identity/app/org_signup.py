@@ -138,7 +138,7 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
     set_query_tag("auth.org_signup")
     _gate()
     shown = input.display_name or input.org
-    reason = org_names.refusal(input.org, org_names.reserved())
+    reason = org_names.chosen_refusal(input.org, org_names.reserved())
     if reason := reason or org_names.display_name_refusal(shown):
         raise _refused(400, code="VALIDATION_FAILED", message=reason)
     email = input.email.strip()
@@ -248,8 +248,12 @@ async def verify(request: Request) -> Response:
 
 async def _admitted(email: str, address: str) -> Response | None:
     """The page refusing a first POST of a link, or None: an email that already reaches an
-    account under SSO (its owner could not redeem the claim), or a limit."""
-    if settings.oauth_login_provider == "oidc":
+    account under SSO (its owner could not redeem the claim), or a limit. Under
+    `oidc_jit_org_mode=personal` a sign-in resolves in the org it names, so an account in
+    another org does not stop its owner redeeming a new one."""
+    from server.auth import identity_index
+
+    if settings.oauth_login_provider == "oidc" and not identity_index.personal():
         from server.auth import sso_links
         from server.auth.login import resolve_identity_for_email
 

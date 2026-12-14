@@ -149,6 +149,7 @@ async def _page(request: Request) -> Response:
     from server.auth.jwt import TokenError
     from server.auth.public_url import is_loopback_host
     from server.auth.single_user import single_user_subject
+    from server.identity.app import org_find
 
     try:
         has_bearer = bearer_token(request.headers.get("Authorization")) is not None
@@ -203,6 +204,7 @@ async def _page(request: Request) -> Response:
         f"window.__LOOM_SELF_SIGNUP = {'true' if signup_open else 'false'};"
         f"window.__LOOM_ASSISTANT = {'true' if assistant_on else 'false'};"
         f"window.__LOOM_SSO = {'true' if sso else 'false'};"
+        f"window.__LOOM_ORG_FIND = {'true' if org_find.served() else 'false'};"
         f"window.__LOOM_HOST_ORG = {_js_string(org_host.current())};"
         f"window.__LOOM_DEFAULT_NAMESPACE = {_js_string(default_ns)};"
         f"{auth_off_identity}"

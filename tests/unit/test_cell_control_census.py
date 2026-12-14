@@ -165,15 +165,24 @@ EXEMPT_WRITERS = {
     "server/router/orgs.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("create_personal", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("create_personal", "INSERT INTO", "loom_router.identity_orgs"): 1,
         ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("delete", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.cells"): 1,
+        ("deleted", "DELETE FROM", "loom_router.identity_orgs"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.cells"): 1,
+    },
+    # The email-to-org index: rows a cell posts for the orgs it holds, never a control.
+    "server/router/identity.py": {
+        ("add", "INSERT INTO", "loom_router.identity_orgs"): 1,
+        ("remove", "DELETE FROM", "loom_router.identity_orgs"): 1,
+        ("reconcile_finish", "DELETE FROM", "loom_router.identity_orgs"): 1,
     },
 }
 
@@ -435,6 +444,10 @@ MIGRATION_WRITERS = {
     },
     "schemas/router_migrations/009_org_deletion.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 2,
+    },
+    # The email-to-org index.
+    "schemas/router_migrations/010_identity_orgs.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.identity_orgs"): 1,
     },
 }
 
