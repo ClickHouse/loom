@@ -244,6 +244,7 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
         "still-migrating": {"extractor_stamp_chunk": "older", CALIBRATION_SOURCE_KEY: "older"},
         "at-running": {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: running},
         "own": {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "namespace"},
+        "mid-index": {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "unstamped"},
     }
     calibrated = []
     for ns, held in at.items():
@@ -251,7 +252,7 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
         _namespaces(monkeypatch, {ns: (0, 5)}, {ns: _stored(SERVED)}, index_state={ns: held})
         await _pass()
         calibrated += world.calibrated
-    assert calibrated == ["before"]
+    assert calibrated == ["before", "mid-index"]
 
 
 async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_row(
@@ -276,8 +277,9 @@ async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_
         {"fixture": _stored(SERVED), "new": _stored(SERVED)},
         index_state={"fixture": outgrown},
     )
-    await _pass()
+    result = await _pass()
     assert world.calibrated == ["fixture"], "with no namespace missing a row, it is taken"
+    assert result.checked == 2, "each namespace is read once a pass"
 
 
 async def test_one_namespace_is_calibrated_a_pass(

@@ -164,11 +164,21 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     # Distractors as close as most answers (near-identical docs, a weak embedder): no
     # abstain the namespace's own probes give keeps its hits, so it takes the fixed corpus's.
     if source == "namespace" and calibration.distractor_p90 >= calibration.question_fact_p75:
+        logger.info(
+            "code.calibrate: %s/%s probes do not separate (distractor p90 %.3f >= answer "
+            "p75 %.3f): calibrating on the fixed corpus",
+            org,
+            ns,
+            calibration.distractor_p90,
+            calibration.question_fact_p75,
+        )
         probes, source = _fixture_probes(), "fixture"
         calibration = await _probe(probes)
 
     await persist_namespace_calibration(org, ns, calibration)
-    recorded_source = chunks_at if source == "fixture" else "namespace"
+    # A namespace whose first index has written no chunk stamp yet records `unstamped`, so
+    # the worker reads the row as fixed-corpus and tries it again once the index completes.
+    recorded_source = (chunks_at or "unstamped") if source == "fixture" else "namespace"
     await repo.set_state(org, ns, CALIBRATION_SOURCE_KEY, recorded_source)
     return CodeCalibrateOutput(
         noise_floor=calibration.noise_floor,

@@ -871,6 +871,25 @@ async def test_code_calibrate_falls_back_to_the_fixture_after_sampling(
     assert admin.CodeRepo.written == {"calibration_source": "chunks-at"}
 
 
+async def test_a_fixture_calibration_before_the_first_chunk_stamp_records_unstamped(
+    monkeypatch, tmp_path
+) -> None:
+    """A namespace calibrated while its first index runs has no chunk stamp yet: the row
+    records `unstamped`, which the worker reads as fixed-corpus, not as no record."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    admin, _, _ = _calibrate_with(monkeypatch, _documented(3), _pool(3))
+    monkeypatch.setattr(admin, "_PROBES_PATH", _fixture_corpus(tmp_path))
+
+    async def no_stamp(self, org, ns, key):
+        return ""
+
+    monkeypatch.setattr(admin.CodeRepo, "get_state", no_stamp)
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert result.probe_source == "fixture"
+    assert admin.CodeRepo.written == {"calibration_source": "unstamped"}
+
+
 async def test_code_calibrate_falls_back_to_the_fixture_when_its_probes_do_not_separate(
     monkeypatch, tmp_path
 ) -> None:

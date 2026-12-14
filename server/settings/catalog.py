@@ -7158,9 +7158,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Three ClickHouse reads and the sampling. A remote embedder's probe calls are
-    # provider waits, which the budget does not judge; the local embedder runs in
-    # process, so under it raise `latency_budget_overrides` for code.calibrate.
+    # Four ClickHouse reads, two writes and the sampling. A remote embedder's probe
+    # calls are provider waits, which the budget does not judge; the local embedder runs
+    # in process, so under it raise `latency_budget_overrides` for code.calibrate.
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,

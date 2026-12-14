@@ -9,9 +9,10 @@ fingerprint, records no embedding space: search keeps serving it, and a pass
 rewrites it under the served space's key. A pass calibrates the first configured
 namespace that has no row naming the served space and has finished embedding under it:
 its first index is built, no stub is left to embed, and one live chunk carries a vector
-under the served label. Only when none has, it takes the first whose row is recorded as
-taken from the fixed corpus before its chunks reached the running chunk-stage stamp, so
-a release that moves that stamp queues no namespace ahead of one with no row. A row
+under the served label. Only when no namespace needs a row, it takes the first whose row
+is recorded as taken from the fixed corpus before its chunks reached the running
+chunk-stage stamp, so a release that moves that stamp queues no namespace ahead of one
+with no row. A row
 written before its probe source was recorded is kept. Only one namespace is calibrated a
 pass, so the cost stays bounded.
 The predicate is stateless, so a restart or a second replica repeats nothing: the
@@ -74,23 +75,28 @@ class CodeCalibrationResult:
     errors: list[str] = field(default_factory=list)
 
 
-async def needs_calibration(repo: Any, cfg: Any, model: str, *, outgrown: bool = False) -> bool:
-    """Whether the namespace has no calibration naming `model`'s embedding space (with
-    `outgrown`: has one, recorded as taken from the fixed corpus that its chunks have
-    outgrown), and has finished embedding under it: its first index is built, no live
-    stub is left under `model` (as `code_embed_recovery` reads it), and one live chunk
-    carries a vector under it. A namespace still building or embedding, or with nothing
-    embedded under `model` yet, waits for a later pass. A row holding the bare label is
-    not current: it records no space, so the namespace is probed and the row rewritten
-    under the key while search keeps serving the bare one."""
+async def needs_calibration(repo: Any, cfg: Any, model: str, current: list[Any]) -> bool:
+    """Whether the namespace has no calibration naming `model`'s embedding space and has
+    finished embedding under it (`_embedded`). A row holding the bare label is not
+    current: it records no space, so the namespace is probed and the row rewritten under
+    the key while search keeps serving the bare one. A namespace whose row names the space
+    is added to `current`, which `_run` reads for an outgrown fixed-corpus row only when
+    no namespace needs a row."""
+    if await get_namespace_calibration_stored_key(cfg.org, cfg.namespace) == shared_key(model):
+        current.append(cfg)
+        return False
+    return await _embedded(repo, cfg, model)
+
+
+async def _embedded(repo: Any, cfg: Any, model: str) -> bool:
+    """Whether the namespace has finished embedding under `model`: its first index is
+    built, no live stub is left under `model` (as `code_embed_recovery` reads it), and one
+    live chunk carries a vector under it. A namespace still building or embedding, or with
+    nothing embedded under `model` yet, waits for a later pass."""
     from server.code.app.index.bootstrap import BUILDING_STAGES, awaits_first_index
     from server.code.domain.index.state import STAGE_KEY
 
     org, ns = cfg.org, cfg.namespace
-    if (await get_namespace_calibration_stored_key(org, ns) == shared_key(model)) != outgrown:
-        return False
-    if outgrown and not await _fixture_row_outgrown(repo, org, ns):
-        return False
     # The first index embeds slice by slice: between two slices there is no stub yet.
     if await awaits_first_index(cfg, repo):
         return False
@@ -105,9 +111,10 @@ async def _fixture_row_outgrown(repo: Any, org: str, ns: str) -> bool:
     """Whether a row recorded as calibrated on the fixed corpus is owed another try: the
     namespace's chunks have reached the running chunk-stage stamp since. The chunker fills
     the doc rows the probes need, so the namespace may now give probes of its own; one
-    still too small is tried once a stamp. A row with no record, written before the source
-    was recorded, is kept: an upgrade must not queue every calibrated namespace ahead of
-    the ones with no row."""
+    still too small is tried once a stamp, and one calibrated before its first index wrote
+    a chunk stamp records `unstamped`, so it is tried once that index completes. A row with
+    no record, written before the source was recorded, is kept: an upgrade must not queue
+    every calibrated namespace ahead of the ones with no row."""
     from server.code.domain.extract.extractor_stamp import stage_stamps
     from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 
@@ -147,18 +154,31 @@ async def _run(result: CodeCalibrationResult) -> None:
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return
-    # A namespace with no row first; an outgrown fixed-corpus row only when none has.
-    for cfg, outgrown in [(c, o) for o in (False, True) for c in configured_repos()]:
+    current: list[Any] = []  # holding a row under the served space, from the first sweep
+
+    def candidates() -> Any:
+        yield from ((c, False) for c in configured_repos())
+        # Only when no namespace needs a row: an outgrown fixed-corpus row.
+        yield from ((c, True) for c in current)
+
+    for cfg, outgrown in candidates():
         org, ns = cfg.org, cfg.namespace
-        if org in off or await erasing.being_erased(org, ns):
-            continue
-        if not org_registry.takes_work(org, refused):  # a suspended org's wait
-            continue
-        if (org, ns) in _failed:
-            continue
-        result.checked += 1
+        if not outgrown:  # the second sweep's namespaces passed these in the first
+            if org in off or await erasing.being_erased(org, ns):
+                continue
+            if not org_registry.takes_work(org, refused):  # a suspended org's wait
+                continue
+            if (org, ns) in _failed:
+                continue
+            result.checked += 1
         try:
-            if not await needs_calibration(repo, cfg, model, outgrown=outgrown):
+            if outgrown:
+                due = await _fixture_row_outgrown(repo, org, ns) and await _embedded(
+                    repo, cfg, model
+                )
+            else:
+                due = await needs_calibration(repo, cfg, model, current)
+            if not due:
                 continue
             set_worker_identity("code_calibration", org=org, namespace=ns)
             _failed.put((org, ns), True)

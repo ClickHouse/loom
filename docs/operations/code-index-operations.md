@@ -1589,7 +1589,8 @@ smaller, and a namespace left below the sampler's twenty usable pairs
 (`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus, as does one whose distractors
 score as close as most of its answers. The answer says which:
 `code.calibrate` returns `probe_source` as `namespace` or `fixture`. A `fixture` answer on
-a large namespace can indicate that its doc rows still need backfilling.
+a large namespace means its doc rows still need backfilling, unless the server logged
+`probes do not separate` for that call, with the distractor and answer percentiles.
 
 The migration adds the column to `loom.code_chunks`. Apply the same column addition to
 every existing full chunk table mapped through `LOOM_CODE_VECTOR_TABLES` before starting

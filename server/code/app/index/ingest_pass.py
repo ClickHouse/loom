@@ -660,16 +660,17 @@ async def _retire_refused(
     rows, the size of a batch it retires), and walks no commits. A pass retires at most
     one such batch. The budget is checked before each page and each batch. When the
     budget runs out, the batch is retired, or the cap cuts a batch short (refused paths
-    left on the page), the pass ends: the position is saved in the namespace's state
-    (`_RETIRE_SCAN_KEY`) and the next pass resumes there. The owed record and both marks
-    come from one read of the namespace's state. A scan that reaches the last path
-    starts again from the first once `code_reconcile_interval_seconds` has passed
-    (`_RETIRE_DONE_KEY`). A tombstone that fails is recorded in `result.errors`, and its
-    path, still live and refused, is retried by the next scan; it does not count toward
-    the batch, so failing paths cannot hold the scan at their page. Dependents are
-    recorded before each batch is written, as the reconcile records them. A pass that
-    stopped after the last tombstone and before the dependents step left that record
-    with no refused path to find, so the record is settled first, ahead of the scan."""
+    left on the page), the retirement stops for this pass: the position is saved in the
+    namespace's state (`_RETIRE_SCAN_KEY`) and the next pass resumes there. The owed
+    record and both marks come from one read of the namespace's state. A scan that
+    reaches the last path starts again from the first once
+    `code_reconcile_interval_seconds` has passed (`_RETIRE_DONE_KEY`). A tombstone that
+    fails is recorded in `result.errors`, and its path, still live and refused, is
+    retried by the next scan; it does not count toward the batch, so failing paths
+    cannot hold the scan at their page. Dependents are recorded before each batch is
+    written, as the reconcile records them. A pass that stopped after the last tombstone
+    and before the dependents step left that record with no refused path to find, so the
+    record is settled first, ahead of the scan."""
     try:
         from server.code.app.index.dependents import owed_in
         from server.code.app.index.reconcile import owe_dependents
@@ -769,7 +770,7 @@ async def _drain_pending_unscheduled(
     except customer.HOLDS:
         raise  # the drain re-ingests: the repository waits
     except Exception as e:
-        result.errors.append(f"pending: {type(e).__name__}: {caller_text(e)}")
+        result.errors.append(f"{cfg.label}: pending: {type(e).__name__}: {caller_text(e)}")
         logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
 
@@ -1025,7 +1026,7 @@ async def _maybe_reconcile(
     except customer.HOLDS:
         raise  # the reconcile re-ingests through the embedder: the repository waits
     except Exception as e:
-        result.errors.append(f"reconcile: {type(e).__name__}: {e}")
+        result.errors.append(f"{cfg.label}: reconcile: {type(e).__name__}: {e}")
         logger.exception("code_ingest: reconcile failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"reconcile: {caller_text(e)}")
 
@@ -1409,6 +1410,6 @@ async def _maybe_rechunk(
     except customer.HOLDS:
         raise  # the re-chunk embeds: the repository waits
     except Exception as e:
-        result.errors.append(f"rechunk: {type(e).__name__}: {e}")
+        result.errors.append(f"{cfg.label}: rechunk: {type(e).__name__}: {e}")
         logger.exception("code_ingest: extractor re-chunk failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"rechunk: {caller_text(e)}")
