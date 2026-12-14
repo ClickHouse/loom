@@ -130,33 +130,33 @@ class Hold:
     fix: str  # what makes a rerun extract them
 
 
-_UPGRADE = (
-    "Once every replica and extraction worker runs a build that takes the field, an "
-    f"operator turns on {_SETTING}."
+# The phrases the hold lines share: the field a server may lack, a replica of an older
+# build, what such a server does with the memories, and the operator's step.
+_NO_FIELD = "does not take source_class on memory.set_from_messages"
+_REPLICA = f"a server replica that {_NO_FIELD}"
+_AS_EXTRACTED = "stored as extracted, not imported"
+_STEP = (
+    f"An operator turns on {_SETTING} once every replica and extraction worker runs a build "
+    "that takes the field."
 )
 # The server refused the declared class: its build takes it, with the setting off.
-OFF: Final = Hold(
-    "extraction is off on this server",
-    f"An operator turns on {_SETTING} once every replica and extraction worker runs a build "
-    "that takes it.",
-)
+OFF: Final = Hold("extraction is off on this server", _STEP)
 # ops.capabilities lists no such field.
 UNSUPPORTED: Final = Hold(
-    "this server does not take source_class on memory.set_from_messages",
-    f"Its build would store their memories as extracted, not imported. {_UPGRADE}",
+    f"this server {_NO_FIELD}", f"Their memories would be {_AS_EXTRACTED}. {_STEP}"
 )
 # A replica of an older build took a call and ignored the field.
-IGNORED: Final = Hold(
-    "a server replica does not take source_class on memory.set_from_messages",
-    f"It stores their memories as extracted, not imported. {_UPGRADE}",
-)
+IGNORED: Final = Hold(f"{_REPLICA} queued a call", UNSUPPORTED.fix)
 HELD_BACK = "not imported"
-# The call the replica that ignored the field queued: its memories are stored as it is.
-EXTRACTION_MIXED = (
-    "a server replica that does not take source_class on memory.set_from_messages queued "
-    "extraction call {queue_id} for {session}: its memories are stored as extracted, not "
-    "imported, with the tag import-batch:{batch}"
-)
+
+
+def mixed_call_line(queue_id: str, session: str, batch: str) -> str:
+    """The line that names a call a replica of an older build queued without the field,
+    whose memories that replica stores `extracted`."""
+    return (
+        f"{_REPLICA} queued extraction call {queue_id} for {session}: its memories are "
+        f"{_AS_EXTRACTED}, with the tag import-batch:{batch}"
+    )
 
 
 def held_line(hold: Hold, held: int) -> str:
@@ -171,9 +171,8 @@ def held_line(hold: Hold, held: int) -> str:
 def mixed_line(queue_ids: Sequence[str], batch: str) -> str:
     """The run's closing error once a replica that ignored the field queued a call."""
     return (
-        "ERROR: a server replica that does not take source_class on memory.set_from_messages "
-        f"queued extraction call(s) {', '.join(queue_ids)}: their memories are stored as "
-        f"extracted, not imported, with the tag import-batch:{batch}. {_UPGRADE}"
+        f"ERROR: {_REPLICA} queued extraction call(s) {', '.join(queue_ids)}: their memories "
+        f"are {_AS_EXTRACTED}, with the tag import-batch:{batch}. {_STEP}"
     )
 
 
@@ -703,14 +702,19 @@ class _Run:
         outside one), and `repo:<id>` from the checkout's remote as it is now. None for a
         folder that is gone, and no `repo:` tag without a remote. This shell's
         LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the checkout the run started in alone,
-        as the plugin applies them inside the session it runs in."""
+        not a repository nested in it, as the plugin applies them inside the session it
+        runs in."""
         if info.project not in self.scopes:
-            ours = self.here is not None and bool(select_sessions([info], under=self.here))
-            env = self.env if ours else {}
             folder = Path(info.project)
             tags: list[str] = []
             if info.project and folder.is_dir():
-                name = env.get("LOOM_PROJECT_NAME", "").strip() or checkout_root(folder).name
+                root, here = checkout_root(folder), self.here
+                # A relative folder is no place on this machine, as for `select_sessions`.
+                ours = (
+                    here is not None and folder.is_absolute() and root.resolve() == here.resolve()
+                )
+                env = self.env if ours else {}
+                name = env.get("LOOM_PROJECT_NAME", "").strip() or root.name
                 tags.append(f"project:{name or 'default'}")
                 if repo := repo_tag(checkout_remote(folder, env)):
                     tags.append(repo)
@@ -1090,7 +1094,7 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
     # the call without the field.
     queue_id = sanitize_display_title(str(r.body.get("queue_id") or "(no id)"))
     session = sanitize_display_title(info.session_id)
-    print(EXTRACTION_MIXED.format(queue_id=queue_id, session=session, batch=t.batch))
+    print(mixed_call_line(queue_id, session, t.batch))
     run.ignored.append(queue_id)
     return "ignored"
 

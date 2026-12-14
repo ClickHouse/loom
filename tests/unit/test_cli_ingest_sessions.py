@@ -1414,15 +1414,22 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
 ) -> None:
     """Fails when LOOM_PROJECT_NAME or LOOM_REPO_REMOTE, which a shell sets for the
     checkout it is in (direnv), tags the windows of every project a `--discover` run
-    takes: their memories would be tied to that one project and repository."""
+    takes, or of a repository nested inside that checkout: their memories would be tied
+    to that one project and repository. A subfolder of the checkout takes them."""
     from server.code.domain.index.remote import repo_tag
 
-    remotes = {"here": "git@github.com:acme/here.git", "there": "git@github.com:acme/there.git"}
+    remotes = {
+        "here": "git@github.com:acme/here.git",
+        "there": "git@github.com:acme/there.git",
+        "here/vendor/lib": "git@github.com:acme/lib.git",
+    }
     for name, remote in remotes.items():
-        (tmp_path / name).mkdir()
+        (tmp_path / name).mkdir(parents=True)
         for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
             subprocess.run(["git", *argv], cwd=tmp_path / name, check=True, capture_output=True)
-        write_claude_session(home, name, _said(4), cwd=str(tmp_path / name))
+        write_claude_session(home, name.split("/")[-1], _said(4), cwd=str(tmp_path / name))
+    (tmp_path / "here" / "src").mkdir()
+    write_claude_session(home, "src", _said(4), cwd=str(tmp_path / "here" / "src"))
     override = "git@github.com:acme/override.git"
     monkeypatch.setenv("LOOM_REPO_REMOTE", override)
     monkeypatch.setenv("LOOM_PROJECT_NAME", "renamed")
@@ -1431,7 +1438,9 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
     assert tags == {
         "here": ["project:renamed", repo_tag(override)],
+        "src": ["project:renamed", repo_tag(override)],
         "there": ["project:there", repo_tag(remotes["there"])],
+        "lib": ["project:lib", repo_tag(remotes["here/vendor/lib"])],
     }
 
 
@@ -1666,7 +1675,7 @@ def test_a_server_without_the_field_gets_no_extraction(
     held = f"skipped: not imported: {unsupported.cause}"
     assert f"[2/3] claude-code s1: {held}" in out and f"[3/3] codex x1: {held}" in out
     assert _ingest_sessions.held_line(unsupported, 2) in captured.err
-    assert "would store their memories as extracted" in unsupported.fix
+    assert "would be stored as extracted, not imported" in unsupported.fix
     assert _queued(srv) == [] and {tid for tid, _ in srv.rows} == {"g1"}
     assert _run("--discover", *APPLY) == 0
     assert _queued(srv) == [] and len(srv.rows) == 12
@@ -1691,7 +1700,7 @@ def test_a_replica_that_ignores_the_field_is_named_with_its_queued_call(
     captured = capsys.readouterr()
     out = captured.out.splitlines()
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
-    mixed = _ingest_sessions.EXTRACTION_MIXED.format(queue_id="q", session="s1", batch=batch)
+    mixed = _ingest_sessions.mixed_call_line("q", "s1", batch)
     assert "queued extraction call q for s1: its memories are stored as extracted" in mixed
     ignored = _ingest_sessions.IGNORED
     held = f"not imported: {ignored.cause}"

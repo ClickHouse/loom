@@ -208,7 +208,8 @@ this machine, they also carry the tags the plugins stamp in their default projec
 `project:<name>`, the name of the folder's checkout (or of the folder outside one), and,
 when the checkout has a remote, `repo:<id>` from that remote. `LOOM_PROJECT_NAME` and
 `LOOM_REPO_REMOTE` in the shell that runs the import apply to the checkout it runs in
-alone, as the plugin applies them to the session it runs in. The import does not
+alone, not to a repository nested in it, as the plugin applies them to the session it
+runs in. The import does not
 know the branch a session ran on or its line of work, so it sends no `branch:` or
 `lineage:` tag and no run id. It sends no capture review fields either: a memory it stores
 is served without waiting for your review, even with capture review on
@@ -244,8 +245,8 @@ During a rolling upgrade, the replica that answers the import's capability check
 the field while the one that takes a call does not. That replica queues the call, and the
 memories from it are stored `extracted`. The import names that call's queue id, writes
 that window's turns, so a rerun does not queue it again, and holds back the rest as
-above, with the cause `a server replica does not take source_class on
-memory.set_from_messages`. It exits with code 4 even when that was the last window, after
+above, with the cause `a server replica that does not take source_class on
+memory.set_from_messages queued a call`. It exits with code 4 even when that was the last window, after
 a line that names the queue ids of those calls and the batch's tag, which their memories
 carry.
 

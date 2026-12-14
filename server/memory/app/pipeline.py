@@ -1226,12 +1226,13 @@ async def _forget_plan(
     # old version); otherwise the "retire" would be a no-op reported as forgotten.
     rows = {str(r.get("memory_key") or "") for r in candidates}
     forget_keys -= {k for k in keep if k not in rows}
-    if forget_keys and not state.declared:
-        state.forgotten = await _retire_forgotten(state, forget_keys)
-        state.forgotten_keys = sorted(forget_keys)
-    elif forget_keys:
-        retired = await _retire_own_session_rows(state, forget_keys)
-        state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
+    if forget_keys:
+        if state.declared:
+            retired = await _retire_own_session_rows(state, forget_keys)
+            state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
+        else:
+            state.forgotten = await _retire_forgotten(state, forget_keys)
+            state.forgotten_keys = sorted(forget_keys)
     return facts, forget_keys, keep
 
 
