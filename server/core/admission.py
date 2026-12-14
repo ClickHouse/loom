@@ -1,12 +1,15 @@
 """Process admission: how many requests, held calls and request-body bytes one server
 process takes at once, in five pools that `server.transport.body_limit` applies to every
 request. What each pool counts and how a refusal answers:
-docs/architecture/failure-and-recovery.md#process-admission.
+docs/architecture/failure-and-recovery.md#process-admission. Each pool keeps the tenant
+reserve (`server.core.tenant_pool`), keyed by the request's org once it is known
+(`Admission.identify`); upload bytes keep none, as one full-size upload is the whole pool.
 """
 
 from __future__ import annotations
 
 import contextvars
+import functools
 import json
 import random
 from collections.abc import Callable, Iterator
@@ -14,6 +17,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from server.core.errors import LoomServerError
+from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
 MIB = 1024 * 1024
@@ -48,7 +52,6 @@ TOO_LARGE = "too_large"
 POOLS = (REQUESTS, HELD, BODY_BYTES, UPLOAD_BYTES, UPLOADS)
 REASONS = (*POOLS, TOO_LARGE)
 
-_IN_USE: dict[str, int] = dict.fromkeys(POOLS, 0)
 _REFUSED: dict[str, int] = dict.fromkeys(REASONS, 0)
 
 
@@ -100,9 +103,19 @@ def limit(pool: str) -> int:
     )
 
 
-def _room(pool: str, n: int) -> bool:
-    size = limit(pool)
-    return size <= 0 or _IN_USE[pool] + n <= size
+def _pool(name: str) -> TenantPool:
+    size = functools.partial(limit, name)
+    # One full-size upload's peak is the whole pool, so it can keep no reserve.
+    return TenantPool(size, reserve=no_reserve) if name == UPLOAD_BYTES else TenantPool(size)
+
+
+_POOLS: dict[str, TenantPool] = {name: _pool(name) for name in POOLS}
+
+
+def unreserved(pool: str) -> int:
+    """What one key holding more than the reserve's floor may hold of `pool` in this
+    process, and the most one ask may take: the pool less its reserve; 0 = no limit."""
+    return _POOLS[pool].unreserved()
 
 
 def _refuse(reason: str) -> ServerBusyError:
@@ -110,15 +123,17 @@ def _refuse(reason: str) -> ServerBusyError:
     return ServerBusyError(reason)
 
 
-def _take(pool: str, n: int) -> None:
-    if not _room(pool, n):
+def _take(pool: str, key: str | None, n: int) -> None:
+    if not _POOLS[pool].take(key, n):
         raise _refuse(pool)
-    _IN_USE[pool] += n
 
 
 def reading() -> dict[str, dict[str, int]]:
     """What each pool holds now and how many requests each refused since the start."""
-    return {"in_use": dict(_IN_USE), "refused_total": dict(_REFUSED)}
+    return {
+        "in_use": {name: pool.in_use for name, pool in _POOLS.items()},
+        "refused_total": dict(_REFUSED),
+    }
 
 
 class Admission:
@@ -128,57 +143,81 @@ class Admission:
         self.upload = upload
         # Inside an admitted request: takes nothing, refuses nothing.
         self.nested = nested
+        # The org the request's units count against, once known (`identify`).
+        self.key: str | None = None
         self.slot = ""  # REQUESTS, HELD or none
         self.reserved = 0
         self.counted_upload = False
         self._on_release: list[Callable[[], None]] = []
 
+    def identify(self, key: str | None) -> None:
+        """Count what the request holds, and what it takes from now on, as `key`'s.
+        ServerBusyError, naming the pool, when that pool's reserve would have refused the
+        key what the request already holds; the request then gives it all back as it ends.
+        Only the first key counts."""
+        if self.nested or self.key is not None or not key:
+            return
+        held = [
+            (pool, n)
+            for pool, n in (
+                (self.slot, 1),
+                (self._byte_pool(), self.reserved),
+                (UPLOADS, int(self.counted_upload)),
+            )
+            if pool and n
+        ]
+        for pool, n in held:
+            if not _POOLS[pool].claimable(key, n):
+                raise _refuse(pool)
+        for pool, n in held:
+            _POOLS[pool].claim(key, n)
+        self.key = key
+
     def take(self, slot: str) -> None:
         """A request or held slot; ServerBusyError when the pool is full."""
         if self.nested:
             return
-        _take(slot, 1)
+        _take(slot, self.key, 1)
         self.slot = slot
 
     def hold(self) -> bool:
         """Move a request slot to the held pool when it has room; when it has none the
         call keeps its request slot. True when it moved."""
-        if self.slot != REQUESTS or not _room(HELD, 1):
+        if self.slot != REQUESTS or not _POOLS[HELD].take(self.key):
             return False
-        _IN_USE[HELD] += 1
-        _IN_USE[REQUESTS] -= 1
+        _POOLS[REQUESTS].give(self.key)
         self.slot = HELD
         return True
 
     def unhold(self) -> None:
         """Move a held slot back to the request pool when it has room; when it has none
         the call keeps its held slot."""
-        if self.slot != HELD or not _room(REQUESTS, 1):
+        if self.slot != HELD or not _POOLS[REQUESTS].take(self.key):
             return
-        _IN_USE[REQUESTS] += 1
-        _IN_USE[HELD] -= 1
+        _POOLS[HELD].give(self.key)
         self.slot = REQUESTS
 
     def release_slot(self) -> None:
         if self.slot:
-            _IN_USE[self.slot] -= 1
+            _POOLS[self.slot].give(self.key)
             self.slot = ""
 
     def reserve(self, total: int) -> None:
         """Hold `total` bytes of the request's pool in all: 413 PAYLOAD_TOO_LARGE when
-        that is more than the whole pool, ServerBusyError when the pool cannot take it
-        now. It only grows the reservation; `settle` sets it once the size is known."""
+        that is more than the pool less its reserve, so no one body takes the reserve;
+        ServerBusyError when the pool cannot take it now. It only grows the reservation;
+        `settle` sets it once the size is known."""
         if self.nested or total <= self.reserved:
             return
         pool = self._byte_pool()
-        size = limit(pool)
-        if size > 0 and total > size:
+        most = unreserved(pool)
+        if most > 0 and total > most:
             _REFUSED[TOO_LARGE] += 1
-            raise PayloadTooLargeError(total, size)
+            raise PayloadTooLargeError(total, most)
         if self.upload and not self.counted_upload:
-            _take(UPLOADS, 1)
+            _take(UPLOADS, self.key, 1)
             self.counted_upload = True
-        _take(pool, total - self.reserved)
+        _take(pool, self.key, total - self.reserved)
         self.reserved = total
 
     def settle(self, total: int) -> None:
@@ -189,7 +228,8 @@ class Admission:
         if total > self.reserved:
             self.reserve(total)
             return
-        _IN_USE[self._byte_pool()] -= self.reserved - total
+        if total < self.reserved:
+            _POOLS[self._byte_pool()].give(self.key, self.reserved - total)
         self.reserved = total
 
     def _byte_pool(self) -> str:
@@ -204,10 +244,10 @@ class Admission:
             self._on_release.pop()()
         self.release_slot()
         if self.reserved:
-            _IN_USE[self._byte_pool()] -= self.reserved
+            _POOLS[self._byte_pool()].give(self.key, self.reserved)
             self.reserved = 0
         if self.counted_upload:
-            _IN_USE[UPLOADS] -= 1
+            _POOLS[UPLOADS].give(self.key)
             self.counted_upload = False
 
 
@@ -218,6 +258,14 @@ _CURRENT: contextvars.ContextVar[Admission | None] = contextvars.ContextVar(
 
 def current() -> Admission | None:
     return _CURRENT.get()
+
+
+def identify(key: str | None) -> None:
+    """The running request's org, once its token is verified (`Admission.identify`); none
+    for a token that names no org."""
+    running = current()
+    if running is not None:
+        running.identify(key)
 
 
 @contextmanager

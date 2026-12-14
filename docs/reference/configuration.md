@@ -2005,6 +2005,7 @@ Rate limits: per-actor and per-traffic-class buckets, shared across web workers.
 | `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` | `int` | `256` |  | Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers), never below tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it. |
 | `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS` | `int` | `16` | live | The fewest requests one org may have in flight in each process, whatever the share of tenant_max_concurrent_requests comes to. An org's own cap (/v1/admin/tenant_inflight.set) may be lower. |
 | `LOOM_TENANT_MAX_CONCURRENT_HELD` | `int` | `256` | live | Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap. |
+| `LOOM_TENANT_POOL_RESERVE` | `float` | `0.0` | live | Share of each per-process pool (request and held slots, body bytes, uploads, ClickHouse slots) that only orgs holding at most an eighth of that share may take; a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none. |
 
 ## Runtime
 
