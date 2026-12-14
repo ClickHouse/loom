@@ -48,6 +48,7 @@ from server.code.domain.rename.limits import (
     MAX_CANDIDATES,
     MAX_FOLLOW,
     MAX_GREP_PATHS,
+    MAX_MANIFEST_BYTES,
     MAX_MENTION_FILES,
     MAX_READ_BYTES,
     MODULE_ROUNDS,
@@ -231,7 +232,6 @@ class _Build:
     family_names: tuple[str, ...] = ()  # the names of its family's classes
     facts: dict[str, FileFacts] = field(default_factory=dict)
     sources: dict[str, tuple[str, bytes]] = field(default_factory=dict)
-    code: frozenset[str] = frozenset()
     read_bytes: int = 0
     parse_deadline: float = 0.0  # set when the first parse starts
     late: list[str] = field(default_factory=list)
@@ -280,6 +280,8 @@ async def _plan(b: _Build) -> Plan:
         return await _planned(b, live)
     finally:
         live.cancel()  # a refusal before the binding leaves it unread
+        # retrieve how it ended, so an error it raised is not logged as never retrieved
+        await asyncio.gather(live, return_exceptions=True)
 
 
 async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | None]]) -> Plan:
@@ -302,18 +304,16 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         return assemble.capped(["candidates_capped"], b.head, info)
     if len(text) > MAX_MENTION_FILES:
         b.causes.append("mentions_capped")
-    b.code = frozenset(code)
     states = await _file_states(b, code, kinds["unsupported"], text[:MAX_MENTION_FILES])
     if states is None:
         return assemble.capped(["bytes_capped"], b.head, info)
     await _parse(b, {p: b.names_for(p) for p in code if p in b.sources and p not in b.facts})
     await _follow(b, [(p, ()) for p in sorted(b.family_files)])  # every subclass's bases
     b.live, b.layout = await live
-    late_defs = {d.path for d in b.index().target} & set(b.late)
-    placed = None if late_defs else place(b.index(), b.facts)
+    if late_defs := {d.path for d in b.index().target} & set(b.late):
+        return assemble.unparsed_definition(late_defs, b.head, info)
+    placed = place(b.index(), b.facts)
     if placed is None:
-        if late_defs:
-            return assemble.unparsed_definition(late_defs, b.head, info)
         return assemble.refusal("definition_not_placed", b.head, info)
     modules, resolve = await _modules(b, placed)
     late = [p for p in b.late if p not in b.facts]
@@ -328,7 +328,7 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         states=states.states,
         modules=modules,
         resolve=resolve,
-        sources={p: b.sources[p] for p in code if p in b.sources},
+        sources=dict(b.sources),
         texts=states.texts,
         unparsed=states.unparsed,
         denied=states.denied,
@@ -397,7 +397,7 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
         try:
             meta = await gitrepo.blob_meta_at(b.git_dir, b.head, manifests)
             oids: dict[str, str] = {}
-            budget = MAX_READ_BYTES
+            budget = MAX_MANIFEST_BYTES
             for path in manifests:  # the shallow ones first, as the layout ranks them
                 oid, size = meta.get(path, ("", 0))
                 if oid and size <= min(budget, PACKAGE_JSON_MAX_BYTES):
@@ -407,7 +407,7 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
                 b.git_dir,
                 list(oids.values()),
                 max_bytes_each=PACKAGE_JSON_MAX_BYTES,
-                max_total=MAX_READ_BYTES,
+                max_total=MAX_MANIFEST_BYTES,
             )
         except gitrepo.GitError as e:  # a timeout or a failed run
             degradations.partial("git_mirror", "rename_layout_unread", e)
@@ -485,10 +485,13 @@ class _States:
 async def _file_states(
     b: _Build, code: list[str], unsupported: list[str], text: list[str]
 ) -> _States | None:
-    """Each candidate's blob at as_of and its state, its content read; None when the
-    candidates hold more than MAX_READ_BYTES. A file with no blob at as_of is dropped; a
-    code file over the index's size limit, or no UTF-8, is a failed file; one the index
-    does not hold is outside it, or a mention when its denylist refuses it."""
+    """Each candidate's blob at as_of and its state, its content read; None when the code
+    candidates to read hold more than MAX_READ_BYTES. A file with no blob at as_of is
+    dropped; a code file over the index's size limit, or no UTF-8, is a failed file; one
+    the index does not hold is outside it, or a mention when its denylist refuses it. An
+    unsupported or text file is read within the size limit and what the code leaves of
+    MAX_READ_BYTES: an unsupported one left unread is a site at line 0, a text one
+    `mentions_capped`."""
     req = b.req
     with code_span("rename.meta"):
         meta, rows, stale, includes = await asyncio.gather(
@@ -502,7 +505,7 @@ async def _file_states(
     b.ix = replace(b.ix, scip_stale=frozenset(stale))
     states: dict[str, str] = {}
     outside: list[str] = []
-    wanted = [p for p in (*unsupported, *text) if p in meta]
+    wanted: list[str] = []
     for path in code:
         if path not in meta:
             continue
@@ -517,9 +520,16 @@ async def _file_states(
         elif rows[path]["blob_sha"] != oid:
             states[path] = "index_stale"
         wanted.append(path)
-    if sum(meta[p][1] for p in wanted) > MAX_READ_BYTES:
+    left = MAX_READ_BYTES - sum(meta[p][1] for p in wanted)
+    if left < 0:
         return None
+    for path in (p for p in (*unsupported, *text) if p in meta):
+        if (size := meta[path][1]) <= min(left, settings.code_ingest_max_file_bytes):
+            wanted.append(path)
+            left -= size
     blobs = await _read(b, {p: meta[p][0] for p in wanted})
+    if any(p in meta and p not in blobs for p in text):
+        b.causes.append("mentions_capped")
     for path in code:
         if path in blobs and path not in outside:
             _take_code(b, path, meta[path][0], blobs[path])
@@ -531,7 +541,9 @@ async def _file_states(
             reason or "outside_index",
             blobs.get(path, b""),
         )
-    out.unparsed.update((p, ("unsupported_file", blobs[p])) for p in unsupported if p in blobs)
+    out.unparsed.update(
+        (p, ("unsupported_file", blobs.get(p, b""))) for p in unsupported if p in meta
+    )
     return out
 
 
@@ -623,8 +635,12 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
                 return found, resolve
             await _follow(b, found.follow)
             followed.update(p for p, _ in found.follow)
-        found, _ = await _module_set(b, name, decls, followed)
-        return await _module_set(b, name, decls, followed | {p for p, _ in found.follow})
+        found, resolve = await _module_set(b, name, decls, followed)
+        if found.follow:  # asked for past MODULE_ROUNDS: followed and not read
+            found, resolve = await _module_set(
+                b, name, decls, followed | {p for p, _ in found.follow}
+            )
+        return found, resolve
 
 
 async def _module_set(

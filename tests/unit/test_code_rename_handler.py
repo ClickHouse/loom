@@ -356,18 +356,26 @@ def test_a_member_rename_edits_self_calls(world: World) -> None:
 SUB = b"from .models import Foo\n\n\nclass Sub(Foo):\n    pass\n\n\nclass Leaf(Sub):\n    pass\n"
 
 
-def _with_subclasses(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """pkg/sub.py, which holds no `size`, defines Foo's subclasses Sub and Leaf."""
-    _add(world, {"pkg/sub.py": SUB})
+def _with_subclasses(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    source: bytes = SUB,
+    classes: tuple[tuple[str, int], ...] = (("Sub", 4), ("Leaf", 8)),
+) -> None:
+    """pkg/sub.py, `source`, which holds no `size`, defines Foo's subclasses `classes`,
+    each a (name, line) of a two-line class."""
+    _add(world, {"pkg/sub.py": source})
     world.includes["pkg/sub.py"] = frozenset({"pkg/models.py"})
     owner = index_reads.def_of(ROWS["Foo"][0])
-    sub = index_reads.def_of(_row("pkg.sub::Sub", "class", "pkg/sub.py", 4, 5))
-    leaf = index_reads.def_of(_row("pkg.sub::Leaf", "class", "pkg/sub.py", 8, 9))
+    subclasses = tuple(
+        index_reads.def_of(_row(f"pkg.sub::{name}", "class", "pkg/sub.py", line, line + 1))
+        for name, line in classes
+    )
 
     async def family(*args: Any, **kwargs: Any) -> Family:
         return Family(
             owner=owner,
-            subclasses=(sub, leaf),
+            subclasses=subclasses,
             bases=(),
             external_bases=(),
             overriders=(),
@@ -388,6 +396,18 @@ def test_a_member_rename_reads_the_bases_of_subclasses_that_do_not_name_it(
     assert out.verdict == "complete", (out.causes, out.unresolved)
     assert [f.path for f in out.files] == ["pkg/models.py"]
     _apply(world, out.diff)
+
+
+def test_a_site_in_a_subclass_file_read_for_its_bases_carries_its_line_text(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mixed = SUB.replace(b"class Sub(Foo):", b"class Mixin:\n    pass\n\n\nclass Sub(Foo, Mixin):")
+    _with_subclasses(world, monkeypatch, mixed, (("Sub", 8), ("Leaf", 12)))
+    out = _call(name="pkg/models.py:5", new_name="length")
+    # pkg/sub.py holds no `size` and is read for its bases: a base outside the family
+    # makes Sub a site, listed with its line as every site is
+    sites = [(u.site, u.cause) for u in out.unresolved]
+    assert ("pkg/sub.py:8:class Sub(Foo, Mixin):", "override_family") in sites
 
 
 def test_a_module_receiver_parses_its_package_again_for_the_attribute(
@@ -688,6 +708,31 @@ def test_a_file_over_the_size_limit_or_not_utf8_keeps_none_of_its_edits(
     _apply(world, out.diff)
 
 
+@pytest.mark.parametrize("cut", ["size_limit", "read_bytes"])
+def test_text_and_notebooks_past_a_limit_are_left_unread_and_keep_the_diff(
+    world: World, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    pad = b" " * 300 + b"\n"
+    _add(
+        world,
+        {"data/big.json": b'{"model": "Foo"}\n' + pad, "notes/big.ipynb": b'["Foo()"]\n' + pad},
+    )
+    if cut == "size_limit":
+        monkeypatch.setattr(build_mod.settings, "code_ingest_max_file_bytes", 200)
+    else:  # the code candidates take every byte a build reads
+        code = ("app/use.py", "pkg/__init__.py", "pkg/models.py")
+        monkeypatch.setattr(build_mod, "MAX_READ_BYTES", sum(len(FILES[p]) for p in code))
+    out = _call(name="Foo", include_mentions=True)
+    # an unread notebook is still its site, at line 0; an unread text file caps the mentions
+    assert out.verdict == "review_unresolved" and "mentions_capped" in out.causes
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("notes/big.ipynb:0:", "unsupported_file")
+    ]
+    assert not any(m.startswith("data/") for m in out.mentions)
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+    _apply(world, out.diff)
+
+
 def test_a_file_the_index_does_not_hold_is_a_site_and_one_it_refuses_a_mention(
     world: World,
 ) -> None:
@@ -854,6 +899,8 @@ def test_a_parse_past_the_deadline_is_served_and_not_kept(
             release.wait(10)
         return real(path, *args)
 
+    # the window also holds the definition file's parse: start its child before timing
+    parse_pool.bounded_parse.parse(parse_pool.declaration.parser_for("python"), b"x = 1\n")
     monkeypatch.setattr(parse_pool, "file_facts", slow)
     monkeypatch.setattr(build_mod, "PARSE_WINDOW_S", 0.5)
     started = time.monotonic()

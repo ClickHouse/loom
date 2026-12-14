@@ -103,10 +103,10 @@ class Reads:
     states: Mapping[str, str]  # path -> 'changed' | 'index_stale'
     modules: ModuleSet
     resolve: Resolver  # the resolver `modules` was built with
-    sources: Mapping[str, tuple[str, bytes]]  # code candidate -> (blob id, content)
+    sources: Mapping[str, tuple[str, bytes]]  # every file read -> (blob id, content)
     texts: Mapping[str, bytes]  # other files that hold the name: their lines are mentions
     # family files the plan does not read as code -> (cause, content): one site each, at
-    # the first occurrence (`outside_index`, `unsupported_file`)
+    # the first occurrence, or line 0 when unread (`outside_index`, `unsupported_file`)
     unparsed: Mapping[str, tuple[str, bytes]]
     # files outside the index its denylist refuses -> (reason, content): mentions
     denied: Mapping[str, tuple[str, bytes]]

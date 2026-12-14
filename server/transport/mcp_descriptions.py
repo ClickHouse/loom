@@ -2003,8 +2003,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "could not bind.\n\n"
         "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
         "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
-        "Apply with `patch_command`; only if the loom CLI is missing or not signed in, pipe "
-        "each page's `diff` to `apply`, paging by `next_offset`. Run `local_check` after."
+        "Apply with `patch_command`; if it fails, pipe each page's `diff` to `apply`, paging "
+        "by `next_offset`. Run `local_check` after."
     ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "

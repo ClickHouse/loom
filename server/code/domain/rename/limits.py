@@ -8,7 +8,9 @@ MAX_EDIT_FILES = 200  # not a setting: past it, capped; a partial rename does no
 MAX_EDITS = 2_000  # not a setting: past it, capped; a partial rename does not compile
 MAX_GREP_PATHS = 2_000  # not a setting: the mirror grep's path cap; past it, candidates_capped
 MAX_CANDIDATE_FILES = 600  # not a setting: past it, candidates_capped; 600 fill the parse window
-MAX_READ_BYTES = 32 * 2**20  # not a setting: blob bytes one build reads; past it, bytes_capped
+# Code candidates past it are bytes_capped; text and notebooks past what they leave are unread.
+MAX_READ_BYTES = 32 * 2**20  # not a setting: blob bytes one build reads, its manifests aside
+MAX_MANIFEST_BYTES = 4 * 2**20  # not a setting: manifest bytes one build reads for import roots
 MAX_UNRESOLVED = 200  # not a setting: page 1 lists all unresolved sites; past it, unresolved_capped
 MAX_MENTIONS = 200  # not a setting: mentions a plan keeps; mentions_count holds the rest
 MAX_MENTION_FILES = 200  # not a setting: past it, mentions_capped; mentions never block a plan

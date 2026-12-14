@@ -647,7 +647,7 @@ def test_roster_sizes_derive_from_the_registry():
 # The most the coding and compact listings may reach: 704 and 352 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
 # them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
-# code.diagram, the 16 of code.impact's count and code.rename_plan's 294 coding and 202
+# code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
 # compact tokens count inside them.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
@@ -695,7 +695,7 @@ def test_listing_budget_chars_over_four():
     # descriptions and the sentence that names them) costs 163 tokens here and 162 in the
     # compact listing: the description is one paragraph and each field's description one
     # sentence, so the compact and plugin listings carry them whole.
-    # `loom_code_rename_plan` costs 284 tokens (201 in the compact listing), its size hint
+    # `loom_code_rename_plan` costs 275 tokens (201 in the compact listing), its size hint
     # included, and the coding impact text's pointer to it 10.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
@@ -1031,9 +1031,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # code.impact's pointer at code.diagram kind=change (15 tokens).
     # `loom_code_read`'s scope bundle costs the union the 163 tokens it costs coding, and
     # the clause naming code.repo_group.list 31 tokens.
-    # `loom_code_rename_plan` and the impact text's pointer to it cost the union 295
+    # `loom_code_rename_plan` and the impact text's pointer to it cost the union 286
     # tokens.
-    assert _tok({"tools": union}) <= 12_567
+    assert _tok({"tools": union}) <= 12_558
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

@@ -7,6 +7,7 @@ blobs. Every read is an existing `CodeRepo` statement, scoped to the caller's
 from __future__ import annotations
 
 import asyncio
+import itertools
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -19,10 +20,10 @@ from server.code.domain.rename.limits import (
     MAX_SAME_NAME_DEFS,
 )
 from server.code.store.index import CodeRepo
+from server.code.store.index.edges import EDGE_READ_IDS_MAX
 
 # The edges whose sites read a definition by name.
 _USE_EDGES = ["calls", "uses_type", "reads", "writes", "fixture_use"]
-_IDS_PER_READ = 500  # edges_for_symbols reads at most this many ids
 _INCLUDES_PER_READ = 50_000  # include rows of one batch of files
 _OVERRIDES = 200  # override edges each way
 
@@ -66,7 +67,7 @@ async def _edge_rows(
     kinds: list[str],
     limit: int,
 ) -> list[dict[str, Any]]:
-    wanted = list(dict.fromkeys(ids))[:_IDS_PER_READ]
+    wanted = list(dict.fromkeys(ids))[:EDGE_READ_IDS_MAX]
     if not wanted:
         return []
     return await repo.edges_for_symbols(
@@ -89,7 +90,7 @@ async def use_edges(
     target's own edges are read and the plan gets `name_too_common`."""
     own = [i for d in target for i in d.ids]
     ids = list(dict.fromkeys([*own, *(i for d in same_name for i in d.ids)]))
-    too_common = too_common or len(ids) > _IDS_PER_READ
+    too_common = too_common or len(ids) > EDGE_READ_IDS_MAX
     rows = await _edge_rows(
         repo,
         org,
@@ -184,19 +185,18 @@ async def includes(
     repo: CodeRepo, org: str, ns: str, paths: Collection[str]
 ) -> dict[str, frozenset[str]]:
     """path -> the files its imports resolve to, by the index's include edges."""
-    ids = {file_symbol_id(p): p for p in paths}
-    batches = [list(ids)[i : i + _IDS_PER_READ] for i in range(0, len(ids), _IDS_PER_READ)]
+    ids = [file_symbol_id(p) for p in dict.fromkeys(paths)]
     reads = await asyncio.gather(
         *(
             repo.edges_for_symbols(
                 org,
                 ns,
-                batch,
+                list(batch),
                 direction="callees",
                 edge_kinds=["includes"],
                 limit=_INCLUDES_PER_READ,
             )
-            for batch in batches
+            for batch in itertools.batched(ids, EDGE_READ_IDS_MAX)
         )
     )
     out: dict[str, set[str]] = {}
