@@ -49,6 +49,9 @@ class SearchQuery:
     # Empty = no restriction. Combines with session_id (AND).
     session_ids: list[str] = field(default_factory=list)
     entity_filter: list[str] = field(default_factory=list)
+    # `entity_filter` by entity: the names of one cluster in the namespace's identity are
+    # one group. Empty = each name is its own group.
+    entity_groups: list[list[str]] = field(default_factory=list)
     # Category hard-filter. When set, the SQL adds a
     # WHERE clause restricting hits to memory_keys present in
     # loom.memory_categories for this category. Empty = no filter.
@@ -202,6 +205,19 @@ class SearchQuery:
     # questions ("which event happened first, X or Y"). Stronger than
     # recency_intent — the date is the answer, not a tiebreak.
     chronological_intent: str = ""
+
+    def entity_groups_lower(self) -> list[list[str]]:
+        """`entity_groups`, else each name of `entity_filter` alone, lower-cased and each
+        name once: what a rank term counts the entities a row shares with the filter
+        over, so a row naming any name of a group shares that entity once."""
+        seen: set[str] = set()
+        groups: list[list[str]] = []
+        for group in self.entity_groups or [[name] for name in self.entity_filter]:
+            names = [n for n in dict.fromkeys(name.lower() for name in group) if n not in seen]
+            seen.update(names)
+            if names:
+                groups.append(names)
+        return groups
 
 
 RowIdentity = tuple[str, str, str]

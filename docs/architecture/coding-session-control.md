@@ -739,5 +739,6 @@ titles a call that stopped after its mutation left (`left_titled_threads`). It a
 `more` while turns or such titles remain.
 A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
 mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
-200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads.
+200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads,
+and up to ten threads whose titles a stopped call left.
 The op is hidden from MCP: a person undoes an import from the CLI.

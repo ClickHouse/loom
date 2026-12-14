@@ -124,9 +124,10 @@ def _rewind_to(detail: dict[str, Any], paths: list[str], changed: str) -> None:
     detail["definition_versions"] = {
         p: v for p, v in detail.get("definition_versions", {}).items() if p <= through
     }
-    detail["definition_outputs"] = {
-        k: v for k, v in detail.get("definition_outputs", {}).items() if v[0] <= through
-    }
+    if "definition_outputs" in detail:
+        detail["definition_outputs"] = {
+            k: v for k, v in detail["definition_outputs"].items() if v[0] <= through
+        }
     detail["definition_through"] = through
     clear_inputs(detail)
     detail.update(phase="definitions", completed=False, hierarchy_dirty=False)

@@ -371,7 +371,7 @@ async def _run(cfg: AuditVerifierConfig, result: AuditVerifierResult, now: float
 
     if p.checkpoints_at is None or now - p.checkpoints_at >= cfg.checkpoint_interval_seconds:
         try:
-            await run_checkpoints(cfg, result)
+            await run_checkpoints(cfg, result, now=datetime.fromtimestamp(now, UTC))
             verify.merge(p, verify.recounted(p, result.recounts), window)
             p.checkpoints_at = now
         except Exception as e:  # noqa: BLE001 — additive leg, never blocks the row check

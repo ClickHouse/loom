@@ -154,8 +154,9 @@ class FactsClient:
 
         Returns `{"seed": <echoed>, "nodes": [{entity, hop,
         cumulative_weight, via_co_occur, hub, path}], "hubs": [...]}`
-        where `path` is the chain of stored nodes to the node; it starts at
-        the seed or at another spelling of it that the graph holds.
+        where `path` is the chain of nodes to the node, each by its `entity`;
+        it starts at the seed or at another stored name of it that the graph
+        holds.
         Nodes are ordered by hop ASC, then cumulative_weight DESC.
         """
         payload: dict[str, Any] = {

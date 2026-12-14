@@ -5,7 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -1439,13 +1439,17 @@ async def find_related_by_entities(
     scope: ReadFilters,
     top_k: int = 10,
     min_overlap: int = 1,
+    groups: Callable[[list[str]], Awaitable[list[list[str]]]] | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Return (source_entities, related_rows) for `memory.related`.
 
     Two-step query: first fetch the source row's entities, then scan
     the namespace for active rows that intersect the source entities,
-    ranked by overlap count desc.
+    ranked by overlap count desc. `groups` maps the source entities to the stored
+    names a row may share, one group per entity (its cluster in the namespace's
+    identity): a row shares a group once, whichever of its names it holds. Without it
+    each source entity is its own group.
 
     Returns:
       - source_entities: the entity list on the source row (may be []
@@ -1489,6 +1493,9 @@ async def find_related_by_entities(
     source_entities: list[str] = list(source.get("entities") or [])
     if not source_entities:
         return ([], [])
+    shared = await groups(source_entities) if groups else [[e] for e in source_entities]
+    if not shared:
+        return (source_entities, [])
 
     # Rank on the columns that rank. The namespace scan reads `entities` (and
     # the key columns) for every candidate (about 1.4 MB), and the excerpts of
@@ -1498,7 +1505,8 @@ async def find_related_by_entities(
     related_params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
-        "ents": source_entities,
+        "ents": list(dict.fromkeys(n for g in shared for n in g)),
+        "groups": shared,
         "key": memory_key,
         "min_overlap": int(min_overlap),
         "top_k": int(top_k),
@@ -1512,7 +1520,7 @@ async def find_related_by_entities(
             memory_type,
             version,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
-            length(arrayIntersect(entities, {{ents:Array(String)}})) AS overlap_count
+            arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -1521,7 +1529,8 @@ async def find_related_by_entities(
           AND sensitivity != 'high'
           AND memory_key != {{key:String}}
           AND hasAny(entities, {{ents:Array(String)}})
-          AND length(arrayIntersect(entities, {{ents:Array(String)}})) >= {{min_overlap:UInt32}}
+          AND arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}})
+              >= {{min_overlap:UInt32}}
           {related_scope}
         ORDER BY overlap_count DESC, created_at DESC
         LIMIT {{top_k:UInt32}}

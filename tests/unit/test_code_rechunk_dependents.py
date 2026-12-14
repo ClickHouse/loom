@@ -2116,11 +2116,24 @@ async def test_non_symbol_upgrade_does_not_certify_untouched_symbols(walk, monke
     _edge_receipt(walk.repo, "old")
     read = AsyncMock(return_value={"untouched": ["a.cpp", "digest", "1"]})
     monkeypatch.setattr(walk.repo, "live_definition_outputs", read)
+    versions = dict.fromkeys(walk.repo.paths, 1)
+    monkeypatch.setattr(
+        walk.repo, "live_file_publications", AsyncMock(side_effect=lambda *_: dict(versions))
+    )
+    monkeypatch.setattr(
+        walk.repo, "file_corpus_revision", AsyncMock(side_effect=lambda *_: sum(versions.values()))
+    )
+    await walk.step()
+    versions["a.cpp"] += 1
     for _ in range(8):
         await walk.step()
     assert not walk.result.errors
     assert repair.read(walk.repo.state)["completed"]
     assert walk.repo.state["extractor_stamp"]["value"] == "new"
+    versions["a.cpp"] += 1
+    for _ in range(8):
+        await walk.step()
+    assert repair.read(walk.repo.state)["completed"]
     read.assert_not_awaited()
 
 

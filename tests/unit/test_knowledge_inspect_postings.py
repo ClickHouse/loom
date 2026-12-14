@@ -9,8 +9,8 @@ that includes a retired version or a chunk with no vector or no text, a count th
 differs from the one a search compares, a count that reads another org or namespace, a
 reset reported as pending after the worker deleted for it, a report of a whole org that
 is not ordered by size, a finding on a small namespace or on one a search ranks from its
-postings, none on a large one a search ranks from its text, and a failed read that
-answers zeros.
+postings, none on a large one a search ranks from its text, a remedy that sends a
+reader to a command of the server host, and a failed read that answers zeros.
 """
 
 from __future__ import annotations
@@ -165,6 +165,54 @@ async def test_a_complete_namespace_short_of_chunk_rows_is_reported(stubs: Stubs
     assert await findings(150_000) == []
     # Chunk rows beyond the chunks are postings whose chunk is gone: the rule is one-sided.
     assert await findings(150_001) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "rankable", "chunk_rows", "reason"),
+    [
+        ("filling", 100_001, 40_000, terms.TEXT_NOT_COMPLETE),
+        ("complete", 150_000, 149_999, terms.TEXT_CHUNK_ROWS_SHORT),
+    ],
+)
+async def test_the_ranking_findings_remedy_sends_a_reader_to_the_operator(
+    stubs: Stubs,  # noqa: F811
+    state: str,
+    rankable: int,
+    chunk_rows: int,
+    reason: str,
+) -> None:
+    """The status command and the reset command read and write ClickHouse from the
+    server host, and no operation requests a reset, so a reader of the namespace can run
+    neither. Fails when the remedy sends the reader to either command, when it does not
+    name the deployment's operator as the one to ask, when it drops what a reset costs,
+    when it spells a command line, when `refs` loses or reorders an exact name, and when
+    the wording alone raises the rule's version."""
+    assert terms.text_ranking_reason(state, rankable=rankable, chunk_rows=chunk_rows) == reason
+    stubs.answers["postings"] = _row(state=state, rankable_chunks=rankable, chunk_rows=chunk_rows)
+    out = await ki.handle_knowledge_inspect(_inp())
+    [hit] = [f for f in out.findings if f.code == ki.TEXT_RANKING]
+
+    assert "ask the deployment's operator" in hit.remedy
+    commands = [
+        sentence
+        for sentence in hit.remedy.split(". ")
+        if "status command" in sentence or "reset command" in sentence
+    ]
+    assert commands and all("server host" in sentence for sentence in commands)
+    assert "no operation requests" in hit.remedy
+    assert "loom " not in hit.remedy
+    assert "touches no chunk" in hit.remedy and "rank from chunk text until" in hit.remedy
+    assert hit.refs == [
+        "knowledge.search",
+        "postings.state",
+        "postings.chunk_rows",
+        "postings.rankable_chunks",
+        "knowledge_chunk_terms",
+        "loom lexical-postings-status --org <org>",
+        "loom lexical-postings-reset --org <org> --namespace <namespace>",
+    ]
+    assert hit.rule_version == 1
 
 
 class _Counted:

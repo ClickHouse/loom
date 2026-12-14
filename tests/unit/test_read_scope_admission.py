@@ -527,7 +527,7 @@ async def test_timeline_and_the_profile_leg_carry_the_scope() -> None:
     from server.memory.app import curation, profile_search
 
     ch = _CH()
-    await curation.fetch_timeline(org="o", namespace="n", entity="acme", scope=U1, ch=ch)
+    await curation.fetch_timeline(org="o", namespace="n", entities=["acme"], scope=U1, ch=ch)
     await profile_search.search_profile(
         "o", ["n"], "q", top_k=3, lexical=lambda *a: False, scope=U1, ch=ch
     )
