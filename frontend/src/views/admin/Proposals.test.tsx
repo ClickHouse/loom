@@ -72,10 +72,10 @@ const READY = { code: "policy_ready", title: "Meets the evidence thresholds" };
 const SCOPE = { org: "acme", namespace: "team" };
 /** Why a text is not decided while another listed proposal of its key lists its hash. */
 const HASH_LISTED_ELSEWHERE =
-  "Another pending proposal of this key lists the hash of this text, so a decision cannot name this one.";
+  "Another pending proposal of this key holds this text, so a decision cannot name this one.";
 /** Why a text whose hash is not the listed one is not decided while another proposal holds its key. */
 const HASH_NOT_LISTED =
-  "The hash of this text is not the one listed while another proposal holds its key: reject it from its checkbox, or decide it once it is the key's only proposal.";
+  "While another proposal holds this key, a decision from here cannot name this text: reject it from its checkbox, or decide it once it is the key's only proposal.";
 /** The line under each row of a key that more than one row of a batch holds. */
 const ONE_PER_BATCH = "More than one proposal holds this key; a batch takes one of them.";
 const HOME = "/admin/review_queue?tab=proposals";
@@ -1077,6 +1077,25 @@ describe("ProposalsPanel", () => {
       await userEvent.click(button);
     }
     expect(api.decideProposals).not.toHaveBeenCalled();
+  });
+
+  it("decides a sensitive proposal of a key another proposal holds from its review", async () => {
+    // Fails when a review compares the hash of a sensitive row, which the list does not serve:
+    // with no checkbox, the dashboard could not decide that row at all.
+    const high = { ...P, sensitivity: "high" as const, value_preview: "", content_sha256: "" };
+    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
+    const read = "e".repeat(64);
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(high, { content_sha256: read }) : whole(other),
+    );
+    await show([high, other]);
+    const dialog = await open();
+    for (const name of ["Reject", "Accept reviewed fact"])
+      expect(within(dialog).getByRole("button", { name })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(SCOPE, ["deploy_window"], "reject", { deploy_window: read }, ""),
+    );
   });
 
   it("offers no decision on a text that another listed proposal of its key lists", async () => {

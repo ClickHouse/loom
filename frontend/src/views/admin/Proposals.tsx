@@ -71,9 +71,9 @@ const ONE_PER_BATCH = "More than one proposal holds this key; a batch takes one 
 // Among several pending rows of a key the server names one by the hash the list serves,
 // and a review and an acceptance send the hash of the full read.
 const HASH_LISTED_ELSEWHERE =
-  "Another pending proposal of this key lists the hash of this text, so a decision cannot name this one.";
+  "Another pending proposal of this key holds this text, so a decision cannot name this one.";
 const HASH_NOT_LISTED =
-  "The hash of this text is not the one listed while another proposal holds its key: reject it from its checkbox, or decide it once it is the key's only proposal.";
+  "While another proposal holds this key, a decision from here cannot name this text: reject it from its checkbox, or decide it once it is the key's only proposal.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
@@ -676,8 +676,8 @@ export function ProposalsPanel() {
     return out;
   }, [rows, canDecide, batchKeys]);
   // A row's checkbox is unavailable while another row of its key is selected.
-  const taken = useMemo(() => new Set([...selected].map(keyOf)), [selected, keyOf]);
-  const untickable = (p: MemoryProposal) => !selected.has(p.memory_id) && taken.has(p.memory_key);
+  const selectedKeys = useMemo(() => new Set([...selected].map(keyOf)), [selected, keyOf]);
+  const untickable = (p: MemoryProposal) => !selected.has(p.memory_id) && selectedKeys.has(p.memory_key);
   const whyId = useId();
   // The bar stays over the skeleton, the rows and a failed read. An empty answer takes it
   // away, unless it holds the Mine switch, which lists the other set.

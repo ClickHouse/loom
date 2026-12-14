@@ -2411,22 +2411,19 @@ appends nothing and says "More proposals wait. This deployment lists only the fi
 for now." For an administrator of the namespace, and for a writer in a namespace that is
 their own, each row has a checkbox, except a sensitive row, which says why and is decided
 from its own review. Each of several pending proposals under one key is decided from its own
-row, in its review or in a batch: a review and an acceptance name the row by the hash of the
-full read, a batch rejection by the hash the list served. The server names one of several
-pending proposals of a key by the hash the list served, so a review or an **Accept…** plan
-whose hash would name another proposal, or none, offers no decision and says why, or leaves
-the text out. A hash another listed proposal of the key lists lands on it, or on neither,
-and a full-read hash that is not the row's listed one, as for an object with a null field,
-names no row while another proposal holds the key; the row's checkbox rejects that text with
-the listed hash. The check compares the hashes the list served for the key, also for a
-writer, whose decision the server makes among their own session memories alone. A proposal
-whose hash the tab does not hold is not compared, and a decision whose hash that proposal
-stores lands on it, or on neither. A batch holds one row of a key: each row of a key that
-several rows with a checkbox hold says so under its key, and while one of them is selected,
-the checkboxes of the others are unavailable. The select-all checkbox takes one row of each
-key. A link that names a key several pending proposals hold opens none of them and says how
-many hold it. While rows are selected the toolbar holds **Reject…** and **Accept…**, and
-each opens a plan before anything is sent:
+row, in its review or in a batch: a review and an acceptance send the hash of the full read,
+a batch rejection the hash the list served. While another proposal holds the key, a review
+or an **Accept…** plan whose hash would name another proposal, or none ([deciding proposals
+from a script](memory/writing.md#deciding-proposals-from-a-script)), offers no decision and
+says why, or leaves the text out, and a text whose full-read hash is not its listed one is
+rejected from its checkbox. The check compares the hashes the list served for the key, also
+for a writer, whose decision the server makes among their own session memories alone, and
+does not see a proposal whose hash the tab does not hold. A batch holds one row of a key:
+each row of a key that several rows with a checkbox hold says so under its key, and while
+one of them is selected, the checkboxes of the others are unavailable. The select-all
+checkbox takes one row of each key. A link that names a key several pending proposals hold
+opens none of them and says how many hold it. While rows are selected the toolbar holds
+**Reject…** and **Accept…**, and each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
