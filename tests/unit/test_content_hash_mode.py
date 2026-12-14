@@ -21,6 +21,7 @@ from server.memory.domain.trust import (
     live_sha256,
     row_content_hash,
     row_content_sha256,
+    served_value_sha256,
 )
 from server.memory.store.rows import parse_memory_value
 
@@ -294,6 +295,91 @@ def test_projection_dotted_trivial_rendering_falls_back_to_full_text():
     # text, so the canonical hash is the FULL value, dotted key and null included.
     row = _row({"a.b": None}, value_json="{}")
     assert row_content_hash(row) == served_content_sha256({"a.b": None})
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ({"a.c": 2, "a": {"b": 1}}, {"a": {"b": 1, "c": 2}}),
+        ({"a": {"b": 1}, "a.c": 2}, {"a": {"b": 1, "c": 2}}),
+        ({"a.b.c": 1, "a.b": {"d": 2}}, {"a": {"b": {"c": 1, "d": 2}}}),
+        ({"a.b": {"d": 2}, "a.b.c": 1}, {"a": {"b": {"c": 1, "d": 2}}}),
+    ],
+)
+def test_projection_dotted_and_nested_keys_of_one_prefix_keep_both_members(value, expected):
+    # ClickHouse casts both key orders of {"a.c":2,"a":{"b":1}} to
+    # {"a":{"b":1,"c":2}} (the dotted path merges into the nested object, recursively
+    # for longer paths), so the previous build's token is the merged object's hash:
+    # the projection must keep both members, never drop the dotted one for the
+    # object's nor the object's for the dotted one's.
+    row = _row(value)
+    assert row_content_hash(row) == served_content_sha256(expected)
+    # The fresh-write token (content_sha256_of) is the same rendering, so the two
+    # never diverge for these objects either.
+    assert content_sha256_of(json.loads(json.dumps(value))) == served_content_sha256(expected)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        # The object the cast renders last is the one a parse keeps: the nested or
+        # dotted object wins over a scalar at the same path, in either key order.
+        ({"a.b": 1, "a": 2}, {"a": {"b": 1}}),
+        ({"a": 2, "a.b": 1}, {"a": {"b": 1}}),
+        ({"a.b.c": 1, "a.b": 2}, {"a": {"b": {"c": 1}}}),
+        ({"a.b": 2, "a.b.c": 1}, {"a": {"b": {"c": 1}}}),
+    ],
+)
+def test_projection_object_at_a_path_wins_over_a_scalar(value, expected):
+    row = _row(value)
+    assert row_content_hash(row) == served_content_sha256(expected)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        # A whole float renders as the integer the JSON column reads it back as: the
+        # double's shortest digits in fixed form, so 2**64 reads back
+        # 18446744073709552000, never the exact 2**64 int() would give, and
+        # 9.999999999999999e20 reads back 999999999999999900000.
+        ({"n": 1.8446744073709552e19}, {"n": 18446744073709552000}),
+        ({"n": 9.999999999999999e20}, {"n": 999999999999999900000}),
+        # From 1e21 the column renders scientific, which reads back as the float
+        # itself, not an integer.
+        ({"n": 1e21}, {"n": 1e21}),
+        ({"n": 1e30}, {"n": 1e30}),
+        # An integer directly beside a float in one array unifies with it as a double
+        # and reads back rounded (9007199254740993 -> 9007199254740992); the same for
+        # arrays of arrays, but never an integer in a nested array beside a float
+        # outside it, nor beside an object member.
+        ({"a": [9007199254740993, 0.5]}, {"a": [9007199254740992, 0.5]}),
+        ({"a": [0.5, 9007199254740993]}, {"a": [0.5, 9007199254740992]}),
+        ({"a": [[9007199254740993], [0.5]]}, {"a": [[9007199254740992], [0.5]]}),
+        ({"a": [9007199254740993, [0.5]]}, {"a": [9007199254740993, [0.5]]}),
+        ({"a": [9007199254740993, {"b": 0.5}]}, {"a": [9007199254740993, {"b": 0.5}]}),
+    ],
+)
+def test_projection_whole_floats_and_array_integers_read_back_as_the_column_renders(
+    value, expected
+):
+    row = _row(value)
+    assert row_content_hash(row) == served_content_sha256(expected)
+    assert content_sha256_of(json.loads(json.dumps(value))) == served_content_sha256(expected)
+
+
+def test_projection_postgres_head_hashes_the_full_served_value():
+    # Postgres keeps the stored text in both columns (there is no JSON column
+    # rendering to serve), so the previous build's Postgres token hashed the full
+    # value; the projection read token must too, never the rendering a ClickHouse
+    # row serves. The fresh-write token is the rendering, so for a Postgres head the
+    # two legitimately differ (the previous build's Postgres token was the full
+    # value's, and a promote of a Postgres head against a ClickHouse-written
+    # approval therefore fails safe and re-approves).
+    pg = {"value": '{"a": 1, "b": null}', "value_json": '{"a": 1, "b": null}'}
+    assert served_value_sha256(pg) == served_content_sha256({"a": 1, "b": None})
+    ch = {"value": '{"a": 1, "b": null}', "value_json": '{"a":1}'}
+    assert row_content_hash(ch) == served_content_sha256({"a": 1})
+    assert served_value_sha256(pg) != row_content_hash(ch)
 
 
 def test_complete_mode_dotted_key_hashes_the_served_object():

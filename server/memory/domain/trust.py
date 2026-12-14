@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any, Literal
 
 from server.core.hashing import (
@@ -234,17 +235,19 @@ def _expand_escapes(text: str) -> str:
     return _ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
 
 
-def _projection_rendering(value: Any) -> Any:
+def _projection_rendering(value: Any, as_float: bool = False) -> Any:
     """A decoded value as the ClickHouse JSON column casts it — the rendering the previous
     build's `SERVED_VALUE` served from a row's `value_json`. The cast drops a null member
-    and an empty object, nests a dotted key at its path, renders a whole float as an
-    integer, expands escapes, and keeps strings as written; array elements (including
-    nulls and empty arrays) are kept. `row_content_hash` models it from the served value
-    itself because the column is only the cast of the text a row was written with: a row
-    stored by a build with other settings (date inference on, for one) holds a column
-    that re-spells the text, so the column would hash a value the row does not serve.
-    This rendering is idempotent, so for a row whose column the same settings cast, the
-    model and the column agree."""
+    and an empty object, nests a dotted key at its path, merges the dotted and nested
+    paths of one prefix (the object a parse keeps wins over a scalar at the same path),
+    renders a whole float as the integer the column reads it back as, rounds an integer
+    beside a float in one array through the double, expands escapes, and keeps strings
+    as written; array elements (including nulls and empty arrays) are kept.
+    `row_content_hash` models it from the served value itself because the column is only
+    the cast of the text a row was written with: a row stored by a build with other
+    settings (date inference on, for one) holds a column that re-spells the text, so the
+    column would hash a value the row does not serve. This rendering is idempotent, so
+    for a row whose column the same settings cast, the model and the column agree."""
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for key, item in value.items():
@@ -260,17 +263,91 @@ def _projection_rendering(value: Any) -> Any:
                         nxt = {}
                         cursor[part] = nxt
                     cursor = nxt
-                cursor[parts[-1]] = rendered
+                _assign_projected(cursor, parts[-1], rendered)
             else:
-                out[key] = rendered
+                _assign_projected(out, key, rendered)
         return out
     if isinstance(value, list):
-        return [_projection_rendering(item) for item in value]
+        unify = as_float or _unifies_to_float(value)
+        items = [_projection_rendering(item, unify) for item in value]
+        if unify:
+            items = [
+                int(float(item)) if isinstance(item, int) and not isinstance(item, bool) else item
+                for item in items
+            ]
+        return items
     if isinstance(value, float) and value.is_integer():
-        return int(value)
+        if abs(value) < 1e21:
+            return int(Decimal(repr(value)))
+        return value
     if isinstance(value, str):
         return _expand_escapes(value)
     return value
+
+
+def _assign_projected(out: dict[str, Any], key: str, rendered: Any) -> None:
+    """Place a rendered member onto `out[key]` as the cast does. Two members of one
+    prefix (a dotted key and a nested object) both cast onto the same path, so a rendered
+    object merges with one already there; the object the cast renders last is the one a
+    parse keeps, so an object already in place wins over a later scalar, while a scalar
+    already in place is replaced by the object that follows it."""
+    existing = out.get(key)
+    if isinstance(existing, dict):
+        if isinstance(rendered, dict):
+            out[key] = _merge_objects(existing, rendered)
+    else:
+        out[key] = rendered
+
+
+def _merge_objects(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """Two objects the JSON type casts onto one path, merged as the cast does: the members
+    of each, a member whose value is an object in both merged recursively, and an object
+    member kept over a scalar the same path holds (the rendering places the object last,
+    which a parse keeps)."""
+    merged = dict(first)
+    for key, item in second.items():
+        existing = merged.get(key)
+        if isinstance(item, dict) and isinstance(existing, dict):
+            merged[key] = _merge_objects(existing, item)
+        elif isinstance(existing, dict):
+            continue
+        else:
+            merged[key] = item
+    return merged
+
+
+def _unifies_to_float(items: list[Any]) -> bool:
+    """Whether the JSON type stores `items` as one array whose number members are Float64.
+    The cast keeps a member's own type, so only arrays unify: every element a number with
+    a float among them, or every element an array whose element types unify to Float64.
+    An integer directly beside a float thus reads back as the double's value
+    (`[9007199254740993, 0.5]` renders `9007199254740992`), and so does one in an array
+    of arrays (`[[9007199254740993], [0.5]]`), while an integer in a nested array beside
+    a float outside it, or beside an object member, keeps its own type."""
+    if all(isinstance(item, bool) or isinstance(item, (int, float)) for item in items):
+        return any(isinstance(item, float) and not isinstance(item, bool) for item in items)
+    if all(isinstance(item, list) for item in items):
+        kinds = {_array_number_kind(item) for item in items}
+        return "float" in kinds and "mixed" not in kinds
+    return False
+
+
+def _array_number_kind(items: list[Any]) -> str:
+    """The number type one array's elements unify to: `float` when a float is among them,
+    `uint64` for integers, `mixed` when kinds differ (a string, an object, a number
+    beside a list)."""
+    if all(isinstance(item, bool) or isinstance(item, (int, float)) for item in items):
+        return (
+            "float"
+            if any(isinstance(item, float) and not isinstance(item, bool) for item in items)
+            else "uint64"
+        )
+    if all(isinstance(item, list) for item in items):
+        kinds = {_array_number_kind(item) for item in items}
+        if "mixed" in kinds:
+            return "mixed"
+        return "float" if "float" in kinds else "uint64"
+    return "mixed"
 
 
 def row_content_hash(row: Any) -> str:
@@ -290,6 +367,16 @@ def row_content_hash(row: Any) -> str:
     if len(json.dumps(rendered, default=str)) > 2:
         return served_content_sha256(rendered)
     return served_content_sha256(served)
+
+
+def served_value_sha256(row: Any) -> str:
+    """The canonical hash of the value the row serves itself — its served text parsed — in
+    both modes, for a row whose `value` column is the full stored text (a Postgres head,
+    which keeps the text in both columns). The previous build hashed that full value on
+    Postgres (there is no JSON column rendering to serve), so under `projection` this is
+    the Postgres read token; under `complete` it equals `row_content_hash`, which hashes
+    the same served value."""
+    return served_content_sha256(_served_object(row))
 
 
 def row_content_sha256(row: Any) -> str:

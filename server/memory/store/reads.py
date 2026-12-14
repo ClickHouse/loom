@@ -2317,9 +2317,11 @@ async def _served_hashes(
     if heads is not None:
         # memory.get serves the authority's head; every revision here is its head's
         # version (`_served`). The token hashes the head row's served value: Postgres
-        # keeps the stored text in both columns, and row_content_hash reads it back
-        # from the `value` text exactly as a point read parses it.
-        return {_revision_key(r): _trust.row_content_hash(heads[_row_key(r)]) for r in revisions}
+        # keeps the stored text in both columns, so the value is the full text a point
+        # read parses and the previous build hashed — in both modes, the same as
+        # `complete` hashes and not the projection rendering, which Postgres never
+        # served.
+        return {_revision_key(r): _trust.served_value_sha256(heads[_row_key(r)]) for r in revisions}
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
         f"""
