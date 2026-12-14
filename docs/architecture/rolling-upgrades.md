@@ -5076,6 +5076,16 @@ full stop covers it.
      muted with `muted_at`) are rows of `loom.document_anchors` (rule 247). A rollback
      leaves nothing behind.
 
+261. **File hook plugins ahead of the server** (no migration): nothing is gated and
+     nothing stored changes. The Claude Code and Codex plugins send `include_documents`,
+     `document_token_budget` and `session_document_tokens` on every `memory.for_file`; a
+     server without the documents leg names them in `ignored_args` and answers no
+     documents fields, and the plugin then prints the memory block it printed before,
+     with no section, no edit line and no documents-off notice. While N-1 and N serve
+     side by side, one read may show sections and the next none. What a session was
+     shown lives in the plugin's own session state (`doc-context`), so a rollback of
+     either side leaves nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

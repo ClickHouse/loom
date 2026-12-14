@@ -262,7 +262,9 @@ function records(event, payload) {
  *  block, else the context the scripts add as one context; null when none
  *  answered. A switch's lines (`switched`, from applyPromptSwitch) lead: the
  *  person's as the systemMessage, which the model never sees, so the agent's
- *  line, or the person's where the switch has none, opens the context. */
+ *  line, or the person's where the switch has none, opens the context. The
+ *  host shows one systemMessage: the switch's, else the first script's (the
+ *  file context's documents-off notice). */
 export function mergedAnswer(event, answers, switched = {}) {
   const all = (answers || []).filter(Boolean);
   const reasons = all.filter((a) => a.decision === "block" && a.reason).map((a) => a.reason);
@@ -271,7 +273,8 @@ export function mergedAnswer(event, answers, switched = {}) {
   const texts = [person && (agent || person), ...all.map((a) => a.hookSpecificOutput?.additionalContext)];
   const context = texts.filter(Boolean).join("\n");
   const answer = context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : null;
-  return person ? { systemMessage: person, ...answer } : answer;
+  const systemMessage = person || all.find((a) => a.systemMessage)?.systemMessage;
+  return systemMessage ? { systemMessage, ...answer } : answer;
 }
 
 /** The run's begin goes to the session's run state before the copy that asks
