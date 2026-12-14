@@ -1,7 +1,12 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CorrectionDetail as Correction, CorrectionPlanCitation, CorrectionPlanItem } from "../../api/corrections";
+import type {
+  CorrectionDetail as Correction,
+  CorrectionOutcome,
+  CorrectionPlanCitation,
+  CorrectionPlanItem,
+} from "../../api/corrections";
 import { FOUND_NOTE } from "../../lib/citationReasons";
 import { axeViolations } from "../../test/axe";
 import { CorrectionDetail } from "./CorrectionDetail";
@@ -94,6 +99,21 @@ const planItem = (name = NAME) => screen.getByText(name).closest("li") as HTMLEl
 /** The cell under the head's "Rejection reason", or null when the head has no such row. */
 const rejectionReason = () => screen.queryByText("Rejection reason", { selector: "dt" })?.nextElementSibling ?? null;
 const accept = () => screen.getByRole("button", { name: "Accept and publish" });
+/** The lines of what the accept did, as each reads. */
+const acceptLines = () =>
+  [...(screen.getByText("What the accept did").nextElementSibling?.querySelectorAll("li") ?? [])].map(
+    (line) => line.textContent,
+  );
+/** Each link under `scope`: its text, its path and its query. */
+const linksIn = (scope: HTMLElement) =>
+  within(scope)
+    .getAllByRole("link")
+    .map((link) => {
+      const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      return [link.textContent, to.pathname, Object.fromEntries(to.searchParams)];
+    });
+/** The Reports tab's address of one report. */
+const reportPage = (id: string) => ["/admin/review_queue", { tab: "reports", report: id, namespace: "team" }];
 
 describe("A correction's plan", () => {
   afterEach(() => {
@@ -422,7 +442,8 @@ describe("A correction's plan", () => {
     await userEvent.click(accept());
     expect(await screen.findByText("Published 9f8e7d6c5b4a")).toBeInTheDocument();
     expect(screen.getByText("Refused: PRECONDITION_FAILED")).toBeInTheDocument();
-    expect(screen.getByText("Report rep-1 resolved on revision 1765432100000000123")).toBeInTheDocument();
+    // The id is the link to the report; the line reads as one sentence.
+    expect(acceptLines()).toContain("Report rep-1 resolved on revision 1765432100000000123");
     expect(await screen.findByText("Partly published, 1 of 2 published")).toBeInTheDocument();
     // Still decidable: a repeat of the accept tries the refused item again, and the item
     // it published holds no accept back.
@@ -432,8 +453,78 @@ describe("A correction's plan", () => {
 
     // A procedure's revision that waits for its evaluation says so.
     cleanup();
-    await open({ ...after, outcomes: [{ item: "second", state: "applied", under_test: true }], reports: [] });
-    expect(screen.getByText("Published, under test")).toBeInTheDocument();
+    await open({
+      ...after,
+      outcomes: [{ item: "second", state: "applied", under_test: true, revision: 3 }],
+      reports: [],
+    });
+    expect(screen.getByText("Published as revision 3, under test")).toBeInTheDocument();
+  });
+
+  // Fails if a promoted definition or a procedure's revision reads as a bare "Published",
+  // a revision under test reads as serving, or a published row loses its hash.
+  it.each<[string, Partial<CorrectionOutcome>, string]>([
+    ["a promoted definition", { promoted: true, content_sha256: PUBLISHED }, "Published and promoted to every reader"],
+    ["a procedure revision under test", { revision: 3, under_test: true }, "Published as revision 3, under test"],
+    ["a procedure revision that serves", { revision: 3, under_test: false }, "Published as revision 3"],
+    ["a row", { content_sha256: PUBLISHED, promoted: false, revision: 0 }, "Published 9f8e7d6c5b4a"],
+    ["nothing more", {}, "Published"],
+  ])("words each published item by what it published: %s", async (_case, outcome, words) => {
+    await open(
+      planned({
+        plan_state: "applied",
+        applied_items: 1,
+        outcomes: [{ item: NAME, state: "applied", ...outcome }],
+        actions: [],
+        action_reasons: { apply: "state", cancel: "state" },
+      }),
+    );
+    expect(acceptLines()).toEqual([`${NAME}${words}`]);
+  });
+
+  // Fails if a report a plan resolves, rests on or settled is text, opens elsewhere than
+  // that report in this namespace, or a reference no page opens, or one the server
+  // withheld, becomes a link.
+  it("links the reports a plan resolves, rests on and settled", async () => {
+    await open(
+      planned({
+        plan_state: "partly_applied",
+        plan: [
+          item({
+            resolves: ["rep-1", "rep-2"],
+            supports: [
+              { ref: "report:rep-3", kind: "report" },
+              { ref: "run:run-7", kind: "run" },
+              { ref: "memory:mem-1", kind: "memory" },
+              { ref: null, kind: "report" },
+            ],
+            conflicting: [{ ref: "report:rep-4", kind: "report" }],
+          }),
+        ],
+        reports: [
+          { report_id: "rep-1", state: "resolved", resolution_revision: "1765432100000000123" },
+          { report_id: "rep-2", state: "open", reason: "under_test" },
+        ],
+      }),
+    );
+    const did = screen.getByText("What the accept did").nextElementSibling as HTMLElement;
+    expect(linksIn(did)).toEqual([
+      ["rep-1", ...reportPage("rep-1")],
+      ["rep-2", ...reportPage("rep-2")],
+    ]);
+    expect(acceptLines()).toEqual([
+      "Report rep-1 resolved on revision 1765432100000000123",
+      "Report rep-2 stays open: the procedure revision is still under test",
+    ]);
+    expect(linksIn(planItem())).toEqual([
+      ["report:rep-4", ...reportPage("rep-4")],
+      ["report:rep-3", ...reportPage("rep-3")],
+      ["run:run-7", "/runs", { run: "run-7", namespace: "team" }],
+      ["rep-1", ...reportPage("rep-1")],
+      ["rep-2", ...reportPage("rep-2")],
+    ]);
+    for (const text of ["memory:mem-1", "A report that is not shown to you"])
+      expect(within(planItem()).getByText(text).closest("a")).toBeNull();
   });
 
   // Fails if a report that stays open drops why, two reasons share one wording, or a
@@ -460,7 +551,7 @@ describe("A correction's plan", () => {
         ],
       }),
     );
-    for (const line of [
+    expect(acceptLines()).toEqual([
       "Report r1 stays open: item second was not published",
       "Report r2 stays open: the procedure revision is still under test",
       "Report r3 stays open: the corrected fact is not promoted yet",
@@ -469,8 +560,7 @@ describe("A correction's plan", () => {
       "Report r6 stays open: resolving failed; accept again to retry",
       "Report r7 stays open: target_gone",
       "Report r8 was dismissed",
-    ])
-      expect(screen.getByText(line)).toBeInTheDocument();
+    ]);
   });
 
   // Fails if a plan that takes no decision still offers one: the server would refuse it.

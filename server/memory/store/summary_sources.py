@@ -217,7 +217,8 @@ async def insert_verified_summaries(ch: _CHClient, rows: list[dict[str, Any]]) -
             refusals.content_policy_row(r, [r["summary_text"], *r["key_facts"]]) for r in batch
         ]
         async with lease_writes.fenced_many(
-            refusals.fence_names(policy),
+            [],
+            slots=refusals.fence_slots(policy),
             ch=refusals._lease_client(ch),
             wait_s=refusals._admission_wait_s(),
         ) as mark:

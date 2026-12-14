@@ -146,9 +146,9 @@ Glen's docs describe a hosted memory for one organization. The [docs index](http
 
 [Mem0 alternatives for coding agents](mem0-alternatives.md) lists tools a coding agent can use in Mem0's place, and the situation each project's docs describe. ClickHouse Loom is the alternative when the memory should follow the code it describes and several coding agents share a deployment you run. Mem0 remains the fit its own README describes: a library, a self-hosted server, or the managed platform, including the coding-agent plugin, MCP server and skills linked above.
 
-## When to pick something else instead of Loom
+## When not to pick ClickHouse Loom
 
-Pick the tool whose docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says ClickHouse Loom does not fit one process with short-lived memory, or a team that wants an agent framework.
+Do not pick ClickHouse Loom when another project's docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says it does not fit one process with short-lived memory, or a team that wants an agent framework. A local code graph, with no shared memory server, is compared on [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
 
 | Situation                                                                         | A tool whose docs describe that job                                                          |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -161,6 +161,7 @@ Pick the tool whose docs describe the job. The [overview](../getting-started/ove
 | A stateful-agent harness whose default store is Letta Cloud                       | [Letta](#letta)                                                                              |
 | A self-hosted knowledge graph from documents, code and conversations              | [Cognee](#cognee)                                                                            |
 | A local code graph, with an optional shared baseline                              | [codebase-memory-mcp](#codebase-memory-mcp)                                                  |
+| A local code index or code graph, and no shared memory server                     | [Code index and code graph tools](best-code-index-for-coding-agents.md)                      |
 | A self-hosted memory service for agent pipelines                                  | [mcp-memory-service](#mcp-memory-service)                                                    |
 | A task graph and project facts in the repository                                  | [Beads](#beads)                                                                              |
 | Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                |
@@ -188,6 +189,10 @@ A software factory needs three layers: rules in the repository (`AGENTS.md` or `
 ### When is claude-mem a fit instead of ClickHouse Loom?
 
 When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index. [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) puts the two side by side.
+
+### When not to pick ClickHouse Loom?
+
+When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. The [table](#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Rules in every checkout stay in `AGENTS.md` or `CLAUDE.md`.
 
 ### Can a correction to a published lesson be reviewed and published?
 
@@ -236,6 +241,14 @@ A script can file a problem against a published definition, prepare a correction
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. The table on this page names the tool whose docs describe each of those jobs. Rules in every checkout stay in AGENTS.md or CLAUDE.md."
       }
     },
     {

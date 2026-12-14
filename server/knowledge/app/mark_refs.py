@@ -23,7 +23,7 @@ def ref(mark: Mark, parts: Iterable[Part], lookup: SectionLookup | None) -> Mark
     """`mark` as an answer names it, with `parts` as declared."""
     return MarkRef(
         mark_id=mark.mark_id,
-        section=section_address(mark, lookup),
+        section=section_address(mark.section_key, mark.section_path, lookup),
         cause=mark.cause,
         parts=[p["declared"] or p["key"] for p in parts],
     )

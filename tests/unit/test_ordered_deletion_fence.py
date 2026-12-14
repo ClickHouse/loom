@@ -12,8 +12,6 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,109 +19,32 @@ import pytest
 from server.core import lease_writes as writes
 from server.core import leases
 from server.memory.store import refusals
-from tests.unit.claims_fake import FakeLockTable
-from tests.unit.clock_fake import ManualClock
+from tests.unit.claims_fake import (
+    ClockedLockTable,
+    FakeLockTable,
+    FenceClock,
+    statement_kind,
+    use_fence_clock,
+)
 
 ORG = "o"
 TTL = 141.7  # every deletion lease's TTL here: a pass's cap is 0.2 · TTL = 28.34 s
 CAP = 0.2 * TTL
-OTHER = "another-holder"
+OTHER = ClockedLockTable.OTHER
 KEY = "memory_insert/" + hashlib.sha256(b"k").hexdigest()
 LEFT_TO_EXPIRE = (
     "another write in this scope may still land; the deletion waits for its hold to expire"
 )
 
 
-@dataclass
-class _Clock(ManualClock):
-    naps: list[tuple[float, float]] = field(default_factory=list)  # (start, seconds)
-    on_sleep: Callable[[], None] | None = None
-
-
-class _Store(FakeLockTable):
-    """The lock table on the test's clock. Another holder's keys go at the times `hold`
-    sets; `on_statement` hears each statement before it runs."""
-
-    def __init__(self, clock: _Clock) -> None:
-        super().__init__(clock=clock.monotonic)
-        self.release_at: dict[str, float] = {}
-        self.timeline: list[tuple[float, str, dict[str, Any]]] = []
-        self.on_statement: Callable[[str, dict[str, Any]], None] | None = None
-
-    def hold(self, name: str, *, until: float | None = None, idle_s: float = 0.0) -> None:
-        """Another holder keeps `name` (TTL 141 s), renewed `idle_s` ago, until `until`."""
-        self.seed(name, OTHER, ttl=141, idle_s=idle_s)
-        if until is not None:
-            self.release_at[name] = until
-
-    def _fail(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        for name, at in list(self.release_at.items()):
-            if self.now() >= at:
-                del self.release_at[name]
-                if self.holder(name) == OTHER:
-                    del self.keys[name]
-        self.timeline.append((self.now(), sql, dict(params or {})))
-        if self.on_statement is not None:
-            self.on_statement(sql, params or {})
-        super()._fail(sql, params)
-
-    def mine(self) -> set[str]:
-        """The names the deletions hold: every key another holder does not."""
-        return {name for name, key in self.keys.items() if key["holder"] != OTHER}
-
-    def kinds(self, name: str | None = None) -> list[str]:
-        return [
-            _kind(sql)
-            for _, sql, params in self.timeline
-            if name is None or name in (params.get("names") or [params.get("name")])
-        ]
-
-
-def _kind(sql: str) -> str:
-    if "idle_ms" in sql:
-        return "held"
-    if "arrayJoin" in sql:
-        return "insert_wave"
-    if sql.startswith("INSERT"):
-        return "insert"
-    if " UPDATE holder = " in sql:
-        return "takeover"
-    if "DELETE WHERE name IN" in sql:
-        return "release_wave"
-    if "DELETE WHERE name = " in sql:
-        return "release"
-    if "SELECT holder" in sql:
-        return "holder"
-    return sql
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FenceClock:
+    return use_fence_clock(monkeypatch, ttl_s=TTL)
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
-    clock = _Clock(t=1000.0)
-    real_sleep = asyncio.sleep
-
-    async def sleep(seconds: float, result: Any = None) -> Any:
-        if seconds > 0:
-            clock.naps.append((clock.t, seconds))
-            if clock.on_sleep is not None:
-                clock.on_sleep()
-            clock.sleep(seconds)
-        await real_sleep(0)
-        return result
-
-    on_clock = SimpleNamespace(monotonic=clock.monotonic)
-    monkeypatch.setattr(leases, "time", on_clock)
-    monkeypatch.setattr(writes, "time", on_clock)
-    monkeypatch.setattr(asyncio, "sleep", sleep)
-    monkeypatch.setattr(writes, "lease_ttl_s", lambda send_bound_s: TTL)
-    monkeypatch.setattr(writes.settings, "ch_write_fence_concurrency", 16)
-    monkeypatch.setattr(writes.settings, "ch_pool_maxsize", 64)
-    return clock
-
-
-@pytest.fixture
-def store(clock: _Clock) -> _Store:
-    return _Store(clock)
+def store(clock: FenceClock) -> ClockedLockTable:
+    return ClockedLockTable(clock)
 
 
 def _scope(kind: str, value: str) -> str:
@@ -160,7 +81,7 @@ async def _drain(
 
 
 async def _forget(
-    store: _Store,
+    store: ClockedLockTable,
     *,
     user: str,
     ns: str = "n",
@@ -192,10 +113,12 @@ async def test_a_deletion_keeps_what_it_took_while_it_waits_in_order(clock, stor
     waited = _stripe("namespace", "n", 17)
     store.hold(waited, until=clock.t + 0.5)
     holding: list[set[str]] = []
+    waiting = asyncio.Event()
 
     def at_statement(sql: str, params: dict[str, Any]) -> None:
         if "idle_ms" in sql and params["names"] == [waited] and not holding:
             holding.append(store.mine())
+            waiting.set()
 
     store.on_statement = at_statement
     inside: list[set[str]] = []
@@ -203,11 +126,21 @@ async def test_a_deletion_keeps_what_it_took_while_it_waits_in_order(clock, stor
     async def body(mark: Callable[[bool], None]) -> None:
         inside.append(store.mine())
 
-    await _drain(store, wait_s=60, body=body)
+    drain = asyncio.create_task(_drain(store, wait_s=60, body=body))
+    await asyncio.wait(
+        [drain, asyncio.create_task(waiting.wait())], return_when=asyncio.FIRST_COMPLETED
+    )
+    # Meanwhile a new write of the namespace defers to the drain's gate.
+    write = refusals.fence_slots([{"org": ORG, "namespace": "n", "user_id": "u"}])
+    with pytest.raises(writes.FenceUnavailableError) as refused:
+        async with writes.fenced_many([], slots=write, ch=store):
+            pytest.fail("a write was admitted while the drain held its gate")
+    assert refused.value.fence == _id(_gate("namespace", "n"))
+    await drain
     # While stripe 17 was held, the drain kept the gate and every stripe before it.
     assert holding == [_before(waited)]
     # The wave read that found it held is not repeated from it: it is then read alone.
-    wave_reads = [p["names"] for _, sql, p in store.timeline if _kind(sql) == "held"]
+    wave_reads = [p["names"] for _, sql, p in store.timeline if statement_kind(sql) == "held"]
     assert not [names for names in wave_reads if names[0] == waited and len(names) > 1]
     fence = refusals.erasure_fence(ORG, "namespace", "n")
     assert inside == [{*fence.gates, *fence.names}]
@@ -278,13 +211,13 @@ async def test_a_deletion_capped_with_wait_left_starts_a_new_pass(clock, store) 
     gate_inserts = [
         t - started
         for t, sql, params in store.timeline
-        if _kind(sql) == "insert_wave" and gate in params["names"]
+        if statement_kind(sql) == "insert_wave" and gate in params["names"]
     ]
     assert gate_inserts[0] == 0 and gate_inserts[1] == pytest.approx(CAP)
     released = {
         name
         for t, sql, params in store.timeline
-        if _kind(sql) == "release_wave" and t - started == pytest.approx(CAP)
+        if statement_kind(sql) == "release_wave" and t - started == pytest.approx(CAP)
         for name in params["names"]
     }
     assert released == _before(waited)
@@ -303,7 +236,11 @@ async def test_a_deletion_held_up_past_its_wait_releases_at_each_cap_and_answers
         await _drain(store, wait_s=60, body=lambda mark: pytest.fail("the drain ran"))
     assert (refused.value.kind, refused.value.fence) == ("admission_deadline", _id(waited))
     releases = sorted(
-        {round(t - started, 6) for t, sql, _ in store.timeline if _kind(sql) == "release_wave"}
+        {
+            round(t - started, 6)
+            for t, sql, _ in store.timeline
+            if statement_kind(sql) == "release_wave"
+        }
     )
     assert releases == [pytest.approx(CAP), pytest.approx(2 * CAP), pytest.approx(60)]
     assert store.mine() == set() and store.keys.keys() == {waited}

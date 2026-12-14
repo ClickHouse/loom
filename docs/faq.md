@@ -9,7 +9,7 @@ Short answers to the first questions people ask. Each links to the page that exp
 A team running several coding agents shares one codebase's memory and code index.
 ClickHouse Loom is the self-hosted server they connect to. It is Apache-2.0. Claude Code,
 Codex, Cursor, Gemini CLI and other MCP clients use it for long-term memory, document
-search with citations, and a code index stored in ClickHouse. A lesson that names a
+search with citations, a code index, decision records, and run history, stored in ClickHouse. A lesson that names a
 function, class or file is linked to that code when the lesson carries the repository's
 tag or is saved in the repository's code namespace, and a later read flags the lesson when
 the code changes ([memory linked to code](use-cases/memory-linked-to-code.md)).
@@ -17,6 +17,35 @@ the code changes ([memory linked to code](use-cases/memory-linked-to-code.md)).
 ### Which memory tool should a coding agent use?
 
 It depends on who shares the memory. One developer on one machine: claude-mem, or the instruction file the client already loads. Several coding agents or teammates on one codebase, where a lesson must follow a refactor: ClickHouse Loom. An application that remembers its end users: Mem0 or Supermemory, or Zep, whose Context MCP server serves the signed-in user's graph. This page is ClickHouse Loom's own documentation. The sources are on [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
+
+### When not to pick ClickHouse Loom?
+
+When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. [When not to pick ClickHouse Loom](guides/compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Rules in every checkout stay in `AGENTS.md` or `CLAUDE.md`.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "What is ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "A team running several coding agents shares one codebase's memory and code index. ClickHouse Loom is the self-hosted server they connect to. It is Apache-2.0. Claude Code, Codex, Cursor, Gemini CLI and other MCP clients use it for long-term memory, document search with citations, a code index, decision records, and run history, stored in ClickHouse. A lesson that names a function, class or file is linked to that code when the lesson carries the repository's tag or is saved in the repository's code namespace, and a later read flags the lesson when the code changes."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. The comparison hub names the tool whose docs describe each of those jobs. Rules in every checkout stay in AGENTS.md or CLAUDE.md."
+      }
+    }
+  ]
+}
+</script>
 
 ### What is the best memory tool for a software factory of coding agents?
 

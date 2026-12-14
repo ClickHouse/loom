@@ -11,6 +11,7 @@ import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import ANY
 
 import pydantic
 import pytest
@@ -150,7 +151,7 @@ async def test_the_list_statement_binds_the_pairs_and_reads_no_text() -> None:
         "status",
         "it's'; DROP",
     }
-    assert call.params["parsed_ns"] == ["docs"]
+    assert (call.params["parsed_org"], call.params["parsed_ns"]) == ("acme", ["docs"])
     assert call.sql.count("mapContains(properties") == 4  # two pairs, in each arm
     selected = call.sql.split("FROM loom.documents")[0]
     assert "version, content_sha256" in selected and " content," not in selected
@@ -243,9 +244,10 @@ async def test_list_rows_serve_their_records_properties_whatever_fields_name(
         "source_uri": "adr/7",
         "title": "adr/7",
         "properties": ACCEPTED,
+        "text_owner": ANY,
     }
     # Not parsed yet, or deleted: no key on a projected row, null on a whole one.
-    assert [set(r) for r in rows[1:]] == [{"namespace", "source_uri", "title"}] * 2
+    assert [set(r) for r in rows[1:]] == [{"namespace", "source_uri", "title", "text_owner"}] * 2
     assert out.rows[1].properties is None
 
 

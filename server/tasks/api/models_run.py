@@ -15,7 +15,7 @@ compensating events.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -23,11 +23,38 @@ from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import version_number
+from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.reliance import RelianceState
+from server.tasks.domain.run_summary import DONE_CHARS, DROPPED_CHARS, DROPPED_ITEMS
 from server.tasks.domain.states import RunStatus
+
+
+class Requirement(BaseModel):
+    # The requirement's id, unique in the run ("R1", "auth.login").
+    id: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9._:-]+$")
+    # What it requires, one sentence.
+    text: str = Field(default="", max_length=300)
+
+
+class RunSummary(BaseModel):
+    # What the run did.
+    done: str = Field(default="", max_length=DONE_CHARS)
+    # What it set out to do and dropped, each one sentence.
+    dropped: list[Annotated[str, Field(max_length=DROPPED_CHARS)]] = Field(
+        default_factory=list, max_length=DROPPED_ITEMS
+    )
+
+
+class RequirementView(BaseModel):
+    # The requirement's id, as run.begin gave it.
+    id: str
+    # What it requires; empty when run.begin gave no text.
+    text: str = ""
+    # Whether a recorded check covers it; false while no check names the requirement.
+    covered: bool = False
 
 
 class RunBeginInput(BaseModel):
@@ -72,6 +99,13 @@ class RunBeginInput(BaseModel):
     budget_usd: float = Field(default=0.0, ge=0.0, le=100_000.0, json_schema_extra=MCP_HIDDEN)
     # Seconds the run may take (0 = none, kept on a re-sent begin of the same run_id).
     budget_seconds: int = Field(default=0, ge=0, le=30 * 86400)
+    # What the run must achieve, at most 20 `{id, text}` items with ids unique in the run
+    # (a repeated id is refused, 422). Stored on the run; a re-sent begin that sends none
+    # keeps the stored list, which no call clears. Hidden over MCP: a run's caller, not
+    # the agent that runs it, sets them.
+    requirements: list[Requirement] = Field(
+        default_factory=list, max_length=20, json_schema_extra=MCP_HIDDEN
+    )
 
     @field_validator("budget_usd")
     @classmethod
@@ -209,6 +243,9 @@ class RunCompleteInput(BaseModel):
     # verified, promoted, locked, episodic and reflection rows are retained
     # whatever the mode. Never a tombstone.
     retain: Literal["", "keep", "demote", "expire"] = ""
+    # What the run did and dropped, stored on the run. Omitted keeps the stored summary,
+    # which a session brief saved under the run may have filled; an empty one clears it.
+    summary: RunSummary | None = None
 
     @field_validator("used_versions")
     @classmethod
@@ -438,6 +475,14 @@ class RunGetOutput(BaseModel):
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or
     # when run.begin set none.
     over_budget: list[BudgetKind] = Field(default_factory=list)
+    # What the run did and dropped, from run.complete or a session brief saved under the
+    # run; null when it has none.
+    summary: RunSummary | None = None
+    # The requirements run.begin stored, in the order given.
+    requirements: list[RequirementView] = Field(default_factory=list)
+    # The decisions recorded under the run's id (decision.record with its run_id), newest
+    # first, at most 50.
+    decisions: list[DecisionRow] = Field(default_factory=list)
 
 
 class RunRelianceInput(BaseModel):

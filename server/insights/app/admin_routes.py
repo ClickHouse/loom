@@ -217,7 +217,7 @@ async def _add_public_counts(
 
 @admin_router.get("/v1/admin/workers.status")
 async def admin_workers_status() -> WorkersStatusOutput:
-    """Snapshot of each background worker's config + most recent run summary.
+    """Each background worker's configuration, state and most recent pass.
 
     The union of this process's registry and the latest `loom.worker_status` row per worker
     from ClickHouse, freshest report first — under blue/green the web tier runs no worker, so
@@ -225,13 +225,23 @@ async def admin_workers_status() -> WorkersStatusOutput:
     `store` says what the table contributed. A worker whose passes declare counts
     carries the newest stored pass's in `counts`, and the retirement of source copies
     its 28-day reading in `counts_28d`.
+
+    Every row carries `state`, one of `status_store.WORKER_STATES` as `worker_state` reads
+    the merged row at this answer's time, and `description`, the sentence
+    `registry.worker_descriptions` gives the worker (null for a worker this build has no
+    sentence for). A row whose fresher report is a stored pass carries that pass's six
+    counts: `items_planned`, `items_done`, `rows_written`, `llm_calls`, `spent_usd` and
+    `partial_failures`.
     """
+    from server.core.datetimes import utc_now
     from server.workers import status_store
-    from server.workers.registry import RUNS_UNDER_TEXT, worker_meta
+    from server.workers.registry import RUNS_UNDER_TEXT, worker_descriptions, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
     store_rows = await status_store.latest_rows()
+    # The first read of a process parses every worker's source file.
+    descriptions = await asyncio.to_thread(worker_descriptions)
 
     # Decorate every known worker with its config even if it has never run, so
     # callers can distinguish "disabled" from "enabled but hasn't fired yet."
@@ -254,11 +264,16 @@ async def admin_workers_status() -> WorkersStatusOutput:
             "idle_interval_seconds": m["idle_interval_seconds"],
             "disabled_reason": reason,
             "disabled_detail": detail,
+            "description": descriptions.get(name) or None,
         }
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
     await _add_public_counts(merged, store_rows)
     await _add_anchor_repositories(merged)
+    # One clock read for the whole answer, so two rows are never judged at two times.
+    now = utc_now()
+    for row in merged.values():
+        row["state"] = status_store.worker_state(row, now)
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,

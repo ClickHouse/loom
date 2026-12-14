@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from scripts.gates import p1h_check as p1h
+from scripts.gates.cell_reads import on_every_replica
 from server.core import org_registry
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.build import MAX_PASS_SECONDS
@@ -684,5 +685,5 @@ def test_every_statement_parses() -> None:
     }
     for sql in (*p1h.STATEMENTS, p1h.states_sql(MEMORY_INDEX)):
         bound = {k: v for k, v in params.items() if "{" + k + ":" in sql}
-        for text in (sql, p1h.on_every_replica(sql, "default")):
+        for text in (sql, on_every_replica(sql, "default")):
             assert clickhouse_local.run([], f"SELECT explain FROM (EXPLAIN AST {text})", bound)

@@ -695,7 +695,9 @@ def test_listing_budget_chars_over_four():
     # compact listing: the description is one paragraph and each field's description one
     # sentence, so the compact and plugin listings carry them whole.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_099
+    # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
+    # dropped; run.begin's `requirements` are a caller's and stay hidden.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_152
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

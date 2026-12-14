@@ -2,13 +2,16 @@
 
 `loom.memory_current` keeps each head's identity, id, version and content hash in typed
 columns beside `row`, the `loom.memory` row it serves. Every head reader lays the columns
-over the row (`head_row`), so it serves the same row whether `row` repeats them or not.
+over the row (`head_row`), so it serves the same row whether `row` repeats them or not,
+and opens a sealed row with the head's content key (`content_keys.open_row`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+
+from server.memory.domain.content_keys import open_row
 
 # The typed columns of `loom.memory_current` that are also `loom.memory` fields.
 TYPED_HEAD_FIELDS = (
@@ -25,9 +28,10 @@ TYPED_HEAD_FIELDS = (
 
 
 def head_row(head: Mapping[str, Any]) -> dict[str, Any]:
-    """The stored row of `head` (a read of `TYPED_HEAD_FIELDS` and `row`) with those columns
-    laid over it, the id as text, as a row stores it."""
-    row = dict(head["row"])
+    """The stored row of `head` (a read of `TYPED_HEAD_FIELDS`, `row` and, for a sealed
+    row, `content_key`) opened, with those columns laid over it, the id as text, as a row
+    stores it."""
+    row = open_row(head["row"], head.get("content_key"))
     row.update({col: head[col] for col in TYPED_HEAD_FIELDS})
     row["memory_id"] = str(row["memory_id"])
     return row

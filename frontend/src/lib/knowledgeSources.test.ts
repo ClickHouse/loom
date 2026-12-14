@@ -16,6 +16,7 @@ import {
   detailsHidden,
   credentialLabel,
   cutLine,
+  emptyAssignmentDraft,
   emptySourceForm,
   evidenceWords,
   excludedWords,
@@ -1392,5 +1393,26 @@ describe("a source's exclusion list", () => {
     expect(exclusionsUnreadable(sync({ status: "failed", error: "exclusions_unreadable: row 3" }))).toBe(false);
     expect(exclusionsUnreadable(sync({ status: "blocked", reason: "server_off" }))).toBe(false);
     expect(exclusionsUnreadable(sync())).toBe(false);
+  });
+});
+
+describe("an assignment typed in Add a source", () => {
+  // Fails when the form opens on a container, without the server's default limit, or
+  // paused: a source saved from an untouched form would then not be the one the server
+  // makes by default.
+  it("an empty assignment draft selects documents, limits to 2,000 and does not start paused", () => {
+    expect(emptyAssignmentDraft()).toEqual({
+      workerSubject: "",
+      reader: "",
+      ref: "",
+      generation: "",
+      profileDigest: "",
+      selection: "selected",
+      documents: "",
+      container: "",
+      changedSince: false,
+      maxDocuments: "2000",
+      paused: false,
+    });
   });
 });

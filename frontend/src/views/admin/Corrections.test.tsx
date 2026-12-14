@@ -36,6 +36,8 @@ vi.mock("../../api/skillDrafts", async (importOriginal) => ({
 
 const QUEUE = "/admin/review_queue";
 const ID = "cor-0123456789abcdef0123-01";
+const REPORT = "0123456789abcdef0123456789abcdef";
+const REPORT_CHIP = "Report 0123456789ab";
 const WAIT = { timeout: 5000 };
 const address = () => window.location.pathname + window.location.search;
 
@@ -273,13 +275,116 @@ describe("The Review queue's Corrections tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await screen.findByRole("button", { name: "cor-aaaaaaaaaaaaaaaaaaaa-01" });
 
+    // Closed is every correction that is no longer open, whatever became of its plan.
+    await userEvent.click(screen.getByRole("button", { name: "Closed" }));
+    await waitFor(() => expect(sent(fetchMock, "list")).toHaveLength(5));
+
     const scope = { org: "acme", namespace: "team", limit: 50 };
     expect(sent(fetchMock, "list")).toEqual([
       scope,
       { ...scope, plan_states: ["awaiting_review", "partly_applied"] },
       { ...scope, states: ["open"], interrupted: true },
       scope,
+      { ...scope, states: ["closed", "cancelled"] },
     ]);
+  });
+
+  // Fails if a link to a report's corrections lists every correction, if boot drops the
+  // filter from the address, if the chip does not name the report, or if removing it keeps
+  // the filter in the address or the read, or leaves the focus on nothing.
+  it("filters to the report named in the address and removes the filter with its chip", async () => {
+    const fetchMock = stubOps({
+      list: [page([row(ID)]), page([row(ID), row("cor-bbbbbbbbbbbbbbbbbbbb-01")])],
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=corrections&for_report=${REPORT}`);
+    seed("admin");
+    // Boot rewrites the address to the keys the view owns.
+    act(() => useStore.getState().bootView("admin:review_queue"));
+    expect(new URLSearchParams(window.location.search).get("for_report")).toBe(REPORT);
+    // In <main>, as App draws the page: its heading is where the focus goes.
+    render(
+      <main id="main">
+        <ReviewQueue />
+      </main>,
+    );
+    await screen.findByRole("button", { name: ID }, WAIT);
+    const scope = { org: "acme", namespace: "team", limit: 50 };
+    expect(sent(fetchMock, "list")).toEqual([{ ...scope, report_id: REPORT }]);
+    expect(screen.getByText(REPORT_CHIP)).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove the report filter" }));
+    await screen.findByRole("button", { name: "cor-bbbbbbbbbbbbbbbbbbbb-01" });
+    expect(new URLSearchParams(window.location.search).has("for_report")).toBe(false);
+    expect(sent(fetchMock, "list")).toEqual([{ ...scope, report_id: REPORT }, scope]);
+    expect(screen.queryByText(REPORT_CHIP)).toBeNull();
+    // The button pressed left with its chip.
+    expect(screen.getByRole("heading", { level: 1, name: "Review queue" })).toHaveFocus();
+  });
+
+  // Fails if a preset or a later page lists other reports' corrections under the chip.
+  it("keeps the report filter under a preset and on the next page", async () => {
+    const fetchMock = stubOps({
+      list: [
+        page([row(ID)]),
+        page([row("cor-bbbbbbbbbbbbbbbbbbbb-01", { state: "closed" })], "after-b"),
+        page([row("cor-cccccccccccccccccccc-01", { state: "cancelled" })]),
+      ],
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=corrections&for_report=${REPORT}`);
+    seed("admin");
+    render(<CorrectionsPanel />);
+    await screen.findByRole("button", { name: ID });
+    await userEvent.click(screen.getByRole("button", { name: "Closed" }));
+    await screen.findByRole("button", { name: "cor-bbbbbbbbbbbbbbbbbbbb-01" });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: "cor-cccccccccccccccccccc-01" });
+    const scope = { org: "acme", namespace: "team", limit: 50 };
+    const closed = { ...scope, states: ["closed", "cancelled"], report_id: REPORT };
+    expect(sent(fetchMock, "list")).toEqual([
+      { ...scope, report_id: REPORT },
+      closed,
+      { ...closed, cursor: "after-b" },
+    ]);
+    expect(screen.getByText(REPORT_CHIP)).toBeVisible();
+  });
+
+  // Fails if a report with no correction reads as a namespace with none, or Clear leaves
+  // the report filter on.
+  it("an empty answer under a report filter offers to clear it", async () => {
+    const fetchMock = stubOps({ list: [page([]), page([row(ID)])] });
+    window.history.replaceState(null, "", `${QUEUE}?tab=corrections&for_report=${REPORT}`);
+    seed("admin");
+    render(<CorrectionsPanel />);
+    expect(await screen.findByText(/No corrections match/)).toBeInTheDocument();
+    expect(screen.queryByText("No corrections")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByRole("button", { name: ID });
+    expect(address()).toBe(`${QUEUE}?tab=corrections`);
+    expect(screen.queryByText(REPORT_CHIP)).toBeNull();
+    const scope = { org: "acme", namespace: "team", limit: 50 };
+    expect(sent(fetchMock, "list")).toEqual([{ ...scope, report_id: REPORT }, scope]);
+  });
+
+  // Fails if the report filter stays in the address of a tab that lists no correction.
+  it("drops the report filter when the tab changes", async () => {
+    stubOps({ list: [page([row(ID)])] });
+    window.history.replaceState(null, "", `${QUEUE}?tab=corrections&for_report=${REPORT}`);
+    seed("admin");
+    render(<ReviewQueue />);
+    await screen.findByRole("button", { name: ID }, WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  // Fails if an address made up by hand sends a report id the op refuses as too long, in
+  // place of one that matches nothing.
+  it("cuts a made-up filter at the op's bound", async () => {
+    const fetchMock = stubOps();
+    window.history.replaceState(null, "", `${QUEUE}?tab=corrections&for_report=%20${"a".repeat(200)}`);
+    seed("admin");
+    render(<CorrectionsPanel />);
+    expect(await screen.findByText(/No corrections match/)).toBeInTheDocument();
+    expect(sent(fetchMock, "list")).toEqual([{ org: "acme", namespace: "team", limit: 50, report_id: "a".repeat(64) }]);
   });
 
   // Fails if opening a row leaves the address as it was, a reload shows the list in place

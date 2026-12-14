@@ -450,15 +450,17 @@ def interrupted(mark: Mark) -> Mark:
     )
 
 
-def section_address(mark: Mark, lookup: SectionLookup | None) -> str:
-    """How a person names the section of `mark`: '' for the document level, its address
-    in `lookup` (the document's sections) when that holds the key, else its stored heading
-    path joined with " > "."""
-    if mark.section_key == DOCUMENT_KEY:
+def section_address(
+    section_key: str, section_path: Sequence[str], lookup: SectionLookup | None
+) -> str:
+    """How a person names a marked section: '' for the document level, its address in
+    `lookup` (the document's sections) when that holds the key, else the mark's stored
+    heading path joined with " > "."""
+    if section_key == DOCUMENT_KEY:
         return ""
-    if lookup is not None and (address := lookup.address(mark.section_key)):
+    if lookup is not None and (address := lookup.address(section_key)):
         return address
-    return SEPARATOR.join(mark.section_path)
+    return SEPARATOR.join(section_path)
 
 
 class SectionMark(Protocol):
