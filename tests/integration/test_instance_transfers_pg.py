@@ -57,14 +57,15 @@ ADMIN = principal(
 
 
 class _ClickHouse:
-    """The ledger's latest version per id, a bundle's parts and the org index, in memory."""
+    """The ledger's latest version per id, a bundle's parts and the org index, in memory;
+    `refused` and `named_leases` stand in for the org registry and `leases.take`."""
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
         self.parts: dict[tuple[str, int], bytes] = {}
         self.orgs: set[tuple[str, str]] = set()
         self.refused: list[str] = []
-        self.leases: list[str] = []  # the leases taken
+        self.named_leases: list[str] = []  # the names `leases.take` was called with
 
     async def write(self, row: dict[str, Any]) -> None:
         held = self.rows.get(row["id"])
@@ -157,7 +158,7 @@ async def clickhouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIt
                 pass
 
         async def take(name: str, **_: Any) -> _Lease:
-            fake.leases.append(name)
+            fake.named_leases.append(name)
             return _Lease(name)
 
         from server.core import leases
@@ -249,7 +250,7 @@ async def test_an_export_is_a_job_two_runners_take_once_and_it_downloads_as_stor
     # A job, which an erasure of its org finds through the org index from the start.
     assert clickhouse.rows == {} and clickhouse.orgs == {("acme", tid)}
     assert sorted(await asyncio.gather(_pass(), _pass())) == [0, 1]
-    assert ran == [["acme"]] and clickhouse.leases == []  # no lease
+    assert ran == [["acme"]] and clickhouse.named_leases == []  # no `leases.take`
     row = await _state(tid)
     assert (row["state"], row["token"]) == ("done", 1)
     done = await h.handle_get(TransferGetInput(transfer_id=tid))
@@ -292,9 +293,9 @@ async def test_a_ledger_transfer_and_a_job_are_served_side_by_side(
     listed = await h.handle_list(TransferListInput(limit=10))
     assert [t.id for t in listed.transfers] == [tid, before["id"]]  # newest first
     assert [t.id for t in (await h.handle_list(TransferListInput(limit=1))).transfers] == [tid]
-    # One a pass, the ledger's under its lease, the job by its claim.
+    # One a pass, the ledger's under a named lease, the job by its claim.
     assert await _pass() + await _pass() == 2
-    assert clickhouse.leases == [h.lease_name(before["id"])]  # none for the job
+    assert clickhouse.named_leases == [h.lease_name(before["id"])]  # no `leases.take` for the job
     for t in (before["id"], tid):
         assert (await h.handle_get(TransferGetInput(transfer_id=t))).status == "ready"
         assert await store.held_parts(t)

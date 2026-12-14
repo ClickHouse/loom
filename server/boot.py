@@ -332,9 +332,9 @@ async def require_clickhouse_ready() -> None:
 
 
 async def require_keeper(ch: Any) -> None:
-    """Refuse to serve without a ClickHouse Keeper, which holds Loom's KeeperMap tables:
-    the boot migrator's lock in both modes, and under ClickHouse-only every lease and
-    claim. The check reads `loom._migration_lock`, which the migrator creates."""
+    """Refuse to serve without a ClickHouse Keeper, which holds Loom's KeeperMap tables: the
+    boot migrator's lock in both modes, and under ClickHouse-only every lease and claim. The
+    check reads `loom._migration_lock`, which the migrator creates."""
     from server.core.leases import ENGINE_SQL
     from server.core.schema.migrate_lease import KeeperRequired
 
