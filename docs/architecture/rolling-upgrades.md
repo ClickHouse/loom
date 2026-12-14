@@ -5724,7 +5724,7 @@ behind does not check:
   newest row of the key, whichever pending proposal the reviewer read. While both builds
   serve, decide a key that several pending proposals hold only once every server is on N.
 
-282. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+283. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
      N sets a slice cursor before the first row and clears it after `git_head` moves.
      N-1 may omit that cursor for a one-round commit and clear it before publishing the
      head. The reader repeats the definition reads to detect changes during the call.
