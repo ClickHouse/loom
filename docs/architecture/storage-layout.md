@@ -22,8 +22,9 @@ authority](storage-authority.md)). The page sets out:
   literal or table constant names it;
 - the [waves](#waves), how a table moves, and what a restore keeps.
 
-A table's Today column is where it is now, until its wave ships. A table added later
-follows the same rule, and the change that adds it adds its row here.
+A table's Today column is where it is now: a Postgres-mode deployment moves it when its
+wave ships, and a ClickHouse-only deployment moves no table to Postgres. A table added
+later follows the same rule, and the change that adds it adds its row here.
 
 ## The placement rule
 
@@ -142,18 +143,20 @@ GROUP BY table
 
 A **cell** is one whole Loom deployment ([cells](cells.md)): its replicas and workers,
 one Postgres unit, one ClickHouse service and one document store (a bucket prefix, or
-`document_blobs` in its ClickHouse where no bucket is configured). Every table on this
-page lives in a cell, and a cell shares no store, key, lease or worker with another. Its
-signing keys, revoked tokens, service accounts, machine identities, SSO, SCIM and OAuth
-state, grants, namespace registry, collections, blacklist (the global `org = '*'`
-patterns included), process registry, configuration and secrets are its own, and their
-waves move them to its own Postgres beside its memory (each table's Target column). Only
-the router's directory is shared, in the router's own Postgres; [cells](cells.md) places
-it, with each cell's copy of its own row (`loom.cell_self`). An org lives in one cell
-and never leaves it, so this page has no org move, and no fact is split between two
-Postgres databases: a check over Postgres tables reads one database, and a grant or
-blacklist change commits in the database whose memory commits it fences. (The memory,
-knowledge and code planes of the rest of the docs are surfaces of every cell.)
+`document_blobs` in its ClickHouse where no bucket is configured). Cells need the
+Postgres authority, so a ClickHouse-only deployment runs none; in a Postgres-mode
+deployment every table on this page lives in a cell, and a cell shares no store, key,
+lease or worker with another. Its signing keys, revoked tokens, service accounts,
+machine identities, SSO, SCIM and OAuth state, grants, namespace registry, collections,
+blacklist (the global `org = '*'` patterns included), process registry, configuration
+and secrets are its own, and their waves move them to its own Postgres beside its memory
+(each table's Target column). Only the router's directory is shared, in the router's own
+Postgres; [cells](cells.md) places it, with each cell's copy of its own row
+(`loom.cell_self`). An org lives in one cell and never leaves it, so this page has no
+org move, and no fact is split between two Postgres databases: a check over Postgres
+tables reads one database, and a grant or blacklist change commits in the database whose
+memory commits it fences. (The memory, knowledge and code planes of the rest of the docs
+are surfaces of every cell.)
 
 Once they move, security reads (tokens, grants, the blacklist, the registry) go through
 caches invalidated by [cache generations](#cache-generations) that fail closed. Sign-in,
@@ -978,18 +981,21 @@ whose names start with `_` that a migration creates, which `scripts/ops/dump_sch
 leaves out of it, as it leaves out every `_` name. **Today** is the engine (`RMT`
 `ReplacingMergeTree`, `MT` `MergeTree`, `AMT` `AggregatingMergeTree`, `SMT`
 `SummingMergeTree`), the sort key, the partition key and whether a TTL applies.
-**Target** is where it goes: "stays", a Postgres table, a merge, or a deletion.
-**Kind**, from [each fact has one owner](#each-fact-has-one-owner), is the table's kind
-in the target layout. **Erasure** is its entry in `server/erasure/store/census.py`: a
-census row and its namespace step, a saga step without a census row, or no memory
-content; the `_` tables are outside the census. **Wave** is the wave that moves the
-table, or the part of it its Target names, or the precondition a table retires on
-([waves](#waves)); a table whose Target is "stays" has none
-(`tests/unit/test_storage_layout_rows.py`), and its last column names each wave that
-changes it in place. The last column names why, and after "named in" up to two modules
-where a statement, a table-name literal or a module-level `…TABLE` constant names the
-table, docstrings and logger names aside; for a table in both stores, only a module with
-no `pg` part in its file name. `_names_table` in
+**Target** is where a Postgres-mode deployment puts it: "stays", a Postgres table, a
+merge, or a deletion; a ClickHouse-only deployment moves no table to Postgres and keeps
+every table its path reads. **Kind**, from [each fact has one
+owner](#each-fact-has-one-owner), is the table's kind in a Postgres-mode deployment's
+target layout; under the ClickHouse authority, a table that Postgres mode publishes from
+a head (`memory` among them) is the system of record. **Erasure** is its entry in
+`server/erasure/store/census.py`: a census row and its namespace step, a saga step
+without a census row, or no memory content; the `_` tables are outside the census.
+**Wave** is the wave that moves the table, or the part of it its Target names, or
+`before wave 1` for a table moved ahead of the waves ([waves](#waves)); a table whose
+Target is "stays" has none (`tests/unit/test_storage_layout_rows.py`), and its last
+column names each wave that changes it in place. The last column names why, and after
+"named in" up to two modules where a statement, a table-name literal or a module-level
+`…TABLE` constant names the table, docstrings and logger names aside; for a table in
+both stores, only a module with no `pg` part in its file name. `_names_table` in
 `tests/unit/test_storage_layout_rows.py` holds the exact forms and checks every
 citation. A citation names a module, not a symbol, so the test can check it, and
 `grep -rnw` finds the other code that names the table ([statements that cross the
@@ -1480,9 +1486,10 @@ that cross the stores](#statements-that-cross-the-stores)):
 
 ### How a table moves
 
-Tables move only in a Postgres-mode deployment, and a deployment that still holds memory
-under the ClickHouse authority moves its memory first with the [authority
-migration](authority-migration.md) command. The layout depends on it: `memory` is
+Tables move only in a Postgres-mode deployment. A deployment that opts into Postgres
+while it holds memory under the ClickHouse authority moves its memory first with the
+authority migration command, then, with the same mover, the tables of every wave already
+shipped, before its first Postgres-mode boot. The layout depends on it: `memory` is
 derived from `memory_current`, `shared` and records join the journal, and the code-link
 worker reads `memory_revisions`. A ClickHouse-only deployment moves no table, and every
 build keeps the ClickHouse-only path.
@@ -1501,9 +1508,9 @@ the first wave's pull request designs it.
 A wave that ships in the first release after 1.4 moves its tables in that release's
 [full stop](../operations/upgrades.md#the-full-stop-from-14): the new build's migration
 step, at its first boot or in `loom migrate`, moves them while no process serves, so no
-build serves both paths beside N-1, and no flip waits for a window, an acknowledgement
-or an availability budget. A move made in a later release rolls, with N-1 serving beside
-N, and meets these requirements:
+build serves both paths beside N-1. Requirements 2, 3 and 7 order a move against
+processes that still serve, so they bind only a move made in a later release, which
+rolls with N-1 serving beside N; the others hold for every move:
 
 1. **One authority at a time.** Until a table's flip, every build reads, decides, claims
    and writes it on ClickHouse exactly as today, and no reader serves a Postgres copy.
@@ -1535,20 +1542,23 @@ N, and meets these requirements:
      cuts over with no provider transition in flight.
 4. **Every stale access fails closed.** In a Postgres-mode deployment the table's name
    becomes a view that refuses every read and write, swapped in atomically so the name
-   is never absent, and no later ClickHouse migration touches it; a ClickHouse-only
-   deployment's tables are untouched. A table that splits into a Postgres head and a
-   ClickHouse projection (`shared`, `memory_records`, `agent_runs`, `operator_edges`,
-   the `namespaces`, `org_retention`, `code_repos` and `sql_access` mirrors) keeps its
-   name, and a mirror that leaves a column behind (the sealed credentials of
-   `code_repos`) is rebuilt without it and swapped in whole at the flip; a write to it
-   by a process older than N after the flip is the rollback the flip forbids. A table
-   that splits by role keeps its name for the role that stays (search pages in
-   `context_blobs`, the bytes in `document_blobs` where no bucket is configured, the
-   messages in `conversations`, the code-index ledger rows in `code_index_state`), and
-   the moved role is refused by a guard the flip adds: an insert constraint (no offload
-   row, no catalog column change, no `knowledge_source:` key in `code_index_state`) and,
-   for state written in place today, the revoke of `ALTER UPDATE` on that table from
-   Loom's ClickHouse user, so a stale write of it fails.
+   is never absent, and no later ClickHouse migration touches it there: the runner
+   leaves a flipped table's statements out, as it adapts others to the Postgres
+   authority ([runner directives](../development/migrations.md#runner-directives)). A
+   ClickHouse-only deployment's tables are untouched. A table that splits into a
+   Postgres head and a ClickHouse projection (`shared`, `memory_records`, `agent_runs`,
+   `operator_edges`, the `namespaces`, `org_retention`, `code_repos` and `sql_access`
+   mirrors) keeps its name, and a mirror that leaves a column behind (the sealed
+   credentials of `code_repos`) is rebuilt without it and swapped in whole at the flip;
+   a write to it by a process older than N after the flip is the rollback the flip
+   forbids. A table that splits by role keeps its name for the role that stays (search
+   pages in `context_blobs`, the bytes in `document_blobs` where no bucket is
+   configured, the messages in `conversations`, the code-index ledger rows in
+   `code_index_state`), and the moved role is refused by a guard the flip adds: an
+   insert constraint (no offload row, no catalog column change, no `knowledge_source:`
+   key in `code_index_state`) and, for state written in place today, the revoke of
+   `ALTER UPDATE` on that table from Loom's ClickHouse user, so a stale write of it
+   fails.
 5. **One commit decides.** The copy, its verify against the source key by key (inserts,
    updates, and deletes of owned rows the source no longer holds) and the record commit
    in one Postgres transaction. Before it, any failure or a flip past its deadline rolls
@@ -1589,20 +1599,21 @@ N, and meets these requirements:
 
 `loom._migration_lock` holds keys of callers in more than one wave, so its keys move
 with their callers' waves; the keys of callers whose tables stay in ClickHouse move in
-wave 2. Each key moves at a flip of its own move, after the window (requirement 2), and
-until then every build, N included, takes it in KeeperMap. A moved key is taken in
-Postgres alone and the table refuses it by name. The probe and nonce keys the
-`loom cell` commands write ([cells](cells.md)) prove the ClickHouse service is the
-cell's own and live, so they stay: `_migration_lock` keeps those reserved keys alone,
-still KeeperMap and still checked at boot (`require_keeper` in `server/boot.py`) and by
-`loom doctor`. A ClickHouse-only deployment keeps every key in KeeperMap, and `run_pass`
-in `server/workers/keeper_sweep.py` sweeps the dead ones. `idempotency` does not move:
-under the Postgres authority every idempotent write op records in Postgres already
-(`server/transport/gates.py`), identity and admin ops included. A table that is deleted
-rather than moved while a build still reads or feeds it retires by rolling-upgrades rule
-8: N stops using it, keeping what feeds it while N-1 may read it, and a later release
-drops it. `memory_code_link_queue` is not deleted: in Postgres mode N stops reading it
-and N+1 drops the view that fills it, and ClickHouse-only keeps both. A wave-4 merge
+wave 2. Each key moves at a flip of its own move, in a rolling release after the window
+(requirement 2), and until then every build, N included, takes it in KeeperMap. A moved
+key is taken in Postgres alone and the table refuses it by name. The probe and nonce
+keys the `loom cell` commands write ([cells](cells.md)) prove the ClickHouse service is
+the cell's own and live, so they stay: `_migration_lock` keeps those reserved keys
+alone, still KeeperMap and still checked at boot (`require_keeper` in `server/boot.py`)
+and by `loom doctor`. A ClickHouse-only deployment keeps every key in KeeperMap, and
+`run_pass` in `server/workers/keeper_sweep.py` sweeps the dead ones. `idempotency` does
+not move: under the Postgres authority every idempotent write op records in Postgres
+already (`server/transport/gates.py`), identity and admin ops included. A table that a
+Postgres-mode deployment deletes rather than moves while a build still reads or feeds it
+retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
+N-1 may read it, and a later release drops it in that mode alone.
+`memory_code_link_queue` is not deleted: in Postgres mode N stops reading it and N+1
+drops the view that fills it there, and ClickHouse-only keeps both. A wave-4 merge
 inside ClickHouse is a backfill of the merged table, then the same retirement of the old
 ones.
 
@@ -1722,12 +1733,12 @@ Postgres; only the census, erasure and redaction of a pre-copy do, and the
 self-refilling coordination tables of requirement 3. A move that fails its verify rolls
 back, and the table stays on ClickHouse.
 
-**"Rolling upgrades break."** Builds N-1 and N both treat ClickHouse as the authority
-until no N-1 serves; the flip happens among N's processes only, after every one has
-acknowledged it, and the refusing view stops anything that missed it; N+1 boots only
-once every move has flipped. Nothing runs a compatibility path past N+1 but the
-kept-table registry and the mover (requirements 5 and 8), until each kept table is
-dropped.
+**"Rolling upgrades break."** When a Postgres-mode deployment moves a table in a rolling
+release, builds N-1 and N both treat ClickHouse as the authority until no N-1 serves;
+the flip happens among N's processes only, after every one has acknowledged it, and the
+refusing view stops anything that missed it; N+1 boots only once every move has flipped.
+Past N+1 its Postgres-mode path runs no compatibility code but the kept-table registry
+and the mover (requirements 5 and 8), until each kept table is dropped.
 
 **"Erasure gets a second place to miss."** A content table is copied inside the flip, or
 pre-copied with the census, erasure and redaction reaching both copies; the flip copies
