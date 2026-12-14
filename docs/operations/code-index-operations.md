@@ -420,7 +420,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A file that fails in the pass, or in that
   second resolution, is named on stderr and counted in `errors`, once for each of the
-  index phase, the pass and the second resolution it fails in. It does not keep the pass
+  index phase, the pass and the rounds of the second resolution it fails in. It does not keep the pass
   owed, whatever made it fail (its own content, or a read that timed out) and also when
   the errors make the command exit 1. A full rerun runs the pass again, as
   `--edges-second-pass` does on any run; a rerun with `--no-edges-second-pass` skips it.

@@ -322,6 +322,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         self: object, org: str, ns: str, since: int, **_k: Any
     ) -> list[tuple[str, str]]:
         # the classes whose bases the edge pass wrote; the round after it writes none
+        assert sequential_reads_active()  # read after the workers' inserts
         found, rewritten[:] = [(cls, "f1.py") for cls in rewritten], []
         return found
 
@@ -331,6 +332,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _subclasses(
         self: object, org: str, ns: str, ids: list[str], **_k: Any
     ) -> list[dict[str, Any]]:
+        assert sequential_reads_active()
         return [{"path": "f7.py", "from_symbol_id": "Sub"}] if "Base" in ids else []
 
     async def _resolve(run: Any, path: str) -> int:

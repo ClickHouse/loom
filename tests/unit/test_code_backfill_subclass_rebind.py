@@ -77,6 +77,7 @@ class _Store:
     async def inherits_written_since(
         self, org: str, ns: str, since: int, *, after: str = ""
     ) -> list[tuple[str, str]]:
+        assert sequential_reads_active()  # right after other connections' inserts
         found = {
             (r["from_symbol_id"], r["path"])
             for r in self.rows
@@ -99,6 +100,7 @@ class _Store:
         limit: int,
     ) -> list[dict[str, Any]]:
         assert (direction, edge_kinds) == ("callers", ["inherits"])
+        assert sequential_reads_active()
         return [r for r in self.rows if r["edge_kind"] in edge_kinds and r["to_symbol_id"] in ids]
 
 

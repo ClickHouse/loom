@@ -927,8 +927,9 @@ async def _rebind_subclasses(
     the finished name table alone, so after the pass the hierarchy is final but for the
     files that failed in it. One round binds the subclasses; a file the pass failed that
     it resolves writes its own classes' bases, and the next round takes the files below
-    those. Its reads are sequential: the pass's rows came from other connections. A file outside the pass stays as the revision that
-    indexed it left it. Counted apart from the pass, where each file counts once."""
+    those. Its reads are sequential: the pass's rows came from other connections. A file
+    outside the pass stays as the revision that indexed it left it. Counted apart from the
+    pass, where each file counts once."""
     from server.code.store.index import version_now
 
     counters = edge_counters()
