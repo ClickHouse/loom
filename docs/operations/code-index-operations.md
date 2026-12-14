@@ -743,8 +743,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
-  side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
-  in `loom._migration_lock`), so
+  side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
+  of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
   passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
   running on the host's file alone. A holder counts its key lost after 60 s without a

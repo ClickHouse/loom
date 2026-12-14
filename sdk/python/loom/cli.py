@@ -184,6 +184,7 @@ from typing import Any, NamedTuple, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from loom import (
+    _person_only,
     cli_agent_use,
     cli_copy_rule,
     cli_corrections,
@@ -373,6 +374,9 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             agent.namespace = args.namespace or (
                 claims.namespaces[0] if claims and claims.namespaces else "local"
             )
+            # A person's act only from a person's terminal: an agent's shell may hold
+            # this session.
+            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
             label = run_header(args.run_id)
             if label:
                 # The transport's hook is what labels a call the SDK makes inside a run.
@@ -385,6 +389,9 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
                 return answer.data, answer.request_id
             return await agent.call(args.target, body or {}), ""
         method = args.method or ("POST" if body is not None else "GET")
+        if op := _person_only.op_of_path(method, args.target):  # the op, by its route
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, op, body, tokenless=tokenless)
         resp = await agent.transport.request(method, args.target, json=body)
         request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):

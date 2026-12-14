@@ -162,7 +162,7 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * with no memory to prime):
  * first-session, server-version and duplicate-mount notices, the checkout's
  * line (its code namespace, then its memory tag), the primer bundle
- * (`bundle`, bundleBlock or overBundleLine), the memory primer under a
+ * (`bundle`, bundleBlock or unfitBundleLine), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
  * and recording lines, and last the "needs attention" section
  * (lib/attention.mjs). What holds in every session (how to route a lookup,
@@ -177,11 +177,14 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * the section's size: the section never costs the session more of its pack
  * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX characters
  * gives way to BUNDLE_PAST_TEXT_LINE, so the rest of the primer is shown
- * whole.
+ * whole; a sentence no longer than that line, which stands in for a bundle,
+ * stays.
  */
 export function renderPrimer(parts) {
   const text = primerText(parts);
-  return parts.bundle && text.length > PRIMER_TEXT_MAX ? primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE }) : text;
+  return text.length > PRIMER_TEXT_MAX && parts.bundle?.length > BUNDLE_PAST_TEXT_LINE.length
+    ? primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE })
+    : text;
 }
 
 function primerText({
@@ -496,11 +499,13 @@ export function groupsLine(status) {
 // to a file. The primer holds its bundle only within it (renderPrimer).
 export const PRIMER_TEXT_MAX = 10_000;
 
+// Where the agent reads the files a primer bundle does not hold.
+const READ_THEM = 'loom_code_read with prefix="" reads them.';
+
 /** The sentence in place of a bundle that would take the primer past
  *  PRIMER_TEXT_MAX. */
 export const BUNDLE_PAST_TEXT_LINE =
-  "# Loom code bundle: the repository's files are more than session start can carry; " +
-  'loom_code_read with prefix="" reads them.';
+  "# Loom code bundle: the repository's files are more than session start can carry; " + READ_THEM;
 
 /** The bundle's budget: code.read's least, and at most PRIMER_TEXT_MAX / 4, past
  *  which a bundle, at code.read's 4 characters a token for source, is longer
@@ -508,21 +513,27 @@ export const BUNDLE_PAST_TEXT_LINE =
 export const PRIMER_BUNDLE_MIN = 500;
 export const PRIMER_BUNDLE_MAX = 2_500;
 
-/** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, else the
- *  plugin's `code_primer_bundle` (`defaults`, the Codex plugin's
- *  plugin-defaults.json); 0, unset or not a number turns the bundle off, and
- *  any other value is held to PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
+/** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, or, unset or
+ *  not a number, the plugin's `code_primer_bundle` (`defaults`, the Codex
+ *  plugin's plugin-defaults.json); a value that is 0 or less once rounded,
+ *  or no number in either place, turns the bundle off, and any other value
+ *  is held to PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
 export function primerBundleBudget(env = process.env, defaults = pluginDefaults()) {
-  const raw = String(env.LOOM_CODE_PRIMER_BUNDLE ?? "").trim() || String(defaults.code_primer_bundle ?? "");
-  const n = Math.round(Number(raw));
+  const n = Math.round(envNumber("LOOM_CODE_PRIMER_BUNDLE", Number(defaults.code_primer_bundle) || 0, { env }));
   return n > 0 ? Math.min(PRIMER_BUNDLE_MAX, Math.max(PRIMER_BUNDLE_MIN, n)) : 0;
 }
 
-/** The primer's sentence for a repository whose indexed files are more than
- *  the bundle's budget (a `code.read` count's `total_tokens`). */
-export function overBundleLine(totalTokens) {
-  const total = Number(totalTokens) || 0;
-  return `# Loom code bundle: the repository is over the primer bundle budget (${total.toLocaleString("en-US")} tokens).`;
+/** The primer's sentence for a repository whose `code.read` count does not
+ *  fit (`counts`, its `fits` false): the over-budget sentence when its
+ *  `total_tokens` is over its `budget`, else that a bundle cannot hold every
+ *  file whole (a file it does not read whole, such as a notebook, or no room
+ *  left for the bundle's own fields). No longer than BUNDLE_PAST_TEXT_LINE,
+ *  so renderPrimer keeps it. */
+export function unfitBundleLine(counts) {
+  const total = Number(counts.total_tokens) || 0;
+  return total > Number(counts.budget)
+    ? `# Loom code bundle: the repository is over the primer bundle budget (${total.toLocaleString("en-US")} tokens).`
+    : `# Loom code bundle: a bundle cannot hold every file of the repository whole; ${READ_THEM}`;
 }
 
 /** The primer's text of a `code.read` bundle: its summary, the files the

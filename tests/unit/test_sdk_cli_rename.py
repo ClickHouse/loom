@@ -459,12 +459,12 @@ def test_git_that_cannot_list_the_changed_files_exits_4(
     repo, wired, capsysbinary, monkeypatch, listing
 ) -> None:
     head = _head(repo)
-    real = cli_rename._checkout._run
+    real = cli_rename._checkout.run_git
 
     def run(args: Sequence[str], *rest: Any) -> tuple[int, bytes] | None:
         return listing if args[0] == "diff" else real(args, *rest)
 
-    monkeypatch.setattr(cli_rename._checkout, "_run", run)
+    monkeypatch.setattr(cli_rename._checkout, "run_git", run)
     server = wired(_plan(as_of=head))
     assert _run(capsysbinary, "--patch") == (
         4,

@@ -1179,12 +1179,15 @@ nothing but its cache rows; the agent applies the diff.
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
   in up to four rounds. For a module-level target, the rounds also read each file whose
-  include edges reach a file of the set and whose text at `as_of` holds a star import
-  (`git grep -E` over those files), whether or not it names the old name: the star import
-  would hand it the new name, so it is parsed for that name. One the plan cannot read, a
-  notebook included, is a `star_import` site, a grep that fails or runs out of time
-  answers the retryable 503, and an include-edge read cut at its bound makes the plan
-  `edges_capped`. An import whose module cannot be traced is unresolved, never guessed.
+  include edges reach a file of the set and whose text at `as_of` holds a star import,
+  whether or not it names the old name: the star import would hand it the new name, so it
+  is parsed for that name. One `git grep -E` of the Python files at `as_of` finds the
+  files with a star import line, and every plan at that commit shares its answer. A star
+  importer the plan cannot read, a notebook included, is a `star_import` site. When the
+  grep fails or does not finish in the build's deadline, every file whose include edges
+  reach the set counts as a star importer and the plan is not kept; an include-edge read
+  cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
+  is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
@@ -1774,9 +1777,10 @@ The hook is one policy and a thin adapter per client:
   the caller's list and the files the checkout changed since the indexed commit (the
   committed part the hook keeps, and `git status` with untracked files), so the plan
   never edits a file that differs locally. A call that names no namespace also gets the
-  checkout's org and namespace: the server fills them from the connection's code scope,
-  which only the Claude Code plugin's entry sends, so without them the plan could be of
-  the default repository with this checkout's paths. The reply is
+  checkout's org and namespace. The server fills an absent namespace from the code scope
+  of the checkout the MCP connection was opened in (the plugins' own entries send it),
+  else from the deployment's default repository; the filler names the call's own
+  checkout, so the plan and its changed files are of one repository. The reply is
   `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
   that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
   that decision and ignoring it without one. A plan for another repository, a checkout

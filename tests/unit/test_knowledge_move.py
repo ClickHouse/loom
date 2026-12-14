@@ -87,7 +87,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return None
         return doc
 
-    async def get_many(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
+    async def get_many(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
         return [state[ns][u] for u in uris if u in state[ns]]
 
     @asynccontextmanager
@@ -400,7 +400,7 @@ async def test_a_source_deleted_meanwhile_is_not_found_and_no_delete_runs(
 ) -> None:
     read = store["src"][URI]
 
-    async def get_many(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
+    async def get_many(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
         store["src"][URI] = _doc("src", version=11, superseded_at=datetime(2026, 3, 1))
         return [read]
 
@@ -672,6 +672,33 @@ async def test_the_copys_insert_retires_the_source_it_moves(
     monkeypatch.setattr(documents_repo, "publish", publish)
     assert _answers(await _run()) == [(URI, True, "")]
     assert retiring == [("dst", 1)]
+
+
+@pytest.mark.parametrize("moved", ["unprotected", "protected"])
+async def test_a_copy_onto_a_protected_deleted_document_stays_protected(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """FR-48: a person's move onto an address whose deleted document a person protected
+    keeps that protection, as an upsert there would: only its setter or an admin removes
+    it. A protected document keeps its own."""
+    kept = {"protected_by": "human:ada", "protected_at": datetime(2026, 1, 2)}
+    own = {"protected_by": "human:bo", "protected_at": datetime(2026, 1, 3)}
+    deleted = _doc("dst", version=5, superseded_at=datetime(2026, 2, 1), **kept)
+    real_copy["dst"][URI] = deleted
+    if moved == "protected":
+        real_copy["src"][URI] = _doc("src", **own)
+    real_copy["copy_gate"].set()
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        real_copy["dst"][URI] = documents_repo.row_of(row)
+
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(move.document_rules, "review_actor", lambda: "human:dana")
+    assert _answers(await _run()) == [(URI, True, "")]
+    copy = real_copy["dst"][URI]
+    assert copy.version > deleted.version
+    got = {c: getattr(copy, c) for c in kept}
+    assert got == (kept if moved == "unprotected" else own)
 
 
 async def test_a_cancel_during_the_chunk_copy_takes_the_copy_back_under_the_claims(

@@ -179,6 +179,10 @@ op so a browser download works; a document with no stored original downloads as
 Markdown built from its text, and the `X-Loom-Download-Source` header says `blob` or
 `text`.
 
+A person protects a document from agents' changes with `knowledge.update_metadata`
+`protected: true`, or every document under an address prefix with `namespace.register`
+`protected_prefixes` ([protected documents](./living-documents.md#protected-documents)).
+
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents
@@ -3040,9 +3044,11 @@ A person decides which passages agents read with `knowledge.update_metadata` and
 passage the document holds now, or `[]` to show none again. Agents then read the shown
 passages, labelled; the others stay out. The choice stays across writes, and applies to a
 passage only while the text still holds it. Only a person over HTTP may make it (403
-`person_only`); a hash that is not a passage of the document is refused with 422
-`hidden_passage_unknown`. The dashboard's document page shows a banner over a document
-that holds hidden text, with the passages and the buttons that show or hide them.
+`person_only`, `refused_action: "hidden_visible"`), and `loom call` sends `hidden_visible`
+only after asking at a terminal (with no terminal it sends nothing and exits 2); a hash
+that is not a passage of the document is refused with 422 `hidden_passage_unknown`. The
+dashboard's document page shows a banner over a document that holds hidden text, with the
+passages and the buttons that show or hide them.
 
 `knowledge.list` with `holds_hidden_text: true` lists the documents that hold hidden text,
 and with `hidden_not_checked: true` the DOCX, HTML and PDF documents no extraction checked.
@@ -3796,11 +3802,15 @@ default 20) bounds the listed documents and every finding's samples.
   before its namespace had heads excepted), where the finding counts an older one whose
   retirement is still owed. A search with `known_as_of` serves both under the ClickHouse
   authority. Each finding names the documents `knowledge.ingest` published apart
-  (`ingested`, `ingested_samples`). A text document
-  is repaired with `knowledge.upsert` or `loom rechunk --source-uri <uri>`; an ingested
-  one with `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it),
-  since a text write re-cuts its rendered text and clears its format, parser, coverage
-  and ingestion. For `mixed_live_versions` on an ingested document, a job of the source
+  (`ingested`, `ingested_samples`). A text document the three `system_state` findings
+  count is repaired with `knowledge.update_metadata` and `reindex=true`, a writer's call
+  that cuts and embeds the stored text again under the server's model;
+  `loom rechunk --source-uri <uri>` does the same on the server host, where the
+  deployment's operator runs it. A text document with two live versions is written again
+  with `knowledge.add` or `knowledge.upsert`. An ingested document is repaired with
+  `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it), since a
+  text write re-cuts its rendered text and clears its format, parser, coverage and
+  ingestion. For `mixed_live_versions` on an ingested document, a job of the source
   still processing at its publish stage settles the state on its next run, so it is
   re-ingested only when no ingest of the source is open. Each finding's text says this
   in plain words, and its `refs` lists the exact names it means. After them come the

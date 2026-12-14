@@ -209,22 +209,10 @@ async def pass_summary(ch: _CHClient, *, org: str, namespace: str) -> DecisionRo
     return DecisionRow(**row) if row else None
 
 
-async def map_rows(
-    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
-) -> dict[str, MapRow]:
-    """Each of `names`' own newest map row; a name with none is absent. A primary-key
-    point read per name."""
-    if not names:
-        return {}
-    rows = await ch.query_all(
-        f"""
-        SELECT mention_text, canonical_text, strategy, confidence, created_at
-        FROM {MAP} FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND mention_text IN {{names:Array(String)}} AND tombstoned_at IS NULL
-        """,
-        params={"org": org, "ns": namespace, "names": list(names)},
-    )
+_MAP_COLUMNS = "mention_text, canonical_text, strategy, confidence, created_at"
+
+
+def _map_rows(rows: list[dict[str, Any]]) -> dict[str, MapRow]:
     return {
         str(r["mention_text"]): MapRow(
             mention=str(r["mention_text"]),
@@ -235,6 +223,61 @@ async def map_rows(
         )
         for r in rows
     }
+
+
+async def map_rows(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> dict[str, MapRow]:
+    """Each of `names`' own newest map row; a name with none is absent. A primary-key
+    point read per name."""
+    if not names:
+        return {}
+    rows = await ch.query_all(
+        f"""
+        SELECT {_MAP_COLUMNS}
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text IN {{names:Array(String)}} AND tombstoned_at IS NULL
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return _map_rows(rows)
+
+
+async def namespace_joins(ch: _CHClient, *, org: str, namespace: str) -> dict[str, MapRow]:
+    """Every join of the namespace: each name whose own newest map row points at another
+    name. Reads the namespace's whole map range and returns its joins, a small share of
+    its rows (a name's self row is no join)."""
+    rows = await ch.query_all(
+        f"""
+        SELECT {_MAP_COLUMNS}
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text != canonical_text AND tombstoned_at IS NULL
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return _map_rows(rows)
+
+
+async def taxonomy_versions(ch: _CHClient, *, org: str, namespace: str) -> tuple[int, int, int]:
+    """The namespace's newest memory, map and decision versions, 0 for a table that holds
+    none of its rows: the key of `namespace.taxonomy`'s memo. A decision, a revoke and a
+    join each insert a newer version, so each moves the key as a memory write does."""
+    row = await ch.query_one(
+        f"""
+        SELECT
+          (SELECT max(version) FROM loom.memory
+           WHERE org = {{org:String}} AND namespace = {{ns:String}}) AS v,
+          (SELECT max(version) FROM {MAP}
+           WHERE org = {{org:String}} AND namespace = {{ns:String}}) AS mv,
+          (SELECT max(version) FROM {DECISIONS}
+           WHERE org = {{org:String}} AND namespace = {{ns:String}}) AS dv
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    row = row or {}
+    return int(row.get("v") or 0), int(row.get("mv") or 0), int(row.get("dv") or 0)
 
 
 async def degree(
