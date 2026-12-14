@@ -458,8 +458,8 @@ def record_shapes(shapes: Sequence[Shape], unnamed: Mapping[str, Unnamed]) -> Ch
     if unnamed:
         lines.append(
             "a statement with no request id is private work, such as a search over mirrored "
-            "sources, or work outside a request; its caller's shapes would miss its CPU, so "
-            "none is recorded"
+            "sources, or work outside a request; a shape of its caller would miss its CPU, so "
+            "no such shape is recorded"
         )
     return Check(CHECK_SHAPES, RECORDED, lines or ["no counted request in the window"])
 

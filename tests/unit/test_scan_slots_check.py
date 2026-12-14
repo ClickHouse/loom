@@ -275,7 +275,8 @@ def test_shapes_are_recorded() -> None:
 
 _NO_REQUEST = (
     "a statement with no request id is private work, such as a search over mirrored sources, "
-    "or work outside a request; its caller's shapes would miss its CPU, so none is recorded"
+    "or work outside a request; a shape of its caller would miss its CPU, so no such shape is "
+    "recorded"
 )
 
 
@@ -298,8 +299,8 @@ def test_a_shape_of_a_caller_with_private_work_is_not_recorded() -> None:
 
 
 def test_a_caller_whose_counted_work_all_names_no_request_is_given() -> None:
-    # context.pack, loom_search and memory.stack count only inside private work, so their
-    # requests name no counted statement and have no shape.
+    # context.pack, loom_search and memory.stack over mirrored sources count only inside
+    # private work, so their requests name no counted statement and have no shape.
     shapes = [ssc.Shape("memory.search", "bob", 4, 2.0, 3.0)]
     unnamed = {"": ssc.Unnamed(1, 0.5), "alice": ssc.Unnamed(40, 240.0)}
     check = ssc.record_shapes(shapes, unnamed)
