@@ -1,6 +1,6 @@
-// What a copy rule selects, in words, what the rule dialog's fields send, and what a
-// preview, a run, a schedule, a rule's last unattended run and a past run say. The one
-// place the wording lives: the Copy rules page and its dialogs read it.
+// What a copy rule selects, in words, what the rule dialog's fields and the schedule form
+// send, and what a preview, a run, a schedule, a rule's last unattended run and a past run
+// say. The one place the wording lives: the Copy rules page and its dialogs read it.
 import type { CopyRule, CopyRuleConditions, CopyRuleLastRun, CopyRuleRun } from "../api/copyRules";
 import { ApiError } from "./errors";
 import { fmtInt } from "./format";
@@ -360,15 +360,62 @@ export function runRefusal(e: unknown): keyof typeof RUN_REFUSED | null {
   return e.serverMessage.includes(RUN_BUSY) ? "busy" : null;
 }
 
-// What a rule's schedule and its last unattended run say.
+// What a rule's schedule and its last unattended run say, and what the schedule form sends.
 
-/** The interval the Schedule switch consents to, in hours. Any other interval is set
- *  through the API, an SDK or the command line. */
-export const DAILY_HOURS = 24;
+/** The hours in a day. */
+const DAY_HOURS = 24;
 
-/** The Schedule switch's label, and the button that consents from the preview. */
-export const SCHEDULE_SWITCH = "Run daily";
-export const SCHEDULE_LABEL = "Schedule daily";
+/** The longest interval a schedule takes, in hours: the upper bound of `schedule_hours` on
+ *  `MemoryCopyRuleSetInput` (`server/memory/api/models_copy_rules.py`; `copyRules.test.ts`
+ *  reads it there). */
+export const SCHEDULE_MAX_HOURS = 720;
+
+/** The label of the row's Schedule switch and of the consent's checkbox. */
+export const SCHEDULE_ON = "Run on a schedule";
+
+/** The button that stores what the consent's schedule form holds. */
+export const SCHEDULE_LABEL = "Save schedule";
+
+/** The legend of the interval's two fields, and the name of its number field. */
+export const SCHEDULE_EVERY = "Every";
+
+/** The units an interval is typed in. A unit's on-screen text is the unit itself. */
+export const SCHEDULE_UNITS = ["hours", "days"] as const;
+export type ScheduleUnit = (typeof SCHEDULE_UNITS)[number];
+
+/** The accessible name of the unit select, which draws no label. */
+export const SCHEDULE_UNIT_NAME = "Hours or days";
+
+/** The largest number the interval's field takes in each unit. */
+export const SCHEDULE_UNIT_MAX: Record<ScheduleUnit, number> = {
+  hours: SCHEDULE_MAX_HOURS,
+  days: SCHEDULE_MAX_HOURS / DAY_HOURS,
+};
+
+/** What the interval's field says of a value the server does not take. */
+export const SCHEDULE_RANGE = `Enter 1 hour to ${fmtInt(SCHEDULE_UNIT_MAX.days)} days.`;
+
+/** The consent's schedule fields. */
+export interface ScheduleForm {
+  on: boolean;
+  /** The interval as typed. */
+  every: string;
+  unit: ScheduleUnit;
+}
+
+/** The form as the consent opens it: a daily schedule. */
+export const DAILY_FORM: ScheduleForm = { on: true, every: "1", unit: "days" };
+
+/** What the form sends as the schedule's hours: 0 with the schedule off, else the interval
+ *  typed when it is a whole number from 1 hour to `SCHEDULE_MAX_HOURS`, else null. A value
+ *  out of range is never clamped into it: the owner consents to the interval they typed. */
+export function scheduleHours(form: ScheduleForm): number | null {
+  if (!form.on) return 0;
+  const typed = form.every.trim();
+  if (!/^\d+$/.test(typed)) return null;
+  const hours = Number(typed) * (form.unit === "days" ? DAY_HOURS : 1);
+  return hours >= 1 && hours <= SCHEDULE_MAX_HOURS ? hours : null;
+}
 
 /** Under the owner's switch: a scheduled run accepts nothing. */
 export const SCHEDULE_HINT = "Runs propose; someone other than you accepts";
@@ -391,12 +438,19 @@ export const SCHEDULE_IGNORED =
  *  holds none. */
 export const scheduled = (rule: Pick<CopyRule, "schedule">): boolean => whole(rule.schedule?.every_hours) > 0;
 
-/** A rule's schedule in words. */
+/** A rule's schedule in words: in days when its hours are whole days, else in hours. */
 export function scheduleWords(rule: Pick<CopyRule, "schedule" | "enabled">): string {
   const hours = whole(rule.schedule?.every_hours);
   if (hours === 0) return "Not scheduled";
+  const days = hours / DAY_HOURS;
   const every =
-    hours === DAILY_HOURS ? "Scheduled daily" : hours === 1 ? "Runs every hour" : `Runs every ${fmtInt(hours)} hours`;
+    days === 1
+      ? "Runs daily"
+      : Number.isInteger(days)
+        ? `Runs every ${fmtInt(days)} days`
+        : hours === 1
+          ? "Runs every hour"
+          : `Runs every ${fmtInt(hours)} hours`;
   return rule.enabled ? every : `${every}; paused`;
 }
 

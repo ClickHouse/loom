@@ -613,6 +613,32 @@ async def test_heads_by_keys_key_each_head_by_identity(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_pair_check_reads_both_keys_heads_and_never_unstorable_text(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That it answers as ClickHouse's statement does is proven against a real Postgres."""
+
+    @contextlib.asynccontextmanager
+    async def durable_transaction() -> AsyncIterator[_PG]:
+        yield fake
+
+    monkeypatch.setattr(pg, "durable_transaction", durable_transaction)
+    one, two = "1" * 64, "2" * 64
+    assert not await pg_memory.pair_still_held("o", "n", "a", one, "b", two)
+    fake.calls.clear()
+    fake.rows = [{"?column?": 1}]
+    assert await pg_memory.pair_still_held("o", "n", "a", one, "b", two)
+    sql, args = fake.only()
+    assert args == ("o", "n", "a", "b", one, two)
+    assert "FROM loom.memory_current WHERE org = $1 AND namespace = $2" in sql
+    assert "GROUP BY agent, user_id, session_id" in sql
+    assert "AND content_sha256 IN ($5, $6)" in sql  # no other head's row is read
+    fake.calls.clear()
+    assert not await pg_memory.pair_still_held("o", "n", NUL, one, "b", two)
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_the_usage_fold_skips_an_org_or_namespace_postgres_cannot_store(fake: _PG) -> None:
     """A NUL or a lone surrogate in a row's org or namespace would fail the whole batch,
     and the fold would stall on it each pass; such a row holds no head, so it is left

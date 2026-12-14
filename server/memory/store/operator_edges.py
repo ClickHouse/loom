@@ -8,9 +8,9 @@ are one keyed range read, and the same tuple is the keyset cursor. The
 
 The table is partitioned by the month of `created_at`, and `FINAL` merges one
 partition's rows only: an edge written again in a later month keeps a row in each.
-The watched-edge read (`counted_edges`) therefore reads the tombstones too and keeps
-each edge's newest row, so a re-link or a tombstone in another month reads as the
-last write.
+The watched-edge reads (`counted_edges`, `watched_edge_rows`) therefore read the
+tombstones too and keep each edge's newest row, so a re-link or a tombstone in another
+month reads as the last write.
 """
 
 from __future__ import annotations
@@ -67,25 +67,27 @@ _WATCHED_EDGES_SQL = """
         """
 
 
-def _newest_live_edges(rows: Sequence[dict[str, Any]]) -> list[Edge]:
-    """Each edge's newest row as an `Edge`, unless that row is a tombstone."""
+def _newest(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each edge's newest row."""
     newest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for r in rows:
         key = (str(r["from_key"]), str(r["to_key"]), str(r["relation"]))
         if key not in newest or r["created_at"] >= newest[key]["created_at"]:
             newest[key] = r
-    return [
-        Edge(
-            from_key=key[0],
-            to_key=key[1],
-            relation=key[2],
-            written_at=as_aware_utc(r["created_at"]),
-            author=str(r["author"] or ""),
-            run_id=str(r["run_id"] or "-"),
-        )
-        for key, r in newest.items()
-        if r["tombstoned_at"] is None
-    ]
+    return list(newest.values())
+
+
+def as_edge(r: dict[str, Any]) -> Edge:
+    """An `operator_edges` row as the upstream rule reads it."""
+    return Edge(
+        from_key=str(r["from_key"]),
+        to_key=str(r["to_key"]),
+        relation=str(r["relation"]),
+        written_at=as_aware_utc(r["created_at"]),
+        author=str(r["author"] or ""),
+        run_id=str(r["run_id"] or "-"),
+        tombstoned=r["tombstoned_at"] is not None,
+    )
 
 
 async def counted_edges(
@@ -102,4 +104,25 @@ async def counted_edges(
         "watched": sorted(WATCHED),
     }
     rows = await query_all_sliced(ch or _default_client(), _WATCHED_EDGES_SQL, params, "keys")
-    return _newest_live_edges(rows)
+    return [e for e in map(as_edge, _newest(rows)) if not e.tombstoned]
+
+
+# Every stored column of the watched edges out of one key, for an edge write that copies a
+# stored edge (a re-affirm, a re-point).
+_WATCHED_EDGE_ROWS_SQL = """
+        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
+               author, run_id, created_at, tombstoned_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND from_key = {key:String}
+          AND relation IN {watched:Array(String)}
+        """
+
+
+async def watched_edge_rows(
+    org: str, namespace: str, from_key: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The newest row of each `depends_on` and `derived_from` edge out of `from_key`, with
+    every stored column, tombstones included."""
+    params = {"org": org, "ns": namespace, "key": from_key, "watched": sorted(WATCHED)}
+    rows = await (ch or _default_client()).query_all(_WATCHED_EDGE_ROWS_SQL, params=params)
+    return _newest(rows)

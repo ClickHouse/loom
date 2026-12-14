@@ -19,6 +19,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -61,7 +62,9 @@ from bench.agent_arms import (
 )
 from bench.agent_loop import BUDGET_MESSAGE, TOOL_SEARCH, LoopLimits, ToolOutcome, run_loop
 from bench.record_claude_code_request import PREVIEW_TEXTS, StubServer
+from server.core.errors import PastTimeUnsupportedError
 from server.llm import traits
+from server.memory.app.past_time import instants_of
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import SINGLE_CHANNEL_AGENTS, keep_coverage, mcp_op_result
 from server.transport.mcp_identity import _client_name_to_agent
@@ -165,6 +168,46 @@ def test_http_dispatcher_forces_search_arguments() -> None:
     assert body["observation_date"] == "2023-05-30"
     assert body["query"] == "tea" and body["top_k"] == 5
     assert out.trace == {"ingest_inflight": 3}
+
+
+@pytest.mark.parametrize("time_field", ["as_of", "known_as_of"])
+def test_search_at_another_time_sends_no_forced_legs(time_field: str) -> None:
+    """The server refuses `legs` beside a time field, and the model never sees `legs`, so
+    it cannot leave it out: the harness does. The other forced fields still go."""
+    loom = _Loom({"memory.search": {"results": []}})
+    args = {"query": "tea", time_field: "2023-02-07T00:00:00Z"}
+    out = _call(loom, "extracted", "loom_memory_search", args)
+    assert not out.is_error
+    _, body = loom.sent[0]
+    assert "legs" not in body and body[time_field] == "2023-02-07T00:00:00Z"
+    assert body["namespace_scope"] == "this" and body["chunk_max_share"] == 1.0
+    # A null time field asks for no other time: the legs go.
+    loom = _Loom({"memory.search": {"results": []}})
+    _call(loom, "extracted", "loom_memory_search", {"query": "tea", time_field: None})
+    assert loom.sent[0][1]["legs"] == ["memory", "sessions"]
+
+
+def _past_time_refusal(*fields: str) -> httpx.Response:
+    """The server's 422 for a time field beside arguments only today's state answers."""
+    with pytest.raises(PastTimeUnsupportedError) as refused:
+        instants_of(
+            "memory.search",
+            known_as_of=None,
+            as_of=datetime(2023, 2, 7, tzinfo=UTC),
+            todays=dict.fromkeys(fields, True),
+        )
+    return httpx.Response(422, json={"detail": refused.value.to_detail()})
+
+
+@pytest.mark.parametrize(("fields", "forced"), [(("legs",), True), (("bodies", "page"), False)])
+def test_past_time_refusal_names_its_fields(fields: tuple[str, ...], forced: bool) -> None:
+    """A past-time refusal names its fields in its message, not in `loc`: one the harness
+    forced is the harness's fault, never the model's."""
+    loom = _Loom({"memory.search": _past_time_refusal(*fields)})
+    out = _call(loom, "extracted", "loom_memory_search", {"query": "tea"})
+    assert out.is_error and out.trace["error_code"] == "422"
+    assert out.trace["refused_fields"] == list(fields)
+    assert out.trace["forced_field_refused"] is forced
 
 
 def test_forced_observation_date_is_iso() -> None:

@@ -138,6 +138,11 @@ is JSON on stdin.
 - **Hooks do not retry.** A write that must land (conversation turns, a
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
+- **Conversation turns land in transcript order.** The server stamps a turn
+  when its `conversation.append` arrives, so the flusher sends a Stop's turns
+  one at a time, starts none after four request bounds, and stops at the
+  first that fails; turns sent side by side could store a reply before its
+  own prompt.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -1868,9 +1873,11 @@ section.`` The words claim no more than the match: what the file
     command (`checkoutPython`), and the command is at most 200 characters.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
-    for that only when there is a line to send. The file then stays
-    unasked, so its next change after a prompt that takes that back gets
-    the line.
+    for that only when there is a line to send. The prompt is read without
+    the client blocks that open it, such as an IDE's open-file block, and a
+    shell line typed at the prompt, its output or a background task's
+    notice is not a prompt. The file then stays unasked, so its next change
+    after a prompt that takes that back gets the line.
 
   **A pytest command is the checkout's.** `pytest <path>` is printed as
   `<python> -m pytest <options> <path>`, each part read from the file
@@ -2782,13 +2789,17 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   git call. The row that decides is the last prompt, tool result or reply
   row of the main thread. Passed over are rows of other types, sidechain
   rows, user rows the client injected (`isMeta`), a compaction's summary, a
-  user row whose text opens with `<` (a client tag: a local command with or
-  without arguments, its output, a shell line typed at the prompt; a prompt
-  that begins with markup is passed over with them) and the
-  client's report of a failed request (`isApiErrorMessage`), after which no
-  Stop runs. The turn is open when that row is a tool call, the text before
-  one, a tool result, a prompt, or a reply with no text; it is finished
-  when the row's message stopped with `end_turn`, or the row has text and
+  user row with nothing past the client blocks that open a prompt (a local
+  command's output, a shell line typed at the prompt) or whose text after
+  them opens with `<` (a local command's echo, with or without arguments; a
+  prompt that begins with markup is passed over with it), and the client's
+  report of a failed request (`isApiErrorMessage`), after which no Stop
+  runs. A prompt typed after an IDE's open-file or selection block counts:
+  the block is left out, as conversation capture, session memory, the
+  session brief and the test gate leave it out of the prompt they read.
+  The turn is open when that row is a tool call, the text before one, a
+  tool result, a prompt, or a reply with no text; it is finished when the
+  row's message stopped with `end_turn`, or the row has text and
   no tool call and its message did not stop for one. The row must also be
   recent: its `timestamp` within 15 minutes before the hook runs
   (`OPEN_TURN_WINDOW_MS` in `lib/working-memory.mjs`; a row with no
@@ -2941,7 +2952,8 @@ own session and no inherited stdio, so neither the hook's exit nor the
 client's ends it, and the client has nothing to cancel: `run.complete`, the
 `observe.crystallize` that starts the server's extraction, and the flushers
 that carry the last turns, session memory and the brief finish after the
-client has exited, each inside the hooks' own request bound. Run in the
+client has exited, each request inside the hooks' own bound; a flusher
+starts a batch's turns for up to four bounds, one at a time. Run in the
 hook, they would be cancelled, and the session's close lost, whenever the
 server took longer than the budget to answer.
 

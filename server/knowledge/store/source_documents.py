@@ -241,6 +241,10 @@ _LIST_COLUMNS = (
     "format",
     "ingestion_id",
     "hidden_json",  # the preview is cut at the first hidden passage it holds
+    "hidden_checked",
+    "hidden_visible",
+    "hidden_visible_by",
+    "hidden_reviewed",
 )
 _LOW_CARDINALITY = frozenset({"blob_content_type", "format"})  # read as text
 # What a list row reads of `metadata` under both authorities: the source date, and the

@@ -137,6 +137,8 @@ async def test_a_write_records_its_sections_and_anchors(
         "parsed_at": rec["parsed_at"],
         "tombstoned_at": None,
         "version": rec["version"],
+        "md_links": [],
+        "md_links_cut": 0,
     }
     assert json.loads(rec["anchor_warnings"]) == [NEGATION, UNKNOWN]
 

@@ -27923,7 +27923,7 @@
     },
     {
      "dest": "reextract",
-     "help": "Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is never written.",
+     "help": "Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is never written. To check documents for hidden text, see `loom docs recheck-hidden`.",
      "metavar": "reextract"
     },
     {

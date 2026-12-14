@@ -385,6 +385,7 @@ _DOCUMENT = {
     "text_bytes": 10,
     "hit": 1,
     "hidden_json": "",
+    "hidden_visible": [],
     "content": "a document",
 }
 _OFFERS = [

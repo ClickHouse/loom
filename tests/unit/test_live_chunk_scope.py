@@ -3,18 +3,21 @@
 The live-chunk predicate excludes retired ingestions with a subquery over
 `loom.chunk_supersessions`. A request's statement names the org and the namespaces it
 reads there, a prefix of the table's sort key, so another tenant's retired ingestions
-are neither read nor able to change what the statement returns.
+are neither read nor able to change what the statement returns. The tuple the
+predicate compares names the columns that scope leaves free: a column it leaves out
+is held to one value by the chunk read and by the subquery.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -30,12 +33,13 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_at_sql,
     live_chunk_sql,
 )
+from server.knowledge.store import chunk_terms, source_candidates, source_documents, sources
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as inspect_repo
 from server.knowledge.store import past_time as past_time_repo
 from server.knowledge.store import restore as restore_repo
-from server.knowledge.store import source_candidates, source_documents, sources
+from server.knowledge.store import vector_index as vector_index_repo
 from server.memory.store import term_freq
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -44,9 +48,10 @@ ROOT = Path(__file__).resolve().parents[2]
 MODEL = "embed-a"
 OTHER_MODEL = "embed-b"
 
-_SUBQUERY_HEAD = (
-    "NOT IN (SELECT org, namespace, embedding_model, source_uri, doc_version"
-    " FROM loom.chunk_supersessions"
+# A retired ingestion's key in the side table, in its sort order.
+_KEY = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
+_SUBQUERY_HEAD = re.compile(
+    r"\(([\w, ]+)\) NOT IN \(SELECT ([\w, ]+) FROM loom\.chunk_supersessions"
 )
 _SCOPED = re.compile(
     r"^ WHERE org = \{org:String\} AND namespace (= \{\w+:String\}|IN \{\w+:Array\(String\)\})"
@@ -54,18 +59,92 @@ _SCOPED = re.compile(
 )
 
 
-def _subquery_scopes(sql: str) -> list[str]:
-    """What follows the side table's name in each liveness subquery of `sql`, up to the
-    subquery's closing parenthesis: '' for one that names no scope."""
-    scopes = []
-    for rest in sql.split(_SUBQUERY_HEAD)[1:]:
+class _Subquery(NamedTuple):
+    """One liveness subquery of a statement."""
+
+    # The columns of the tuple it compares.
+    columns: tuple[str, ...]
+    # What follows the side table's name, up to the subquery's closing parenthesis: ''
+    # for one that names no scope.
+    scope: str
+    # The terms of the chunk read it filters: the statement from the `loom.chunks` it
+    # reads to the tuple.
+    chunk_read: str
+
+
+def _subqueries(sql: str) -> list[_Subquery]:
+    """Each liveness subquery of `sql`. Fails on one whose tuple and SELECT list
+    differ: the comparison would be of other columns than the ones it reads."""
+    found = []
+    for head in _SUBQUERY_HEAD.finditer(sql):
+        assert head[1] == head[2], f"the tuple ({head[1]}) is compared with ({head[2]})"
+        rest = sql[head.end() :]
         depth, end = 0, 0
         for end, char in enumerate(rest):  # noqa: B007 — `end` is the closing parenthesis
             if char == ")" and depth == 0:
                 break
             depth += {"(": 1, ")": -1}.get(char, 0)
-        scopes.append(rest[:end])
-    return scopes
+        chunk_read = sql[sql.rfind("loom.chunks", 0, head.start()) : head.start()]
+        found.append(_Subquery(tuple(head[1].split(", ")), rest[:end], chunk_read))
+    return found
+
+
+def _subquery_scopes(sql: str) -> list[str]:
+    """The scope of each liveness subquery of `sql`."""
+    return [subquery.scope for subquery in _subqueries(sql)]
+
+
+def _held_to(column: str, terms: str, params: dict[str, Any] | None) -> Any:
+    """The one value `terms` hold `column` to: the value bound to its equality or to its
+    one-element list, None when they hold it to no one value. With no `params` (a
+    statement not sent) the value is the parameter's name."""
+    equal = re.search(rf"(?<![\w.]){column} = \{{(\w+):String\}}", terms)
+    if equal:
+        return equal[1] if params is None else params[equal[1]]
+    listed = re.search(rf"(?<![\w.]){column} IN \{{(\w+):Array\(String\)\}}", terms)
+    if listed and params is not None and len(params[listed[1]]) == 1:
+        return params[listed[1]][0]
+    return None
+
+
+def _left_out_unfixed(sql: str, params: dict[str, Any] | None = None) -> list[str]:
+    """The faults of the tuples of `sql`: a column a tuple leaves out that the chunk
+    read and the subquery do not hold to the same one value, so a retired ingestion
+    that differs in it could hide a live chunk; a tuple that is not the key's columns
+    in order. [] for a statement with none."""
+    faults = []
+    for columns, scope, chunk_read in _subqueries(sql):
+        if columns != tuple(c for c in _KEY if c in columns) or columns[-2:] != _KEY[-2:]:
+            faults.append(f"the tuple is {columns}")
+        for column in set(_KEY) - set(columns):
+            inside, outside = (_held_to(column, t, params) for t in (scope, chunk_read))
+            if inside is None or inside != outside:
+                faults.append(
+                    f"{column} is left out: the subquery holds it to {inside!r}, "
+                    f"the chunk read to {outside!r}"
+                )
+    return faults
+
+
+def _search(*namespaces: str, model: str = MODEL, width: int = 8) -> HybridSearchQuery:
+    """A search of `namespaces` that every leg answers."""
+    return HybridSearchQuery(
+        org="o",
+        namespaces=namespaces,
+        embedding_model=model,
+        query_vec=[0.1] * width,
+        top_k=20,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+
+
+async def _legs(query: HybridSearchQuery, ch: Any) -> None:
+    await hybrid_search(query, ch=ch)
+    await lexical_search(query, ch=ch)
+    await keys_search(query, ch=ch)
 
 
 async def _drain(stream: AbstractAsyncContextManager[Any]) -> None:
@@ -162,8 +241,9 @@ def test_every_request_path_statement_scopes_the_subquery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a request path's liveness subquery lacks `org =` and its namespace term
-    (it would read every tenant's retired ingestions), or names a parameter the statement
-    does not bind."""
+    (it would read every tenant's retired ingestions), names a parameter the statement
+    does not bind, or leaves out of its tuple a column the chunk read and the subquery
+    do not hold to the same value."""
     ch = RecordingCH(strict=False)
     starts = asyncio.run(_drive(ch, monkeypatch))
     ends = [*list(starts.values())[1:], len(ch.calls)]
@@ -178,6 +258,9 @@ def test_every_request_path_statement_scopes_the_subquery(
             assert _SCOPED.match(scope), f"{name}: the subquery's scope is {scope!r}"
             unbound = set(re.findall(r"\{(\w+):", scope)) - set(params)
             assert not unbound, f"{name}: the subquery names unbound {sorted(unbound)}"
+        for statement in ch.calls[start:end]:
+            faults = _left_out_unfixed(statement.sql, statement.params)
+            assert not faults, f"{name}: {faults}"
 
 
 def test_the_search_legs_scope_the_subquery_by_model() -> None:
@@ -211,6 +294,90 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
     for statement in ch.calls:
         assert scoped in statement.sql
         assert statement.params["nss"] == ["a"] and statement.params["model"] == MODEL
+
+
+def test_the_search_legs_tuple_names_only_the_free_columns() -> None:
+    """A search holds the org and the model to one value in its chunk read and in the
+    subquery, and a statement of one namespace holds that too, so the tuple names what
+    is left. Fails when a leg's tuple names a column both sides fix, which ClickHouse
+    hashes for every chunk the scan reads, or leaves out one they do not."""
+    retired = " FROM loom.chunk_supersessions WHERE org = {org:String} AND namespace"
+    of_model = " AND embedding_model = {model:String}"
+    assert live_chunk_sql(namespaces="nss", model="model") == (
+        "doc_superseded_at IS NULL AND (namespace, source_uri, doc_version) NOT IN "
+        f"(SELECT namespace, source_uri, doc_version{retired} IN {{nss:Array(String)}}{of_model})"
+    )
+    assert live_chunk_sql(namespace_set="cands", model="model") == (
+        "doc_superseded_at IS NULL AND (namespace, source_uri, doc_version) NOT IN "
+        "(SELECT namespace, source_uri, doc_version FROM loom.chunk_supersessions "
+        f"WHERE org = {{org:String}} AND has(cands, namespace){of_model})"
+    )
+    assert live_chunk_sql(namespace="ns", model="model") == (
+        "doc_superseded_at IS NULL AND (source_uri, doc_version) NOT IN "
+        f"(SELECT source_uri, doc_version{retired} = {{ns:String}}{of_model})"
+    )
+    assert live_chunk_at_sql(namespace="ns", model="model") == (
+        "doc_version <= {k:UInt64} AND doc_superseded_at IS NULL AND (source_uri, doc_version) "
+        f"NOT IN (SELECT source_uri, doc_version{retired} = {{ns:String}}{of_model}"
+        " AND superseded_at <= {k_s:DateTime})"
+    )
+    assert live_chunk_sql(namespace="ns", model="model", alias="c").startswith(
+        "c.doc_superseded_at IS NULL AND (c.source_uri, c.doc_version) NOT IN (SELECT source_uri,"
+    )
+
+    def tuples(query: HybridSearchQuery) -> list[tuple[str, ...]]:
+        ch = RecordingCH(strict=False)
+        asyncio.run(_legs(query, ch))
+        for statement in ch.calls:
+            assert not _left_out_unfixed(statement.sql, statement.params), statement.sql
+        return [s.columns for statement in ch.calls for s in _subqueries(statement.sql)]
+
+    # A search of now names its namespaces as a list; one at a past time reads one.
+    assert tuples(_search("a", "b")) == [("namespace", "source_uri", "doc_version")] * 3
+    past = dataclasses.replace(_search("a"), record_ns=7)
+    assert tuples(past) == [("source_uri", "doc_version")] * 3
+
+
+def test_a_shape_that_does_not_fix_the_model_keeps_it_in_the_tuple() -> None:
+    """A read across embedding models compares the model. Fails when a shape whose scope
+    names no one model leaves it out of the tuple: a version retired under one model
+    would hide the same address and version live under another. The form that names no
+    scope compares the whole key."""
+    across = "embedding_model, source_uri, doc_version"
+    shapes = {
+        live_chunk_sql(namespace="ns"): across,
+        live_chunk_sql(namespaces="nss"): f"namespace, {across}",
+        live_chunk_sql(namespace_set="cands"): f"namespace, {across}",
+        live_chunk_at_sql(namespace="ns"): across,
+        live_chunk_at_sql(namespace="ns", not_model="model"): across,
+        live_chunk_at_sql(namespace="ns", source_uri="uri"): across,
+        live_chunk_at_sql(namespace="ns", source_uris="uris"): across,
+        LIVE_CHUNK_SQL_ALL: f"org, namespace, {across}",
+    }
+    for sql, columns in shapes.items():
+        assert [", ".join(s.columns) for s in _subqueries(sql)] == [columns], sql
+
+
+def test_a_statement_the_paths_above_do_not_send_fixes_what_its_tuple_leaves_out() -> None:
+    """The index build, the postings report and the integrity census hold statements the
+    request paths above do not send. Fails when one of them leaves out of its tuple a
+    column its chunk read and its subquery do not hold to the same parameter."""
+    from server.observability import integrity_census
+
+    statements = {
+        "index build count": vector_index_repo.MISSING,
+        "index build fill": vector_index_repo.FILL,
+        "index counts": vector_index_repo.COUNTS,
+        "index counts past the last chunk": vector_index_repo.COUNTS_TAIL,
+        "index live chunks": vector_index_repo.LIVE_CHUNKS,
+        "index exact neighbours": vector_index_repo.EXACT_NEIGHBOURS,
+        "postings": chunk_terms.POSTINGS,
+        "postings of an org": chunk_terms.ORG_POSTINGS,
+        "integrity census": integrity_census.graph_sql("namespace > {ns_lo:String}"),
+    }
+    for name, sql in statements.items():
+        assert _subqueries(sql), f"{name}: no liveness subquery"
+        assert not _left_out_unfixed(sql), f"{name}: {_left_out_unfixed(sql)}"
 
 
 def test_only_the_named_readers_use_the_unscoped_form() -> None:
@@ -311,6 +478,48 @@ def test_a_retired_version_in_another_namespace_does_not_hide_a_live_one() -> No
     assert counts == {("a", "doc"): 1}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_retired_version_of_another_model_at_the_same_address_does_not_hide_a_live_one() -> None:
+    """One address and version is live under one model and retired under another, in one
+    namespace. Fails when a read across models leaves the model out of its tuple (the
+    other model's retirement hides the live chunk), and when a read of one model reads
+    another model's retirements or misses its own."""
+    ch = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk("o", "a", "doc"),
+        _chunk("o", "a", "doc", model=OTHER_MODEL),
+        _retired("o", "a", "doc", model=OTHER_MODEL),
+    )
+
+    def found(query: HybridSearchQuery) -> set[tuple[str, str]]:
+        return {(h.namespace, h.source_uri) for h in asyncio.run(hybrid_search(query, ch=ch))}
+
+    # The model fixed, the namespaces a list: the search legs.
+    assert found(_search("a", width=3072)) == {("a", "doc")}
+    assert found(_search("a", model=OTHER_MODEL, width=3072)) == set()
+    # The model fixed, one namespace.
+    live = chunks_repo.live_versions_by_uri
+    assert asyncio.run(live("o", "a", ["doc"], embedding_model=MODEL, ch=ch)) == {"doc": {1}}
+    assert asyncio.run(live("o", "a", ["doc"], embedding_model=OTHER_MODEL, ch=ch)) == {}
+    # Across models, one namespace and a list of them.
+    assert asyncio.run(chunks_repo.count_active_for_doc("o", "a", "doc", ch=ch)) == 1
+    counts = asyncio.run(documents_repo._live_chunk_counts("o", [("a", "doc")], ch))
+    assert counts == {("a", "doc"): 1}
+    # At a time after the retirement: the vector leg under each model, and the reads
+    # across models.
+    after = datetime(2100, 1, 1)
+    at = {"k": 7, "k_s": after}
+    past = dataclasses.replace(_search("a", width=3072), record_ns=4_102_444_800 * 10**9)
+    assert found(past) == {("a", "doc")}
+    assert found(dataclasses.replace(past, embedding_model=OTHER_MODEL)) == set()
+    passages = asyncio.run(past_time_repo.passages_at("o", "a", MODEL, "doc", **at, ch=ch))
+    assert [p["doc_version"] for p in passages] == [1]
+    ingestions = past_time_repo.ingestions_at("o", "a", OTHER_MODEL, ["doc"], **at, ch=ch)
+    assert [(i["source_uri"], i["read_by_legs"]) for i in asyncio.run(ingestions)] == [("doc", 0)]
+
+
 def test_the_predicate_at_a_time_bounds_the_stamp_and_the_retirement() -> None:
     """Fails when a read at a record time counts an ingestion written after it, counts
     one retired after it as retired, or reads another namespace's retirements."""
@@ -366,4 +575,5 @@ def test_a_read_of_named_documents_at_a_time_reads_their_retirements_alone() -> 
             f" AND {address} AND superseded_at <= {{k_s:DateTime}}"
         )
         assert not set(re.findall(r"\{(\w+):", scope)) - set(statement.params)
+        assert not _left_out_unfixed(statement.sql, statement.params)
     assert (passages.params["uri"], ingestions.params["uris"]) == ("doc", ["doc", "old"])

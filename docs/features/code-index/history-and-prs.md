@@ -15,6 +15,12 @@ as the index, so a history answer joins a merged PR's files against today's symb
 callers and tests in one read, with no GitHub call at question time. A team's issue and
 incident records join in through a linked [tracker](../tracker/overview.md).
 
+## Before you start
+
+| Capability                      | Needs                                                                                                                                                                                                                                                                                                                                                                                                                                    | Without it                                                                                                                                                                                                          |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reading order of a review brief | The repository in the code index, and a brief Loom can serve (stored, or built on the read from the PR ledger or the mirror). The steps' conventions need the PR's files and diff: a merged PR's row in the PR ledger (`LOOM_CODE_PR_HISTORY_ENABLED`) and its merge commit in the repository's git mirror on the host that answers (the read starts no clone), an open PR's head in that mirror, or the files and diff the caller posts | The brief keeps its stored order, and a server that does not order it names `order` in `ignored_args`. Without the PR's files or diff, no step has conventions and `reading_causes` names `conventions_unknown:<n>` |
+
 ## The PR plane
 
 | Table                     | Holds                                                                                                              | Filled by                                                                                   |
@@ -158,16 +164,17 @@ no merged-date search, so the branch is matched on each PR's `base.ref` and
 
 ## Which op answers which question
 
-| Question                                                                  | Op                                                                                       |
-| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Brief me on this PR, or on the change I am about to make                  | `code.context_pack` (`pr_number` or `task`; `sections` keeps only the blocks you act on) |
-| Which merged PRs touched this symbol or path, and what did reviewers say? | `code.history`, `code.symbol_history`                                                    |
-| Which merged PRs last touched these lines, between release A and B?       | `code.blame_range`                                                                       |
-| What did reviewers check on this merged PR? What do they usually check?   | `code.review_brief`, `code.conventions`                                                  |
-| Before I open a PR: does one like it already exist?                       | `code.pr_check`                                                                          |
-| Which merged PRs could have introduced this bug?                          | `code.bisect_candidates`                                                                 |
-| Which release branches still carry the bug a fix removed?                 | `code.backport_gap` (one fix), `code.backport_gaps` (every labelled fix)                 |
-| Which CI build first carried this commit?                                 | `code.first_build`                                                                       |
+| Question                                                                    | Op                                                                                       |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Brief me on this PR, or on the change I am about to make                    | `code.context_pack` (`pr_number` or `task`; `sections` keeps only the blocks you act on) |
+| Which merged PRs touched this symbol or path, and what did reviewers say?   | `code.history`, `code.symbol_history`                                                    |
+| Which merged PRs last touched these lines, between release A and B?         | `code.blame_range`                                                                       |
+| What did reviewers check on this merged PR? What do they usually check?     | `code.review_brief`, `code.conventions`                                                  |
+| In what order do I read this PR's changed functions, and what governs each? | `code.review_brief` with `order: "reading"` ([reading order](#reading-order))            |
+| Before I open a PR: does one like it already exist?                         | `code.pr_check`                                                                          |
+| Which merged PRs could have introduced this bug?                            | `code.bisect_candidates`                                                                 |
+| Which release branches still carry the bug a fix removed?                   | `code.backport_gap` (one fix), `code.backport_gaps` (every labelled fix)                 |
+| Which CI build first carried this commit?                                   | `code.first_build`                                                                       |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -836,6 +843,101 @@ had something to check (`rows_not_read`).
 PR's diff (`pr_number`, `head_sha`, `files` or `diff`), never as opinions; `rules` narrows
 which checks run. The diff it reads is capped at `LOOM_CODE_CONVENTIONS_DIFF_MAX_BYTES`.
 
+#### Reading order
+
+[`code.review_brief`](../../reference/operations/code.md#codereview_brief) with
+`order: "reading"` (default `stored`) also serves the symbols section's rows in the order a
+reviewer reads them: `sections.symbols.order` is `reading` and `sections.symbols.steps`
+lists them. The steps cover the rows the token budget served, never a row it trimmed, and
+are read on every call, never stored with the brief. The answer's `order` is `reading` when
+the steps were served; a read that asked for none, or whose `sections` leave out
+`symbols`, has no `order` field.
+
+The order:
+
+- Entry points first: a row no other served row calls, in file order (path, then first
+  line).
+- After each entry point, the rows it calls, depth first, each one's callees in file order.
+  A row is read once, where it is first reached, so in a diamond (`a` calls `b` and `c`, `b`
+  calls `c`) `c` follows `b`.
+- Then each cycle that no row outside it calls, in file order: it starts at its first row
+  in file order, an `entry` step, and is broken at the first row read again. A row such a
+  cycle calls follows the cycle, wherever it is in file order. A function's call to
+  itself is ignored.
+- Then the PR's test files (its `paths` rows of class `test`), sorted by path.
+
+The calls are the call edges among the rows' definitions in the index, both tiers. An open
+PR's edges are the indexed head's: a call the PR adds is not an edge yet, and a function it
+adds (`via: added`) has none, so such a function reads as an entry point.
+
+Each step has `step` (from 1), `kind` (`symbol` or `test`), `path`, `qualified_name` and
+`start_line` (`''` and `0` for a test file), `end_line` (`0` when its extent is not known),
+`depth` (calls from its entry point), `role` (`entry`, `callee` or `test`), `called_by` (up
+to three rows that call it, in file order), `decisions` and `conventions`. A file's
+decisions and conventions are on the first step on that file; a later step on the same
+file has both lists empty.
+
+- `decisions`: up to three decisions and constraints on the step's file, from the read
+  the `rationale` section makes (the same read, made once), with its rows the row cap left
+  out included. Each has `memory_key`, `namespace` (the trunk code namespace), `kind`
+  (`decision` or `constraint`), `line` (as the rationale row prints it, at most 300
+  characters), `via: path` and `run_id` `''`. The read covers the changed files the
+  `paths` section lists, source files first, up to `LOOM_CODE_REVIEW_BRIEF_RATIONALE_PATHS`
+  of them: a step on any other file has none, and `reading_causes` counts such files.
+- `conventions`: up to three evidence rows, as `{rule, verdict, line}`, that show where the
+  PR breaks a convention (`violated`) on the step's file, and the lead that the PR's
+  changelog category is rare (`unusual`) under the directory prefix the PR touches most,
+  on each file under that prefix. Each rule's first row comes before any rule's second,
+  and a violated rule's row before the lead's. A violated rule's evidence also lists what
+  the PR got right, such as a history entry the diff adds or a widely called function a
+  test names; those rows are left out. A row is on the PR's own file: a new test whose
+  name an earlier PR's file holds is on the new test's step. `line` is the evidence's
+  line number and text, or, where the evidence has neither, what the rule found: the
+  file that holds a new test's name and the PR that added it, the `.reference` file a
+  new test lacks, a file of a bug fix that adds no test, or the category's share of the
+  prefix's merged PRs. The rows come from one `code.conventions` call per brief: by
+  `pr_number` for a merged PR, by the posted files and diff, else by the open PR's head.
+  The call runs the seven rules that can show a break (not `setting_docs` or
+  `test_only_change`) and starts no mirror clone: on a host without the repository's
+  mirror, the rules that need the diff answer `unknown`. A row on a file with no step, or
+  past a step's three, is counted in `reading_causes`.
+
+The steps add one read of the rows' files' functions, one read of the calls among their
+ids (at most 2,000 caller and callee pairs over 500 ids) and the `code.conventions` call;
+the rationale's memory read runs beside them. The read waits 1.5 seconds for the call. A
+call past that runs on in the background. When the call noted no degradation, the same
+server serves its answer to the next reads of the brief for ten minutes, or for one minute
+when a rule answered `unknown`: the PR ledger, the mirror or the coverage control can
+decide that rule later without a new index. After a call that noted a degradation, the
+next read calls again. At most eight calls run at once on a server, those past every read's
+cut included: a read that would start another serves its steps without conventions. A read
+in call order is priced by the `reading` budget shape.
+
+The symbols section's `tokens` and the answer's `tokens_used` count the steps, and a
+positive `token_budget` covers them. The rows are those a read in the stored order serves
+under the same budget, and the steps take what the sections leave of it: when they do not
+fit, their decisions and conventions go first, last step first, then the last steps, so the
+steps served are the first in reading order. A file's decisions and conventions are counted
+once, on its first step.
+
+`sections.symbols.reading_causes` names what the order did not read:
+
+| Cause                      | Meaning                                                                                                                                                                                                                                                           |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ids_unread`               | the definitions of the rows' files could not be read: every step is an entry point, in file order                                                                                                                                                                 |
+| `edges_unread`             | the calls among them could not be read: the same                                                                                                                                                                                                                  |
+| `edges_cut`                | more than 500 ids, or more than 2,000 pairs (the read keeps the first 2,000): a call past the cut is left out and its callee may read as an entry point                                                                                                           |
+| `conventions_timed_out`    | the `code.conventions` call ran past 1.5 seconds: no step has conventions. The call runs on, and its answer serves the next read unless the call noted a degradation                                                                                              |
+| `conventions_busy`         | eight `code.conventions` calls were running on the server, none of them this brief's: no step has conventions                                                                                                                                                     |
+| `conventions_failed`       | the `code.conventions` call raised: no step has conventions                                                                                                                                                                                                       |
+| `conventions_unknown:<n>`  | `n` of the seven rules answered `unknown`, as every rule does without the PR's files and diff (a merged PR the PR ledger does not hold, no git mirror on this host, a head the mirror lacks) or after a failed read: no step shows a break such a rule would show |
+| `conventions_left_out:<n>` | `n` evidence rows that show a break on no step: on a file with no step (its change is in no function, such as a list of settings, or the token budget trimmed its rows), or past the three a step carries                                                         |
+| `decisions_unread`         | the rationale read failed, the caller may not read the trunk code namespace, or no repository is configured for the namespace: no step has decisions                                                                                                              |
+| `decisions_paths_left:<n>` | the rationale read did not read `n` files that have a step: past its path cap, or not among the `paths` rows the brief stores. Their steps have no decisions, whether or not one governs the file                                                                 |
+| `not_ordered:<n>`          | `n` touched definitions the section names in `not_read` and not as rows, so not as steps                                                                                                                                                                          |
+| `step_refs_cut:<n>`        | the token budget left no room for `n` of the steps' decisions and conventions, which went from the last steps first                                                                                                                                               |
+| `steps_cut:<n>`            | the token budget left no room for the last `n` steps, even with no decisions or conventions                                                                                                                                                                       |
+
 ### Scoring the regression record against confirmed bugs
 
 A client can measure whether a brief's `history` section predicts the bugs it confirmed:
@@ -1087,6 +1189,15 @@ A maintainer links trackers to a repository with `code.repo.set_source`, primary
 
 Without a tracker the ops answer from the PR plane where they can, and name the
 tracker-only parts as missing.
+
+## Every action on every surface
+
+One row an action, one column a surface. A cell that names no way to take the action says
+why.
+
+| Action                            | Op and fields                               | MCP                                     | Python SDK                     | TypeScript SDK                 | CLI                                                                             | Dashboard                                        | Claude Code plugin                            | Codex plugin                                  |
+| --------------------------------- | ------------------------------------------- | --------------------------------------- | ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------- | --------------------------------------------- |
+| Read a review brief in call order | `code.review_brief` with `order: "reading"` | `loom_op` with `op="code.review_brief"` | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> order=reading --namespace <code-ns>` | None: the dashboard does not open review briefs. | None: the plugin does not read review briefs. | None: the plugin does not read review briefs. |
 
 ## Limits and failure modes
 

@@ -33,6 +33,7 @@ from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import PartState
+from server.knowledge.domain.md_links import TextLinks
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.store import document_parses
 from server.knowledge.store.documents import DocumentListRow, DocumentRow
@@ -88,6 +89,7 @@ def _recorded(text: str = TEXT, hidden_json: str = "") -> DocumentAnchors:
         at=T0,
         rec=None,
         auto_anchors=anchoring.automatic_allowed(parsed),
+        links=TextLinks([]),
     )
     rows = [_row(d.anchor_key, d.section_key, d.kind, d.declared) for d in parsed.explicit]
     return DocumentAnchors(rec, rows)
