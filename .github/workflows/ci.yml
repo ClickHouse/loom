@@ -1698,6 +1698,7 @@ jobs:
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
           tests/integration/test_org_usage_counts_pg.py
+          tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_pg_journal_partitions.py
           tests/integration/test_org_oidc_connections_pg.py
           tests/integration/test_org_token_issuers_pg.py

@@ -20,6 +20,7 @@ import {
   gapLine,
   markQuestionAsked,
   noticeShown,
+  onceNotice,
   partialLine,
   questionAsked,
   resetShown,
@@ -310,6 +311,17 @@ test("noticeShown: a once notice shown in this scope at the version asked or abo
   assert.equal(shown(1), true);
   assert.equal(shown(2), false);
   assert.equal(shown(1, "https://other.example|acme|team"), false, "per scope");
+});
+
+test("onceNotice: once per machine, as the systemMessage or the line the agent relays", (t) => {
+  const where = dirs(t);
+  const notice = { key: "docs-off:r1", text: "Docs are off.", once: true, machine: true };
+  assert.deepEqual(onceNotice(notice, { ...where, systemMessage: true }), { systemMessage: "Docs are off." });
+  assert.equal(onceNotice(notice, where), null, "shown on this machine");
+  assert.equal(onceNotice(notice, { ...where, scopeKey: "https://other.example|acme|team" }), null, "in every scope");
+  const other = { ...notice, key: "docs-off:r2" };
+  assert.deepEqual(onceNotice(other, where), { line: "Tell the user once: Docs are off." });
+  assert.equal(onceNotice({ ...other, key: "docs-off:r3", text: "" }, where), null, "no text, no notice");
 });
 
 test("a weekly item folded into Also waiting is not marked as printed", (t) => {

@@ -5076,7 +5076,17 @@ full stop covers it.
      muted with `muted_at`) are rows of `loom.document_anchors` (rule 247). A rollback
      leaves nothing behind.
 
-261. **A recheck time on a memory** (migration `226_memory_recheck.sql`: `recheck_at` and
+261. **File hook plugins ahead of the server** (no migration): nothing is gated and
+     nothing stored changes. The Claude Code and Codex plugins send `include_documents`,
+     `document_token_budget` and `session_document_tokens` on every `memory.for_file`; a
+     server without the documents leg names them in `ignored_args` and answers no
+     documents fields, and the plugin then prints the memory block it printed before,
+     with no section, no edit line and no documents-off notice. While N-1 and N serve
+     side by side, one read may show sections and the next none. What a session was
+     shown lives in the plugin's own session state (`doc-context`), so a rollback of
+     either side leaves nothing behind.
+
+262. **A recheck time on a memory** (migration `226_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5151,7 +5161,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 261);
+  recheck columns (rule 262);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

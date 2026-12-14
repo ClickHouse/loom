@@ -32,7 +32,7 @@ COVERING_TAKE_UP_MAX = 500  # not a setting: the IN set of one read
 HOOK_ROWS_MAX = 3  # not a setting: the covering rows one file read prints (FR-22)
 ANCHORED_PAIRS_MAX = 64  # not a setting: (symbol, section) pairs one answer carries
 SECTIONS_PER_SYMBOL_MAX = 8  # not a setting: the sections listed under one symbol
-_ENCLOSING_MAX = 4
+_ENCLOSING_MAX = 4  # not a setting: the enclosing names tried for one qualified name
 _SEPARATOR = re.compile(r"\.|::")
 
 

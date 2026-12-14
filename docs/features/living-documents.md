@@ -380,6 +380,32 @@ the answer it got before. The MCP result leaves out the fields `rendered` alread
 and the material only the plugins print (`anchored_symbols`, `anchored_more`,
 `repository_documents`).
 
+### In the Claude Code and Codex file hook
+
+The file hook of the [Claude Code](./integrations/claude-code.md#what-the-hooks-do) and
+[Codex](./integrations/codex.md#what-differs-from-claude-code) plugins asks for the
+documents on every lookup and names its client in `X-Loom-Client`. Under Cline it asks for
+none: the server's table of the files each client loads by itself has no row for Cline.
+
+- The part prints after the file's memory rows, in the same recalled-data block. A section
+  prints once per session and agent context (before an edit, once in 30 minutes), and again
+  when its text or its note changes; a compaction clears that.
+- Before an edit the hook prints, with no request and from the file's last answer, up to
+  three lines naming the sections that describe the file's symbols: first those of the
+  symbols the edit names, then those whose lines it changes, then the others, and a line
+  naming the sections left out. An `apply_patch` looks up its first three files and ranks
+  their lines together.
+- Every lookup sends the document tokens the session printed (`session_document_tokens`).
+  Past 3,000, a section prints its location alone and only the short edit lines of the
+  symbols an edit names or changes print, at most 40 a session.
+- When the repository's Markdown files are not documents and the checkout tracks Markdown
+  the client does not load by itself, the notice shows once per repository on the machine:
+  under Claude Code as a message to you that the model does not see, under Codex as a line
+  the agent relays, with its own instruction on the next line.
+
+`LOOM_FILE_CONTEXT_DOCS=off` turns all of this off; the budgets are among the plugin's
+[tuning knobs](./integrations/claude-code.md#tuning-knobs).
+
 ## Related
 
 - [Code anchors](./knowledge.md#code-anchors): declaring anchors and what a write answers.
