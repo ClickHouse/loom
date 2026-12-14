@@ -334,7 +334,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample. A run of the whole tree (no `--paths-file`, `--languages`,
+  indexes a sample, which writes no first watermark and never moves a `queued` entry on.
+  A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before
   the edge pass and the watermark, and keeps a file outside the entry's `path_prefixes`

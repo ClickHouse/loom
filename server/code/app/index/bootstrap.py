@@ -44,6 +44,7 @@ from server.code.domain.index.state import (
     STAGE_KEY,
 )
 from server.core.background import gather_or_cancel
+from server.core.ch import sequential_reads
 from server.core.errors import error_kind
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
@@ -853,10 +854,13 @@ async def settle_queued_stage(repo: Any, org: str, ns: str) -> str:
     """After a backfill wrote the first watermark: an entry still `queued` takes
     the stage the first-build slices end on, `ready` or `embedding`, because no
     slice will run to write it. Any other stage is left to its writer. Returns
-    the stage written, "" when none."""
-    if await repo.get_state(org, ns, STAGE_KEY) != "queued":
-        return ""
-    return await _write_embed_stage(repo, org, ns)
+    the stage written, "" when none. The coverage is read with sequential
+    consistency: a replica that has not seen the run's writes shows no chunks,
+    which would count as full coverage."""
+    with sequential_reads():
+        if await repo.get_state(org, ns, STAGE_KEY) != "queued":
+            return ""
+        return await _write_embed_stage(repo, org, ns)
 
 
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:

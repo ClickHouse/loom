@@ -72,3 +72,59 @@ def test_a_run_that_writes_no_watermark_leaves_queued_alone(
         run = {"paths_file": str(tmp_path / "repair.txt")}
     assert _backfill(**run) == 0
     assert store.state[STAGE_KEY] == "queued"
+
+
+def _sample_of_two_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The checkout holds a.py and b.py; `--limit` cuts the listing as the real one does."""
+    from server.cli import code_backfill
+
+    async def _paths(_cfg: Any, args: Any, _head: str) -> tuple[list[str], list[str] | None]:
+        paths = ["a.py", "b.py"]
+        return (paths[: args.limit], None) if args.limit else (paths, list(paths))
+
+    monkeypatch.setattr(code_backfill, "_backfill_paths", _paths)
+
+
+def test_a_limited_first_backfill_writes_no_watermark_and_leaves_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    store.state[STAGE_KEY] = "queued"
+    # the one indexed file has no embeddable chunk: coverage reads as complete
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill(limit=1) == 0
+    assert plan["batches"] == ["a.py"]
+    assert not store.state.get("git_head")
+    assert store.state[STAGE_KEY] == "queued"
+
+
+def test_a_limited_backfill_of_an_indexed_entry_keeps_its_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    store.state["git_head"] = "e" * 40
+    store.state[STAGE_KEY] = "queued"
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill(limit=1) == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state[STAGE_KEY] == "queued"
+
+
+def test_the_coverage_is_read_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from server.core.ch import sequential_reads_active
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "queued"
+    seen: list[bool] = []
+
+    async def _embed_coverage(_org: str, _ns: str) -> tuple[int, int]:
+        seen.append(sequential_reads_active())
+        return 10, 10
+
+    store.chunk_embed_coverage = _embed_coverage
+    assert _backfill() == 0
+    assert seen == [True]
