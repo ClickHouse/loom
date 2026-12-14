@@ -1,24 +1,24 @@
 """The reconcile leg's paging: a pass pages each org until its cycle ends, an org's first
-cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests the org
-and starts its probe where the cycle started, focus items are split, served and deleted,
-and claim waves are bounded by count and by text and share their reads; a wave's
-re-parse links its documents' frontmatter replaces.
+cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests the
+org and starts its probe where the cycle started, focus items are split, served and
+deleted, and claim waves are bounded by count, by text and by plan concurrency and share
+their reads; a wave's re-parse links its documents' frontmatter replaces.
 
 A defect these fail on: a pass that reads one page of an org with pages left (a large
 org's backfill then takes days), a first cycle that reaches repository documents last
 (their baselines start hours late), a cursor left on the trunk phase after it ended, an
-org that pages again at once after a quiet cycle, a probe that walks the org's documents
-from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
-an erasure's focus that binds every address in one list, focus items served past the
-pass's budget, a setter's item served from rules a replica has not seen yet, a wave that
-reads more than 32 MiB of text, a wave that plans more documents at once than its
-concurrency setting, a wave whose plans each read their own parse record and
-targets, a document that fails to plan without the pass counting the failure, an org's
-failure that stops the other orgs or leaves its text out of the log, a document parsed
-before frontmatter links whose `replaces` never gets its edge, or whose key an older
-build's edit dropped keeping its edge, a replaced document whose marks stay open, a
-worker that links another namespace's document, a failed links plan that writes the
-records anyway, and a failed close of the replaced documents' marks that loses the
+org that pages again before its configured rest ends after a quiet cycle, a probe that
+walks the org's documents from the oldest, a focus item that names more than 1,000
+documents or outlives its pass, an erasure's focus that binds every address in one list,
+focus items served past the pass's budget, a setter's item served from rules a replica
+has not seen yet, a wave that reads more than 32 MiB of text, a wave that plans more
+documents at once than its concurrency setting, a wave whose plans each read their own
+parse record and targets, a document that fails to plan without the pass counting the
+failure, an org's failure that stops the other orgs or leaves its text out of the log, a
+document parsed before frontmatter links whose `replaces` never gets its edge, or whose
+key an older build's edit dropped keeping its edge, a replaced document whose marks stay
+open, a worker that links another namespace's document, a failed links plan that writes
+the records anyway, and a failed close of the replaced documents' marks that loses the
 wave's counts."""
 
 from __future__ import annotations

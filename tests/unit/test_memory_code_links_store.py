@@ -271,11 +271,13 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
     flat = " ".join(sql.split())
     bound = f"{predicate} {page}"
     assert flat.endswith(f") {page}")  # the union's own page, which `backfill` counts
+    # DISTINCT in each leg: a link leg's page counts memories, not their many links.
+    leg = "SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM"
     assert (
-        "FROM loom.memory WHERE tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, "
+        f"{leg} loom.memory WHERE tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, "
         f"'repo:'), tags) OR namespace IN {{cns:Array(String)}}) AND {bound}"
     ) in flat
-    assert f"FROM loom.memory_code_links FINAL WHERE tombstoned_at IS NULL AND {bound}" in flat
+    assert f"{leg} loom.memory_code_links FINAL WHERE tombstoned_at IS NULL AND {bound}" in flat
     assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
     assert ch.sql[1][1] == {"ident": idents}  # heads of the page's identities alone
     ch = _CH(
