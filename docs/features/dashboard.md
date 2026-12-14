@@ -1644,9 +1644,9 @@ the table it stored.
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Disputed definitions, Evidence changed, Reports, Stale verifications, Reviews, Proposals,
-Drafted answers, Skill drafts, Corrections, Possibly stale sections) with why its
-rows wait and its count, or "N of M
+Disputed definitions, Evidence changed, Reports, Stale verifications, Due for a recheck,
+Reviews, Proposals, Drafted answers, Skill drafts, Corrections, Possibly stale sections)
+with why its rows wait and its count, or "N of M
 listed" when more wait than the card lists; a count the server could only bound reads "at
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
 what the card read. A kind the dashboard does not know yet shows under its

@@ -577,7 +577,7 @@ carries no `recheck_due`: the row it was promoted from carries the time. A
 holds the value. Under the Postgres authority, while a process of a build without recheck
 times still serves during a rolling upgrade, a write that stores a row with a recheck
 time (a set, an update, a restore, an import, a copy, or a worker's version of such a
-row) answers 503 with a 30-second retry: that build would drop the time on its next
+row) answers 503 (`reason: "rollout_incomplete"`) with a 30-second retry: that build would drop the time on its next
 version of the row. A delete and `memory.redact` are served; a redacted row that holds a
 time waits like any other ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 `memory.update` answers that 503 as retryable only when its own revision was refused; one
