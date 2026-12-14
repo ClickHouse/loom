@@ -16,6 +16,7 @@ import pytest
 from loom import cli_docs_check as check
 from loom.cli_docs import CLI_TEXT
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, checkout, docs, wiring
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
@@ -721,3 +722,63 @@ def test_no_changed_markdown_file_checks_nothing(
     code, out, err = docs(capsys, "check", "--changed", "main", "--json")
     assert (code, err.strip()) == (0, CLI_TEXT["cli.check.no_files"])
     assert json.loads(out) == {"mode": "checkout", "answers": [], "counted": [], "exit": 0}
+
+
+def test_a_stored_check_prints_the_notes_of_every_call_once(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A report made from two calls whose answers name the same part: each line once,
+    after the summary. Under `--json` the object holds the answers, so no note is
+    printed. Fails when a line is missing or repeated for each call, or when the notes
+    change standard output."""
+
+    def calls(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        page = _report(_finding("document_link_broken", 2, "b.md"), run=("document_link_broken",))
+        first = _report(_finding("document_link_broken", 2, "a.md", cursor="c1"))
+        return [{**first, **noted}, {**page, **more}]
+
+    wired(ScriptedServer(knowledge_inspect=calls()))
+    code, plain, err = docs(capsys, "check", "--namespace", "team")
+    assert (code, err) == (1, "") and "b.md" in plain
+    wired(ScriptedServer(knowledge_inspect=calls(**NOTED)))
+    assert docs(capsys, "check", "--namespace", "team") == (
+        1,
+        plain,
+        NOTES + "degraded: zz_other\n",
+    )
+    wired(ScriptedServer(knowledge_inspect=calls(**NOTED)))
+    code, out, err = docs(capsys, "check", "--namespace", "team", "--json")
+    assert (code, err) == (1, "") and json.loads(out)["answers"] == calls(**NOTED)
+
+
+def test_a_checkout_check_prints_the_notes_of_every_batch_once(
+    wired: Wire,
+    branch: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two changed files sent in two batches whose answers name the same part: each line
+    once, after the summary; under `--json` the object holds the answers and no note is
+    printed."""
+    monkeypatch.setattr(check, "BATCH_ENTRIES", 1)
+
+    def batches(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return [
+            {"check_results": [_text_result("docs/a.md")], **noted},
+            {"check_results": [_text_result("docs/new.md")], **more},
+        ]
+
+    def server(**noted: Any) -> ScriptedServer:
+        return ScriptedServer(code_repos=[_repos()], knowledge_inspect=batches(**noted))
+
+    wired(server())
+    code, plain, err = docs(capsys, "check", "--changed", "main")
+    assert (code, err) == (0, "") and plain.startswith("widgets: 2 Markdown files")
+    sent = wired(server(**NOTED))
+    assert docs(capsys, "check", "--changed", "main") == (0, plain, NOTES + "degraded: zz_other\n")
+    assert len(sent.sent("knowledge.inspect")) == 2
+    wired(server(**NOTED))
+    code, out, err = docs(capsys, "check", "--changed", "main", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["answers"] == batches(**NOTED)

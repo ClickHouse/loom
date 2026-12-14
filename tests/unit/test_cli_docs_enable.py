@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, terminal, wiring
 
 EFFECTS = (
@@ -189,6 +190,31 @@ def test_yes_turns_them_on_with_the_stored_paths_and_link(
         "paths": ["docs/**/*.md"],
         "link_template": LINK,
     }
+
+
+def test_the_notes_of_the_write_follow_the_confirmation_and_json_prints_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the confirmation of a write whose answer names a field the server did
+    not apply and a part it could not read is printed without those two lines on
+    standard error, when they change standard output, or when `--json`, which prints the
+    answer, prints a note."""
+    terminal(monkeypatch, "yes", "yes", "yes")
+    written = {"namespace": "widgets", "enabled": True}
+
+    def server(**noted: Any) -> ScriptedServer:
+        return ScriptedServer(
+            code_repos=[_repos(_repo())], code_repo_set_documents=[{**written, **noted}]
+        )
+
+    wired(server())
+    code, plain, err = _enable(capsys, "--repo", "widgets")
+    assert (code, err) == (0, "") and plain.splitlines()[-1].startswith("repository documents")
+    wired(server(**NOTED))
+    assert _enable(capsys, "--repo", "widgets") == (0, plain, NOTES)
+    wired(server(**NOTED))
+    code, out, err = _enable(capsys, "--repo", "widgets", "--json")
+    assert code == 0 and json.loads(out) == {**written, **NOTED} and "zz_" not in err
 
 
 def test_paths_replace_the_stored_ones(

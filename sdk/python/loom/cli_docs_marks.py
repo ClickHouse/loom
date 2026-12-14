@@ -80,6 +80,7 @@ from loom.cli_docs import (
     text_out,
     warn,
 )
+from loom.cli_output import notes, print_note_lines, print_notes
 from loom.errors import LoomError, NotAppliedError, ValidationError
 
 if TYPE_CHECKING:
@@ -147,6 +148,8 @@ class Listed:
     rows: list[dict[str, Any]]
     checked: list[dict[str, Any]]
     mine_note: str = ""
+    # What the pages read say the server did not apply or could not read, as lines.
+    notes: tuple[str, ...] = ()
 
     def unknown(self, repo: str) -> list[dict[str, Any]]:
         """The check of `repo` when the server does not know it or the caller cannot read
@@ -304,11 +307,13 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
         _forget_listing()  # its rows are not numbered, so `--row` must not read an older one
         whole = {"rows": listed.rows, "checked": listed.checked, "mine_note": listed.mine_note}
         print(json.dumps(whole, indent=2, default=str))
+        print_note_lines(listed.notes)  # the object is built here and holds neither key
         return EXIT_FAILED if repo and listed.unknown(repo) else EXIT_OK
     roles, listed = await asyncio.gather(known_roles(agent, row), listing)
     here = _Here.read()
     _print_checked(listed.checked, row, here)
     if repo and listed.unknown(repo):
+        print_note_lines(listed.notes)
         return EXIT_FAILED
     marks = [(r, m) for r in listed.rows for m in r.get("marks") or []]
     if marks:
@@ -325,6 +330,7 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
             rows=rows,
         )
     )
+    print_note_lines(listed.notes)
     return EXIT_OK
 
 
@@ -364,6 +370,7 @@ async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> L
     up to `limit`; a server that does not support the listing ends the command."""
     rows: list[dict[str, Any]] = []
     checked: dict[str, dict[str, Any]] = {}
+    said: list[str] = []
     note, cursor = "", None
     while len(rows) < limit:
         body: dict[str, Any] = {
@@ -383,13 +390,14 @@ async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> L
                 raise Stop(refuse_not_applied(["order"], what="listed")) from e
             raise
         rows += page.get("rows") or []
+        said += notes(page)
         for c in page.get("checked") or []:
             checked.setdefault(c["repo"], c)
         note = note or page.get("mine_note") or ""
         cursor = page.get("next_cursor")
         if not cursor:
             break
-    return Listed(rows, list(checked.values()), note)
+    return Listed(rows, list(checked.values()), note, tuple(dict.fromkeys(said)))
 
 
 def _names_field(err: ValidationError, field: str) -> bool:
@@ -870,6 +878,7 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     )
     if unknown := listed.unknown(repo):
         print(line(unknown[0].get("note") or ""), file=text_out(args))
+        print_note_lines(listed.notes)
         return EXIT_FAILED
     kept: dict[tuple[str, str], list[Marked]] = {}
     for row in listed.rows:
@@ -882,6 +891,7 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     for pairs in kept.values():
         for row, mark in pairs:
             print(line(_where(row, mark)), file=text_out(args))
+    print_note_lines(listed.notes)  # the listing's, which no answer --json prints holds
     left = False
     writable: list[tuple[str, str]] = []
     for key in kept:
@@ -1010,8 +1020,9 @@ def _report(
     """Print what the confirm did, unless --json printed the answer: each mark it cleared
     and each section it found no open mark on, or on a conflict the server's note (a
     conflict of the revision has none: each section is left, the document having changed
-    since it was read), each location once (a page's sources share the document level);
-    1 unless every section was confirmed."""
+    since it was read), each location once (a page's sources share the document level),
+    then what the answer says the server did not apply or could not read; 1 unless every
+    section was confirmed."""
     conflict = bool(answer.get("conflict"))
     note = str(answer.get("note") or "") if conflict else ""
     cleared: list[str] = []
@@ -1031,6 +1042,7 @@ def _report(
         ):
             for section in dict.fromkeys(sections):
                 say(key, location=doc.where(section))
+        print_notes(answer)
     return EXIT_NEGATIVE if conflict or not_open else EXIT_OK
 
 

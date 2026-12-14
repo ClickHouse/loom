@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from loom.cli_docs import EXIT_NEGATIVE, EXIT_OK, add_command, say, warn
+from loom.cli_output import notes, print_note_lines
 from loom.errors import AuthInsufficient, NotAppliedError, NotFound, Overloaded, PreconditionFailed
 from loom.errors import ValidationError as LoomValidationError
 
@@ -96,11 +97,15 @@ class _Progress:
 
 
 async def run_recheck(args: argparse.Namespace, agent: Agent) -> int:
-    """Count the documents not checked for hidden text, or with --apply recheck them."""
+    """Count the documents not checked for hidden text, or with --apply recheck them.
+    Then, once each, what the answers the counts were read from say they are missing:
+    the object --json prints for a namespace is built here and holds neither key."""
     namespaces = await _namespaces(args, agent)
+    said: list[str] = []
     if not args.apply:
-        counted = [await _count(args, agent, ns) for ns in namespaces]
+        counted = [await _count(args, agent, ns, said) for ns in namespaces]
         _say(args, "cli.hidden.effect")
+        print_note_lines(said)
         return EXIT_OK if all(counted) else EXIT_NEGATIVE
     progress = _Progress.open(args, agent.org)
     failed = False
@@ -113,7 +118,8 @@ async def run_recheck(args: argparse.Namespace, agent: Agent) -> int:
         failed = failed or bool(outcomes["failed"] or outcomes["conflict"])
         if args.json:
             print(json.dumps({"namespace": ns, **outcomes}))
-        failed = not await _left(args, agent, ns, outcomes["text_changed"]) or failed
+        failed = not await _left(args, agent, ns, outcomes["text_changed"], said) or failed
+    print_note_lines(said)
     return EXIT_NEGATIVE if failed else EXIT_OK
 
 
@@ -133,11 +139,12 @@ async def _namespaces(args: argparse.Namespace, agent: Agent) -> list[str]:
 
 
 async def _not_checked(
-    args: argparse.Namespace, agent: Agent, namespace: str
+    args: argparse.Namespace, agent: Agent, namespace: str, said: list[str]
 ) -> tuple[int, int] | bool:
     """(not checked, of those without a stored original) in `namespace`; True when the
     namespace is skipped (refused), False when the server could not count them, each said.
-    A server without the counts answers no `hidden_text` section."""
+    A server without the counts answers no `hidden_text` section. The notes of the answer
+    read join `said`."""
     try:
         answer = await agent.call("knowledge.inspect", {"namespace": namespace, "sample_limit": 0})
     except AuthInsufficient as e:
@@ -146,6 +153,7 @@ async def _not_checked(
     totals = answer.get("hidden_text")
     if totals is None:
         raise NotAppliedError("", ("hidden_text",))
+    said += notes(answer)
     n, k = totals.get("not_checked"), totals.get("not_checked_no_original")
     if n is None or k is None:  # the server's read failed: no count, never a zero
         _say(args, "cli.hidden.unread", namespace=namespace)
@@ -153,10 +161,10 @@ async def _not_checked(
     return int(n), int(k)
 
 
-async def _count(args: argparse.Namespace, agent: Agent, namespace: str) -> bool:
+async def _count(args: argparse.Namespace, agent: Agent, namespace: str, said: list[str]) -> bool:
     """Print `namespace`'s not-checked count, under --json as its JSON object; False when it
     could not be read."""
-    counts = await _not_checked(args, agent, namespace)
+    counts = await _not_checked(args, agent, namespace, said)
     if not isinstance(counts, tuple):
         return counts
     n, k = counts
@@ -167,9 +175,11 @@ async def _count(args: argparse.Namespace, agent: Agent, namespace: str) -> bool
     return True
 
 
-async def _left(args: argparse.Namespace, agent: Agent, namespace: str, text_changed: int) -> bool:
+async def _left(
+    args: argparse.Namespace, agent: Agent, namespace: str, text_changed: int, said: list[str]
+) -> bool:
     """Print what a run left not checked in `namespace`; False when it could not be read."""
-    counts = await _not_checked(args, agent, namespace)
+    counts = await _not_checked(args, agent, namespace, said)
     if isinstance(counts, tuple):
         n, k = counts
         _say(args, "cli.hidden.left", namespace=namespace, n=n, k=k, t=text_changed)

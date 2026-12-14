@@ -10,7 +10,7 @@ drives the terminal.
 from __future__ import annotations
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import httpx
@@ -56,14 +56,21 @@ def notes(answer: object) -> list[str]:
     ]
 
 
+def print_note_lines(lines: Iterable[str]) -> None:
+    """After a command's output, on standard error: each of `lines` once, in order. A
+    command that keeps nothing of a page keeps the page's `notes` and prints them with
+    this."""
+    # A script reads standard output alone, and reads it whole before these lines.
+    sys.stdout.flush()
+    for note in dict.fromkeys(lines):
+        print(note, file=sys.stderr)
+
+
 def print_notes(*answers: object) -> None:
     """After a command's output, on standard error: the lines of `notes` for each of
     `answers`, in order, each line once. An answer that is `None` or holds neither key
     prints nothing."""
-    # A script reads standard output alone, and reads it whole before these lines.
-    sys.stdout.flush()
-    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
-        print(note, file=sys.stderr)
+    print_note_lines(line for answer in answers for line in notes(answer))
 
 
 def report(cmd: str, e: Exception) -> None:

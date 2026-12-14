@@ -167,6 +167,10 @@ did not read the namespaces.
 the runs that read each, and `loom history compare` compares two of them by their runs:
 `loom history revisions --help` describes both.
 
+What the server did not apply or could not read is printed on standard error after the
+output, and with `--json` only after an object the command builds: an answer printed as
+JSON holds both.
+
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in
 `ignored_args`: it did not answer for the time asked. Exit 2 when no time is named:
@@ -194,7 +198,7 @@ from typing import Any
 
 from loom import cli_history_restore, cli_history_served
 from loom.cli_curator import _line, _session, _session_options
-from loom.cli_output import notes
+from loom.cli_output import notes, print_note_lines, print_notes
 from loom.cli_runs import status_text
 from loom.cli_skill import _text
 from loom.errors import PastTimeNotAnswered
@@ -667,13 +671,15 @@ def render_entry(entry: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part) for part in parts), text))
 
 
-async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str]:
+async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
     """Prints the page asked for, or with `--all` every page to the last, each as it
     arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
-    whether any page was incomplete, and the coverage sentence to end on: that of the
-    last page that is not complete, else of the last page. Nothing is kept of a page
-    once it is printed, and a page that fails leaves the cursor it was asked with."""
+    whether any page was incomplete, the coverage sentence to end on (that of the last
+    page that is not complete, else of the last page) and the notes of the pages printed
+    as text. Nothing else is kept of a page once it is printed, and a page that fails
+    leaves the cursor it was asked with, then the notes of the pages before it."""
     incomplete, sentence = False, ""
+    said: list[str] = []
     cursor = args.cursor
     async with _session(args, base_url) as agent:
         while True:
@@ -682,6 +688,7 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
             except Exception:
                 if cursor != args.cursor and not args.json:
                     print(f"more: --cursor {cursor}", flush=True)
+                    print_note_lines(said)
                 raise
             coverage = page["coverage"]
             cursor = page.get("next_cursor")
@@ -695,12 +702,13 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
                     print("\n".join(_gap_lines(coverage)), flush=True)
                 if cursor and not more:
                     print(f"more: --cursor {cursor}")
+                said += notes(page)
             if not coverage.get("complete"):
                 incomplete, sentence = True, str(coverage.get("summary") or "")
             elif not incomplete:
                 sentence = str(coverage.get("summary") or "")
             if not more:
-                return incomplete, sentence
+                return incomplete, sentence, said
 
 
 def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -851,7 +859,7 @@ def run_document(args: argparse.Namespace, base_url: str | None) -> int:
     if sum(named) != 1:
         print(
             "loom history document: name one of --known-as-of, --revision and --revisions "
-            "(`loom call knowledge.get` reads today's state)",
+            "(`loom docs cat` reads today's state)",
             file=sys.stderr,
         )
         return 2
@@ -859,10 +867,13 @@ def run_document(args: argparse.Namespace, base_url: str | None) -> int:
         answer = asyncio.run(_document(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("document", args.fail_incomplete)
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print(render_revisions(answer) if args.revisions else render_document(answer))
+        _print_notes(answer)
     if args.revisions:
-        print(json.dumps(answer, indent=2, default=str) if args.json else render_revisions(answer))
         return 0
-    print(json.dumps(answer, indent=2, default=str) if args.json else render_document(answer))
     coverage = answer.get("history_coverage") or {}
     return 3 if args.fail_incomplete and not coverage.get("complete") else 0
 
@@ -910,9 +921,11 @@ def run_document_search(args: argparse.Namespace, base_url: str | None) -> int:
         answer = asyncio.run(_search_documents(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("search", args.fail_incomplete)
-    print(
-        json.dumps(answer, indent=2, default=str) if args.json else render_document_search(answer)
-    )
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print(render_document_search(answer))
+        _print_notes(answer)
     coverage = answer.get("coverage") or {}
     return 3 if args.fail_incomplete and not coverage.get("complete") else 0
 
@@ -943,6 +956,7 @@ def run_search(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         print(render_search(answer, args.answer))
+        _print_notes(answer)
     if args.fail_incomplete and not answer["coverage"].get("complete"):
         return 3
     return 0
@@ -951,9 +965,7 @@ def run_search(args: argparse.Namespace, base_url: str | None) -> int:
 def _print_notes(answer: Mapping[str, Any]) -> None:
     """After a command's text, on standard error: what the server did not apply and
     what the answer is missing. A script reads the text alone."""
-    sys.stdout.flush()
-    for note in notes(answer):
-        print(note, file=sys.stderr)
+    print_notes(answer)
 
 
 def _not_answered(action: str, fail_incomplete: bool) -> int:
@@ -1075,6 +1087,7 @@ def run_list_kind(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         print(render_records(answer) if args.records else render_definitions(answer))
+        _print_notes(answer)
     return 3 if args.fail_incomplete and not answer["coverage"].get("complete") else 0
 
 
@@ -1093,11 +1106,12 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        incomplete, sentence = asyncio.run(_list(args, base_url))
+        incomplete, sentence, said = asyncio.run(_list(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
     if not args.json:
         print(_line(sentence))
+        print_note_lines(said)
     return 3 if args.fail_incomplete and incomplete else 0
 
 
@@ -1143,12 +1157,14 @@ def render_change(change: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part or "") for part in parts), _line(change.get("actor") or "-")))
 
 
-async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str]:
+async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
     """Prints the page asked for, or with `--all` every page to the last, each as it
     arrives: the counts before the first page's lines, then one line a change. Returns
     whether the read is incomplete (the last page is not complete, or a page named a
-    gap other than `cut`) and the last page's coverage sentence."""
+    gap other than `cut`), the last page's coverage sentence and the notes of the pages
+    printed as text."""
     incomplete, sentence = False, ""
+    said: list[str] = []
     cursor = args.cursor
     async with _session(args, base_url) as agent:
         scope = {"org": agent.org, "namespace": args.namespace}
@@ -1175,12 +1191,13 @@ async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool
                     print(line, flush=True)
                 if cursor and not more:
                     print(f"more: --cursor {cursor}")
+                said += notes(page)
             first = False
             if any(gap.get("reason") != "cut" for gap in coverage.get("gaps") or []):
                 incomplete = True
             sentence = str(coverage.get("summary") or "")
             if not more:
-                return incomplete or not coverage.get("complete"), sentence
+                return incomplete or not coverage.get("complete"), sentence, said
 
 
 def run_changes(args: argparse.Namespace, base_url: str | None) -> int:
@@ -1192,12 +1209,13 @@ def run_changes(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        incomplete, sentence = asyncio.run(_changes(args, base_url))
+        incomplete, sentence, said = asyncio.run(_changes(args, base_url))
     except _NotRead as e:
         print(f"loom history changes: {e}", file=sys.stderr)
         return 1
     if not args.json:
         print(_line(sentence))
+        print_note_lines(said)
     return 3 if args.fail_incomplete and incomplete else 0
 
 
@@ -1294,6 +1312,7 @@ def run_versions(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
     elif args.diff:
         print(render_diff(answer["a"], answer["b"], (args.diff[0], args.diff[1])))
+        print_notes(answer["a"], answer["b"])
     else:
         for row in answer.get("rows") or []:
             print(render_version(row))
@@ -1346,13 +1365,19 @@ def run_coverage(args: argparse.Namespace, base_url: str | None) -> int:
     answer = asyncio.run(_coverage(args, base_url))
     blocks = [answer.get("coverage"), answer.get("coverage_start")]
     if not isinstance(blocks[0], Mapping):
+        # Nothing of the answer is printed here, so its notes are, in both modes.
+        _print_notes(answer)
         print(
             "loom history coverage: the server's answer carries no coverage, so it does "
             "not say what a read at the time asked can answer for",
             file=sys.stderr,
         )
         return 1
-    print(json.dumps(answer, indent=2, default=str) if args.json else render_coverage(answer))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print(render_coverage(answer))
+        _print_notes(answer)
     incomplete = any(isinstance(b, Mapping) and not b.get("complete") for b in blocks)
     return 3 if args.fail_incomplete and incomplete else 0
 
@@ -1412,8 +1437,10 @@ def run_amend(args: argparse.Namespace, base_url: str | None) -> int:
     answer = asyncio.run(_amend(args, base_url))
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-    elif answer.get("amended"):
-        print(render_amend(answer, args.valid_to))
+    else:
+        if answer.get("amended"):
+            print(render_amend(answer, args.valid_to))
+        _print_notes(answer)
     if not answer.get("amended"):
         print(
             f"loom history amend: no live row carries {args.key!r} in {args.namespace!r}",
@@ -1509,6 +1536,7 @@ def run_kind(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         print(render_skill(answer) if args.skill else render_guide(answer))
+        _print_notes(answer)
     return 3 if args.fail_incomplete and not answer["coverage"].get("complete") else 0
 
 
