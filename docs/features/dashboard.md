@@ -1335,19 +1335,18 @@ members in place for its admins (`grants.*`), with who else can see it through e
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
 who**, the same dialog with its controls unavailable. Besides **Take it up**, the
 collection's menu holds **Budget…**, unavailable below admin, and for its admins
-**Move…** and **Delete
-collection**: they move it under another collection or to the top (`collection.move`;
-beside the tree, dragging it onto a collection it may go inside, or onto **Drop here for
-the top level**, opens that move set to it) and delete it, which erases what it holds
-(`collection.delete`). **New collection** creates one from a title, inside the one shown
-when the person writes there; the server derives its address, and a title already used
-inside the same collection (at the top level, one of the person's own) opens that one
-(with **Choose the address myself**, the title is kept as given) ([names and
-titles](../architecture/sharing.md)). The header's **New** adds to the header's
-namespace, so while the Library shows a collection, or a namespace that holds no
-documents, it offers no **Document**: the Library's own **Add document** adds where the
-Library shows. The select finds a collection by its title, address or description as you
-type.
+**Move…** and **Delete collection**: they move it under another collection or to the top
+(`collection.move`; beside the tree, dragging it onto a collection it may go inside, or
+onto **Drop here for the top level**, opens that move set to it) and delete it, which
+erases what it holds (`collection.delete`). **New collection** creates one from a title,
+inside the one shown when the person writes there; the server derives its address, and a
+title already used inside the same collection (at the top level, one of the person's
+own) opens that one (with **Choose the address myself**, the title is kept as given)
+([names and titles](../architecture/sharing.md)). The header's **New** adds to the
+header's namespace, so while the Library shows a collection, or a namespace that holds
+no documents, it offers no **Document**: the Library's own **Add document** adds where
+the Library shows. The select finds a collection by its title, address or description as
+you type.
 
 **Sources**, in the header's actions and counting them (its icon alone on a phone),
 opens the document sources of the shared namespace or collection in view below the
@@ -2001,14 +2000,14 @@ The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
-- **Learnings**: learnings proposed for promotion, shown only while one waits for
-  review.
-- **Auto-resolved**: memories Loom retired on its own, each with an Undo, shown while
-  one was retired in the last 30 days or, with a notice of what the caller needs, when
+- **Learnings**: learnings proposed for promotion, shown when one waits for review as
+  the page opens.
+- **Auto-resolved**: memories Loom retired on its own, each with an Undo, shown when one
+  was retired in the last 30 days as the page opens or, with a notice saying why, when
   the dashboard does not know that the caller's role reaches viewer.
 - **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
   coexist, each with whether it applies only to the text it was allowed for or to any
-  text, shown only while the namespace holds one.
+  text, shown when the namespace holds one as the page opens or after **Allow both**.
 - **Proposals**: facts on trial, each accepted or rejected.
 - **Skills**: for an admin, the skill drafts that wait for review.
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
