@@ -95,27 +95,24 @@ test("the Checks toggle under the title row opens the check, and the title row k
   expect(await violations(page)).toEqual([]);
 });
 
-test.describe("1400 px", () => {
-  test.use({ viewport: { width: 1400, height: 900 } });
-
-  test("an open preview's header buttons, Leave out of content checks among them, end inside the dialog", async ({
-    page,
-  }) => {
-    await installApi(page, { knowledgeRows: 4 });
-    await page.route("**/v1/knowledge.download**", (route) =>
-      route.fulfill({ status: 200, contentType: "text/plain; charset=utf-8", body: "Drain the lane.\n" }),
-    );
-    await page.goto("/library");
-    await page
-      .getByRole("button", { name: /^Preview / })
-      .first()
-      .click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("button", { name: "Leave out of content checks" })).toBeVisible();
-    const edge = (await dialog.boundingBox())!;
-    for (const name of ["Leave out of content checks", /^Download/]) {
-      const box = (await dialog.getByRole("button", { name }).boundingBox())!;
-      expect(box.x + box.width, `${name} ends inside the dialog`).toBeLessThanOrEqual(edge.x + edge.width);
-    }
-  });
+// At the suite's 1400 px viewport.
+test("an open preview's header buttons, Leave out of content checks among them, end inside the dialog", async ({
+  page,
+}) => {
+  await installApi(page, { knowledgeRows: 4 });
+  await page.route("**/v1/knowledge.download**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/plain; charset=utf-8", body: "Drain the lane.\n" }),
+  );
+  await page.goto("/library");
+  await page
+    .getByRole("button", { name: /^Preview / })
+    .first()
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Leave out of content checks" })).toBeVisible();
+  const edge = (await dialog.boundingBox())!;
+  for (const name of ["Leave out of content checks", /^Download/]) {
+    const box = (await dialog.getByRole("button", { name }).boundingBox())!;
+    expect(box.x + box.width, `${name} ends inside the dialog`).toBeLessThanOrEqual(edge.x + edge.width);
+  }
 });
