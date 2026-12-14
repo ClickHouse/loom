@@ -237,3 +237,41 @@ class ConversationsCH:
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         self.sql.append(sql)
         self.executed.append((sql, params or {}))
+
+
+def identity_has_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The identity helper's slices (`server.memory.app.identity`) long enough that a
+    loaded runner never cuts a gather against a fake: these tests check what it reads."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 100.0)
+
+
+def identity_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The identity helper's reads (`server.memory.app.identity`) answer no row: no map
+    row, member, decision or degree, and no identity key in the window. Each name is its
+    own entity, and a stub scripted for a read's own statements sees none of them."""
+    from server.core import namespace_write_marks
+    from server.memory.store import entity_identity
+
+    async def nothing(*_a: Any, **_kw: Any) -> Any:
+        return {}
+
+    async def no_members(*_a: Any, **_kw: Any) -> tuple[dict[str, list[str]], set[str]]:
+        return {}, set()
+
+    async def no_rows(*_a: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    async def no_names(*_a: Any, **_kw: Any) -> set[str]:
+        return set()
+
+    async def no_keys(*_a: Any, **_kw: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(entity_identity, "map_rows", nothing)
+    monkeypatch.setattr(entity_identity, "degree", nothing)
+    monkeypatch.setattr(entity_identity, "members_of", no_members)
+    monkeypatch.setattr(entity_identity, "decisions_naming", no_rows)
+    monkeypatch.setattr(entity_identity, "hidden_names", no_names)
+    monkeypatch.setattr(namespace_write_marks, "identity_keys_within", no_keys)

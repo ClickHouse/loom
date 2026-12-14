@@ -191,6 +191,7 @@ def test_a_run_begin_in_the_wait_after_a_failed_begin_still_records_the_session_
 
     begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.get"]
     ch = RecordingCH()
+    ch.on("FROM loom.run_state FINAL", [])  # the run has no live state yet
     monkeypatch.setattr(h, "get_client", lambda: ch)
 
     async def _run() -> None:

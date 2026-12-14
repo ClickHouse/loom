@@ -453,13 +453,12 @@ async def vector_search_trace(
 
     entity_boost_select = "0.0 AS entity_boost"
     if q.entity_filter:
-        _raw_ents = [t.lower() for t in q.entity_filter]
         entity_boost_select = (
-            "0.5 * length(arrayIntersect(e.entities, {ents:Array(String)})) "
-            "/ greatest(toFloat32(length({ents:Array(String)})), 1.0) "
+            "0.5 * arrayCount(g -> hasAny(e.entities, g), {ent_groups:Array(Array(String))}) "
+            "/ greatest(toFloat32(length({ent_groups:Array(Array(String))})), 1.0) "
             "AS entity_boost"
         )
-        params["ents"] = _raw_ents
+        params["ent_groups"] = q.entity_groups_lower()
 
     sql = f"""
         SELECT
