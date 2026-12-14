@@ -332,6 +332,34 @@ class PreconditionFailedError(LoomServerError):
             self.extra["peer_current_sha256"] = peer_current_sha256
 
 
+class DependsOnNotLinkedError(LoomServerError):
+    """500, or the failed write's own server status (503 when ClickHouse did not answer or
+    timed out) — `decision.record` recorded the decision, and the edges to some of its
+    `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
+    decision and `depends_on_failed` the keys: call `decision.record` again with the same
+    fields, which restates the decision and writes them, or add them with `memory.link`."""
+
+    code = "DEPENDS_ON_NOT_LINKED"
+    status_code = 500
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status: int = 500,
+        memory_key: str = "",
+        record_id: str = "",
+        depends_on_failed: list[str] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            memory_key=memory_key,
+            record_id=record_id,
+            depends_on_failed=depends_on_failed or [],
+        )
+        self.status_code = status
+
+
 class ChecksRequiredError(LoomServerError):
     """409 — a write holds new served text under a memory key or a document address a
     required regression suite covers, and the suite holds no satisfied checks for that
@@ -1199,6 +1227,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
     "PUBLICATION_PENDING": ("dependency", False),
+    # The decision is recorded; the same call again restates it and writes the edges.
+    "DEPENDS_ON_NOT_LINKED": ("dependency", True),
     # Only an operator's fix ends these; resending changes nothing.
     "SESSION_PROTECTION_REQUIRED": ("configuration", False),
     "SCHEMA_PENDING": ("configuration", False),

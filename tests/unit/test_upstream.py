@@ -9,13 +9,18 @@ from typing import Any
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
 from server.memory.domain.upstream import (
+    Change,
     Edge,
+    KeepArgs,
+    Note,
     SameClaims,
+    Successor,
     Version,
     changes,
     content_run,
     counted,
     event_times,
+    keep_args,
     lineage,
     reference_time,
     version_ref,
@@ -253,3 +258,31 @@ def test_a_moved_row_carries_its_source_history() -> None:
     assert kinds(changes(EDGE, at(0), alone, SameClaims(), NOW)) == [("revised", at(30))]
     carried = {"up": lineage([moved], by_key), "other": [other]}
     assert changes(EDGE, at(0), carried, SameClaims(), NOW) == []
+
+
+def _change(minutes: float, successor: Successor | None = None) -> Change:
+    row = v(minutes)
+    return Change(EDGE, row, "superseded", at(minutes), None, row, successor=successor)
+
+
+def test_the_keep_call_moves_to_the_newest_successor_at_another_key() -> None:
+    there = Successor("assumption/pg-v2", "s2", "a", "-", "-")
+    here = Successor("assumption/pg", "s3", "a", "-", "-")
+    note = Note(dep(0), EDGE, at(0), (_change(10, there), _change(20, here)))
+    assert keep_args("n", note) == KeepArgs(
+        "n", "decisions/db", "assumption/pg", "depends_on", "assumption/pg-v2"
+    )
+    in_place = Note(dep(0), EDGE, at(0), (_change(20, here),))
+    assert keep_args("n", in_place).successor_key is None
+
+
+def test_a_settled_note_lists_each_edge_change_once_with_every_row() -> None:
+    from server.memory.app.upstream_settle import settled_notes
+
+    changed = (_change(10), _change(20))
+    a, b = dep(0), v(0, "d1", mid="dep-b", key="decisions/db", agent="b")
+    out = settled_notes([Note(a, EDGE, at(0), changed), Note(b, EDGE, at(0), changed)])
+    assert [(n.upstream_key, n.change, n.changed_at) for n in out] == [
+        ("assumption/pg", "superseded", at(20))
+    ]
+    assert [r.agent for r in out[0].rows] == ["a", "b"]

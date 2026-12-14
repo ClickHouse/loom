@@ -100,11 +100,23 @@ async def test_a_revised_upstream_is_listed(store: Store, degraded: list) -> Non
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE, with_others=True)
     notes = found[DEP]
     assert notes.state == "changed"
-    entries, more = upstream.change_entries(notes)
+    entries, more = upstream.change_entries(notes, NS)
     assert more == 0 and len(entries) == 1
     entry = entries[0].model_dump(mode="json")
     assert entry["key"] == "assumption/pg" and entry["change"] == "revised"
     assert entry["changed_by"] == "human:a" and entry["version_then"] is not None
+    # The call that settles the note re-affirms this edge; the row was revised in place.
+    assert entry["keep_call"] == {
+        "op": "memory.link",
+        "arguments": {
+            "namespace": NS,
+            "from_key": "decisions/db",
+            "to_key": "assumption/pg",
+            "relation": "depends_on",
+            "reaffirm": True,
+            "successor_key": None,
+        },
+    }
     flag = upstream.upstream_flag(notes)
     assert flag is not None and (flag.key, flag.change, flag.more) == (
         "assumption/pg",
@@ -153,7 +165,7 @@ async def test_other_writers_rows_at_the_key_are_counted(store: Store) -> None:
     store.versions.append(ver("decisions/db", "dep-b", -10, "d1", agent="b"))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE, with_others=True)
     assert found[DEP].others == {("assumption/pg", "depends_on"): 1}
-    entries, _ = upstream.change_entries(found[DEP])
+    entries, _ = upstream.change_entries(found[DEP], NS)
     assert entries[0].also_settles_other_writers == 1
 
 

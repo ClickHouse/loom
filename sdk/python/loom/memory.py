@@ -2952,6 +2952,8 @@ class MemoryClient:
         run_id: str = "",
         weight: float = 1.0,
         tombstone: bool = False,
+        reaffirm: bool = False,
+        successor_key: str | None = None,
     ) -> dict[str, Any]:
         """Author an explicit edge between two memories (or entities).
 
@@ -2968,6 +2970,15 @@ class MemoryClient:
         `contradicts` between two live memories also opens a conflict
         (`conflict_opened` in the response). Pass `tombstone=True` to
         rescind a prior link.
+
+        A `depends_on` or `derived_from` edge raises a note on reads of the
+        `from_key` memory when the memory at `to_key` changes. Writing such an
+        edge again settles its note for every row at `from_key`, and the
+        response lists what it settled in `notes_settled`. `reaffirm=True`
+        writes the live edge again with its stored fields and author (only the
+        keys, `relation`, `reaffirm` and `successor_key` are sent);
+        `successor_key`, from an `upstream_changes` entry's `successor.key`,
+        moves the edge to the memory that replaced the upstream.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2975,13 +2986,23 @@ class MemoryClient:
             "from_key": from_key,
             "to_key": to_key,
             "relation": relation,
+        }
+        if reaffirm:
+            payload["reaffirm"] = True
+            if successor_key:
+                payload["successor_key"] = successor_key
+            return await self._agent.transport.post("/v1/memory.link", payload)
+        payload |= {
             "label": label,
             "explanation": explanation,
             "evidence": list(evidence or []),
             "confidence": float(confidence),
             "weight": float(weight),
-            "tombstone": bool(tombstone),
         }
+        if tombstone:
+            payload["tombstone"] = True
+        if successor_key:
+            payload["successor_key"] = successor_key
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
         return await self._agent.transport.post("/v1/memory.link", payload)

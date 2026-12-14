@@ -549,6 +549,10 @@ HTTP 409, raised as `server.core.errors.DefinitionNameTakenError`. 409 — anoth
 
 HTTP 422, raised as `server.core.errors.DefinitionPromotionRefusedError`. 422 — a definition is promoted only from its live namespace-wide row under a `definition/` key, to that same key, and a row of another type is never promoted under a `definition/` key. Category `input`, retryable: no.
 
+#### `DEPENDS_ON_NOT_LINKED`
+
+HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
 #### `DIRECTORY_RECONCILING`
 
 HTTP 409, raised as `server.core.errors.DirectoryReconcilingError`. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message… Category `capacity`, retryable: yes.

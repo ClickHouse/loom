@@ -264,7 +264,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "fits), one sentence of `explanation`, the concrete `evidence` "
         "behind it and your `confidence` in the relationship. from_key is "
         "the subject. `contradicts` between two memories also opens a "
-        "conflict for review. Pass `tombstone=True` to rescind a prior link."
+        "conflict for review. Pass `tombstone=True` to rescind a prior link. "
+        "`depends_on` and `derived_from` are watched (watches_upstream): when "
+        "the memory at to_key changes, reads of the from_key memory say so; "
+        "`from` is not a synonym. Writing an edge again whose upstream changed "
+        "(`reaffirm: true` keeps its stored fields; add `successor_key` from "
+        "upstream_changes to move it to what replaced the upstream), re-pointing "
+        "it or removing it settles its note; do that only on the user's answer. "
+        "If a reply's notes_settled is not empty and the user did not ask you to "
+        "settle, tell the user which upstream changes it cleared, so they can "
+        "re-check them. A key in upstream_not_live was replaced or removed: rest "
+        "on its successor_key instead. upstream_unknown: no memory has that key "
+        "yet; check it for a typo."
     ),
     "knowledge.add": (
         "WHAT: Ingest a document into the knowledge base for later "
@@ -972,10 +983,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "choose between options that matter later (a vendor, a design, a "
         "fix, a rollback). Give the category, the scenario as you saw it, "
         "your reasoning, the outcome you chose, the alternatives you "
-        "rejected and your confidence; name the memory_keys that caused or "
-        "influenced it. Loom stores a typed record, a searchable memory and "
-        "causal edges under one key. Re-recording the same category + "
-        "scenario supersedes the earlier decision (history is kept)."
+        "rejected and your confidence. caused_by and influenced_by name what "
+        "prompted or shaped it and are never flagged; depends_on names facts "
+        "that must stay true for it to hold, and when one changes the decision "
+        "is flagged. Loom stores a typed record, a searchable memory and "
+        "the edges under one key. Re-recording the same category + "
+        "scenario supersedes the earlier decision (history is kept). Naming a "
+        "depends_on key again, or recording a flagged decision again with new "
+        "text, settles its note; do that only on the user's answer. If a reply's "
+        "notes_settled is not empty and the user did not ask you to settle, tell "
+        "the user which upstream changes it cleared, so they can re-check them. "
+        "A key in upstream_not_live was replaced or removed: rest on its "
+        "successor_key instead. A key in depends_on_unknown was never written: "
+        "check it for a typo."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
@@ -985,9 +1005,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "precedents whose outcome was later recorded."
     ),
     "decision.chain": (
-        "Trace a decision's causal chain: upstream (what caused or influenced "
-        "it) and/or downstream (what it went on to cause), up to 4 hops over "
-        "the authored graph. Nodes that are decisions come with their record."
+        "Trace a decision's chain: upstream (what caused or influenced it, and "
+        "what it depends_on or is derived_from) and/or downstream (what it went "
+        "on to cause, and what rests on it), up to 4 hops over the authored "
+        "graph. Nodes that are decisions come with their record."
     ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "

@@ -638,37 +638,33 @@ async def _open_conflict_for_edge(org: str, namespace: str, from_key: str, to_ke
     return verdict == "conflict"
 
 
-async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
-    """Insert one row into loom.operator_edges, carrying its justification
-    (explanation / evidence / confidence / run_id) and a canonical verb; a
-    `contradicts` edge between two memories also opens a conflict."""
-
-    from server.auth.context import current_auth
+async def link_edge(row: dict[str, Any]) -> None:
+    """Insert one `loom.operator_edges` row: every edge write goes through here (a link, a
+    re-affirm, a re-point, a decision's premise)."""
     from server.core.ch import get_client
     from server.core.ch_writes import batched_insert_settings
-    from server.memory.domain.edge_relations import canonical_edge
 
-    ch = get_client()
-    author = ""
+    await get_client().insert("loom.operator_edges", [row], settings=batched_insert_settings())
+
+
+def edge_author() -> str:
+    """The calling token's subject, which an edge it writes names as its author; "" for
+    a caller with no auth context."""
+    from server.auth.context import current_auth
+
     try:
         auth = current_auth()
-        author = (auth.subject if auth else "") or ""
-    except Exception:  # noqa: BLE001 — background callers have no auth context
-        # Background callers (workers, CLI) may not have an auth context.
-        pass
+    except Exception:  # noqa: BLE001 — background callers (workers, CLI) have no auth context
+        return ""
+    return (auth.subject if auth else "") or ""
 
-    # An edge without a verb is a co-occurrence, which loom.entity_edges already records, and
-    # most authored edges arrive without one. Store the honest fallback and say so on the
-    # output, so the row can guide a read and the ledger can count the habit.
-    from_key, to_key, relation, relation_defaulted = canonical_edge(
-        input.from_key, input.to_key, input.relation
-    )
-    evidence = [
-        str(e).strip()[:_EDGE_EVIDENCE_ITEM_LIMIT] for e in (input.evidence or []) if str(e).strip()
-    ]
 
+def edge_row(
+    input: MemoryLinkInput, from_key: str, to_key: str, relation: str, author: str
+) -> dict[str, Any]:
+    """The `loom.operator_edges` row a call's own fields make."""
     now = naive_utc_now()
-    row = {
+    return {
         "org": input.org,
         "namespace": input.namespace,
         "from_key": from_key,
@@ -676,7 +672,11 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         "relation": relation,
         "label": input.label,
         "explanation": input.explanation.strip(),
-        "evidence": evidence,
+        "evidence": [
+            str(e).strip()[:_EDGE_EVIDENCE_ITEM_LIMIT]
+            for e in (input.evidence or [])
+            if str(e).strip()
+        ],
         "confidence": float(input.confidence),
         "weight": float(input.weight),
         "author": author,
@@ -684,22 +684,53 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         "created_at": now,
         "tombstoned_at": now if input.tombstone else None,
     }
-    await ch.insert("loom.operator_edges", [row], settings=batched_insert_settings())
 
-    conflict_opened = False
-    if relation == "contradicts" and not input.tombstone and from_key != to_key:
-        conflict_opened = await _open_conflict_for_edge(
-            input.org, input.namespace, from_key, to_key
-        )
-    return MemoryLinkOutput(
+
+async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
+    """Insert one row into loom.operator_edges, carrying its justification
+    (explanation / evidence / confidence / run_id) and a canonical verb; a
+    `contradicts` edge between two memories also opens a conflict. A watched edge
+    (`depends_on`, `derived_from`) and a re-affirm read the stored edges and the keys' rows
+    first, to answer what the write settles (`upstream_settle`)."""
+    from server.memory.app import upstream_settle
+    from server.memory.domain.edge_relations import canonical_edge
+    from server.memory.domain.upstream import watches_upstream
+
+    # An edge without a verb is a co-occurrence, which loom.entity_edges already records, and
+    # most authored edges arrive without one. Store the honest fallback and say so on the
+    # output, so the row can guide a read and the ledger can count the habit.
+    from_key, to_key, relation, relation_defaulted = canonical_edge(
+        input.from_key, input.to_key, input.relation
+    )
+    successor_key = input.successor_key or None
+    upstream_settle.refuse_fields(
+        reaffirm=input.reaffirm,
+        tombstone=input.tombstone,
+        to_key=to_key,
+        successor_key=successor_key,
+    )
+    row = edge_row(input, from_key, to_key, relation, edge_author())
+    out = MemoryLinkOutput(
         linked=not input.tombstone,
         from_key=from_key,
         to_key=to_key,
         relation=relation,
         confidence=float(input.confidence),
-        conflict_opened=conflict_opened,
         relation_defaulted=relation_defaulted,
     )
+    if input.reaffirm or watches_upstream(relation, from_key, row["run_id"]):
+        plan = await upstream_settle.plan_link(
+            row, reaffirm=input.reaffirm, successor_key=successor_key
+        )
+        for written in plan.writes:
+            await link_edge(written)
+        return out.model_copy(update=plan.answer)
+    await link_edge(row)
+    if relation == "contradicts" and not input.tombstone and from_key != to_key:
+        out.conflict_opened = await _open_conflict_for_edge(
+            input.org, input.namespace, from_key, to_key
+        )
+    return out
 
 
 async def handle_memory_assign_category(

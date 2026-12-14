@@ -1772,6 +1772,15 @@ type InventorySection = wire.InventorySection
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
 
+// KeepCall is a model used by Loom operations.
+type KeepCall = wire.KeepCall
+
+// KeepCallArguments is a model used by Loom operations.
+type KeepCallArguments = wire.KeepCallArguments
+
+// KeptOldEdge is a model used by Loom operations.
+type KeptOldEdge = wire.KeptOldEdge
+
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
@@ -3443,6 +3452,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
 
+// NotLive is a model used by Loom operations.
+type NotLive = wire.NotLive
+
 // ObserveCrystallizeInput is the request to observe.crystallize.
 type ObserveCrystallizeInput = wire.ObserveCrystallizeInput
 
@@ -4252,6 +4264,12 @@ type SessionRow = wire.SessionRow
 
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
+
+// SettledNote is a model used by Loom operations.
+type SettledNote = wire.SettledNote
+
+// SettledRow is a model used by Loom operations.
+type SettledRow = wire.SettledRow
 
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
