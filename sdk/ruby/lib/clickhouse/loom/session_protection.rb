@@ -34,7 +34,9 @@ module ClickHouse
     # - +mark+ returns only after the protected state is durably stored.
     # - The state only moves from clean to protected: a store has no reset.
     # - Neither method calls a client that holds the store. The client holds its lock
-    #   while it calls the store, so such a call raises ThreadError and sends nothing.
+    #   while it calls the store: a call from inside it that the client checks against
+    #   the store first (automatic_capture, see Client#call) raises ThreadError and is
+    #   not sent, and every other call is sent.
     module SessionProtection
       # The header a declaring client sends with every request, and its value.
       HEADER = "X-Loom-Session-Protection"
