@@ -1499,7 +1499,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.backlinks": (
         "What points at one memory: its version chain, the digests whose lineage "
-        "names it, typed links in and out, how many evidence turns support it, and "
+        "names it, typed links in and out, how many links of a live memory rest on it "
+        "(`dependents_total`), how many evidence turns support it, and "
         "the memories that share its entities. The inverse read; use it before "
         "superseding or deleting a key."
     ),
@@ -2317,7 +2318,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
-        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "gone, memories resting on a memory that changed since, open problem reports "
+        "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
@@ -2329,7 +2331,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "changed (`source_changed`) or is gone (`source_gone`); `entries` are waiting "
         "things that are not memory rows: a review names the item under stewardship and its "
         "state, a report its id (`ref`), kind and state, a correction its id (`ref`) and "
-        "state. `not_listed` names a kind that was not read, "
+        "state, an upstream change the resting memory, its writer and the change "
+        "(`upstream`), grouped by upstream key, newest change first, with `groups_total` "
+        "keys; `upstream_key` lists one key's. `not_listed` names a kind that was not read, "
         "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
@@ -2747,7 +2751,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
-        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "gone, memories resting on a memory that changed since, open problem reports "
+        "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
@@ -2760,8 +2765,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "whether the cited document changed or is gone. "
         "`entries` are waiting things that are not memory rows: a review names the "
         "item under stewardship and its state, a report its id "
-        "(`ref`), kind and state, a correction its id (`ref`) and state. `not_listed` names "
-        "a kind that was not read, by role or by a failed read; it has no total. "
+        "(`ref`), kind and state, a correction its id (`ref`) and state, an upstream "
+        "change the resting memory, its writer and the change (`upstream`). `not_listed` "
+        "names a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read. "
         "An item names its steward and who should act, and the runs its key was served to: "

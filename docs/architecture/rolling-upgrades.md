@@ -5372,7 +5372,20 @@ full stop covers it.
      `knowledge.inspect` `hidden_text` are absent from N-1's answers, and a client reads
      an absent field as not served. A rollback leaves the columns, which N-1 ignores.
 
-275. **A move carries its row's watched edges and keeps its notes** (the lineage marker
+275. **The worklist's upstream changes** (the `upstream_changed` kind and `upstream_key` of
+     `namespace.worklist`, `staleness.upstream_flagged`, `upstream_flagged_lower_bound`
+     and `upstream_edges` of `memory.health`, `dependents_total` of `memory.backlinks`):
+     nothing is gated, nothing is stored and no migration runs; every answer is read from
+     the edges and versions both builds write. N-1 does not know the kind: it names it
+     in `unknown_kinds` and answers no total for it, and
+     `loom worklist --kind upstream_changed` exits 1 on that answer. It names
+     `upstream_key` in `ignored_args`, and `APPLIED_FIELDS` names the field, so the
+     Python and TypeScript SDKs raise `NotAppliedError`. The three staleness fields and
+     `dependents_total` are absent from N-1's answers, and a client reads an absent field
+     as not served. A rollback leaves nothing behind; the mixed-version gate does not
+     check this rule.
+
+276. **A move carries its row's watched edges and keeps its notes** (the lineage marker
      `\nmoved:{...}` at the end of the destination's `source_trace`, `duplicate_of` on the
      tombstone of a `keep_redirect: false` move, and the move's new answer fields):
      nothing is gated and no migration runs. N-1 moves a row without the edges out of its

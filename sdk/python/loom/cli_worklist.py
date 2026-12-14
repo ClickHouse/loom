@@ -3,12 +3,15 @@
   loom worklist --namespace team
   loom worklist --namespace team --kind conflict --limit 20
   loom worklist --namespace team --kind proposal --window-days 7
+  loom worklist --namespace team --kind upstream_changed
+  loom worklist --namespace team --upstream runbooks/deploy
   loom worklist --namespace team --json
 
 Without `--kind` the command prints each kind `namespace.worklist` read for you, in the
 server's fixed order, on three lines: its name, how many things of it wait (`at least N`
-when the read stopped at a scan cap) and the role and the operation that settle it; why
-its rows wait; and the command to run next. That is the command that reads one row of
+when the read stopped at a scan cap) and, for `upstream_changed`, on how many changed
+upstream keys, and the role and the operation that settle it; why its rows wait; and the
+command to run next. That is the command that reads one row of
 the kind, or `loom call <operation>` on its settling operation where no command reads
 one, to which `--help` adds the operation's fields. Nothing is listed.
 
@@ -32,6 +35,18 @@ prints after its key whether the document it cites changed (`source_changed`) or
 kind's command takes; then its label when that says more, its state, what it names with
 the agent of a memory, for how long it has waited, and its steward.
 
+`--kind upstream_changed` lists the memories resting on an upstream key that changed
+after they were written or confirmed, under one header per upstream key: the key, how it
+changed, when and by whom, how many memories rest on it and the key that replaced it.
+Each memory prints its key, the relation of its link, its writer and how many rows of
+other writers at its key the same settle covers. Under it a `settle:` line is the
+`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory
+resting on the upstream, moved to the key that replaced it when one did. Under a memory
+whose upstream was retired or expired, a `remove:` line is the `call memory.link` that
+removes the link, for when the memory no longer rests on that upstream. Both are
+printed as the kind's command is. `--upstream KEY` lists the memories resting on that
+one key.
+
 `--window-days` sets the UTC days, today included, the served reads and the runs are
 counted over (1 to 90; default: the operation's).
 
@@ -46,8 +61,9 @@ printed on standard error after the text: the fields the server did not apply an
 part of the answer that is missing. With `--json` they are inside the answer.
 
 Exit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server
-does not know the kind `--kind` names, and when the server refuses the call. Exit 2,
-before any request, for a `--limit` or a `--window-days` outside its bounds.
+does not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when
+the server refuses the call. Exit 2, before any request, for a `--limit` or a
+`--window-days` outside its bounds.
 """
 
 from __future__ import annotations
@@ -66,6 +82,9 @@ from loom.cli_proposals import _age
 from loom.cli_stewardship import _session_flags
 
 OP = "namespace.worklist"
+UPSTREAM = "upstream_changed"
+# An upstream that left, or whose claim ended, may no longer hold what rests on it.
+_REMOVABLE = ("retired", "expired")
 
 # The command that reads one row of a kind: its words after the program, with `{ns}` for
 # the namespace, and what its header says about the placeholders besides REF. A kind
@@ -111,6 +130,9 @@ def add_parser(sub: Any) -> None:
     p.add_argument("--namespace", required=True, help="the namespace to read")
     p.add_argument("--kind", metavar="K", help="also list this kind's rows")
     p.add_argument(
+        "--upstream", metavar="KEY", help=f"list the {UPSTREAM} rows resting on this key"
+    )
+    p.add_argument(
         "--limit",
         type=_between(1, 100),
         metavar="N",
@@ -146,15 +168,24 @@ def _command_line(
     return _line(shlex.join([*program, *placed, *session]))
 
 
+def _upstreams(count: object) -> str:
+    """`count` changed upstream keys, in words."""
+    return f"{_line(count)} changed upstream{'' if count == 1 else 's'}"
+
+
 def _kind_lines(
     kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
-    """One kind: its name, its total, who settles it with which operation, why its rows
-    wait, then the command that reads one of them or, with none, settles one."""
-    name, total = _line(kind.get("kind")), _line(kind.get("total", 0))
-    settle_op = str(kind.get("settle_op") or "")
+    """One kind: its name, its total and, under `upstream_changed`, on how many changed
+    upstream keys, who settles it with which operation, why its rows wait, then the
+    command that reads one of them or, with none, settles one."""
+    name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
+    floor = "at least " if kind.get("capped") else ""
+    total = f"{floor}{_line(kind.get('total', 0))} waiting"
+    if kind.get("groups_total") is not None:
+        total += f" on {floor}{_upstreams(kind['groups_total'])}"
     lines = [
-        f"{name}: {'at least ' if kind.get('capped') else ''}{total} waiting,"
+        f"{name}: {total},"
         f" settled by {_line(kind.get('settle_role') or '-')} ({_line(settle_op or '-')})",
         f"  {_line(kind.get('reason') or '-')}",
     ]
@@ -222,19 +253,24 @@ def _runs_cell(item: Mapping[str, Any], answer: Mapping[str, Any]) -> str:
     return cell
 
 
+def _writer(row: Mapping[str, Any]) -> str:
+    """A row's writer: its agent, then its user and its session where it has one."""
+    writer = _line(row.get("agent") or "-")
+    for name, label in (("user_id", "user"), ("session_id", "session")):
+        if row.get(name) not in (None, "", "-"):
+            writer += f", {label} {_line(row[name])}"
+    return writer
+
+
 def _item_line(item: Mapping[str, Any], answer: Mapping[str, Any]) -> str:
     """One memory row: its key, the state its kind gives it, its writer, its key's
     served reads and its age; then who verified it, its key's runs and its steward, each
     when there is one."""
-    writer = _line(item.get("agent") or "-")
-    for name, label in (("user_id", "user"), ("session_id", "session")):
-        if item.get(name) not in (None, "", "-"):
-            writer += f", {label} {_line(item[name])}"
     cells = [_line(item.get("memory_key"))]
     # Only a row of changed evidence carries one: what happened to the document it cites.
     if item.get("state"):
         cells.append(_line(item["state"]))
-    cells.append(f"by {writer}")
+    cells.append(f"by {_writer(item)}")
     # With no served read recorded in the window, a count of 0 is not the row's own.
     if answer.get("served_recorded") is not False:
         cells.append(
@@ -313,6 +349,89 @@ def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[s
     return lines
 
 
+def _link_command(
+    fields: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
+) -> str:
+    """A `call memory.link` in `namespace` that sends `fields`, printed as the kind's
+    command is; a field that is None is left out. The fields follow the session flags,
+    out of the reach of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so
+    is a text that starts with `@`, which `loom call` would read as a file to send, and
+    one that holds a control character, which a terminal line shows escaped (`_line`)."""
+    words = [
+        f"{name}:={json.dumps(value)}"
+        if value is True or str(value).startswith("@") or not str(value).isprintable()
+        else f"{name}={value}"
+        for name, value in fields.items()
+        if value is not None
+    ]
+    command = _command_line(
+        program, namespace, session, ["call", "memory.link", "--namespace", "{ns}"]
+    )
+    return f"{command} {_line(shlex.join(words))}"
+
+
+def _member_lines(
+    entry: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
+) -> list[str]:
+    """One memory under its upstream: its key, its link's relation and its writer, then
+    the `settle:` command its entry's `keep_call` holds and, when its upstream left or
+    expired, a `remove:` command."""
+    change = entry["upstream"]
+    line = f"    {_line(entry.get('target_key'))}  {_line(change.get('relation'))}"
+    # Two copies at one key are two entries, told apart by the user and the session.
+    line += f"  by {_writer(entry)}"
+    if others := change.get("also_settles_other_writers"):
+        line += f"  (+{_line(others)} rows of other writers at this key)"
+    lines = [line]
+    if isinstance(call := change.get("keep_call"), Mapping):
+        keep = dict(call.get("arguments") or {})
+        # The call names the namespace the row lives in.
+        home = str(keep.pop("namespace", namespace))
+        lines.append(f"      settle: {_link_command(keep, program, home, session)}")
+    if change.get("change") in _REMOVABLE:
+        remove = {
+            "from_key": entry.get("target_key"),
+            "to_key": change.get("key"),
+            "relation": change.get("relation"),
+            "tombstone": True,
+        }
+        lines.append(f"      remove: {_link_command(remove, program, namespace, session)}")
+    return lines
+
+
+def _upstream_lines(
+    answer: Mapping[str, Any],
+    read: Mapping[str, Any],
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
+) -> list[str]:
+    """The `upstream_changed` entries under one header per upstream key, in the
+    server's order, each memory under it (`_member_lines`)."""
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for e in _mappings(answer.get("entries")):
+        if e.get("kind") == UPSTREAM:
+            groups.setdefault(str(e["upstream"]["key"]), []).append(e)
+    # A capped read's counts are floors.
+    floor = "at least " if read.get("capped") else ""
+    lines = [f"{UPSTREAM}: {len(groups)} of {floor}{_upstreams(read.get('groups_total') or 0)}"]
+    for key, members in groups.items():
+        up = max((e["upstream"] for e in members), key=lambda u: str(u.get("changed_at")))
+        head = f"  {_line(key)} {_line(up.get('change'))} {str(up.get('changed_at'))[:10]}"
+        # A retired or expired upstream names no writer.
+        if up.get("changed_by"):
+            head += f" by {_line(up['changed_by'])}"
+        resting = members[0].get("upstream_dependents_flagged")
+        rest = "memory rests" if resting == 1 else "memories rest"
+        head += f": {floor}{_line(resting)} {rest} on it"
+        if successor := up.get("successor"):
+            head += f"; replaced by {_line(successor.get('key'))}"
+        lines.append(head)
+        for e in members:
+            lines += _member_lines(e, program, namespace, session)
+    return lines
+
+
 def render(
     answer: Mapping[str, Any],
     kind: str | None,
@@ -330,7 +449,9 @@ def render(
         lines += ["not listed", *(_not_listed_line(k) for k in not_listed)]
     # A kind that was not read, or that the server does not know, has no rows to print.
     read = next((k for k in kinds if kind and k.get("kind") == kind), None)
-    if kind and read is not None:
+    if kind == UPSTREAM and read is not None:
+        lines += _upstream_lines(answer, read, program, namespace, session)
+    elif kind and read is not None:
         lines += _listed_lines(answer, kind, read.get("total", 0))
     return "\n".join(lines)
 
@@ -345,8 +466,12 @@ async def _call(
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom worklist`; a request that fails raises, as every command's does."""
+    # An upstream key names its kind; with another `--kind` the server refuses the call.
+    kind = args.kind or (UPSTREAM if args.upstream else None)
     # An empty list counts every kind and lists none.
-    body: dict[str, Any] = {"kinds": [args.kind] if args.kind else []}
+    body: dict[str, Any] = {"kinds": [kind] if kind else []}
+    if args.upstream:
+        body["upstream_key"] = args.upstream
     if args.limit is not None:
         body["limit"] = args.limit
     if args.window_days is not None:
@@ -356,13 +481,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         program = args.command.split()[:-1]
-        print(render(answer, args.kind, program, args.namespace, _session_flags(args)))
+        print(render(answer, kind, program, args.namespace, _session_flags(args)))
         # Standard output holds the worklist alone: what the answer says about itself
         # follows it on standard error. With `--json` the answer holds it.
         sys.stdout.flush()
         for note in notes(answer):
             print(note, file=sys.stderr)
-    if args.kind and args.kind in (answer.get("unknown_kinds") or []):
-        print(f"loom worklist: the server does not know the kind {args.kind!r}", file=sys.stderr)
+    if kind and kind in (answer.get("unknown_kinds") or []):
+        print(f"loom worklist: the server does not know the kind {kind!r}", file=sys.stderr)
         return 1
     return 0

@@ -68,4 +68,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
+    # No answer field proves it was applied: `ignored_args` alone tells.
+    "namespace.worklist": {"upstream_key": ""},
 }

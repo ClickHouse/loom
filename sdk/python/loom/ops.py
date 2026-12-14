@@ -7234,6 +7234,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.for_file": {"include_documents": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
+    "namespace.worklist": {"upstream_key": ""},
 }
 
 
@@ -20334,6 +20335,7 @@ class MemoryBacklinksOutput(TypedDict, total=False):
     digests: NotRequired[list["BacklinkDigest"]]
     links_in: NotRequired[list["BacklinkEdge"]]
     links_out: NotRequired[list["BacklinkEdge"]]
+    dependents_total: NotRequired[int]
     evidence_count: NotRequired[int]
     related: NotRequired[list["BacklinkRelated"]]
 
@@ -22185,6 +22187,9 @@ class MemoryHealthStaleness(TypedDict, total=False):
     event_flagged_lower_bound: NotRequired[bool]
     event_flagged_rows: NotRequired[list["EventStaleSample"]]
     event_coverage: NotRequired[list["EventCoverage"]]
+    upstream_flagged: NotRequired[Optional[int]]
+    upstream_flagged_lower_bound: NotRequired[bool]
+    upstream_edges: NotRequired[Optional[bool]]
 
 
 class EventStaleSample(TypedDict, total=False):
@@ -26967,6 +26972,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     window_days: NotRequired[int]
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
+    upstream_key: NotRequired[Optional[str]]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -26977,6 +26983,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     window_days: NotRequired[int]
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
+    upstream_key: NotRequired[Optional[str]]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -27007,6 +27014,7 @@ class WorklistKind(TypedDict, total=False):
     settle_role: Required[str]
     listing_role: NotRequired[str]
     capped: NotRequired[bool]
+    groups_total: NotRequired[Optional[int]]
 
 
 class WorklistItem(TypedDict, total=False):
@@ -27055,6 +27063,11 @@ class WorklistEntry(TypedDict, total=False):
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
     steward_problem: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    upstream: NotRequired[Optional["UpstreamChange"]]
+    upstream_changed_rows: NotRequired[Optional[int]]
+    upstream_dependents_flagged: NotRequired[Optional[int]]
 
 
 class WorklistNotListed(TypedDict, total=False):
