@@ -605,11 +605,7 @@ export function ProposalsPanel() {
         // or not one this caller decides here: the words of a code this build knows, else
         // the server's sentence.
         toast(
-          `Not decided: ${
-            decidedFirst(result, review.proposal)
-              ? DECIDED_FIRST
-              : (UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "it is no longer a proposal"))
-          }`,
+          `Not decided: ${UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "it is no longer a proposal")}`,
           "info",
         );
       else if (result?.status === "conflicted")
@@ -1334,20 +1330,10 @@ const UNDECIDED = new Map([
   ["not_rejected", "Not dropped, so there is nothing to bring back."],
 ]);
 
-const DECIDED_FIRST = "Someone decided it first.";
-
-/** Whether `result` judged another pending row of the key than `proposal`: the server picks
- *  the key's one pending row left, so this proposal left the queue before the call reached
- *  it. A key with no pending row answers `not_proposed`, worded below. */
-function decidedFirst(result: ProposalDecision | undefined, proposal: MemoryProposal): boolean {
-  return !!result?.memory_id && result.memory_id !== proposal.memory_id && result.code !== "not_proposed";
-}
-
 /** Why `proposal` was left undecided: the words of its result's code, or the server's
  *  sentence for a code this build does not know and for a server a release behind, which
  *  sends none. */
 function undecidedWords(result: ProposalDecision | undefined, proposal: MemoryProposal): string {
-  if (decidedFirst(result, proposal)) return DECIDED_FIRST;
   // The result names the key's newest row. Only when that is this proposal's own row did
   // someone decide it before this call reached it: another row holds the key once the
   // proposal is gone.

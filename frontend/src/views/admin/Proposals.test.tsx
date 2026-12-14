@@ -1098,28 +1098,6 @@ describe("ProposalsPanel", () => {
     );
   });
 
-  it("a review whose answer judged another row of its key says someone decided it first", async () => {
-    // Fails when the server's answer for the key's other row is worded as this proposal's.
-    const other = { ...P, memory_id: "m2", agent: "nightly-agent", content_sha256: "d".repeat(64) };
-    vi.mocked(api.decideProposals).mockResolvedValueOnce({
-      decided: 0,
-      results: [
-        {
-          memory_key: "deploy_window",
-          decided: false,
-          status: "proposed",
-          reason: "the text changed since it was read; read it again",
-          code: "changed",
-          memory_id: other.memory_id,
-        },
-      ],
-    });
-    await show([P, other]);
-    const dialog = await open();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Not decided: Someone decided it first.", "info"));
-  });
-
   it("offers no decision on a text that another listed proposal of its key lists", async () => {
     // Fails when a review sends, for the row it read, the hash the list serves for another
     // row of the key: the server decides that row, or neither.
@@ -1774,29 +1752,6 @@ describe("a batch of proposals", () => {
         "",
       ),
     );
-  });
-
-  it("a row whose answer judged another row of its key says someone decided it first", async () => {
-    // Fails when the server's answer for the key's other row is worded as this proposal's.
-    vi.mocked(api.decideProposals).mockResolvedValueOnce({
-      decided: 0,
-      results: [
-        {
-          memory_key: "deploy_window",
-          decided: false,
-          status: "proposed",
-          reason: "the text changed since it was read; read it again",
-          code: "changed",
-          memory_id: TWIN.memory_id,
-        },
-      ],
-    });
-    await show([P, TWIN]);
-    await userEvent.click(siblings()[0]);
-    const dialog = await plan("Reject");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 1 proposal" }));
-    expect(await within(dialog).findByText("Rejected 0 of 1")).toBeInTheDocument();
-    expect(item(dialog, "deploy_window")).toHaveTextContent("Someone decided it first.");
   });
 
   it("the result lists each undecided row with its words, and decided rows leave the selection", async () => {
