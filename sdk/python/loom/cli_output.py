@@ -56,6 +56,16 @@ def notes(answer: object) -> list[str]:
     ]
 
 
+def print_notes(*answers: object) -> None:
+    """After a command's output, on standard error: the lines of `notes` for each of
+    `answers`, in order, each line once. An answer that is `None` or holds neither key
+    prints nothing."""
+    # A script reads standard output alone, and reads it whole before these lines.
+    sys.stdout.flush()
+    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
+        print(note, file=sys.stderr)
+
+
 def report(cmd: str, e: Exception) -> None:
     """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's
     detail adds, then the hint of an answer withheld or of a call refused for want of a

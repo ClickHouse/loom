@@ -18,6 +18,8 @@ import httpx
 import pytest
 from loom import cli, cli_curator
 
+from tests.unit.cli_notes import NOTED, NOTES
+
 HASH = "ab" * 32
 
 
@@ -1103,10 +1105,11 @@ SENT = ("org", "namespace", "owner_email", "tags", "curator_mode")
 
 class _Registry:
     """A server that answers `namespace.get` with one row and keeps what each
-    `namespace.register` sent."""
+    `namespace.register` sent. The answer of a register carries the keys of `noted`."""
 
     def __init__(self, row: dict[str, Any]) -> None:
         self.row = row
+        self.noted: dict[str, Any] = {}
         self.calls: list[str] = []
         self.registered: list[dict[str, Any]] = []
 
@@ -1117,7 +1120,8 @@ class _Registry:
             return httpx.Response(200, json=self.row)
         assert op == "namespace.register", op
         self.registered.append(json.loads(request.content))
-        return httpx.Response(200, json={"registered": True, "namespace": "support"})
+        answer = {"registered": True, "namespace": "support", **self.noted}
+        return httpx.Response(200, json=answer)
 
 
 def _mode(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
@@ -1175,6 +1179,36 @@ def test_mode_sends_the_stored_owner_and_tags_back(
     assert (sent["owner_email"], sent["tags"]) == (STORED_ROW["owner_email"], STORED_ROW["tags"])
     # No other setting of the stored row is sent, so the server keeps each one.
     assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+def test_mode_prints_the_notes_of_the_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the answer of the register is dropped, so what it says the server did
+    not apply or could not read is not printed; when the notes change what is printed on
+    standard output; when the notes of the read, which is not printed, are printed; or
+    when a dry run, which sends nothing, prints a note."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    plain = _mode(capsys, "assist", "--apply")
+    wire.row = {**STORED_ROW, "degraded": ["the read"]}
+    wire.noted = NOTED
+    assert _mode(capsys, "assist", "--apply") == (0, plain[1], NOTES)
+    code, _, err = _mode(capsys, "assist")
+    assert (code, err) == (0, "")
+    assert len(wire.registered) == 2
+
+
+def test_mode_exits_1_when_the_server_did_not_apply_the_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that answers 200 and names `curator_mode` among the fields it
+    did not apply is reported as a success: the command would say the mode was set on a
+    namespace whose mode did not change. The `sent:` line stays: it says what was sent."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    wire.noted = {"ignored_args": ["curator_mode"]}
+    code, out, err = _mode(capsys, "assist", "--apply")
+    assert (code, err) == (1, "not applied by the server: curator_mode\n")
+    assert _printed_row(out)[1] == "sent: the curator mode is assist"
 
 
 def test_mode_refuses_a_word_outside_the_set_and_a_namespace_with_no_row(
@@ -1638,9 +1672,11 @@ class _Asker:
     """A server that lists the pending proposals under the keys asked for and answers a
     request for opinions with its plan: every id asked about but the ones in
     `passed_over`. It keeps each op called and each body. `refusal`, when set, answers
-    the request instead, with status 409."""
+    the request instead, with status 409. `noted` holds, by operation, the keys its
+    answer carries beside its fields."""
 
     def __init__(self) -> None:
+        self.noted: dict[str, dict[str, Any]] = {}
         self.pending = PENDING
         self.passed_over = {ID_PAYROLL: ("sensitive", "Marked or read as sensitive")}
         self.usd: float | None = 0.0042
@@ -1657,12 +1693,13 @@ class _Asker:
         if op == "memory.proposals":
             self.listed.append(body)
             rows = [p for p in self.pending if p["memory_key"] in body["memory_keys"]]
-            return httpx.Response(200, json={"proposals": rows, "next_cursor": self.next_cursor})
+            listing = {"proposals": rows, "next_cursor": self.next_cursor}
+            return httpx.Response(200, json={**listing, **self.noted.get(op, {})})
         assert op == "curator.opinions_request", op
         self.requests.append(body)
         if self.refusal is not None:
             return httpx.Response(409, json={"detail": self.refusal})
-        return httpx.Response(200, json=self.answer(body))
+        return httpx.Response(200, json={**self.answer(body), **self.noted.get(op, {})})
 
     def answer(self, body: dict[str, Any]) -> dict[str, Any]:
         keys = {p["memory_id"]: p["memory_key"] for p in self.pending}
@@ -1917,6 +1954,26 @@ def test_json_prints_the_answer_alone(asker: _Asker, capsys: pytest.CaptureFixtu
     printed = capsys.readouterr()
     assert json.loads(printed.out)["request_id"] == REQUEST_ID
     assert printed.err == ""
+
+
+def test_opinions_prints_the_notes_after_the_plan_and_none_with_json(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the plan or the filed request is printed without what its answer says
+    the server did not apply or could not read; when the notes change the lines printed;
+    when the notes of the listing that resolves the keys, which is not printed, are
+    printed; or when `--json`, whose answer holds both keys, prints them again."""
+    plan = _opinions(capsys, *ALL_KEYS)
+    filed = _opinions(capsys, *ALL_KEYS, "--apply")
+    asker.noted = {
+        "curator.opinions_request": NOTED,
+        "memory.proposals": {"degraded": ["the listing"]},
+    }
+    assert _opinions(capsys, *ALL_KEYS) == (0, plan[1], NOTES)
+    assert _opinions(capsys, *ALL_KEYS, "--apply") == (0, filed[1], NOTES)
+    code, out, err = _opinions(capsys, *ALL_KEYS, "--apply", "--json")
+    answer = json.loads("\n".join(out))
+    assert (code, err) == (0, "") and {name: answer[name] for name in NOTED} == NOTED
 
 
 def test_the_opinions_help_says_what_is_sent_and_that_nothing_is_without_apply(

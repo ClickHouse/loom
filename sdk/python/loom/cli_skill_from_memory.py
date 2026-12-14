@@ -76,7 +76,7 @@ def fault(args: argparse.Namespace) -> str:
 
 def command(args: argparse.Namespace, replaced: dict[str, Any]) -> str:
     """The command that saves the draft this run planned: every flag given, each value
-    quoted for a shell."""
+    quoted for a shell, then the session options the run was given."""
     parts = ["loom", "skill", "save"]
     for value in args.from_memory:
         parts += ["--from-memory", value]
@@ -89,7 +89,7 @@ def command(args: argparse.Namespace, replaced: dict[str, Any]) -> str:
     parts.append("--apply")
     if replaced:
         parts += ["--expected-revision", str(replaced["revision"])]
-    return shlex.join(parts)
+    return shlex.join(parts) + cli_skill._repeated_session(args)
 
 
 def draft_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:

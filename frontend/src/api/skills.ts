@@ -345,6 +345,25 @@ export interface SkillNote {
   message: string;
 }
 
+/** The longest note a save, a fork and a decision take, in characters. */
+export const SKILL_NOTE_MAX = 500;
+/** The most entries a save's `evidence` holds. */
+export const SKILL_EVIDENCE_MAX = 50;
+/** The longest id of an evidence entry. */
+export const SKILL_EVIDENCE_ID_MAX = 128;
+
+/** How a save's refusal of one evidence entry starts: the number is the entry's place in
+ *  the list as sent, counted from 1. The refusal carries the place in no field. */
+export const EVIDENCE_REFUSAL_AT = /^evidence entry (\d+) /;
+
+/** The place, counted from 1 in the `evidence` list as sent, of the entry a save's refusal
+ *  names; 0 for a note that is no such refusal, or whose sentence names no place. */
+export function evidencePosition(note: SkillNote): number {
+  if (note.code !== "evidence_unreadable") return 0;
+  const at = EVIDENCE_REFUSAL_AT.exec(note.message);
+  return at ? Number(at[1]) : 0;
+}
+
 /** An operation or MCP tool the folder's text names, at its first mention. */
 export interface SkillOperation {
   name: string;
@@ -353,6 +372,15 @@ export interface SkillOperation {
   known: boolean;
   path: string;
   line: number;
+  /** The least role a call needs, as the server names it (`VIEWER`, `WRITER`, `ADMIN`,
+   *  `ORG_ADMIN`, `PLATFORM_ADMIN`); empty for a name the build does not hold and for a tool
+   *  no operation owns. */
+  required_role?: string;
+  /** How MCP serves it: `tool`, `loom_op` or `none`; empty for a name the build does not
+   *  hold. A later build may answer another. */
+  mcp?: string;
+  /** The MCP toolsets whose listing carries it. */
+  toolsets?: string[];
 }
 
 export interface SkillCheckResponse {
@@ -441,12 +469,13 @@ export interface SkillSaveResponse {
 /** POST /v1/skill.save: the files as the next draft revision of the namespace's skill
  *  named in their frontmatter. `expectedRevision` is the latest revision the writer saw,
  *  0 for a skill the namespace does not hold. The body names no source. `evidence` is the
- *  whole list the new revision names; a save without it names none. */
+ *  whole list the new revision names; a save without it names none. `note` is what the
+ *  writer says of the revision, stored with it and shown in the skill's history. */
 export async function saveSkill(
   id: Pick<Identity, "org" | "namespace">,
   files: SkillFile[],
   expectedRevision: number,
-  opts: { evidence?: SkillEvidence[] } & RequestOpts = {},
+  opts: { evidence?: SkillEvidence[]; note?: string } & RequestOpts = {},
 ): Promise<SkillSaveResponse> {
   return post<SkillSaveResponse>(
     "/v1/skill.save",
@@ -456,6 +485,7 @@ export async function saveSkill(
       files,
       expected_revision: expectedRevision,
       ...(opts.evidence ? { evidence: opts.evidence } : {}),
+      ...(opts.note ? { note: opts.note } : {}),
     },
     opts.signal,
   );
@@ -469,14 +499,15 @@ export interface SkillForkResponse extends SkillSaveResponse {
 /** POST /v1/skill.fork: the published revision of the skill `name` of `fromNamespace` as
  *  the next draft revision of the skill of that name in `id.namespace`. The server reads
  *  the files: the body sends none. `expectedRevision` is the latest revision of the target's
- *  skill the caller saw, 0 when the namespace holds none. An original the caller cannot
- *  fork answers one 404, whatever the reason. */
+ *  skill the caller saw, 0 when the namespace holds none. `note` is what the writer says of
+ *  the fork, stored with its revision. An original the caller cannot fork answers one 404,
+ *  whatever the reason. */
 export async function forkSkill(
   id: Pick<Identity, "org" | "namespace">,
   fromNamespace: string,
   name: string,
   expectedRevision: number,
-  opts: RequestOpts = {},
+  opts: { note?: string } & RequestOpts = {},
 ): Promise<SkillForkResponse> {
   return post<SkillForkResponse>(
     "/v1/skill.fork",
@@ -486,6 +517,7 @@ export async function forkSkill(
       from_namespace: fromNamespace,
       name,
       expected_revision: expectedRevision,
+      ...(opts.note ? { note: opts.note } : {}),
     },
     opts.signal,
   );
@@ -607,6 +639,11 @@ export interface SkillUsageResponse {
   statement: string;
   skills: SkillUsage[];
 }
+
+/** The windows the Fetches tab offers, in days. */
+export const SKILL_USAGE_WINDOWS = [7, 30, 90] as const;
+/** The window a skill's page opens on: the server's default. */
+export const SKILL_USAGE_DEFAULT_DAYS = 30;
 
 export interface SkillUsageOpts {
   /** Report this skill alone. */

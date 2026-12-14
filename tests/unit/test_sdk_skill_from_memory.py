@@ -136,6 +136,22 @@ def test_the_printed_command_quotes_its_values(
     assert [r["revision"] for r in server.store.rows] == [1]
 
 
+def test_the_printed_command_ends_with_the_session_options(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a plan prints leaves out the `--org` and `--server` the plan
+    was read with: run as printed, it would save the draft on the default profile's
+    server, under the org of its token."""
+    _three(server)
+    session = ["--org", "dev", "--server", "http://example.invalid"]
+    assert _save(*session) == 0
+    printed = capsys.readouterr().out.splitlines()[-1]
+    assert printed.endswith(" --apply --org dev --server http://example.invalid")
+    parser = cli.build_parser()
+    again = parser.parse_args(shlex.split(printed)[1:])
+    assert (again.org, again.server, again.apply) == ("dev", "http://example.invalid", True)
+
+
 def test_the_printed_command_names_the_revision_it_replaces(
     server: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

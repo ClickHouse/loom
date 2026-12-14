@@ -239,6 +239,85 @@ describe("Check a folder", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  // Fails if a row does not say the role a call needs, hides that MCP does not serve the
+  // name, leaves out the toolsets that list it, words a served name as not served, or
+  // draws a role for a name the build does not hold.
+  it("marks the role, the MCP reach and the toolsets of each operation", async () => {
+    vi.mocked(checkSkill).mockResolvedValue({
+      ...ACCEPTED,
+      operations: [
+        {
+          name: "memory.set",
+          kind: "op",
+          known: true,
+          path: "SKILL.md",
+          line: 4,
+          required_role: "WRITER",
+          mcp: "tool",
+          toolsets: ["all", "core"],
+        },
+        {
+          name: "admin/token.mint",
+          kind: "op",
+          known: true,
+          path: "SKILL.md",
+          line: 6,
+          required_role: "ORG_ADMIN",
+          mcp: "none",
+          toolsets: [],
+        },
+        {
+          name: "memory.health",
+          kind: "op",
+          known: true,
+          path: "SKILL.md",
+          line: 8,
+          required_role: "VIEWER",
+          mcp: "loom_op",
+          toolsets: [],
+        },
+        {
+          name: "memory.teleport",
+          kind: "op",
+          known: false,
+          path: "SKILL.md",
+          line: 9,
+          required_role: "",
+          mcp: "",
+          toolsets: [],
+        },
+      ],
+    });
+    render(<CheckFolder />);
+    pick([picked("deploy-notes/SKILL.md")]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    const named = within(await within(dialog).findByRole("list", { name: "Operations it names" })).getAllByRole(
+      "listitem",
+    );
+    expect(named.map((row) => row.textContent)).toEqual([
+      "memory.setneeds writerin toolsets: all, coreSKILL.md:4",
+      "admin/token.mintneeds org adminNot served over MCPSKILL.md:6",
+      "memory.healthneeds viewerSKILL.md:8",
+      "memory.teleportSKILL.md:9not held by this server's build",
+    ]);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if an answer that carries none of the three fields draws a word for them.
+  it("draws a row as before when the answer carries none of the three", async () => {
+    vi.mocked(checkSkill).mockResolvedValue({
+      ...ACCEPTED,
+      operations: [{ name: "memory.search", kind: "op", known: true, path: "SKILL.md", line: 4 }],
+    });
+    render(<CheckFolder />);
+    pick([picked("deploy-notes/SKILL.md")]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    const named = within(await within(dialog).findByRole("list", { name: "Operations it names" })).getAllByRole(
+      "listitem",
+    );
+    expect(named.map((row) => row.textContent)).toEqual(["memory.searchSKILL.md:4"]);
+  });
+
   // Fails if a code in the map is drawn without the link to its docs section, if the link
   // leads to another section, or if a code outside the map gains a link.
   it("links a finding to its docs section", async () => {

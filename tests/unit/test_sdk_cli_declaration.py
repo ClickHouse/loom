@@ -1,9 +1,11 @@
 """When the SDK's `loom` commands declare session protection: the rule's table, the
 capsule a declaring command holds and removes, the hint an undeclared call prints, and
-that every command's agent takes the options."""
+that every command's agent takes the options. Then what every command of the SDK's CLI
+holds to: one that chooses between text and JSON prints the server's notes."""
 
 from __future__ import annotations
 
+import argparse
 import ast
 import io
 import stat
@@ -321,6 +323,215 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
     # `call`, `token`, `connect` and `pointers`, and the four command modules' sessions.
     assert len(built) >= 8
     assert bare == []
+
+
+# The functions that choose between text and JSON and never reach `cli_output.notes`,
+# each with why its output needs none.
+_NO_NOTES = {
+    "cli_docs.text_out": "chooses the stream of one line and prints no answer",
+    "cli_instructions._check": "compares local files and holds no answer",
+    "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_stewardship._usage_error": "a refusal made before any request",
+    # The text of these prints an answer without its notes. The list only shrinks: a
+    # function leaves it when its command prints them.
+    **dict.fromkeys(
+        (
+            "cli_apply_everywhere._run",
+            "cli_docs.run_enable",
+            "cli_docs_check._check_checkout",
+            "cli_docs_check._check_stored",
+            "cli_docs_covering._run_changed",
+            "cli_docs_covering.run_covering",
+            "cli_docs_files._cat_lines",
+            "cli_docs_files._replaced",
+            "cli_docs_files.run_cat",
+            "cli_docs_files.run_grep",
+            "cli_docs_hidden._count",
+            "cli_docs_hidden._say",
+            "cli_docs_hidden.run_recheck",
+            "cli_docs_marks._confirm_commit",
+            "cli_docs_marks._confirm_one",
+            "cli_docs_marks._report",
+            "cli_docs_marks.run_stale",
+            "cli_history._changes",
+            "cli_history._list",
+            "cli_history.run_amend",
+            "cli_history.run_changes",
+            "cli_history.run_coverage",
+            "cli_history.run_document",
+            "cli_history.run_document_search",
+            "cli_history.run_kind",
+            "cli_history.run_list",
+            "cli_history.run_list_kind",
+            "cli_history.run_search",
+            "cli_memory._apply",
+            "cli_memory._print_results",
+            "cli_memory._run_consolidate",
+            "cli_memory._run_consolidate_preview",
+            "cli_memory._run_preview",
+            "cli_user_corrections._run",
+        ),
+        "its text prints an answer without the notes",
+    ),
+}
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _imported(nodes: Any) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    """What the `from loom...` imports among `nodes` bind: a name to the module and the
+    name it is there (`from loom.cli_x import name`), and a name to the module it is
+    (`from loom import cli_x`)."""
+    names: dict[str, tuple[str, str]] = {}
+    modules: dict[str, str] = {}
+    for node in nodes:
+        if not isinstance(node, ast.ImportFrom) or node.level:
+            continue
+        for alias in node.names:
+            bound = alias.asname or alias.name
+            if node.module == "loom":
+                modules[bound] = alias.name
+            elif (node.module or "").startswith("loom."):
+                names[bound] = (str(node.module).removeprefix("loom."), alias.name)
+    return names, modules
+
+
+def _reads_json(function: _Function) -> bool:
+    """Whether the function, its nested functions included, reads `args.json`."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Attribute) and node.attr == "json":
+            if isinstance(node.value, ast.Name) and node.value.id == "args":
+                return True
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr":
+            first, second = (*node.args, None, None)[:2]
+            if getattr(first, "id", "") == "args" and getattr(second, "value", "") == "json":
+                return True
+    return False
+
+
+def _references(
+    module: str, function: _Function, tree: ast.Module, functions: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The functions of the CLI's modules `function` names: each name it loads and does
+    not bind itself that is a top-level function of its module or one imported from
+    another, and each `cli_x.name` of a module it imported."""
+    top_names, top_modules = _imported(tree.body)
+    own_names, own_modules = _imported(ast.walk(function))
+    names, modules = {**top_names, **own_names}, {**top_modules, **own_modules}
+    bound = {
+        arg.arg
+        for node in ast.walk(function)
+        if isinstance(node, ast.arguments)
+        for arg in (*node.posonlyargs, *node.args, *node.kwonlyargs, node.vararg, node.kwarg)
+        if arg is not None
+    }
+    bound |= {
+        node.id
+        for node in ast.walk(function)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+    found: set[tuple[str, str]] = set()
+    for node in ast.walk(function):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in bound:
+            if (module, node.id) in functions:
+                found.add((module, node.id))
+            elif node.id in names:
+                found.add(names[node.id])
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id not in bound and node.value.id in modules:
+                found.add((modules[node.value.id], node.attr))
+    return found
+
+
+def test_every_function_that_chooses_text_or_json_reaches_the_notes() -> None:
+    """Fails when a function of the SDK's CLI reads `args.json`, so it prints an op's
+    answer as text or as JSON, and no function it names leads to `cli_output.notes`: a
+    person who runs that command is not told what the server did not apply or could not
+    read. Fails too when `_NO_NOTES` names a function that is gone or that reaches the
+    notes."""
+    trees = {
+        path.stem: ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
+    }
+    held = {
+        (module, node.name): node
+        for module, tree in trees.items()
+        for node in tree.body
+        if isinstance(node, _Function)
+    }
+    edges = {
+        (module, name): _references(module, node, trees[module], set(held))
+        for (module, name), node in held.items()
+    }
+
+    def reaches(start: tuple[str, str]) -> bool:
+        seen: set[tuple[str, str]] = set()
+        todo = [start]
+        while todo:
+            at = todo.pop()
+            if at == ("cli_output", "notes"):
+                return True
+            if at not in seen:
+                seen.add(at)
+                todo += edges.get(at, ())
+        return False
+
+    silent = {
+        f"{module}.{name}"
+        for (module, name), node in held.items()
+        if _reads_json(node) and not reaches((module, name))
+    }
+    assert sorted(silent - set(_NO_NOTES)) == [], "print the notes (cli_output.print_notes)"
+    assert sorted(set(_NO_NOTES) - silent) == [], "gone, or it reaches the notes: remove it"
+
+
+# The commands with no `--json`, each with what it prints of an answer's notes.
+_NO_JSON = {
+    "call": "prints the answer as JSON, then the line of ignored fields",
+    "login": "signs in and prints no op's answer",
+    "logout": "signs out and prints no op's answer",
+    "whoami": "prints the stored session as JSON",
+    "token create": "an account route, printed as JSON",
+    "token list": "an account route, printed as JSON",
+    "token revoke": "an account route, printed as JSON",
+    "connect": "prints one link and nothing else of the answer",
+    "pointers": "the SDK method returns the block's text and not the answer",
+    "git-hook install": "local",
+    "git-hook uninstall": "local",
+    "git-hook status": "local",
+    "rename-plan": "prints the reply as JSON",
+    "curator mode": "prints the row it sends, then the notes of the write",
+    "curator reminders": "prints the row it sends, then the notes of the write",
+    "copy-rule schedule": "prints the notes through cli_copy_rule._show",
+}
+
+
+def _leaves(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> Any:
+    """Each command of `parser` that has no subcommand, as its words and its parser; an
+    alias is its command, once."""
+    groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    if not groups:
+        yield " ".join(path), parser
+    seen: set[int] = set()
+    for group in groups:
+        for name, child in group.choices.items():
+            if id(child) not in seen:
+                seen.add(id(child))
+                yield from _leaves(child, (*path, name))
+
+
+def test_every_command_without_json_says_how_it_prints_the_notes() -> None:
+    """Fails when a command of the SDK's CLI has no `--json` and `_NO_JSON` does not say
+    what it prints of an answer's notes, and when the table names a command that is gone
+    or that takes `--json`: with the option, the function that reads it is held to the
+    notes by the test above."""
+    bare = {
+        name
+        for name, parser in _leaves(cli.build_parser())
+        if "--json" not in parser._option_string_actions
+    }
+    assert sorted(bare - set(_NO_JSON)) == [], "name the command in _NO_JSON with its reason"
+    assert sorted(set(_NO_JSON) - bare) == [], "gone, or it takes --json: remove it"
 
 
 def _printed() -> str:

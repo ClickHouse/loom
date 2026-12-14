@@ -26,6 +26,14 @@ import { errorLine, toastCommitted } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
+import {
+  definitionsAtLine,
+  NO_DEFINITIONS_THEN,
+  NOT_ANSWERED,
+  RETURN_TO_TODAY,
+  TODAYS_NAMES,
+  WITHHELD_WORDS,
+} from "../../lib/pastTimeWords";
 import { kindLabel, stateLabel, stateTone } from "../../lib/reportWords";
 import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
@@ -38,6 +46,7 @@ import { SkeletonCard, TableSkeleton } from "../../components/Skeleton";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { DateRange, type DayRange } from "../../components/DateRange";
 import { appliesTo } from "../../components/GuidanceLabel";
+import { PastTimeControl, usePastTime } from "../../components/PastTimeControl";
 import { toast, toastError } from "../../components/Toast";
 import { ReportProblemButton } from "../../flows/ReportProblemButton";
 
@@ -134,10 +143,20 @@ const keyAfter = ({ key, keyed }: Winner) => keyed && <span className="font-mono
 const servedBy = (names: string[]) =>
   `${names.map((n) => `"${n}"`).join(", ")} ${names.length === 1 ? "is" : "are"} served by`;
 
-/** A definition's status badge and, under it, what the status asks of the reader. A memo
- *  over the entry, which is the same object between reads: Click UI's Badge measures its
- *  text on every render. */
-const Status = memo(function Status({ entry, ceiling }: { entry: DefinitionEntry; ceiling: number }) {
+/** A definition's status badge and, under it, what the status asks of the reader. With
+ *  `then` the list is of a record time: a lapsed row says why and not what brings it back,
+ *  which is advice about today, and a row with no verdict is a copy whose text matches a
+ *  deletion, shown by the withheld words with no badge. A memo over the entry, which is the
+ *  same object between reads: Click UI's Badge measures its text on every render. */
+const Status = memo(function Status({
+  entry,
+  ceiling,
+  then,
+}: {
+  entry: DefinitionEntry;
+  ceiling: number;
+  then: boolean;
+}) {
   if (entry.capped)
     return (
       <div className="min-w-0">
@@ -146,15 +165,12 @@ const Status = memo(function Status({ entry, ceiling }: { entry: DefinitionEntry
       </div>
     );
   if (entry.verdict === "governed") return <Badge text="Governed" state="success" size="sm" />;
+  if (then && entry.verdict === null) return <span className="text-xs text-text-muted">{WITHHELD_WORDS}</span>;
   const lapse = LAPSE[entry.lapse_reason ?? ""];
   return (
     <div className="min-w-0">
       <Badge text="Lapsed" state="warning" size="sm" />
-      {lapse && (
-        <div className="text-xs text-text-muted">
-          {lapse.why} {lapse.next}
-        </div>
-      )}
+      {lapse && <div className="text-xs text-text-muted">{then ? lapse.why : `${lapse.why} ${lapse.next}`}</div>}
     </div>
   );
 });
@@ -716,6 +732,9 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
  * `term` filters the read to the one name it holds: a line above the list says so, with
  * the button that drops it (`onClearTerm`). A server that did not apply the filter
  * answered every name, and the line says that instead.
+ *
+ * The read takes no time. With `todays` the list under it is of a record time, and a line
+ * under the heading says these names and definitions are today's.
  */
 function DisputesSection({
   reason,
@@ -728,6 +747,7 @@ function DisputesSection({
   onAllowed,
   term,
   onClearTerm,
+  todays = false,
 }: {
   reason: string | null;
   setReason: string | null;
@@ -739,6 +759,7 @@ function DisputesSection({
   onAllowed?: () => void;
   term: string | null;
   onClearTerm?: () => void;
+  todays?: boolean;
 }) {
   const identity = useIdentity();
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -797,6 +818,7 @@ function DisputesSection({
         level={2}
         caption={found > 0 ? `${fmtInt(found)} found` : undefined}
       />
+      {todays && !reason && <p className="m-0 mb-2 text-sm text-text-muted">{TODAYS_NAMES}</p>}
       {term && !reason && (
         <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <p className="m-0 min-w-0 wrap-anywhere" role="status">
@@ -980,6 +1002,12 @@ function DisputesSection({
  * `onAllowed` hears of each decision an admin records that two definitions both apply.
  * `term` is the name the differing names are filtered to, and `onClearTerm` drops it; the
  * list of shared definitions is not filtered.
+ *
+ * A caller who reads the list can read it as recorded at another time, kept in the address
+ * (`?known_as_of=`) with the time the memory drawer's History reads at. The list is then
+ * the one shared then and the panel takes no edit: each edit control stays in view with the
+ * reason to return to today. The differing names stay today's and say so. An answer for a
+ * time that carries no coverage is today's list: none of it is shown.
  */
 export function DefinitionsPanel({
   listReason,
@@ -1007,18 +1035,28 @@ export function DefinitionsPanel({
   // Recording that two definitions both apply, or that they disagree, is an admin's decision.
   const allowReason = callReason("conflicts.resolve", roleRead, whoami, identity.namespace);
   const withdrawReason = callReason("conflicts.allowlist_remove", roleRead, whoami, identity.namespace);
-  const [list, setList] = useState<DefinitionList | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  // The record time the list is read at; a caller who cannot read the list has none.
+  const [time, setTime] = usePastTime();
+  const at = listReason ? null : time.knownAsOf;
+  // While the list is of then, every edit is off, whatever the caller's role.
+  const readOnly = at === null ? null : RETURN_TO_TODAY;
+  // The last answer and the last failure, each with the time it answers. Compared in
+  // render, so neither is drawn under another time while the next read is out.
+  const [held, setHeld] = useState<{ at: string | null; list: DefinitionList } | null>(null);
+  const list = held !== null && held.at === at ? held.list : null;
+  const [failed, setFailed] = useState<{ at: string | null; error: unknown } | null>(null);
+  const error = failed !== null && failed.at === at ? failed.error : null;
   const [reload, setReload] = useState(0);
   // The read asked for, and the one the rows on screen answer. Compared in render, so a
   // change and the drawer's close that land in one update find the list being read.
-  const asked = `${reload}/${memoriesVersion}`;
+  const asked = `${reload}/${memoriesVersion}/${at ?? ""}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const reading = !listReason && answered !== asked;
   // The same for the differing names, whose section reports the version it answered at.
   const [compared, setCompared] = useState<number | null>(null);
   const comparing = !disputesReason && compared !== memoriesVersion;
   const panel = useRef<HTMLDivElement>(null);
+  const timeBox = useRef<HTMLDivElement>(null);
 
   useAbortableEffect(
     (signal, live) => {
@@ -1027,14 +1065,31 @@ export function DefinitionsPanel({
         setAnswered(null);
         return;
       }
-      setError(null);
-      listDefinitions({ org: identity.org, namespace: identity.namespace }, { signal })
-        .then((r) => live() && setList(r))
-        .catch((e) => live() && setError(e))
+      setFailed(null);
+      listDefinitions({ org: identity.org, namespace: identity.namespace }, { signal, known_as_of: at })
+        .then((r) => {
+          if (!live()) return;
+          // An answer for a time without coverage is today's list, from a server that did
+          // not read the time: none of it is kept.
+          if (at !== null && !r.coverage) setFailed({ at, error: NOT_ANSWERED });
+          else setHeld({ at, list: r });
+        })
+        .catch((e) => live() && setFailed({ at, error: e }))
         .finally(() => live() && setAnswered(asked));
     },
-    [identity.org, identity.namespace, reload, memoriesVersion, listReason],
+    [identity.org, identity.namespace, reload, memoriesVersion, listReason, at],
   );
+
+  // Today is drawn only while a time is chosen, so pressing it removes the button that
+  // held the focus: the time field takes it. Not under the open drawer, whose History has
+  // its own Today: the drawer keeps the focus.
+  const wasAt = useRef(at);
+  useEffect(() => {
+    const before = wasAt.current;
+    wasAt.current = at;
+    if (before !== null && at === null && !inspectedMemoryKey && document.activeElement === document.body)
+      timeBox.current?.querySelector("input")?.focus();
+  }, [at]);
 
   const definitions = list?.definitions ?? NONE;
   const {
@@ -1062,10 +1117,10 @@ export function DefinitionsPanel({
     [definitions, terms, repeated],
   );
   // Whether the definition under a key is governed, as the shared list on screen says; null
-  // when it does not say: the list is not read, or holds the key unchecked or not at all
-  // while more are shared than it lists.
+  // when it does not say: the list is not read, is the list of another time, or holds the
+  // key unchecked or not at all while more are shared than it lists.
   const governed = (key: string) => {
-    if (listReason || error || list === null) return null;
+    if (listReason || at !== null || error || list === null) return null;
     const entry = definitions.find((d) => d.memory_key === key);
     if (!entry) return list.count > definitions.length ? null : false;
     return entry.capped ? null : entry.verdict === "governed";
@@ -1091,21 +1146,33 @@ export function DefinitionsPanel({
   // One wrapper in every state, so the focus a closed drawer leaves it survives any answer.
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
+      {listReason === null && (
+        <div className="mb-4 space-y-2" ref={timeBox}>
+          <PastTimeControl
+            recordOnly
+            time={time}
+            onChange={setTime}
+            coverage={at !== null && !error ? (list?.coverage ?? null) : null}
+          />
+          {at !== null && <Alert role="status" state="info" size="small" text={definitionsAtLine(at)} />}
+        </div>
+      )}
       {listReason !== null && listReason === disputesReason ? (
         <p className="m-0 text-sm text-text-muted">{listReason}</p>
       ) : (
         <>
           <DisputesSection
             reason={disputesReason}
-            setReason={setReason}
-            allowReason={allowReason}
-            withdrawReason={withdrawReason}
+            setReason={readOnly ?? setReason}
+            allowReason={readOnly ?? allowReason}
+            withdrawReason={readOnly ?? withdrawReason}
             governed={governed}
             onOpen={(key) => open(key, key)}
             onAnswered={setCompared}
             onAllowed={onAllowed}
             term={term}
             onClearTerm={onClearTerm}
+            todays={at !== null}
           />
           <SectionHeading
             label="Shared definitions"
@@ -1127,7 +1194,11 @@ export function DefinitionsPanel({
               kind="empty"
               icon="book"
               title="No shared definitions"
-              description="A definition shared with every agent appears here with its status. An admin shares one from the memory's menu."
+              description={
+                at !== null
+                  ? NO_DEFINITIONS_THEN
+                  : "A definition shared with every agent appears here with its status. An admin shares one from the memory's menu."
+              }
             />
           ) : (
             <>
@@ -1179,7 +1250,10 @@ export function DefinitionsPanel({
                             ),
                             overflowMode: "wrap",
                           },
-                          { label: <Status entry={d} ceiling={list?.ceiling ?? 0} />, overflowMode: "wrap" },
+                          {
+                            label: <Status entry={d} ceiling={list?.ceiling ?? 0} then={at !== null} />,
+                            overflowMode: "wrap",
+                          },
                           {
                             label: <Served winners={winners} onOpen={(key) => open(d.memory_key, key)} />,
                             overflowMode: "wrap",

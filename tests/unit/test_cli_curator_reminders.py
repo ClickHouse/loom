@@ -12,6 +12,8 @@ import httpx
 import pytest
 from loom import cli
 
+from tests.unit.cli_notes import NOTED, NOTES
+
 # What `namespace.get` answers for a registered namespace: the command sends the owner
 # and the tags back, and leaves every other setting to the stored row.
 STORED_ROW: dict[str, Any] = {
@@ -31,10 +33,11 @@ SENT = ("org", "namespace", "owner_email", "tags", "reminder_inbox")
 
 class _Registry:
     """A server that answers `namespace.get` with one row and keeps what each
-    `namespace.register` sent."""
+    `namespace.register` sent. The answer of a register carries the keys of `noted`."""
 
     def __init__(self, row: dict[str, Any]) -> None:
         self.row = row
+        self.noted: dict[str, Any] = {}
         self.calls: list[str] = []
         self.registered: list[dict[str, Any]] = []
 
@@ -45,7 +48,8 @@ class _Registry:
             return httpx.Response(200, json=self.row)
         assert op == "namespace.register", op
         self.registered.append(json.loads(request.content))
-        return httpx.Response(200, json={"registered": True, "namespace": "support"})
+        answer = {"registered": True, "namespace": "support", **self.noted}
+        return httpx.Response(200, json=answer)
 
 
 @pytest.fixture
@@ -131,6 +135,42 @@ def test_off_clears_the_inbox(wire: _Registry, capsys: pytest.CaptureFixture[str
     assert row["reminder_inbox"] == ""
     (sent,) = wire.registered
     assert sent["reminder_inbox"] == ""
+
+
+def test_reminders_prints_the_notes_of_the_write(
+    wire: _Registry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the answer of the register is dropped, so what it says the server did
+    not apply or could not read is not printed; when the notes change what is printed on
+    standard output; when the notes of the read, which is not printed, are printed; or
+    when a dry run, which sends nothing, prints a note."""
+    plain = _reminders(capsys, "--inbox", "support-reviews", "--apply")
+    wire.row = {**STORED_ROW, "degraded": ["the read"]}
+    wire.noted = NOTED
+    assert _reminders(capsys, "--inbox", "support-reviews", "--apply") == (0, plain[1], NOTES)
+    code, _, err = _reminders(capsys, "--inbox", "support-reviews")
+    assert (code, err) == (0, "")
+    assert len(wire.registered) == 2
+
+
+@pytest.mark.parametrize(
+    ("flags", "said"),
+    [
+        (("--inbox", "support-reviews"), "sent: reminders go to inbox support-reviews"),
+        (("--off",), "sent: reminders are off"),
+    ],
+)
+def test_reminders_exits_1_when_the_server_did_not_apply_the_inbox(
+    wire: _Registry, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...], said: str
+) -> None:
+    """Fails when a server that answers 200 and names `reminder_inbox` among the fields
+    it did not apply is reported as a success: the command would say where reminders go
+    on a namespace whose inbox did not change. The `sent:` line stays: it says what was
+    sent."""
+    wire.noted = {"ignored_args": ["reminder_inbox"]}
+    code, out, err = _reminders(capsys, *flags, "--apply")
+    assert (code, err) == (1, "not applied by the server: reminder_inbox\n")
+    assert _printed_row(out)[1] == said
 
 
 def test_inbox_and_off_together_are_refused(

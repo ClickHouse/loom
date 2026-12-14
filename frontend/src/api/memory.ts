@@ -107,14 +107,21 @@ export async function listMemories(
   return out;
 }
 
-/** The keys of the namespace that changed after `since` (a record time), every agent's,
- *  user's and session's the caller may read: no agent is sent, so none narrows the list.
- *  A later page sends the first page's `since` and `until` as they were sent, with the
- *  cursor: the cursor holds the time of a read that sent no `until`. */
+/** The keys of the namespace that changed after `since` (a record time) and, with `until`,
+ *  not after it: every user's and session's the caller may read, of every agent or with
+ *  `agent` of that one. `until` and `agent` are sent only when set. A later page sends
+ *  `since`, `until`, `agent` and `kinds` as the first page sent them, with the cursor: the
+ *  server binds the cursor to them, and it holds the time of a read that sent no `until`. */
 export async function memoryChanges(
   id: Identity,
   since: string,
-  opts: { until?: string; cursor?: string; limit?: number; kinds?: MemoryChangeKind[] } & RequestOpts = {},
+  opts: {
+    until?: string;
+    agent?: string;
+    cursor?: string;
+    limit?: number;
+    kinds?: MemoryChangeKind[];
+  } & RequestOpts = {},
 ): Promise<MemoryChangesResponse> {
   return post<MemoryChangesResponse>(
     "/v1/memory.changes",
@@ -124,6 +131,7 @@ export async function memoryChanges(
       since,
       limit: opts.limit ?? 200,
       ...(opts.until ? { until: opts.until } : {}),
+      ...(opts.agent ? { agent: opts.agent } : {}),
       // The kinds narrow the page, never the counts; a cursor reads back under the same kinds.
       ...(opts.kinds?.length ? { kinds: opts.kinds } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
