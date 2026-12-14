@@ -688,6 +688,7 @@ async def _read_reference(args: argparse.Namespace, op: str) -> _Reference:
     from loom.ops import HelpGetBody
 
     path, anchor = _reference(op)
+    # Without pacing a 429 is not resent after the server's hint: it is a failure.
     agent = Agent(
         "",
         "",
@@ -695,6 +696,7 @@ async def _read_reference(args: argparse.Namespace, op: str) -> _Reference:
         base_url=_server(args),
         profile=args.profile,
         timeout_s=10.0,
+        pacing=False,
         **agent_options(),
     )
     texts: list[str] = []
@@ -794,7 +796,8 @@ def _op_help(args: argparse.Namespace) -> int:
 
 
 async def _operations(args: argparse.Namespace) -> Any:
-    """The server's operation list, as `GET /v1/operations` answers it."""
+    """The server's operation list, as `GET /v1/operations` answers it. The read is sent
+    once, a 429 included (no pacing): the installed table answers for a failure."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -804,6 +807,7 @@ async def _operations(args: argparse.Namespace) -> Any:
         base_url=_server(args),
         profile=args.profile,
         timeout_s=10.0,
+        pacing=False,
         **agent_options(),
     )
     try:

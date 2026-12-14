@@ -888,6 +888,7 @@ def test_op_help_reads_no_field_and_no_file(wire, capsys, monkeypatch) -> None:
     [
         ([(401, {"detail": {"code": "AUTH_INVALID", "message": "sign in"}})], "AUTH_INVALID"),
         ([(503, {"detail": {"code": "BACKEND_UNAVAILABLE", "message": "down"}})], "down"),
+        ([(429, {"detail": {"code": "RATE_LIMITED", "message": "slow down"}})], "RATE_LIMITED"),
         ([(200, {"available": False, "found": False})], "this server ships no documentation"),
         ([(200, {"available": True, "found": False})], "it has no section for memory.set"),
         (
@@ -895,7 +896,14 @@ def test_op_help_reads_no_field_and_no_file(wire, capsys, monkeypatch) -> None:
             "[AUTH_INSUFFICIENT] nope",
         ),
     ],
-    ids=["refused", "unavailable", "no documentation", "no section", "second read refused"],
+    ids=[
+        "refused",
+        "unavailable",
+        "rate limited",
+        "no documentation",
+        "no section",
+        "second read refused",
+    ],
 )
 def test_op_help_falls_back_to_the_installed_table(
     wire, capsys, answers: list[tuple[int, Any]], why: str
@@ -1043,18 +1051,23 @@ def test_list_filters_by_prefix(wire, capsys) -> None:
     ("status", "body", "why"),
     [
         (403, REFUSED, "[AUTH_INSUFFICIENT] nope"),
+        (
+            429,
+            {"detail": {"code": "RATE_LIMITED", "message": "slow down"}},
+            "[RATE_LIMITED] slow down",
+        ),
         (200, {"ops": []}, NO_OPERATION),
         (200, [], NO_OPERATION),
         (200, ["memory.set", {"name": 5}, {"required_role": "ADMIN"}], NO_OPERATION),
     ],
-    ids=["refused", "an object", "an empty list", "no text name"],
+    ids=["refused", "rate limited", "an object", "an empty list", "no text name"],
 )
 def test_list_falls_back_to_the_installed_table_with_one_line(
     wire, capsys, status: int, body: Any, why: str
 ) -> None:
     """Fails when a server that cannot be read leaves `--list` with nothing or with exit
-    1, when the installed table is printed without saying so, or when it lacks an op or
-    its role."""
+    1, when a failed read is sent again, when the installed table is printed without
+    saying so, or when it lacks an op or its role."""
     wire.status, wire.body = status, body
     assert cli.main(["call", "--list"]) == 0
     printed = capsys.readouterr()
