@@ -73,6 +73,10 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.search", "lesson_namespaces"): "server.memory.app.code_plane_reads.lesson_namespaces",
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # Each name through `readable_namespaces` before any definition is read.
+    ("knowledge.search", "glossary_namespaces"): (
+        "server.knowledge.app.glossary_search.compared_namespaces"
+    ),
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
