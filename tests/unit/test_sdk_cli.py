@@ -66,6 +66,7 @@ class _Wire:
         # The `X-Request-Id` each response carries; None sends none.
         self.request_id: str | None = None
         # `(status, body)` answers served first, in order; `status` and `body` after them.
+        # A `bytes` body is answered as it is, not as JSON.
         self.queue: list[tuple[int, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -74,6 +75,8 @@ class _Wire:
         self.headers.append(request.headers)
         answered = {"X-Request-Id": self.request_id} if self.request_id else {}
         status, body = self.queue.pop(0) if self.queue else (self.status, self.body)
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body, headers=answered)
         return httpx.Response(status, json=body, headers=answered)
 
 
@@ -1056,18 +1059,20 @@ def test_list_filters_by_prefix(wire, capsys) -> None:
             {"detail": {"code": "RATE_LIMITED", "message": "slow down"}},
             "[RATE_LIMITED] slow down",
         ),
+        (200, b"<html>Sign in</html>", "the answer is not JSON"),
         (200, {"ops": []}, NO_OPERATION),
         (200, [], NO_OPERATION),
         (200, ["memory.set", {"name": 5}, {"required_role": "ADMIN"}], NO_OPERATION),
     ],
-    ids=["refused", "rate limited", "an object", "an empty list", "no text name"],
+    ids=["refused", "rate limited", "not JSON", "an object", "an empty list", "no text name"],
 )
 def test_list_falls_back_to_the_installed_table_with_one_line(
     wire, capsys, status: int, body: Any, why: str
 ) -> None:
     """Fails when a server that cannot be read leaves `--list` with nothing or with exit
     1, when a failed read is sent again, when the installed table is printed without
-    saying so, or when it lacks an op or its role."""
+    saying so, when it lacks an op or its role, or when a page that is not JSON is
+    reported in the JSON decoder's words."""
     wire.status, wire.body = status, body
     assert cli.main(["call", "--list"]) == 0
     printed = capsys.readouterr()

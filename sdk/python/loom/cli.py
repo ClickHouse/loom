@@ -811,9 +811,14 @@ async def _operations(args: argparse.Namespace) -> Any:
         **agent_options(),
     )
     try:
-        return (await agent.transport.request("GET", "/v1/operations")).json()
+        response = await agent.transport.request("GET", "/v1/operations")
     finally:
         await agent.close()
+    try:
+        return response.json()
+    except ValueError:
+        # A page answered 200: the decoder's own text names a column, not the cause.
+        raise ValueError("the answer is not JSON") from None
 
 
 def _served_roles(answer: Any) -> dict[str, str]:
