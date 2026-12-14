@@ -22,6 +22,7 @@ import { Chip, TipTarget, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { RowMenu } from "../../components/ui/RowMenu";
+import { docsText } from "../../lib/docsText";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -331,6 +332,13 @@ export function StewardshipPanel() {
                           </Link>
                           {item === selected && <Badge text="Selected" state="neutral" size="sm" />}
                           {isDocument(item) && <Badge text="Document" state="neutral" size="sm" />}
+                          {!!item.open_marks && (
+                            <Badge
+                              text={docsText("ui.stewardship.open_marks", { n: fmtInt(item.open_marks) })}
+                              state="neutral"
+                              size="sm"
+                            />
+                          )}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
                           {item.state === "missing" && (
                             <TipTarget tip={isDocument(item) ? DOCUMENT_UNAVAILABLE_WHY : UNAVAILABLE_WHY}>

@@ -4567,6 +4567,21 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:history_coverage"
     );
+    assert_eq!(
+        encoded["hidden_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.get:hidden_omitted"
+    );
+    assert_eq!(
+        encoded["hidden_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.get:hidden_note"
+    );
+    assert_eq!(
+        encoded["hidden_passages"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.get:hidden_passages"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -4644,6 +4659,11 @@ fn knowledge_outline() {
         encoded["automatic"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.outline:automatic"
+    );
+    assert_eq!(
+        encoded["hidden_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.outline:hidden_omitted"
     );
 }
 #[test]
@@ -4751,6 +4771,11 @@ fn knowledge_synthesize() {
         encoded["model"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.synthesize:model"
+    );
+    assert_eq!(
+        encoded["hidden_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.synthesize:hidden_omitted"
     );
 }
 #[test]
@@ -9257,6 +9282,16 @@ fn ops_capabilities() {
         encoded["consumer_field"],
         serde_json::from_str::<serde_json::Value>("\"consumer\"").unwrap(),
         "ops.capabilities:consumer_field"
+    );
+    assert_eq!(
+        encoded["extractors"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.capabilities:extractors"
+    );
+    assert_eq!(
+        encoded["hidden_text_unchecked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.capabilities:hidden_text_unchecked"
     );
 }
 #[test]

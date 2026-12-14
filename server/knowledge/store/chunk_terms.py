@@ -180,7 +180,7 @@ MISSING = f"SELECT count() AS n FROM loom.chunks WHERE {VIEW_FILTER_SQL} AND {_L
 # reads no chunk later than the wait of an erasure allows for.
 FILL = (
     "INSERT INTO loom.chunk_terms (org, namespace, term, version_id, chunk_idx, term_count, "
-    "doc_len, shared, source_uri, doc_version, user_id) "
+    "doc_len, shared, hidden, source_uri, doc_version, user_id) "
     + view_select_sql(f"{start_guard('{start_by:Int64}')} AND {_LACKING}")
 )
 # The fill is stopped at its limit, in ClickHouse and in this process. Each call carries
@@ -496,15 +496,19 @@ def score_sql(tokens: int) -> str:
     )
 
 
-def _candidates(*, shared_only: bool, key_set: Sequence[str] = ()) -> str:
+def _candidates(*, shared_only: bool, include_hidden: bool, key_set: Sequence[str] = ()) -> str:
     """The postings a ranking aggregates: those of the query's tokens in the request's
     namespaces, so a chunk is a candidate exactly when a token has a positive count in
-    its words. `shared_only` reads the posting's flag. `key_set` is the WHERE of the
-    request over loom.chunks when it holds any other filter: only the chunks it keeps
-    are candidates, and the postings read is still the namespaces' term ranges."""
+    its words. `shared_only` reads the posting's `shared` flag, and a ranking without
+    `include_hidden` its `hidden` flag, so a hidden chunk takes no place of the windows
+    (the request's scope leaves it out too). `key_set` is the WHERE of the request over
+    loom.chunks when it holds any other filter: only the chunks it keeps are candidates,
+    and the postings read is still the namespaces' term ranges."""
     terms = [_IN_NAMESPACES, "term IN {toks:Array(String)}", _NOT_RETIRED]
     if shared_only:
         terms.append("shared = 1")
+    if not include_hidden:
+        terms.append("hidden = 0")
     if key_set:
         terms.append(
             f"(version_id, chunk_idx) IN (SELECT {VERSION_ID_SQL}, chunk_idx "
@@ -520,6 +524,7 @@ async def ranked(
     tokens: int,
     window: int,
     shared_only: bool = False,
+    include_hidden: bool = False,
     key_set: Sequence[str] = (),
     after: RankedRow | None = None,
 ) -> list[dict[str, Any]]:
@@ -533,12 +538,15 @@ async def ranked(
     bound = lexical._without(params, "q", "top_k") | {"window": int(window)}
     if after:
         bound |= {"after_bits": after[0], "after_id": after[1], "after_idx": after[2]}
+    candidates = _candidates(
+        shared_only=shared_only, include_hidden=include_hidden, key_set=key_set
+    )
     return await ch.query_all(
         f"""
         SELECT version_id, chunk_idx, {score_sql(tokens)} AS lexical,
             reinterpretAsUInt64(lexical) AS lexical_bits
         FROM loom.chunk_terms
-        WHERE {_candidates(shared_only=shared_only, key_set=key_set)}
+        WHERE {candidates}
         GROUP BY version_id, chunk_idx
         {having}
         ORDER BY lexical DESC, version_id, chunk_idx
@@ -581,13 +589,15 @@ async def group_nearest(
     bits: int,
     places: int,
     shared_only: bool = False,
+    include_hidden: bool = False,
 ) -> list[dict[str, Any]]:
     """The `places` nearest chunks under `where` whose score has exactly `bits`, as
     `lexical.tie_group` orders them: by distance alone, rows and not keys. The group's
     ids come from the postings, by the ranking's own aggregate."""
+    candidates = _candidates(shared_only=shared_only, include_hidden=include_hidden)
     tied = (
         f"({VERSION_ID_SQL}, chunk_idx) IN (SELECT version_id, chunk_idx "
-        f"FROM loom.chunk_terms WHERE {_candidates(shared_only=shared_only)} "
+        f"FROM loom.chunk_terms WHERE {candidates} "
         "GROUP BY version_id, chunk_idx "
         f"HAVING reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}})"
     )

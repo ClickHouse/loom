@@ -953,6 +953,7 @@ async def _keeps_chunks(
     the turn's commit guard, as the upsert's writes are. A copy another write changed
     since the put read it is left to the upsert, and so is one whose claim another write
     holds: the upsert waits for the claim."""
+    # not served: compares an upload with the stored text
     src = turn.src
     async with source_claims.claim_source(src.org, src.namespace, uri, wait_s=0) as held:
         if not held:

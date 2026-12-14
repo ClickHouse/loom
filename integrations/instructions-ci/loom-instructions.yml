@@ -1,6 +1,7 @@
 # Copy to .github/workflows/loom-instructions.yml in the repository whose
 # AGENTS.md or CLAUDE.md should carry the rules people stated in Loom
 # sessions. README.md next to this file has the setup; set LOOM_REF first.
+# No job runs until the repository variable LOOM_INSTRUCTIONS_ENABLED is true.
 #
 #   sync         a push to the default branch: Loom records which rules it holds
 #   plan         weekly, or by hand: keep one rules PR open on loom/instructions
@@ -15,7 +16,7 @@ on:
   push:
     branches: [main] # set to your default branch
     # A push that touches no instruction file changes no rule; this file
-    # itself is listed so the first push of the workflow syncs.
+    # itself is listed so a push that changes the workflow syncs.
     paths:
       - "**/AGENTS.md"
       - "**/CLAUDE.md"
@@ -82,7 +83,7 @@ env:
 
 jobs:
   sync:
-    if: github.event_name == 'push'
+    if: vars.LOOM_INSTRUCTIONS_ENABLED == 'true' && (github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -113,8 +114,9 @@ jobs:
     # The default branch only: the plan starts the rules branch at the checkout, so a run
     # dispatched on another branch would carry that branch's commits into the rules PR.
     if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+      vars.LOOM_INSTRUCTIONS_ENABLED == 'true' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch))
     concurrency:
       group: loom-instructions-plan
       cancel-in-progress: false
@@ -259,11 +261,12 @@ jobs:
     # Every close of a rules PR. Another branch's PR only when a person closed it unmerged
     # and it targets the default branch: any other close of it records nothing.
     if: >-
-      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      vars.LOOM_INSTRUCTIONS_ENABLED == 'true' &&
+      (github.event_name == 'pull_request' && github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.head.ref == 'loom/instructions' ||
       (github.event.pull_request.merged == false && github.event.sender.type == 'User' &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch))
+      github.event.pull_request.base.ref == github.event.repository.default_branch)))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -337,9 +340,10 @@ jobs:
 
   synchronize:
     if: >-
-      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      vars.LOOM_INSTRUCTIONS_ENABLED == 'true' &&
+      (github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
       github.event.pull_request.head.ref == 'loom/instructions' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

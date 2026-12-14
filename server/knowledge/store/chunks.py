@@ -23,6 +23,7 @@ from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embedding_text
 from server.knowledge.domain.extract.structural import StructuralChunk
@@ -61,6 +62,9 @@ class ChunkRow(BaseModel):
     embed_last_error: str = ""
     embed_failed_at: datetime | None = None
     doc_version: int = 0
+    # Why the original hid the chunk's text ('' none); 1 when default reads leave it out.
+    hidden_reason: str = ""
+    hidden: int = 0
 
     @property
     def revision(self) -> int:
@@ -94,6 +98,9 @@ class ChunkInsertRow(TypedDict):
     source_class: str
     keys: list[str]
     embed_input_sha256: str
+    hidden_reason: str
+    hidden_passage: str
+    hidden: int
 
 
 def build_chunk_rows(
@@ -114,6 +121,7 @@ def build_chunk_rows(
     embedding_dim: int,
     now: datetime,
     author: Mapping[str, str],
+    hidden: Sequence[hidden_text.ChunkMark] | None = None,
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
     context (`chunk_context`) and vector, the sha256 of the text the vector was
@@ -123,7 +131,9 @@ def build_chunk_rows(
     upsert's duplicate count and the dedup report match on), and the document's
     provenance (`author`: agent, user_id, session_id, source_class) that search
     returns and filters on. A noise section's `chunk_metadata` also carries its
-    `section_value` label."""
+    `section_value` label. `hidden`: each chunk's hidden-text mark, aligned with
+    `chunks` (None: every chunk visible)."""
+    marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     return [
         {
             "org": org,
@@ -154,9 +164,12 @@ def build_chunk_rows(
             "embed_input_sha256": hashlib.sha256(
                 embedding_text(context, chunk.text).encode()
             ).hexdigest(),
+            "hidden_reason": mark.reason,
+            "hidden_passage": mark.passage,
+            "hidden": mark.hidden,
         }
-        for chunk, context, embedding, label in zip(
-            chunks, contexts, embeddings, _noise_labels(title, chunks), strict=True
+        for chunk, context, embedding, label, mark in zip(
+            chunks, contexts, embeddings, _noise_labels(title, chunks), marks, strict=True
         )
     ]
 
@@ -235,6 +248,8 @@ def _hydrate(row: dict[str, Any]) -> ChunkRow:
         embed_last_error=row.get("embed_last_error", "") or "",
         embed_failed_at=row.get("embed_failed_at"),
         doc_version=int(row.get("doc_version", 0) or 0),
+        hidden_reason=str(row.get("hidden_reason") or ""),
+        hidden=int(row.get("hidden") or 0),
     )
 
 
@@ -246,14 +261,16 @@ async def list_for_doc(
     embedding_model: str,
     ch: _CHClient | None = None,
 ) -> list[ChunkRow]:
-    """All active (non-superseded) chunks for one document, ordered by chunk_idx."""
+    """All active (non-superseded) chunks for one document, ordered by chunk_idx, hidden
+    ones included: each reader filters by `hidden`."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
         SELECT org, namespace, source_uri, chunk_idx, content, tags,
                doc_metadata, chunk_metadata, ingested_at, doc_superseded_at,
                embedding_model, embedding_dim, embedding, created_at,
-               embed_attempts, embed_last_error, embed_failed_at, doc_version
+               embed_attempts, embed_last_error, embed_failed_at, doc_version,
+               toString(hidden_reason) AS hidden_reason, hidden
         FROM loom.chunks
         WHERE org = {org:String}
           AND namespace = {ns:String}

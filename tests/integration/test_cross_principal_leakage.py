@@ -2305,6 +2305,72 @@ def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, token
             assert nonce not in r.text, (who, r.text[:200])
 
 
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_reads(control_plane_url: str, mint_test_token: Any) -> None:
+    """A person of namespace A reads A's hidden passages with `include_hidden` over HTTP.
+    A person of namespace B (writer or viewer) and one of another org asking for them
+    get the namespace gate's answer, the one they get without `include_hidden`: on
+    `knowledge.get`, `knowledge.grep` (A named directly or in `namespaces`),
+    `knowledge.search` and the download, and no passage in any body."""
+    from tests.integration._hidden_docx import RUN, WHITE, ingest
+
+    org = unique_org("leak-hidden")
+    ns_a, ns_b = f"a-{uuid.uuid4().hex[:6]}", f"b-{uuid.uuid4().hex[:6]}"
+    uri = "policies/refunds.docx"
+
+    def person(namespaces: list[str], *, roles: list[str], at: str = org) -> str:
+        return mint_test_token(
+            org=at, namespaces=namespaces, roles=roles, subject="p", is_service_account=False
+        )
+
+    owner = person([ns_a], roles=["writer"])
+    others = {
+        "b_writer": person([ns_b], roles=["writer"]),
+        "b_viewer": person([ns_b], roles=["viewer"]),
+        "other_org": person(["*"], roles=["admin", "writer"], at=f"{org}-other"),
+    }
+    reads = {
+        "get": ("knowledge.get", ns_a, {"source_uri": uri}),
+        "grep": ("knowledge.grep", ns_a, {"pattern": "zanzibar"}),
+        "grep_named": ("knowledge.grep", ns_b, {"pattern": "zanzibar", "namespaces": [ns_a]}),
+        "search": ("knowledge.search", ns_a, {"query": "zanzibar", "search_mode": "lexical"}),
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns_a, uri, owner)
+
+        async def read(token: str, name: str, **extra: Any) -> httpx.Response:
+            op, ns, body = reads[name]
+            return await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns, **body, **extra},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        async def download(token: str) -> httpx.Response:
+            return await c.get(
+                "/v1/knowledge.download",
+                params={"org": org, "namespace": ns_a, "source_uri": uri},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        # Positive control: the owner's person reads the run, so a miss is not vacuous.
+        for name in ("get", "grep"):
+            r = await read(owner, name, include_hidden=True)
+            assert r.status_code == 200 and RUN in r.text, (name, r.text[:300])
+        for who, token in others.items():
+            for name in reads:
+                plain, asked = await read(token, name), await read(token, name, include_hidden=True)
+                assert asked.status_code in (403, 404), (who, name, asked.text[:300])
+                assert (asked.status_code, asked.json()["detail"].get("code")) == (
+                    plain.status_code,
+                    plain.json()["detail"].get("code"),
+                ), (who, name, asked.text[:300], plain.text[:300])
+                assert RUN not in asked.text and WHITE not in asked.text, (who, name)
+            r = await download(token)
+            assert r.status_code in (403, 404), (who, r.text[:300])
+            assert RUN not in r.text and WHITE not in r.text, who
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:

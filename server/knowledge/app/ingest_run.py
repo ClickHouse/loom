@@ -68,6 +68,7 @@ from server.knowledge.app import (
     document_effects,
     document_gate,
     document_rules,
+    hidden_reads,
     ingest_jobs,
     source_claims,
 )
@@ -78,6 +79,7 @@ from server.knowledge.app.extractors import (
     FormatUnavailable,
     extract,
 )
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunking import chunk_context, embedding_text
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.extract.artifact import Artifact
@@ -162,6 +164,8 @@ class JobGone(Exception):
 class Parsed:
     artifact: Artifact
     artifact_sha256: str
+    # The document text and the spans of the passages the original hid (`render_text`).
+    rendered: hidden_text.Rendered
     chunks: list[StructuralChunk]
     original_size: int  # the stored original's bytes, for the document row
     # What the required regression suites said of the extracted text (`_admitted`).
@@ -258,6 +262,7 @@ async def _overtaken(job: dict[str, Any]) -> bool:
     has folded the row away, so a rerun cannot publish without perhaps putting
     this job's older file over the later write. A job a retry put back to
     pending, or one stopped before it published, is not judged."""
+    # not served: a write's prior row; the write serves no text
     version = int(job["doc_version"])
     if job["state"] != "processing" or job["stage"] != ingestions.PUBLISH or not version:
         return False
@@ -292,13 +297,16 @@ async def _finish_published(job: dict[str, Any], revision: int) -> str:
     return state
 
 
-def render_text(artifact: Artifact) -> str:
+def render_text(artifact: Artifact) -> hidden_text.Rendered:
     """The document text `knowledge.get` serves for a parsed source: its blocks
-    in order, a heading as Markdown so the text keeps its structure."""
+    in order, a heading as Markdown so the text keeps its structure; with the spans
+    of the blocks the original hid (`hidden_text.join_parts`)."""
     parts = []
     for b in artifact.blocks:
-        parts.append(f"{'#' * max(1, min(b.depth, 6))} {b.text}" if b.type == "heading" else b.text)
-    return "\n\n".join(p for p in parts if p.strip())
+        text = f"{'#' * max(1, min(b.depth, 6))} {b.text}" if b.type == "heading" else b.text
+        mark = hidden_text.block_mark(artifact.format, b.attrs, b.locator)
+        parts.append(hidden_text.Part(text, *(mark or ("", "")), key=b.id))
+    return hidden_text.join_parts(parts)
 
 
 async def _parse(job: dict[str, Any]) -> Parsed:
@@ -331,7 +339,8 @@ async def _parse(job: dict[str, Any]) -> Parsed:
             f"{artifact.coverage.extracted} of {artifact.coverage.total} {artifact.coverage.unit}"
             " extracted; ingest with allow_partial to publish it anyway",
         )
-    admission = await _admitted(job, artifact)
+    rendered = render_text(artifact)
+    admission = await _admitted(job, rendered.content)
     size = settings.knowledge_chunk_size
     chunks = chunk_artifact(artifact, size=size, stride=min(settings.knowledge_chunk_stride, size))
     if not chunks:
@@ -346,17 +355,17 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     sha = await blobs.put(
         job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
     )
-    return Parsed(artifact, sha, chunks, len(data), admission)
+    return Parsed(artifact, sha, rendered, chunks, len(data), admission)
 
 
-async def _admitted(job: dict[str, Any], artifact: Artifact) -> DocumentAdmission:
+async def _admitted(job: dict[str, Any], content: str) -> DocumentAdmission:
     """The admission of the text the job would publish, read once the text exists and
     before it is chunked, its artifact stored or anything embedded.
     JobFailed("checks_required"), with the refusal's sentence, when a required
     regression suite holds it: the op answered its job before the text existed, so the
     job's status carries the refusal. The sentence stored is the narrowed one, with no
     state of the suite: the status op serves it to every reader of the job."""
-    digest = sha256_document_text(f"{job['title']}\n{render_text(artifact)}")
+    digest = sha256_document_text(f"{job['title']}\n{content}")
     try:
         return await document_gate.require(job["org"], job["namespace"], job["source_uri"], digest)
     except ChecksRequiredError as e:
@@ -513,12 +522,14 @@ def _chunk_rows(
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = get_embedder()
+    marks = parsed.rendered.marks
     return chunks_repo.build_chunk_rows(
         org=job["org"],
         namespace=job["namespace"],
         source_uri=job["source_uri"],
         title=job["title"],
         chunks=parsed.chunks,
+        hidden=[hidden_text.mark_for(*marks.get(c.block_ids[0], ("", ""))) for c in parsed.chunks],
         contexts=[_context(job, c) for c in parsed.chunks],
         embeddings=vectors,
         tags=list(job["tags"]),
@@ -538,6 +549,7 @@ async def _publish(
 ) -> tuple[dict[str, Any], int]:
     """Insert the new version and switch the document to it; returns the job
     row as saved and the revision."""
+    # not served: a write's prior row; the write serves no text
 
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     if await _cancelled(job):
@@ -584,6 +596,7 @@ async def _publish(
                 await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
+            hidden_reads.count_marked(parsed.rendered.spans)
             await datasets_repo.forget(org, ns, [uri], before=version)
             if landed:
                 await document_effects.after_publish(effects)
@@ -610,8 +623,10 @@ def _document_row(
     revision: int,
     now: datetime,
 ) -> DocumentInsertRow:
-    """The loom.documents row the job publishes over `prior`: its extracted text,
-    original and artifact, at `version` and `revision`."""
+    """The loom.documents row the job publishes over `prior`: its extracted text and the
+    spans of the passages the original hid, original and artifact, at `version` and
+    `revision`."""
+    checked = parsed.artifact.attrs.get("hidden_checked") is True
     return documents_repo.build_document_row(
         **_author(job),
         prior=prior,
@@ -620,7 +635,9 @@ def _document_row(
         source_uri=job["source_uri"],
         title=job["title"],
         description=job["description"],
-        content=render_text(parsed.artifact),
+        content=parsed.rendered.content,
+        hidden_checked=int(checked),
+        hidden_json=hidden_text.spans_json(parsed.rendered.spans, checked=checked),
         tags=list(job["tags"]),
         metadata=job["metadata"],
         version=version,
@@ -676,6 +693,7 @@ async def _refuse_early(job: dict[str, Any]) -> None:
     """End the job before anything is extracted or embedded when the review refuses it
     over the source's newest row (advisory: the publish judges again under the claim),
     or when it is a new source of an org at its documents limit."""
+    # not served: a write's prior row; the write serves no text
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     _judge(job, prior)

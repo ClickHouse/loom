@@ -1129,6 +1129,60 @@ original's formatting, so detection happens there, and the artifact carries what
 The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
 text says, and no model reads it.
 
+### Carriage
+
+- **Spans on the document.** Both renderers of an artifact (`render_text` for an ingested file, `artifact_markdown` for
+  a synced one) return the text they gave before and a span over exactly each marked block's text
+  (`hidden_text.join_parts`). `loom.documents.hidden_json` holds the spans as JSON, code-point offsets into `content`,
+  each with the passage's SHA-256, its reason and its place; `''` means the text was not checked and `'[]'` that it was
+  checked and holds none. `hidden_checked` copies the artifact's flag. Text written with no artifact (`add`, `upsert`
+  with `content`) has no spans unless it is the text the document already holds.
+- **Marks on chunks.** A marked block is chunked apart: the structural packer never packs it with a visible neighbour,
+  and the text chunker cuts at the spans (`apart`) and never reads headings or fences inside them. So a chunk is wholly
+  hidden or wholly visible, and each carries `hidden_reason`, `hidden_passage` (the passage's hash) and `hidden` (1 when
+  default reads leave it out: every detected reason; a hidden slide or sheet is 0). A vector index holds no hidden
+  chunk.
+- **Carried only with its text.** A write of the same text (a reindex, `loom rechunk`, an upsert that changes metadata)
+  keeps the spans and the chunk marks; a write of other text drops them (`build_document_row`). Every read verifies each
+  span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
+  hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
+  it was not computed for.
+- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
+  blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
+  names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
+  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
+  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
+  are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
+  leg parses again. Until it does, a record an older build parsed with the passages in is trusted
+  ([one section, not the document](#the-file-hooks-documents)).
+
+### Exclusion
+
+One text is served per caller (`hidden_text.served`): by default the stored text with each excluded passage removed
+together with one separator beside it, so the paragraphs around it join as they would without it; with `include_hidden`
+the stored text, every passage listed with its offsets. Hidden slides and sheets stay in, labelled.
+
+- **Search.** `hidden = 0` is part of every search leg's scope, not a filter, so the vector index still serves a default
+  search; a search with `include_hidden` reads hidden chunks, which no index holds, by the scan. The postings carry each
+  chunk's `hidden`, so a default ranking from them reads none of a hidden chunk's. A hit says why its
+  original hid it in `hidden`, and `loom_search` prints the label under it.
+- **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
+  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
+  chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
+  list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
+  and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
+- **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
+  the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
+  anyway, refuses no original (`hidden_text.holds_hidden_text`).
+- **Who opts in.** `include_hidden` on get, outline, search, synthesize and grep is served only to a person's call
+  over HTTP (`document_rules.require_person`): an agent's token, any call over MCP and an internal call that bound no
+  transport are refused before any read, and counted (`loom.knowledge.person_only_refusals`).
+  `tests/unit/test_hidden_text_readers.py` holds every reader of document or chunk text to a marker: served, person-only
+  or not served.
+- **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
+  without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
+
 ## Coverage
 
 `knowledge.covering` (`server/knowledge/app/covering.py`) answers the sections that
@@ -1255,12 +1309,24 @@ branch sentence follows the same marks.
 
 **One section, not the document.** `documents.section_slice` reads
 `substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
-code points, as `substringUTF8` does), and under the Postgres authority slices the
-head's text. For a heading whose own body is empty the slice runs to the end of its
-subtree, the subsections that are its text. The slice must hash to the row's
-`section_sha256`; otherwise the document changed between the reads and the pointer prints
-instead. Marker lines are blanked, blank runs collapsed and each line indented
-(`covering_rank.hook_text`).
+code points, as `substringUTF8` does) and the row's `hidden_json`, and under the
+Postgres authority slices the head's text. For a heading whose own body is empty the
+slice runs to the end of its subtree, the subsections that are its text. The slice must
+hash to the row's `section_sha256`; otherwise the document changed between the reads and
+the pointer prints instead. Only then are the passages the original hid removed
+(`hidden_text.served_slice`): the section's hash covers the stored text, theirs included.
+A hidden slide or sheet stays, led by its label (`hidden_text.labelled`). Each span over
+the slice must verify by position and hash. A record parsed with the spans blanked puts no
+section's edge inside a passage, but during a rolling upgrade the hook trusts a record an
+older build parsed from the text with its passages in until the reconcile parses the
+document again, and there a heading a passage holds opens a section
+([rolling upgrades](rolling-upgrades.md)). Spans that do not verify, a span crossing the
+slice's edge among them, print the pointer instead, counted in
+`loom.knowledge.hidden_spans_stale`. Until that parse, the passage's heading line names
+such a section in the row's line, its pointer and `knowledge.covering`, and the anchors
+the older build found in passages place rows: that build serves the passages themselves
+while both serve. The hook never asks for hidden text. Marker lines are blanked, blank
+runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit
