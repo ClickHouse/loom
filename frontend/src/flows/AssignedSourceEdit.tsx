@@ -463,7 +463,9 @@ interface CreateProps {
   destinationReady: boolean;
   /** The call in flight, held by the dialog: it locks its own fields and, for a save, its close. */
   phase: Phase;
-  onPhase: (phase: Phase) => void;
+  /** `said`: what a save that leaves the dialog open says, for a dialog that withdraws this
+   *  form as the save answers. */
+  onPhase: (phase: Phase, said?: string) => void;
   /** The dialog's footer slot, where Review and Save go; null until it is on the page. */
   footer: HTMLElement | null;
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
@@ -661,6 +663,8 @@ export function AssignedSourceCreate({
   const save = async () => {
     if (!reviewed?.savable || request === null || busy || expired) return;
     const sent = reviewed.body;
+    // What this save says when it leaves the dialog open.
+    let words: string | undefined;
     onPhase("saving");
     setSaid(null);
     try {
@@ -670,15 +674,12 @@ export function AssignedSourceCreate({
         const audience = await destination.confirm();
         if (!mounted.current) return;
         if (audience.kind !== "same") {
+          words =
+            audience.kind === "changed"
+              ? ASSIGN_WORDS.audienceChanged(destination.title)
+              : ASSIGN_WORDS.audienceUnread(destination.title);
           setShown(null);
-          setSaid({
-            request,
-            as: "status",
-            words:
-              audience.kind === "changed"
-                ? ASSIGN_WORDS.audienceChanged(destination.title)
-                : ASSIGN_WORDS.audienceUnread(destination.title),
-          });
+          setSaid({ request, as: "status", words });
           setFocusOn("review");
           return;
         }
@@ -696,11 +697,13 @@ export function AssignedSourceCreate({
       onOpenChange(false);
     } catch (e) {
       if (!mounted.current) return;
+      const refusal = refused(e, request, true);
+      words = refusal.words;
       // The answer was lost, so the assignment may be stored: the list is read again.
-      if (refused(e, request, true).lost) onAssigned?.(sent.name, to, false);
+      if (refusal.lost) onAssigned?.(sent.name, to, false);
     } finally {
       if (destination) destination.adding.current = null;
-      if (mounted.current) onPhase(null);
+      if (mounted.current) onPhase(null, words);
     }
   };
 

@@ -685,6 +685,72 @@ describe("the add-source dialog's destination", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  // Fails when a save that is refused, or whose answer is lost, after its pick stopped
+  // being administered leaves with the withdrawn form: the person would not learn that
+  // nothing was saved, or that the source may be stored.
+  it.each<[string, unknown, RegExp, boolean]>([
+    [
+      "a refusal",
+      new ApiError({ status: 422, code: "BAD_CONFIG", message: "the document limit is above the deployment's" }),
+      /the document limit is above the deployment's.* Nothing was saved\.$/,
+      false,
+    ],
+    ["a lost answer", new TypeError("Failed to fetch"), /may still have committed|may have been saved/, true],
+  ])(
+    "a save that fails after its pick stopped being administered still says so: %s",
+    async (_case, failure, words, lost) => {
+      grantsAt["col-plans"] = [grant(ME, "admin")];
+      const plans = entry("col-plans", { title: "Plans" });
+      open({ list: { rows: [...ROWS, plans] } });
+      await pick("Plans");
+      await fillAssignment();
+      await reviewAssignment();
+      let fail: (e: unknown) => void = () => {};
+      vi.mocked(assignSource).mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)));
+      await userEvent.click(saveButton());
+      await waitFor(() => expect(assignSource).toHaveBeenCalledTimes(1));
+      act(() => setList({ rows: [...ROWS, { ...plans, role: "writer" }] }));
+      await act(async () => fail(failure));
+      // The choice is withdrawn once the save has answered, and what it said stays.
+      expect(
+        await screen.findByText(
+          "Only an admin of Plans assigns a source to a worker subject there: the account is now My connected account.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByLabelText("Worker subject")).toBeNull();
+      expect(alerts()).toHaveLength(1);
+      expect(alerts()[0]).toMatch(words);
+      if (lost) expect(onAssigned).toHaveBeenCalledWith("notes", { namespace: "col-plans", title: "Plans" }, false);
+      else expect(onAssigned).not.toHaveBeenCalled();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      expect(screen.getByLabelText(/^Name/)).toHaveValue("notes");
+    },
+  );
+
+  // Fails when a save that found another audience, as its pick stopped being administered,
+  // leaves with the withdrawn form without saying that nothing was saved.
+  it("a save stopped by a changed audience after its pick stopped being administered still says so", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    const plans = entry("col-plans", { title: "Plans" });
+    open({ list: { rows: [...ROWS, plans] } });
+    await pick("Plans");
+    await fillAssignment();
+    await reviewAssignment();
+    let answer: (out: { rows: GrantEntry[]; next_cursor: null }) => void = () => {};
+    api.listGrants.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await userEvent.click(saveButton());
+    act(() => setList({ rows: [...ROWS, { ...plans, role: "writer" }] }));
+    await act(async () => answer({ rows: [grant(ME, "writer"), grant("mallory")], next_cursor: null }));
+    expect(
+      await screen.findByText(
+        "Only an admin of Plans assigns a source to a worker subject there: the account is now My connected account.",
+      ),
+    ).toBeInTheDocument();
+    expect(alerts()).toEqual(["Who can see Plans changed since the review. Nothing was saved. Review again."]);
+    expect(assignSource).not.toHaveBeenCalled();
+    expect(onAssigned).not.toHaveBeenCalled();
+  });
+
   it("says a connected account needs a grant in the person's own name", async () => {
     open();
     // Named as writer on the collection itself: nothing is said.

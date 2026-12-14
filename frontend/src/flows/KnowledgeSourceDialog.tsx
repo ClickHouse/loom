@@ -14,7 +14,7 @@
  * the same dialog shows the assignment's form in place of them, with Review and Save in
  * place of Check and Add, and nothing of it is sent as an add.
  */
-import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -227,6 +227,14 @@ function SourceRegistration({
   // the form and, while it saves, the dialog.
   const [draft, setDraft] = useState<AssignmentDraft>(emptyAssignmentDraft);
   const [assigning, setAssigning] = useState<"reviewing" | "saving" | null>(null);
+  // What a save that left the dialog open said, for the one render after it. A pick that
+  // stopped being administered while the save was in flight withdraws the choice in that
+  // render, and the dialog then says it in the form's place.
+  const [saveSaid, setSaveSaid] = useState<string | null>(null);
+  const onAssigning = useCallback((phase: "reviewing" | "saving" | null, said?: string) => {
+    setAssigning(phase);
+    setSaveSaid(said ?? null);
+  }, []);
   // Where the form puts Review and Save.
   const [assignFooter, setAssignFooter] = useState<HTMLSpanElement | null>(null);
   const closed = destination?.closed ?? null;
@@ -271,7 +279,8 @@ function SourceRegistration({
   // A pick the caller does not administer withdraws the shared credential, and with it a
   // recording, which has no other account, or the worker subject's connection: the form
   // falls back to their own connected account and keeps its name, its links and what was
-  // typed for the worker subject. A save in flight is waited for: its form reports its answer.
+  // typed for the worker subject. A save in flight is waited for: its form reports a saved
+  // source, and what a save that saved none said stays as the dialog's error.
   const picked = destination?.namespace ?? null;
   const withdrawnOn =
     destination && picked !== null && !allowShared && !connected && assigning !== "saving" ? destination.title : null;
@@ -284,9 +293,13 @@ function SourceRegistration({
       credentialMode: "connected",
       credential: "",
     }));
-    setError(null);
+    setError(saveSaid);
     setWithdrawn({ title: withdrawnOn, recording, worker });
-  }, [withdrawnOn, recording, worker]);
+  }, [withdrawnOn, recording, worker, saveSaid]);
+  // Wherever the choice stays, the form says it itself.
+  useEffect(() => {
+    if (saveSaid !== null) setSaveSaid(null);
+  }, [saveSaid]);
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
     setAudienceChanged(false);
@@ -481,7 +494,7 @@ function SourceRegistration({
             destination={destination}
             destinationReady={destinationReady}
             phase={assigning}
-            onPhase={setAssigning}
+            onPhase={onAssigning}
             footer={assignFooter}
             onAssigned={onAssigned}
             onOpenChange={onOpenChange}
