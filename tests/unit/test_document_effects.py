@@ -26,6 +26,7 @@ pytestmark = pytest.mark.document_anchors
 
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 RECORDS = "FROM loom.document_parses FINAL"
+OPEN_MARKS = "FROM loom.document_open_marks FINAL"
 
 
 def _ctx(i: int, *, deleted: bool = False) -> WriteContext:
@@ -93,8 +94,8 @@ class _Planner:
 
 
 def _ch(monkeypatch: pytest.MonkeyPatch, records: Sequence[dict[str, Any]] = ()) -> RecordingCH:
-    """A store whose parse record reads answer `records`."""
-    return RecordingCH().on(RECORDS, list(records)).install(monkeypatch)
+    """A store whose parse record reads answer `records`, and which holds no open mark."""
+    return RecordingCH().on(RECORDS, list(records)).on(OPEN_MARKS, []).install(monkeypatch)
 
 
 def _inserts(ch: RecordingCH) -> list[tuple[str, int]]:
@@ -170,7 +171,7 @@ async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
     _ch(monkeypatch)
     _Planner().install(monkeypatch)
 
-    async def refused(plans: Sequence[RevisionPlan]) -> None:
+    async def refused(plans: Sequence[RevisionPlan], **_: Any) -> None:
         raise ConnectionError("ClickHouse went away")
 
     monkeypatch.setattr(anchoring, "write_plans", refused)
@@ -186,8 +187,8 @@ async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
 async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a plan reads its own record (a statement per document), or a wave's
-    read hands a document another one's record."""
+    """Fails when a plan reads its own record or open marks (a statement per document),
+    or a wave's read hands a document another one's record."""
     ch = _ch(monkeypatch, [{"source_uri": "doc://d1.md", "sections": [], "fm_links": []}])
     seen: dict[str, ParseRow | None] = {}
 
@@ -205,6 +206,8 @@ async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
     await document_effects.after_publish_many(ctxs)
     reads = [c for c in ch.calls if c.kind != "insert" and RECORDS in c.sql]
     assert [len(c.params["uris"]) for c in reads] == [100, 50]  # one read a wave
+    mark_reads = [c for c in ch.calls if c.kind != "insert" and OPEN_MARKS in c.sql]
+    assert [len(c.params["docs"]) for c in mark_reads] == [100, 50]
     assert seen.pop("doc://d1.md") == {"source_uri": "doc://d1.md", "sections": [], "fm_links": []}
     assert set(seen) == {c.source_uri for c in ctxs} - {"doc://d1.md"}
     assert set(seen.values()) == {None}
@@ -248,7 +251,7 @@ async def test_a_nested_claim_is_raised_never_deferred(
     _Planner({"doc://d0.md": ClaimNested("nested")} if where == "plan" else {}).install(monkeypatch)
     if where == "insert":
 
-        async def nested(plans: Sequence[RevisionPlan]) -> None:
+        async def nested(plans: Sequence[RevisionPlan], **_: Any) -> None:
             raise ClaimNested("nested")
 
         monkeypatch.setattr(anchoring, "write_plans", nested)

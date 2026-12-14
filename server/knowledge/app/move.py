@@ -42,6 +42,7 @@ from server.knowledge.app import (
     document_effects,
     document_gate,
     ingest_jobs,
+    link_effects,
     source_claims,
     writes,
 )
@@ -516,6 +517,15 @@ async def _delete_source(doc: DocumentRow) -> bool:
     return True
 
 
+async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
+    """`doc`'s code state and edges, carried to `dst` where it moved."""
+    at = naive_utc_now_ms()
+    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
+    await anchoring.carry_code_state(
+        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
+    )
+
+
 async def _delete_and_record(
     doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
 ) -> None:
@@ -528,17 +538,15 @@ async def _delete_and_record(
             await _remove_copy(copy)
         raise
     moved.add(doc.source_uri)
+    if deleted and arrival is not None and arrival.row is not None:
+        # the code state and the sources go with the text: the arrival's parse then finds
+        # its anchors and open marks, and the source's tombstone none left to close
+        if await document_effects.guarded(_carry(doc, arrival.row), arrival):
+            # the carry ended the edges a deleted document left there: the live ones are
+            # its own
+            arrival = replace(arrival, inert_edges="ended")
     ctxs = [arrival] if arrival is not None else []
     if deleted:
-        if arrival is not None and arrival.row is not None:
-            # the code state goes with the text: the arrival's parse then finds its anchors
-            # and open marks, and the source's tombstone none left to close
-            await document_effects.guarded(
-                anchoring.carry_code_state(
-                    doc, arrival.row, actor=writer_actor(), at=naive_utc_now_ms()
-                ),
-                arrival,
-            )
         ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
     await document_effects.after_publish_many(ctxs)
 

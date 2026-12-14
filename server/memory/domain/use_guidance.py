@@ -249,14 +249,39 @@ def recheck_due(guidance: UseGuidance | None) -> bool:
     return guidance is not None and guidance.freshness.recheck == "due"
 
 
+# worst first: the order `worse_source_state` keeps
+_SOURCE_WORST: tuple[SourceState, ...] = (
+    "missing",
+    "changed",
+    "not_syncing",
+    "unknown",
+    "unchanged",
+    "not_applicable",
+)
+
+
+def worse_source_state(a: SourceState, b: SourceState) -> SourceState:
+    """The worse of two source states."""
+    return min(a, b, key=_SOURCE_WORST.index)
+
+
 def document_guidance(
-    source_class: str, source_state: str = "", *, code_state: str = "not_applicable"
+    source_class: str,
+    source_state: str = "",
+    *,
+    code_state: str = "not_applicable",
+    built_from: SourceState | None = None,
 ) -> UseGuidance:
     """The guidance of a document hit, whose lifecycle and review are not read. With no
     `source_state` from a sync state, only a writer's own document (`asserted`) is known
     to have no source. `code_state`: the state of the code the hit's section describes
-    (`not_applicable` for a section that tracks none)."""
+    (`not_applicable` for a section that tracks none). `built_from`: the state of the
+    documents it was built from (None: built from none), the worse of it and a sync state
+    when the document has both."""
     state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
+    if built_from is not None:
+        synced = cast(SourceState, state) if state in get_args(SourceState) else "unknown"
+        state = worse_source_state(built_from, synced) if source_state else built_from
     return guidance_for_row(
         {"source_class": source_class}, code_state=code_state, source_state=state
     )

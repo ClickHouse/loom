@@ -5018,6 +5018,12 @@ export interface InstanceTransferListOutput {
   transfers: Transfer[];
 }
 
+export interface DerivedFromIn {
+  namespace?: string | null;
+  source_uri: string;
+  revision: number;
+}
+
 export interface KnowledgeAddInput {
   org: string;
   namespace: string;
@@ -5036,6 +5042,7 @@ export interface KnowledgeAddInput {
   session_id?: string;
   source_class?: string | null;
   expected_revision?: number | null;
+  derived_from?: DerivedFromIn[] | null;
 }
 
 export interface DocumentCurrent {
@@ -5090,6 +5097,7 @@ export interface KnowledgeBulkEntry {
   source_link?: string | null;
   source_modified_at?: string | null;
   expected_revision?: number | null;
+  derived_from?: DerivedFromIn[] | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -5143,6 +5151,7 @@ export interface KnowledgeBulkAddOutput {
   unchanged?: string[];
   skipped_checks_required?: DocumentChecksHeld[];
   outcomes?: KnowledgeBulkEntryOutcome[] | null;
+  sources_linked?: number | null;
   embedding_model: string;
   embedding_dim: number;
 }
@@ -5746,6 +5755,7 @@ export interface PartOut {
   opened_at: string; // date-time
   returned_at?: string | null;
   closed?: CloseOut | null;
+  source?: DerivedFromOut | null;
 }
 
 export interface PlaceOut {
@@ -5765,6 +5775,16 @@ export interface CloseOut {
   revision?: number;
   commit?: string;
   commit_author?: string;
+}
+
+export interface DerivedFromOut {
+  readable: boolean;
+  state: "live" | "revised" | "deleted" | "gone" | "returned";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  revision?: number;
+  revision_now?: number;
 }
 
 export interface CheckStateOut {
@@ -6033,6 +6053,7 @@ export interface KnowledgeGetOutput {
   text_owner?: TextOwner | null;
   write_note?: string | null;
   stale_sections?: MarkOut[] | null;
+  derived_from?: DerivedFromOut[] | null;
   as_recorded?: "" | "exact" | "identified";
   passages?: DocumentPassage[] | null;
   doc_version?: number | null;
@@ -6234,6 +6255,9 @@ export interface InspectDocument {
   deleted_at?: string | null;
   stale_history?: MarkOut[] | null;
   stale_history_more?: boolean;
+  derived_from?: DerivedFromOut[] | null;
+  derived_into?: DerivedIntoOut[] | null;
+  derived_into_more?: boolean;
   anchors?: AnchorOut[] | null;
   marks?: MarkOut[] | null;
 }
@@ -6289,6 +6313,14 @@ export interface DocumentRevision {
   recorded_at: string; // date-time
   retired_at?: string | null;
   passages: number;
+}
+
+export interface DerivedIntoOut {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  revision: number;
+  state: "live" | "revised" | "deleted";
 }
 
 export interface AnchorOut {
@@ -7202,6 +7234,7 @@ export interface SearchHit {
   code_rev?: string;
   code_moved?: CodeLink[];
   stale_anchors?: PartOut[];
+  derived_from_changes?: DerivedFromOut[];
   text_owner?: TextOwner | null;
   stale_note?: string;
   doc_version?: number | null;
@@ -8642,6 +8675,15 @@ export interface KnowledgeSynthesizeOutput {
 export interface ConfirmIn {
   section: string;
   seen_commit?: string;
+  seen_source?: SeenSource | null;
+  mark_id?: string;
+}
+
+export interface SeenSource {
+  namespace?: string | null;
+  source_uri: string;
+  revision: number;
+  deleted?: boolean;
 }
 
 export interface KnowledgeUpdateMetadataInput {
@@ -8666,6 +8708,8 @@ export interface ConfirmResultOut {
   result: "cleared" | "conflict" | "skipped" | "not_open";
   latest_commit?: string;
   state?: string;
+  revision_now?: number;
+  deleted?: boolean;
 }
 
 export interface KnowledgeUpdateMetadataOutput {
@@ -8704,6 +8748,7 @@ export interface KnowledgeUpsertInput {
   session_id?: string;
   source_class?: string | null;
   expected_revision?: number | null;
+  derived_from?: DerivedFromIn[] | null;
 }
 
 export interface KnowledgeUpsertOutput {
@@ -18296,8 +18341,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
-  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
-  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].expected_revision": "outcomes"} },
+  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"derived_from": "", "expected_revision": "outcome"} },
+  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
@@ -18381,7 +18426,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "confirm": "confirm_results", "expected_revision": "outcome"} },
-  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
+  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"derived_from": "", "expected_revision": "outcome"} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },

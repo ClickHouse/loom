@@ -10,7 +10,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_findings import FindingContract, ReportCoverage
-from server.knowledge.api.models_anchors import AnchorOut, CheckStateOut, MarkOut
+from server.knowledge.api.models_anchors import (
+    AnchorOut,
+    CheckStateOut,
+    DerivedFromOut,
+    DerivedIntoOut,
+    MarkOut,
+)
 
 InspectSeverity = Literal["info", "warning"]
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
@@ -287,6 +293,14 @@ class InspectDocument(BaseModel):
     stale_history: list[MarkOut] | None = None
     # True when the document has more episodes than `stale_history` lists.
     stale_history_more: bool = False
+    # The documents it was built from, each with its state now, as you may know of them;
+    # null when the read failed (`skipped` says why).
+    derived_from: list[DerivedFromOut] | None = None
+    # The live documents built from it that you can read, by address, at most 100; null
+    # when the read failed. Those you cannot read are not counted.
+    derived_into: list[DerivedIntoOut] | None = None
+    # True when more documents you can read were built from it than `derived_into` lists.
+    derived_into_more: bool = False
 
     # Living documents
 

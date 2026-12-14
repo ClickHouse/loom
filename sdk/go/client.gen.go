@@ -1307,6 +1307,15 @@ type DefinitionException = wire.DefinitionException
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DerivedFromIn is a model used by Loom operations.
+type DerivedFromIn = wire.DerivedFromIn
+
+// DerivedFromOut is a model used by Loom operations.
+type DerivedFromOut = wire.DerivedFromOut
+
+// DerivedIntoOut is a model used by Loom operations.
+type DerivedIntoOut = wire.DerivedIntoOut
+
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
 
@@ -4213,6 +4222,9 @@ type SearchTraceLogOutput = wire.SearchTraceLogOutput
 
 // SearchTraceLogRow is a model used by Loom operations.
 type SearchTraceLogRow = wire.SearchTraceLogRow
+
+// SeenSource is a model used by Loom operations.
+type SeenSource = wire.SeenSource
 
 // ServedTo is a model used by Loom operations.
 type ServedTo = wire.ServedTo

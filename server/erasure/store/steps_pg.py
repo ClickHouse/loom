@@ -882,6 +882,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
     "loom.org_scan_slots": (
         "an org's search scan slots and the cell's pool: a holder token, the org holding a "
         "pool row and a time per slot; no content. The org's own rows are deleted with it; "

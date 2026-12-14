@@ -629,6 +629,19 @@ _CENSUS: tuple[Substrate, ...] = (
             "loom.document_mark_events",
         )
     ),
+    # The documents a page was built from: the page's edges, each naming its source's
+    # address and owner. Erasing a source scrubs it from other namespaces' edges, so a
+    # row in scope is one declared in it or one still naming a document in it.
+    *(
+        Substrate(
+            table,
+            "(user_id = {uid:String} OR target_user_id = {uid:String})",
+            "living_documents.delete",
+            "living_documents.delete",
+            ns_pred="(namespace = {ns:String} OR target_namespace = {ns:String})",
+        )
+        for table in ("loom.document_links", "loom.document_link_targets")
+    ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate("loom.blob_uploads", UID, "documents.tombstone", "documents.tombstone"),
     # Server-side ingestion: an upload names its file and its uploader; a job holds

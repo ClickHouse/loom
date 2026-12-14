@@ -22,6 +22,7 @@ INSERT_VIEWS = {
     "code_symbol_names_mv": "code_symbol_names",
     "code_term_freq_mv": "code_term_freq",
     "conversation_term_freq_mv": "session_term_freq",
+    "document_link_targets_mv": "document_link_targets",
     "entity_degree_mv": "entity_degree",
     "evidence_term_freq_mv": "session_term_freq",
     "memory_code_link_queue_mv": "memory_code_link_queue",

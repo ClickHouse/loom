@@ -12,8 +12,9 @@ from loom.cli_docs import CLI_TEXT
 
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
-# The catalogue: the keys of the commands that read, list, confirm and find the documents
-# covering code and turn repository documents on, with what they share.
+# The catalogue: the keys of the commands that read, list and confirm documents (pages
+# built from other documents included), find the documents covering code and turn
+# repository documents on, with what they share.
 KEYS = {
     "cli.refused",
     "cli.not_supported",
@@ -40,10 +41,13 @@ KEYS = {
     "cli.label.code_changed_body",
     "cli.label.code_moved",
     "cli.label.back",
+    "cli.label.back_source",
     "cli.stale_by",
     "cli.stale_confirm",
+    "cli.stale_confirm_source",
     "cli.stale_needs_writer",
     "cli.stale_by_commit",
+    "cli.stale_by_source",
     "cli.stale_fixed",
     "cli.stale_fixed_confirm",
     "cli.stale_predates",
@@ -71,6 +75,7 @@ KEYS = {
     "cli.row_changed_note",
     "cli.confirm_usage",
     "cli.confirm_seen_usage",
+    "cli.confirm_bad_seen_revision",
     "cli.confirm_done",
     "cli.confirm_not_open",
     "cli.confirm_revision_moved",
