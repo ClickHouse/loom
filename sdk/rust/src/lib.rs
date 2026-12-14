@@ -99,6 +99,8 @@
 //! one call. The `*_with_options` methods return [`CallResult`] or [`CallFailure`].
 //! Both carry final-attempt metadata; validation failures have no attempt metadata.
 //! The original methods return their typed response and [`Error`].
+//! [`CallMetadata::degraded`] and [`CallMetadata::ignored_args`] hold the notes of a
+//! successful op answer, whether or not its output type declares them.
 //!
 //! ```
 //! use clickhouse_loom::{CallFailure, CallOptions, Client, RetryPolicy};
@@ -112,6 +114,12 @@
 //! let result = client.get_with_options("preference", options).await?;
 //! assert_eq!(result.metadata.sent_request_id, "recall-1");
 //! println!("{} attempts={}", result.metadata.request_id, result.metadata.attempts);
+//! for note in &result.metadata.degraded {
+//!     println!("degraded: {note}");
+//! }
+//! if !result.metadata.ignored_args.is_empty() {
+//!     println!("not applied: {}", result.metadata.ignored_args.join(", "));
+//! }
 //! # Ok(())
 //! # }
 //! ```
