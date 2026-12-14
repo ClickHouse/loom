@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry } from "../../api";
+import type { Coverage, MyNamespaceEntry } from "../../api";
 import {
   allowBoth,
   confirmDisagreement,
@@ -19,6 +19,14 @@ import { removeAllowlist } from "../../api/review";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import {
+  definitionsAtLine,
+  NO_DEFINITIONS_THEN,
+  NOT_ANSWERED,
+  RETURN_TO_TODAY,
+  TODAYS_NAMES,
+  WITHHELD_WORDS,
+} from "../../lib/pastTimeWords";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
@@ -1573,5 +1581,229 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
     const dialog = await openDialog();
     await userEvent.click(within(dialog).getByRole("button", { name: "Confirm disagreement" }));
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+});
+
+describe("DefinitionsPanel at a record time", () => {
+  const THEN = "2030-01-31T09:00:00Z";
+  const COVERAGE: Coverage = {
+    clock: "record",
+    known_as_of: THEN,
+    namespace: "team",
+    complete: true,
+    gaps: [],
+    summary: "Definitions as recorded at 2030-01-31 09:00:00 UTC in team. Complete.",
+  };
+  /** The list as the server answers it for a time: with what the answer covers. */
+  const then = (definitions: DefinitionEntry[]) => answer(definitions, { coverage: COVERAGE });
+  const atTime = () =>
+    window.history.replaceState({}, "", `/admin/review_queue?known_as_of=${encodeURIComponent(THEN)}`);
+  const chosen = () => new URLSearchParams(window.location.search).get("known_as_of");
+  const field = () => screen.getByLabelText("As recorded at");
+  const readOnlyLine = () => screen.queryByText(definitionsAtLine(THEN));
+  /** What the read at `index` sent beside the namespace. */
+  const sentTime = (index: number) => vi.mocked(listDefinitions).mock.calls.at(index)?.[1]?.known_as_of;
+  const section = () => screen.getByRole("region", { name: "Names with definitions that differ" });
+  const CHURN_A = { ...claim("definition/churn", "Churn", "Cancelled."), content_sha256: "b".repeat(64) };
+  const CHURN_B = claim("definition/churn-sales", "churn", "Did not renew.");
+  // A name that needs review, with a confirmation that no longer counts: every decision
+  // control is drawn.
+  const OPEN: DefinitionDispute = {
+    names: ["churn"],
+    claims: [CHURN_A, CHURN_B],
+    state: "suspected",
+    confirmations: [
+      {
+        memory_key_a: "definition/churn",
+        memory_key_b: "definition/churn-sales",
+        confirmed_at: "2026-09-20 00:00:00",
+        confirmed_by: "human:ana",
+        reason: "Two teams count different windows",
+        current: false,
+      },
+    ],
+  };
+
+  beforeEach(() => window.history.replaceState({}, "", "/admin/review_queue"));
+  afterEach(() => window.history.replaceState({}, "", "/"));
+
+  // Fails if the list of today is read and shown under a time in the address, or if the
+  // page does not say that it shows the past and what its answer covers.
+  it("sends the time and shows the read-only line and the coverage", async () => {
+    atTime();
+    await show(then([CHURN]));
+    expect(listDefinitions).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
+    expect(sentTime(0)).toBe(THEN);
+    expect(field()).toHaveValue(THEN);
+    expect(must(readOnlyLine(), "the read-only line").closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+    expect(rowOf("Churn")).toBeInTheDocument();
+    // The differing names take no time: they are read once, as today.
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][1]).not.toHaveProperty("known_as_of");
+  });
+
+  // Fails if the rows of today stay on screen under the time while its read is out.
+  it("drops the rows of another time while it reads", async () => {
+    await show(answer([ARR, REVENUE]));
+    expect(sentTime(0)).toBeNull();
+    expect(readOnlyLine()).toBeNull();
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    fireEvent.change(field(), { target: { value: THEN } });
+    await userEvent.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    expect(sentTime(1)).toBe(THEN);
+    expect(chosen()).toBe(THEN);
+    expect(readOnlyLine()).toBeInTheDocument();
+    // No row of today's list under the time: the table shows its skeleton.
+    expect(table()).toHaveAttribute("aria-busy", "true");
+    expect(opens(table())).toHaveLength(0);
+    expect(within(table()).queryByText("ARR")).toBeNull();
+    expect(screen.queryByText("2 shared")).toBeNull();
+    expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+    await act(async () => land(then([CHURN])));
+    expect(rowOf("Churn")).toBeInTheDocument();
+    expect(within(table()).queryByText("ARR")).toBeNull();
+    expect(screen.getByText("1 shared")).toBeInTheDocument();
+  });
+
+  // Fails if today's list, answered by a server that did not read the time, is shown as
+  // the list of the time asked.
+  it("an answer without coverage shows that the time was not answered, and no row", async () => {
+    atTime();
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([ARR, REVENUE]));
+    render(<DefinitionsPanel listReason={null} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(NOT_ANSWERED);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText("ARR")).toBeNull();
+    expect(screen.queryByText("2 shared")).toBeNull();
+    expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+    // Retry asks for the same time again.
+    vi.mocked(listDefinitions).mockResolvedValueOnce(then([CHURN]));
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(await screen.findByRole("table")).findByText("Churn")).toBeInTheDocument();
+    expect(sentTime(1)).toBe(THEN);
+  });
+
+  // Fails if the page takes an edit while it shows the past, or hides the controls
+  // instead of saying why they are off.
+  it("edit controls stay in view and say to return to today", async () => {
+    atTime();
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    await show(then([CHURN]));
+    const controls = [
+      "Applies to… definition/churn",
+      "Applies to… definition/churn-sales",
+      "Allow both… churn",
+      "Confirm disagreement… churn",
+      "Withdraw the confirmation of definition/churn and definition/churn-sales",
+    ];
+    for (const name of controls) {
+      const control = await within(section()).findByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(RETURN_TO_TODAY);
+      await userEvent.click(control);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(removeAllowlist).not.toHaveBeenCalled();
+    // The names are today's, and the section says so; opening one stays possible.
+    expect(within(section()).getByText(TODAYS_NAMES)).toBeInTheDocument();
+    expect(within(section()).getByRole("button", { name: "Open definition/churn" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+  });
+
+  it("says nothing of today's names while no time is chosen", async () => {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    await show(answer([CHURN]));
+    const control = await within(section()).findByRole("button", { name: "Applies to… definition/churn" });
+    expect(control).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByText(TODAYS_NAMES)).toBeNull();
+  });
+
+  // Fails if Today keeps the time in the read or the address, leaves the rows of then on
+  // screen, or leaves the focus on the page once its button is gone.
+  it("Today reads again with no time, drops the read-only line and focuses the time field", async () => {
+    atTime();
+    await show(then([CHURN]));
+    let land: (list: DefinitionList) => void = () => {};
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    expect(sentTime(1)).toBeNull();
+    expect(chosen()).toBeNull();
+    expect(readOnlyLine()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Today" })).toBeNull();
+    expect(field()).toHaveFocus();
+    expect(field()).toHaveValue("");
+    // No row of then under today's heading while the read is out.
+    expect(within(table()).queryByText("Churn")).toBeNull();
+    await act(async () => land(answer([ARR])));
+    expect(rowOf("ARR")).toBeInTheDocument();
+    expect(screen.queryByTestId("past-time-coverage")).toBeNull();
+  });
+
+  // Fails if a caller with no read of the list is offered a time for it, or if the time
+  // in the address turns the differing names read-only for them.
+  it("a caller who cannot read the list gets no time control", async () => {
+    atTime();
+    signIn("writer");
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    render(<DefinitionsPanel listReason={NEEDS_ADMIN} />);
+    const control = await screen.findByRole("button", { name: "Applies to… definition/churn" });
+    expect(control).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByLabelText("As recorded at")).toBeNull();
+    expect(readOnlyLine()).toBeNull();
+    expect(screen.queryByText(TODAYS_NAMES)).toBeNull();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    // A control the role does not reach keeps the role's reason, not the time's.
+    expect(screen.getByRole("button", { name: "Allow both… churn" })).toHaveAccessibleDescription(NEEDS_ADMIN);
+  });
+
+  it("a lapsed definition of then says why, not what to do today", async () => {
+    atTime();
+    await show(then([CHURN]));
+    const row = rowOf("Churn");
+    expect(within(row).getByText("Lapsed")).toBeInTheDocument();
+    expect(within(row).getByText("Its definition was edited after it was shared.")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Open it and share the edited text");
+  });
+
+  // Fails if a copy whose text a deletion withholds reads as lapsed: a judgement of a
+  // text the page does not show.
+  it("a definition whose text matches a deletion shows the withheld words and no status badge", async () => {
+    atTime();
+    const withheld = entry("definition/margin", null, { verdict: null });
+    const past = entry("definition/old", null, { capped: true, verdict: null });
+    await show(then([ARR, withheld, past]));
+    const row = rowOf("definition/margin");
+    expect(within(row).getByText(WITHHELD_WORDS)).toBeInTheDocument();
+    expect(within(row).queryByText("Lapsed")).toBeNull();
+    expect(within(row).queryByText("Not checked")).toBeNull();
+    // A row past the ceiling and a governed one read as they do today.
+    expect(within(rowOf("definition/old")).getByText("Not checked")).toBeInTheDocument();
+    expect(within(rowOf("ARR")).getByText("Governed")).toBeInTheDocument();
+  });
+
+  it("says no definition was shared then", async () => {
+    atTime();
+    await show(then([]));
+    expect(await screen.findByText("No shared definitions")).toBeInTheDocument();
+    expect(screen.getByText(NO_DEFINITIONS_THEN)).toBeInTheDocument();
+    expect(screen.queryByText(/An admin shares one from the memory's menu/)).toBeNull();
+    expect(screen.getByTestId("past-time-coverage")).toHaveTextContent(COVERAGE.summary);
+  });
+
+  it("is clean under axe at a record time", async () => {
+    atTime();
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    const withheld = entry("definition/margin", null, { verdict: null });
+    const { container } = await show(then([ARR, CHURN, withheld]));
+    await within(section()).findByText(TODAYS_NAMES);
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

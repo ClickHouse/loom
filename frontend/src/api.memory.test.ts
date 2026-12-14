@@ -344,6 +344,35 @@ describe("the inspector's section reads", () => {
   });
 });
 
+describe("the change list's read", () => {
+  // Fails when a bound or an agent that was not chosen is sent (the server refuses an
+  // empty one), or when a chosen one is dropped and the list is the whole namespace's.
+  it("memoryChanges sends until and agent only when given", async () => {
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ changes: [] }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { memoryChanges } = await import("./api");
+    const id = { org: "dev", namespace: "team", agent: "loom-ui" };
+    const since = "2029-12-01T00:00:00Z";
+    const until = "2029-12-31T23:59:59.999Z";
+    await memoryChanges(id, since);
+    await memoryChanges(id, since, { until: "", agent: "" });
+    await memoryChanges(id, since, { until, agent: "support-bot", kinds: ["deleted"], cursor: "c-2" });
+    const bodies = fetchMock.mock.calls.map(([url, init]) => {
+      const { consumer: _, ...body } = JSON.parse(String(init?.body));
+      return [url, body];
+    });
+    const bare = { org: "dev", namespace: "team", since, limit: 200 };
+    expect(bodies).toEqual([
+      ["/v1/memory.changes", bare],
+      ["/v1/memory.changes", bare],
+      ["/v1/memory.changes", { ...bare, until, agent: "support-bot", kinds: ["deleted"], cursor: "c-2" }],
+    ]);
+  });
+});
+
 describe("copyMemoryTo", () => {
   it("copies a row opened under its user and session as that row, and the newest row of the key otherwise", async () => {
     vi.stubGlobal("localStorage", {

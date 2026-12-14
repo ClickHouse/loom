@@ -797,6 +797,13 @@ export interface MemoryDetail extends FactScopeFields {
   coverage?: Coverage | null;
   recorded_at?: string | null;
   superseded_at?: string | null;
+  /** When the content of the version served starts to hold; null when it held from an
+   *  unknown time until `valid_to`. */
+  valid_from?: string | null;
+  /** Where `valid_from` comes from: `stated`, `anchor` or `first_write`. */
+  valid_basis?: string | null;
+  /** Why the version was redacted, as stored; served with the verdict `redacted`. */
+  redaction_reason?: string | null;
   /** `current` | `changed` | `deleted`: what happened to the key after the version served. */
   since?: string | null;
   /** `refused` when the text matches a deletion and is not served. */
