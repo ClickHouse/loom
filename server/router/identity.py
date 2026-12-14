@@ -258,9 +258,9 @@ async def reconcile_finish(
     cell_name: str, presented: str, org: str, t0: datetime, *, keep_owner: bool
 ) -> int:
     """Delete `org`'s rows last seen before `t0`, which its pass did not see, but with
-    `keep_owner` (the org holds no active account) the owner row of a personal org, which
-    admits that owner's first sign-in, while it is under the newest key and younger than
-    UNCLAIMED_OWNER_S. The rows deleted."""
+    `keep_owner` (the org's registry holds no row, active or not) the owner row of a
+    personal org, which admits that owner's first sign-in, while it is under the newest key
+    and younger than UNCLAIMED_OWNER_S. The rows deleted."""
     newest = _keys()[0][0]
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented)

@@ -153,6 +153,19 @@ async def named(org: str, email: str) -> bool:
     return row is not None
 
 
+async def holds_registry_rows(org: str) -> bool:
+    """Whether `org`'s registry holds any row, active or not. A release and a delete keep
+    an account's row, so an org with one is past its first account even with none active."""
+    from server.core.ch import get_client
+
+    # Any version of a row will do, so no FINAL.
+    row = await get_client().query_one(
+        "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
+        params={"org": org},
+    )
+    return row is not None
+
+
 async def account_gone(email: str, org: str) -> None:
     """After an account write that took `email` off an active account of `org` (a release,
     a delete, a relink): its row goes unless another active account still names it."""

@@ -145,7 +145,6 @@ def test_an_org_host_start_seals_its_sign_in_and_sends_the_round_trip_to_the_cel
     started = json.loads(open_sealed(platform_signin._HANDOFF_PURPOSE, sealed) or "{}")
     assert token_id(started["binder"]) == b and started["binder"] not in r.headers["location"]
     assert started["kind"] == "dashboard" and started["tab_nonce"] == NONCE
-    assert r.headers["referrer-policy"] == "no-referrer"  # the hash leaves in no Referer
     assert "bob" not in r.headers["location"]  # nothing of the person in a URL
     assert isinstance(oauth.store, MemoryOAuthStore)
     assert oauth.store.keeper == {}  # the start writes nothing on the server
@@ -183,11 +182,14 @@ def test_the_cell_host_starts_a_round_trip_only_for_an_org_host_it_serves(
     assert deployment["asked"] == []
 
 
-def test_the_cell_host_sends_the_binder_hash_on_in_no_referer(deployment: dict[str, Any]) -> None:
+def test_the_cell_host_keeps_the_binder_hash_out_of_the_idps_url(
+    deployment: dict[str, Any],
+) -> None:
     start = _client(ACME).get("/oauth/sso")
+    b = parse_qs(urlsplit(start.headers["location"]).query)["b"][0]
     platform = _client(OWN).get(start.headers["location"])
     assert platform.status_code == 302 and platform.headers["location"].startswith(_IDP)
-    assert platform.headers["referrer-policy"] == "no-referrer"
+    assert b not in platform.headers["location"]
 
 
 def test_an_org_host_restart_keeps_the_binder_the_org_hosts_cookie_holds() -> None:

@@ -10,8 +10,9 @@ of the org is stored under that no active account names, as an invited, unverifi
 A row seen before `t0` takes what the pass sends, so it lowers what an unlink or a removed
 admin row left; the first post in a pass sets the row's seen time past `t0`, so another
 account naming the same email only raises it. `reconcile_finish` then deletes the rows the
-pass did not see. The pass writes nothing wrong when another overlaps it. Each page goes in
-posts that keep within the router's body limit (`POST_BYTES`).
+pass did not see, keeping a personal org's owner row only while the org's registry holds no
+row, active or not. The pass writes nothing wrong when another overlaps it. Each page goes
+in posts that keep within the router's body limit (`POST_BYTES`).
 """
 
 from __future__ import annotations
@@ -87,9 +88,7 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
     deleted."""
     t0 = await identity_index.reconcile_begin(org, client)
     admins = await org_admins.cell_admins(org)
-    accounts = 0
     async for rows in _pages(_ACCOUNTS, org, "namespace"):
-        accounts += len(rows)
         page = [
             {
                 "email": str(r["contact_email"]),
@@ -108,7 +107,9 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
         ]
         for post in _posts(page):
             await identity_index.add_page(post, t0, org, client)
-    return await identity_index.reconcile_finish(org, t0, keep_owner=accounts == 0, client=client)
+    # A released or deleted account keeps its row: such an org is past its first account.
+    keep_owner = not await identity_index.holds_registry_rows(org)
+    return await identity_index.reconcile_finish(org, t0, keep_owner=keep_owner, client=client)
 
 
 async def cell_orgs(after: str = "") -> AsyncIterator[str]:

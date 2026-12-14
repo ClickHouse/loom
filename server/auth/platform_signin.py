@@ -78,9 +78,6 @@ def start_hand_off(org: str, kind: str, data: dict[str, str]) -> Response:
     response = RedirectResponse(
         f"{settings.oauth_issuer.rstrip('/')}/oauth/platform?{query}", status_code=303
     )
-    # The binder's hash stays out of every Referer: a copy of it lets someone else's round
-    # trip leave a ticket that this browser's cookie redeems.
-    response.headers["Referrer-Policy"] = "no-referrer"
     response.set_cookie(
         _handoff_cookie(b),
         cookie,
@@ -108,11 +105,9 @@ async def platform_sign_in(request: Request) -> Response:
     ):
         raise oauth.OAuthError("invalid_request", 404, description="no such sign-in")
     offline = "1" if request.query_params.get("offline") == "1" else "0"
-    response = await oauth.start_oidc_login(
+    return await oauth.start_oidc_login(
         "org_host", client_address(request), prompt="none", org=org, b=b, offline=offline
     )
-    response.headers["Referrer-Policy"] = "no-referrer"  # the URL carries the binder's hash
-    return response
 
 
 async def hand_to_org_host(

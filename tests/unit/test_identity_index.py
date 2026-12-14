@@ -22,6 +22,7 @@ from server.observability import metrics
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.claims_fake import memory_claims
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
 @pytest.fixture
@@ -265,14 +266,15 @@ def personal_jit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _admits(monkeypatch: pytest.MonkeyPatch, *, owner: bool, held: bool, granted: bool) -> None:
-    """The router's `check` answers owner or not; the org holds an account or not; a live
-    grant of the org is stored under the email or not."""
+    """The router's `check` answers owner or not; the org's registry holds a row or not; a
+    live grant of the org is stored under the email or not."""
     monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(return_value=owner))
+    monkeypatch.setattr(identity_index, "holds_registry_rows", AsyncMock(return_value=held))
 
     class Client:
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int] | None:
-            found = granted if "namespace_grants" in sql else held
-            return {"x": 1} if found else None
+            assert "namespace_grants" in sql
+            return {"x": 1} if granted else None
 
     monkeypatch.setattr(jit, "get_client", Client)
 
@@ -290,15 +292,30 @@ async def test_a_personal_orgs_owner_gets_its_first_account_and_admin_row(
     assert personal_jit["resolved_in"] == "u-abcdefghijkl"
 
 
-async def test_an_owner_row_admits_nobody_into_an_org_that_holds_an_account(
+async def test_an_owner_row_admits_nobody_into_an_org_that_holds_an_account_row(
     monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
 ) -> None:
     """A stale owner row (its remove failed) never makes a later holder of the address an
-    account beside the accounts the org already holds; the refusal removes it."""
+    account in an org that holds an account row, active, released or deleted; the refusal
+    removes it."""
     _admits(monkeypatch, owner=True, held=True, granted=False)
     assert await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl") is None
     assert personal_jit["account"] == {} and personal_jit["granted"] == []
     assert personal_jit["removed"] == [("bob@acme.com", "u-abcdefghijkl")]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_released_accounts_row_keeps_its_org_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A release clears the row's owner and email and keeps it, inactive: the org it is in
+    is past its first account."""
+    released = (
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active,"
+        " created_at, updated_at) VALUES ('u-abcdefghijkl', 'alice', '', '', 0, now(), now())"
+    )
+    client = LocalCH(ddl("namespaces"), released)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await identity_index.holds_registry_rows("u-abcdefghijkl")
+    assert not await identity_index.holds_registry_rows("u-mnopqrstuvwx")
 
 
 async def test_an_org_connection_provisions_under_personal_without_index_admission(
@@ -443,6 +460,29 @@ async def test_a_reconcile_pass_stops_at_its_budget_and_skips_a_lone_failure(
     assert counts == (4, 1) and cell_orgs["done"] == ["a", "c", "d", "e"]
     # The failed org waits for the next round, which comes a day on, not sooner.
     assert json.loads(ctx.cursor) == {"after": ""} and ctx.skip_partial_retry
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_row(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """An org whose only account was released or deleted holds its row, inactive: no
+    active account is read, yet the owner row goes."""
+    from server.identity.app import identity_reindex
+
+    async def no_rows(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+        return
+        yield
+
+    finish = AsyncMock(return_value=0)
+    monkeypatch.setattr(identity_index, "reconcile_begin", AsyncMock(return_value="t0"))
+    monkeypatch.setattr(identity_index, "reconcile_finish", finish)
+    monkeypatch.setattr(identity_index, "holds_registry_rows", AsyncMock(return_value=held))
+    monkeypatch.setattr(org_admins, "cell_admins", AsyncMock(return_value=set()))
+    monkeypatch.setattr(identity_reindex, "_pages", no_rows)
+    await identity_reindex.reconcile_org("u-abcdefghijkl")
+    assert finish.await_args is not None
+    assert finish.await_args.kwargs["keep_owner"] is not held
 
 
 async def test_a_router_with_no_lookup_key_leaves_a_reconcile_nothing_to_do(

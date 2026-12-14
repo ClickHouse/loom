@@ -6,12 +6,12 @@ connection provisions in its own org, for the domains it lists, and tags the acc
 connection. A sign-in on an org host names its org (`platform_org`): under
 `oidc_jit_org_mode=fixed` JIT provisions there only when that org is oidc_jit_org.
 
-Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the org a
-sign-in names (`platform_org`), never in oidc_jit_org, and only on an admission: the
-email owns the org, a personal org that holds no account yet (the router's email-to-org
-index answers `check`), and its account also gets the org's admin row; or a live grant
-of the org is stored under the email (an invitation). A refused email's row of the index
-is removed: it only sent the sign-in to the wrong org."""
+Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the org a sign-in
+names (`platform_org`), never in oidc_jit_org, and only on an admission: the email owns the
+org, a personal org whose registry holds no row yet, active or not (the router's
+email-to-org index answers `check`), and its account also gets the org's admin row; or a
+live grant of the org is stored under the email (an invitation). A refused email's row of
+the index is removed: it only sent the sign-in to the wrong org."""
 
 from __future__ import annotations
 
@@ -305,22 +305,18 @@ async def _provision_jit(
 
 async def _admission(org: str, ident: str) -> str:
     """What lets `ident` have a new account in `org` under `personal`: `owner` (it owns the
-    org, a personal org that holds no account yet), `grant` (a live grant of the org is
-    stored under it, in any case, as aliases match) or '' (nothing). A member or an invited
-    row of the router's index alone never admits: the cell's own rows decide."""
+    org, a personal org whose registry holds no row yet, so a released or deleted account
+    leaves no owner admission), `grant` (a live grant of the org is stored under it, in any
+    case, as aliases match) or '' (nothing). A member or an invited row of the router's
+    index alone never admits: the cell's own rows decide."""
     from server.auth import identity_index
     from server.core.ch import own_write_reads
     from server.core.grant_sql import LIVE_GRANT
 
     with own_write_reads():
-        if await identity_index.owner_admitted(ident, org):
-            held = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
-                "AND active = 1 AND contact_email != '' LIMIT 1",
-                params={"org": org},
-            )
-            if held is None:
-                return "owner"
+        owner = await identity_index.owner_admitted(ident, org)
+        if owner and not await identity_index.holds_registry_rows(org):
+            return "owner"
         granted = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
             f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
