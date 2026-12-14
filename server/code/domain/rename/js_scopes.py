@@ -65,8 +65,8 @@ _SIGNATURES = frozenset(
     }
 )
 # A class field's initializer runs as a method does, with `this` the instance.
-_FIELDS = frozenset({"field_definition", "public_field_definition"})
-_FUNCTIONS = _FUNCTION_DECLS | _FUNCTION_EXPRS | _SIGNATURES | _FIELDS
+_CLASS_FIELDS = frozenset({"field_definition", "public_field_definition"})
+_FUNCTIONS = _FUNCTION_DECLS | _FUNCTION_EXPRS | _SIGNATURES | _CLASS_FIELDS
 _FUNCTIONS |= {"arrow_function", "method_definition", "class_static_block"}
 _CLASS_DECLS = frozenset({"class_declaration", "abstract_class_declaration"})
 _CLASSES = _CLASS_DECLS | {"class", "interface_declaration", "enum_declaration"}
@@ -277,7 +277,7 @@ def _inside(scope: Any, child: Any, hoist: bool) -> bool:
         return not hoist
     if t in _FUNCTION_DECLS or t in _SIGNATURES or t == "method_definition":
         return not _is(scope, "name", child)  # a computed name is read around it too
-    if t in _FIELDS:
+    if t in _CLASS_FIELDS:
         return _is(scope, "value", child)
     if t == "class":
         return _is(scope, "body", child) or _is(scope, "name", child)
@@ -328,9 +328,9 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
     if t == "program":
         return ScopeInfo("module", dynamic=_dynamic(node, source))
     if t in _FUNCTIONS:
-        name = node.child_by_field_name("name") if t not in _FIELDS else None
+        name = node.child_by_field_name("name") if t not in _CLASS_FIELDS else None
         named = name is not None and name.type in ("identifier", "property_identifier")
-        method = t in ("method_definition", "class_static_block") or t in _FIELDS
+        method = t in ("method_definition", "class_static_block") or t in _CLASS_FIELDS
         return ScopeInfo(
             "function",
             owner=name if named else None,
@@ -553,8 +553,8 @@ def _export_role(parent: Any, node: Any) -> tuple[Role, VarKind | None]:
     the public name."""
     if _is(parent, "alias", node):
         return "key", None
-    stmt = parent.parent.parent  # export_clause, then export_statement
-    if stmt.child_by_field_name("source") is None:
+    stmt = _statement(parent)
+    if stmt is None or stmt.child_by_field_name("source") is None:
         return "export_spec", None
     return (
         "import_spec" if parent.child_by_field_name("alias") is not None else "reexport_spec"

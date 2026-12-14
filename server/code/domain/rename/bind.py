@@ -720,18 +720,52 @@ def _proven_other(f: _File, o: Occ) -> bool:
     found is no use of the target, is proven so: scope resolution binds it to another
     declaration, or the value it reads a member of is proven no module of the set and
     no object of the family. For a member target, the member classifier answers so only
-    for a proven receiver; a module target's member read needs a receiver whose root is
-    bound, which the classifier found is no module of the set, or `this` in a method,
-    its class's object. The module set proves an import and a re-export, and a label
+    for a proven receiver; a module target's member read needs a receiver proven no
+    module (`_no_module`). The module set proves an import and a re-export, and a label
     names a statement. A key names a property, which no module target is. For a member
-    target, a key, a shorthand or a CommonJS export names a property of a value whose
-    type no fact reads; an assignment pattern's shorthand reads one for any target."""
+    target, a key, a shorthand, an object literal's method or accessor and a CommonJS
+    export name a property of a value whose type no fact reads; an assignment pattern's
+    shorthand reads one for any target."""
     member = f.plan.place.scope == "member"
     if o.role == "member":
-        return member or o.receiver_var >= 0 or method_of(f.ff, o) is not None
-    if o.role == "pattern" or (member and o.role in _PROPERTY_ROLES):
+        return member or _no_module(f, o)
+    if o.role == "pattern" or (member and (o.role in _PROPERTY_ROLES or _object_member(f.ff, o))):
         return False
     return o.var >= 0 or o.role in ("import_spec", "reexport_spec", "label", "key")
+
+
+def _no_module(f: _File, o: Occ) -> bool:
+    """Whether the receiver of `o`, a member read the module classifier found reads no
+    module of the set, is proven no module: `this` in a method, its class's object; a
+    variable read by its own name and typed by its annotation or a `new`; an import of a
+    package; or a namespace import read by its own name, whose module the set read and
+    holds outside it (one it did not read is an unbound site already). Any other root may
+    hold a module of the set: a parameter or an untyped variable (`const api = m`), an
+    object's member (`s.m.Foo`), or what a call returns (`wrap().Foo`)."""
+    if method_of(f.ff, o) is not None:
+        return True
+    if o.receiver_var < 0:
+        return False
+    v = f.ff.variables[o.receiver_var]
+    if o.receiver == v.name and v.value_type:
+        return True
+    p = f.plan
+    return (
+        bool(v.imports)
+        and imported_only(v)
+        and all(
+            p.resolve(f.path, imp.module_spec, f.ff.grammar).kind == "external"
+            or (imp.kind == "namespace_import" and o.receiver == v.name)
+            for imp in v.imports
+        )
+    )
+
+
+def _object_member(ff: FileFacts, o: Occ) -> bool:
+    """Whether `o` declares a member of an object literal or an object type
+    (`{ save() {} }`, `{ get save() {} }`, `{ save(): void }`), which names a property as
+    a key does."""
+    return o.role == "decl" and o.var >= 0 and ff.scopes[ff.variables[o.var].scope].kind == "object"
 
 
 # ---------------------------------------------------------------------------- the gate
@@ -1066,9 +1100,9 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     not read, or when its root is free and a star import may supply it (`certain`); a
     module `require` or `import()` loads is CommonJS's, or a dynamic import's
     (`commonjs_module`). `{ Foo } = m` reads `m.Foo` and keeps its variable
-    (`Bar: Foo`). A JavaScript receiver through a repository module's export, which may
-    be a module (`export * as ns from`) or an object holding the target, is left to the
-    agent (`unbound_import`)."""
+    (`Bar: Foo`). A JavaScript receiver no import into the set names is no use of the
+    target only when `_no_module` proves it: through a repository module's export, it
+    may be a module (`export * as ns from`) or an object holding the target."""
     dynamic = o.receiver.partition("(")[0].strip() in DYNAMIC_IMPORTS
     if dynamic or o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
@@ -1085,27 +1119,10 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
         return SITE, "unbound_import"
     into = _into(f, receiver_specs(v, o.receiver, f.ff.grammar))
     if not any(into):
-        return (SITE, "unbound_import") if _may_be_namespace(f, v, o.receiver) else _OTHER
+        return _OTHER
     if not all(into):
         return SITE, "unbound_import"
     return EDIT, f"{f.plan.new}: {o.name}" if o.var >= 0 else f.plan.new
-
-
-def _may_be_namespace(f: _File, v: Variable, receiver: str) -> bool:
-    """Whether `receiver`, a dotted name from `v`, may be an `export * as ns` namespace,
-    which the set does not follow, through a JavaScript import of `v` from a module that
-    may be a repository file: a named or default import (`ns.Foo` after
-    `import { ns } from "./index"`), or a namespace import read past its own name
-    (`m.ns.Foo` after `import * as m from "./index"`)."""
-    return (
-        f.ff.grammar != "python"
-        and DOTTED_NAME.fullmatch(receiver) is not None
-        and any(
-            (imp.kind != "namespace_import" or "." in receiver)
-            and f.plan.resolve(f.path, imp.module_spec, f.ff.grammar).kind != "external"
-            for imp in v.imports
-        )
-    )
 
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
@@ -1255,7 +1272,7 @@ def _member_target(f: _File, i: int, o: Occ) -> Verdict:
         return EDIT, p.new
     if o.var >= 0 and _requests(f, f.ff.variables[o.var]):
         return _fixture_request(f, f.ff.variables[o.var])
-    rule = _MEMBER_ROLES.get(o.role)
+    rule = _structural if _object_member(f.ff, o) else _MEMBER_ROLES.get(o.role)
     if rule is None:
         return _MENTION if o.role in _TEXT_ROLES else _OTHER
     got = rule(f, i, o)
@@ -1421,8 +1438,9 @@ def _alone(ff: FileFacts, o: Occ) -> bool:
 
 
 def _structural(f: _File, i: int, o: Occ) -> Verdict:
-    """A property an object literal names, by a key or a shorthand: a member of an
-    interface or a type the object may be (`structural_member`)."""
+    """A property an object literal names, by a key, a shorthand, a method or an
+    accessor, or an object type declares: a member of an interface or a type the object
+    may be (`structural_member`)."""
     owner = f.plan.ix.family.owner.kind if f.plan.ix.family is not None else ""
     return (SITE, "structural_member") if owner in ("interface", "type") else _OTHER
 

@@ -360,6 +360,13 @@ NESTED = 'export * from "./m";\nexport * from "./services";\n'
         # the file exports another binding under the new name
         ('export class Foo {}\nexport { Baz as Bar } from "./other";\n', {}, [("src/m.ts", 2)]),
         ('export class Foo {}\nexport { Bar } from "./other";\n', {}, [("src/m.ts", 2)]),
+        # ... or will beat the one its `export *` hands out, as a re-exporting barrel will
+        ('export class Foo {}\nexport * from "./other";\n', {}, [("src/m.ts", 0)]),
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export { Foo } from "./m";\nexport * from "./other";\n'},
+            [("src/index.ts", 0)],
+        ),
         # a barrel that re-exports the target exports the new name itself
         (
             "export class Foo {}\n",

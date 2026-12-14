@@ -509,9 +509,10 @@ def module_set(
     that cap. Rounds run until one adds no file: the sets only grow, so there are at
     most as many rounds as files. The caller's rounds of reading `follow` and calling again
     are bounded apart (MODULE_ROUNDS). With `barrels`, `follow` also asks for the modules
-    a JavaScript barrel of the set re-exports through its other `export *` lines, after
-    the imports, and in turn for the ones a module read so re-exports (`_pending`): the
-    shadowing check reads whether one of them exports the new name."""
+    a JavaScript barrel or file of the set re-exports through its `export *` lines
+    outside the set, after the imports, and in turn for the ones a module read so
+    re-exports (`_pending`): the shadowing check reads whether one of them exports the
+    new name (`conflicts._star_walks`)."""
     defs, untraced = _traced(name, decls, facts, resolve, indexed)
     g = _Growth(set(defs))
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
@@ -524,7 +525,7 @@ def module_set(
     reads = _Follow(facts, followed)
     unbound, sites, lost = _pending(name, parsed, resolve, g, reads, untraced)
     if barrels:  # after the imports, which `follow` reads first
-        for path in sorted(g.stars):
+        for path in sorted(g.stars | g.paths):
             ff = facts[path]
             if exports_by_name(ff):
                 stars = _resolved(resolve, path, ff, ff.star_specs)

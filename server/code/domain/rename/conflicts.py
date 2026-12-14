@@ -4,12 +4,13 @@ the module set, with the new name's own occurrences and bindings already in thei
 and the index's definitions of the new name. A star import from outside the module set
 never shadows an edit: `bind.certain` keeps every module-scope binding it may rebind out
 of the diff, and the module set holds no file with one. A JavaScript module exports one
-binding per name, so a file of the set that exports another under the new name, or a
-barrel whose other `export *` does, conflicts too. Pure."""
+binding per name, and its explicit export beats an `export *` of the name: a file of the
+set that exports another binding under the new name, or whose `export *` hands one out,
+conflicts too, and so does a barrel whose other `export *` does. Pure."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from server.code.domain.declaration import grammar_for
 from server.code.domain.index.test_conventions import is_test_unit_path
@@ -51,14 +52,16 @@ def shadowing(
     module set that keeps edits, a module-scope binding or an export of the new name
     (`_exported_as`); in a file with a star import of a file of the module set, whether
     or not it keeps edits, a binding or a free read of the new name, which the star
-    import would then supply, and in a JavaScript barrel, an export of it or another
-    `export *` that reaches a module exporting it (`_star_taken`, `_other_stars`); for a
-    member target, a member of that name in the owner's class family or in another base
-    of one of its subclasses; and for a fixture target, each fixture of that name in the
-    repository (`_fixtures`). `modules` is the module set `bind` read, and `resolve` the
-    resolver it was built with. `facts` must hold every file that star-imports a file of
-    the set, those that never name the old name included, parsed for the new name: the
-    handler adds them from the index's include edges into the set's files."""
+    import would then supply, and in a JavaScript barrel, an export of it
+    (`_star_taken`); in such a barrel with another `export *`, or in a JavaScript file of
+    the set that keeps edits and has an `export *`, one that reaches a module exporting
+    the new name (`_star_walks`, `_other_stars`); for a member target, a member of that
+    name in the owner's class family or in another base of one of its subclasses; and
+    for a fixture target, each fixture of that name in the repository (`_fixtures`).
+    `modules` is the module set `bind` read, and `resolve` the resolver it was built
+    with. `facts` must hold every file that star-imports a file of the set, those that
+    never name the old name included, parsed for the new name: the handler adds them
+    from the index's include edges into the set's files."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]
@@ -73,6 +76,7 @@ def shadowing(
     if place.scope == "module":
         for path in modules.star_paths:
             out.update((path, line) for line in _star_taken(facts[path], new))
+        for path in _star_walks(facts, modules, sites.targets):
             out.update(_other_stars(path, facts, ix, modules, resolve, new))
     if place.scope == "member":
         out.update(_members(facts, ix, place, new, sites.mixins))
@@ -156,19 +160,33 @@ def module_definers(ix: IndexFacts) -> frozenset[str]:
     )
 
 
-def reads_census(place: Placement, facts: Mapping[str, FileFacts], modules: ModuleSet) -> bool:
+def reads_census(
+    place: Placement, facts: Mapping[str, FileFacts], modules: ModuleSet, edited: Iterable[str]
+) -> bool:
     """Whether `shadowing` reads the index's definitions of the new name, so a census cut
     short leaves it unsure: a member target's (`_members`), a fixture target's
-    (`_fixtures`), and a module target's with a JavaScript barrel (`_other_stars`)."""
+    (`_fixtures`), and a module target's with a JavaScript file whose `export *` it
+    walks (`_star_walks`, `_other_stars`). `edited` holds the files that keep edits."""
     if place.scope == "member" or place.fixture:
         return True
-    return place.scope == "module" and any(_barrel(facts[p]) for p in modules.star_paths)
+    return place.scope == "module" and bool(_star_walks(facts, modules, edited))
 
 
-def _barrel(ff: FileFacts) -> bool:
-    """A parsed JavaScript module with more than one `export *`: one of a file of the set,
-    and another that may export the new name."""
-    return ff.status == "ok" and exports_by_name(ff) and len(ff.star_specs) > 1
+def _star_walks(
+    facts: Mapping[str, FileFacts], modules: ModuleSet, edited: Iterable[str]
+) -> list[str]:
+    """The parsed JavaScript modules whose `export *` lines may hand out the new name
+    beside the target (`_other_stars`): a barrel of the set with more than one, since
+    one of a file of the set and another of a module exporting the new name export it
+    ambiguously; and a file of the set among `edited` with any, whose explicit export of
+    the new name will beat what its `export *` hands out under it."""
+
+    def stars(path: str) -> int:
+        ff = facts[path]
+        return len(ff.star_specs) if ff.status == "ok" and exports_by_name(ff) else 0
+
+    barrels = {p for p in modules.star_paths if stars(p) > 1}
+    return sorted(barrels | {p for p in edited if p in modules.paths and stars(p) > 0})
 
 
 def _exports(o: Occ, new: str) -> bool:
@@ -190,17 +208,17 @@ def _other_stars(
     resolve: Resolver,
     new: str,
 ) -> list[tuple[str, int]]:
-    """A JavaScript barrel whose other `export *` lines reach, through the barrels the
-    facts read, a module outside the set that exports the new name: two `export *` of
-    one name export it ambiguously, and the barrel then exports neither. A module
-    exports it when the index defines it there at module level, or its facts bind or
-    export it (`_exported_as`); while the index defines it at module level outside the
-    set, so may a module the facts did not read, which the module set asks for
+    """A JavaScript module of `_star_walks` whose `export *` lines outside the set reach,
+    through the barrels the facts read, a module outside the set that exports the new
+    name. In a barrel, two `export *` of one name export it ambiguously, and the barrel
+    then exports neither; in a file of the set, the renamed target's explicit export
+    takes over every import of the name through the file. A module exports it when the
+    index defines it there at module level, or its facts bind or export it
+    (`_exported_as`); while the index defines it at module level outside the set, so may
+    a module the facts did not read, which the module set asks for
     (`module_set(barrels=True)`), or one an `export *` may name that no include is sure
     to be (`Resolved` unbound). The statement's line is not read, so the file is the
     site."""
-    if not _barrel(facts[path]):
-        return []
     defines = module_definers(ix) - modules.paths
     seen = {path, *modules.paths}
     todo = [path]

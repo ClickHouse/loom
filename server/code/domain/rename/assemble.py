@@ -147,7 +147,7 @@ def plan_from_facts(r: Reads) -> Plan:
     listed = _prefix(mentions[:MAX_MENTIONS], MENTIONS_MAX_CHARS, _string_chars)
     kept, over = _kept_unresolved(unresolved)
     edits_count = sum(len(e) for e in sites.edits.values())
-    census = reads_census(r.place, r.facts, r.modules)
+    census = reads_census(r.place, r.facts, r.modules, sites.targets)
     causes = [*r.causes, *(c for c in ix.causes if census or c != "new_name_too_common")]
     causes += ["mentions_capped"] if len(listed) < len(mentions) else []
     causes += ["files_capped"] if len(sites.edits) > MAX_EDIT_FILES else []

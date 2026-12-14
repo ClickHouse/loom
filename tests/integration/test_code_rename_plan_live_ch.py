@@ -202,7 +202,11 @@ async def test_a_typescript_rename_applies_and_the_fixture_tests_pass(
         pytest.skip(why)
     w = world
     out = await _plan(w, name="Foo")
-    assert out.verdict == "complete", (out.causes, out.unresolved)
+    # what `wrap()` returns may be a module, whose member the agent decides
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("src/use.test.ts:15:assert.equal(wrap().Foo, Foo);", "unbound_import")
+    ]
     assert out.target is not None and out.target.scope == "module"
     assert sorted(f.path for f in out.files) == ["src/models.ts", "src/use.test.ts", "src/use.ts"]
     added = {

@@ -1119,14 +1119,16 @@ def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
         ('export * from "./w";\nexport * from "./x";\n', True),
         ('export * from "./w";\nexport { Gizmo } from "./x";\n', False),
         ('export { Widget } from "./w";\n', False),
+        # a file of the set with an `export *`: its explicit export of the new name wins
+        ('export { Widget } from "./w";\nexport * from "./x";\n', True),
     ],
 )
 def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel_unsure(
     world: World, monkeypatch: pytest.MonkeyPatch, barrel: str, census: bool
 ) -> None:
-    """A barrel's other `export *` makes the shadowing check read the census, since it
-    may reach a module defining the new name; one `export *`, or a named re-export, does
-    not."""
+    """A barrel's other `export *`, or an `export *` beside a named re-export of the
+    target, makes the shadowing check read the census, since it may reach a module
+    defining the new name; one `export *`, or a named re-export alone, does not."""
     _add(
         world,
         {
@@ -1185,6 +1187,31 @@ def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
         assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
     else:
         _apply(world, out.diff)
+
+
+def test_a_barrel_no_candidate_imports_through_is_read_for_its_other_export_star(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Widget -> Gadget: src/index.ts never names Widget and no candidate imports through
+    it, but its include edges reach the set and its text holds `export *`, so the plan
+    reads it, and its other `export *` reaches the module that defines Gadget."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/x.ts": b"export class Gadget {}\n",
+            "src/index.ts": b'export * from "./w";\nexport * from "./x";\n',
+            "src/use.ts": b'import { Widget } from "./w";\nnew Widget();\n',
+        },
+    )
+    world.includes["src/index.ts"] = frozenset({"src/w.ts", "src/x.ts"})
+    world.includes["src/use.ts"] = frozenset({"src/w.ts"})
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    world.rows["Gadget"] = [_row("src.x::Gadget", "class", "src/x.ts", 1, 1)]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
 
 
 def _parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -1336,7 +1363,7 @@ def _star_greps(monkeypatch: pytest.MonkeyPatch, error: str = "") -> list[dict[s
     greps: list[dict[str, Any]] = []
 
     async def spy(git_dir: str, rev: str, pattern: Any, paths: Any, **kwargs: Any) -> list[str]:
-        if pattern == build_mod._STAR_IMPORT:
+        if pattern in {g.pattern for g in build_mod._STAR_GREPS.values()}:
             greps.append({**kwargs, "paths": paths, "at": time.monotonic()})
             if error:
                 raise getattr(build_mod.gitrepo, error)("git grep cut short")
@@ -1349,8 +1376,8 @@ def _star_greps(monkeypatch: pytest.MonkeyPatch, error: str = "") -> list[dict[s
 def test_one_star_grep_answers_every_plan_at_a_commit(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two targets at one commit share the grep of its Python files, a JavaScript star
-    import aside; a new commit greps again."""
+    """Two targets at one commit share the grep of its Python files, a JavaScript
+    namespace import aside; a new commit greps again."""
     _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
     _add(world, {"web/app.js": b'import * as models from "./models";\n'})
     greps = _star_greps(monkeypatch)
@@ -1359,7 +1386,7 @@ def test_one_star_grep_answers_every_plan_at_a_commit(
     parsed.clear()
     _call(name="make", new_name="build")
     assert "app/stars.py" in parsed and len(greps) == 1
-    assert build_mod._STARS.get((world.git_dir, world.head, ())) == {
+    assert build_mod._STARS.get((world.git_dir, world.head, (), build_mod._PY_STARS.pattern)) == {
         "app/barrel.py",
         "app/far.py",
         "app/stars.py",

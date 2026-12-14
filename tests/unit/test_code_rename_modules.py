@@ -620,15 +620,22 @@ def test_a_re_export_through_an_unread_typescript_module_is_followed() -> None:
 
 
 @pytest.mark.parametrize("barrels", [True, False])
-def test_a_barrels_other_export_star_is_followed_when_asked(barrels: bool) -> None:
-    """For the shadowing check, the set asks for the module a barrel's other `export *`
-    names, after the imports; a module read so asks for its own in turn (`_pending`)."""
-    files = {
-        **TS_MODELS,
-        "src/index.ts": 'export * from "./models";\nexport * from "./services";\n',
-        "src/use.ts": 'import { Foo } from "./index";\n',
-    }
-    includes = {"src/index.ts": frozenset({"src/models.ts", "src/services/index.ts"})}
+@pytest.mark.parametrize(
+    ("holder", "spec", "text"),
+    [
+        ("src/index.ts", "./index", 'export * from "./models";\nexport * from "./services";\n'),
+        # a file of the set whose explicit export will beat what its `export *` hands out
+        ("src/models.ts", "./models", 'export class Foo {}\nexport * from "./services";\n'),
+    ],
+)
+def test_an_export_star_beside_the_target_is_followed_when_asked(
+    barrels: bool, holder: str, spec: str, text: str
+) -> None:
+    """For the shadowing check, the set asks for the module named by a barrel's other
+    `export *`, or by an `export *` of a file of the set, after the imports; a module
+    read so asks for its own in turn (`_pending`)."""
+    files = {**TS_MODELS, holder: text, "src/use.ts": f'import {{ Foo }} from "{spec}";\n'}
+    includes = {holder: frozenset({"src/models.ts", "src/services/index.ts"} - {holder})}
     facts = _facts(files, "Foo")
     got = _set("Foo", {"src/models.ts"}, facts, includes, barrels=barrels)
     assert got.import_vars == {_var(facts, "src/use.ts", 1)}

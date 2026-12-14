@@ -417,7 +417,7 @@ def test_an_import_the_ingest_resolved_through_a_path_alias(
 def test_a_module_read_through_a_pattern_or_another_modules_export() -> None:
     """`{ Foo } = m` reads `m.Foo` and keeps its variable; `ns.Foo` through an import of
     a repository module's export may read `export * as ns`, which the set does not
-    follow, while what a call returns is no module."""
+    follow, and what a call returns may be a module too."""
     files = {
         "src/models.ts": "export class Foo {}\n",
         "src/index.ts": 'export * as ns from "./models";\n',
@@ -431,6 +431,7 @@ def test_a_module_read_through_a_pattern_or_another_modules_export() -> None:
         ("src/models.ts", 1): "edit",
         ("src/use.ts", 3): "edit",
         ("src/use.ts", 5): "unbound_import",
+        ("src/use.ts", 6): "unbound_import",
         ("src/use.ts", 8): "unbound_import",
     }
 
@@ -453,8 +454,9 @@ def test_a_barrel_with_its_own_export_of_the_name_hands_out_no_target() -> None:
 
 def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
     """`({ Foo } = m)` reads `m.Foo` and writes the variable Foo; `window.Foo` reads a
-    global, which a free `Foo` may be too: none is proven another binding.
-    `o.Foo` through a variable, and `this.Foo` in a method, read no module."""
+    global, which a free `Foo` may be too, and `o.Foo` a variable no type is read for,
+    which may hold a module: none is proven another binding. `this.Foo` in a method
+    reads its class's object."""
     files = {
         "src/models.ts": "export class Foo {}\n",
         "src/use.ts": (
@@ -467,8 +469,36 @@ def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
         ("src/models.ts", 1): "edit",
         ("src/use.ts", 3): "unbound_import",
         ("src/use.ts", 5): "unbound_import",
+        ("src/use.ts", 7): "unbound_import",
         ("src/global.ts", 1): "unbound_import",
     }
+
+
+@pytest.mark.parametrize(
+    ("use", "label"),
+    [
+        # a root that may hold the module: an untyped variable, an object's member, a
+        # parameter
+        ("const api = m;\napi.Foo();\n", "unbound_import"),
+        ("const s = { m };\ns.m.Foo();\n", "unbound_import"),
+        ("function run(x) {\n  x.Foo();\n}\nrun(m);\n", "unbound_import"),
+        # a typed root, a package's import, and a namespace import of a module the set
+        # read and holds outside it
+        ("const b = new Map();\nb.Foo;\n", ""),
+        ("function run(x: Bar) {\n  x.Foo();\n}\n", ""),
+        ('import * as lib from "lib";\nlib.Foo;\n', ""),
+        ('import * as o from "./other";\no.Foo;\n', ""),
+    ],
+)
+def test_a_module_read_needs_a_receiver_proven_no_module(use: str, label: str) -> None:
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/other.ts": "export class Foo {}\n",
+        "src/use.ts": f'import * as m from "./models";\n{use}',
+    }
+    line = 1 + next(n for n, text in enumerate(use.splitlines(), 1) if ".Foo" in text)
+    sites = {("src/use.ts", line): label} if label else {}
+    assert _plan(files, FOO) == {("src/models.ts", 1): "edit", **sites}
 
 
 def test_a_shorthand_edit_keeps_its_key() -> None:
@@ -561,17 +591,20 @@ def test_a_member_named_by_an_object_literal_or_an_assignment_pattern_is_the_age
     kind: str, body: str, value: str, cause: str
 ) -> None:
     """`{ save }` may be an object of the owner's type, which no fact reads, as
-    `{ save: save }` may; `({ save } = f)` reads `f.save` through a receiver the plan
-    does not type there."""
+    `{ save: save }`, `{ save() {} }` and `{ get save() {} }` may; `({ save } = f)` reads
+    `f.save` through a receiver the plan does not type there."""
     save = Def("src.models::Foo::save", "save", "function", "src/models.ts", 2, 2, ("s",))
     owner = Def("src.models::Foo", "Foo", kind, "src/models.ts", 1, 3, ("o",))
     source = (
         f"export {kind} Foo {{\n  {body}\n}}\n"
         "function make(): Foo {\n  const save = () => {};\n  return { save };\n}\n"
         f"const f = {value};\nlet save;\n({{ save }} = f);\n"
+        "const s: Foo = { save() {} };\nconst g = { get save() { return () => {}; } };\n"
     )
     assert _plan_member({"src/models.ts": source}, save, owner) == {
         ("src/models.ts", 2): "edit",
         ("src/models.ts", 6): cause,
         ("src/models.ts", 10): "dynamic_dispatch",
+        ("src/models.ts", 11): cause,
+        ("src/models.ts", 12): cause,
     }

@@ -1202,12 +1202,12 @@ nothing but its cache rows; the agent applies the diff.
   include edges reach a file of the set and whose text at `as_of` holds a star import,
   whether or not it names the old name: the star import would hand it the new name, so it
   is parsed for that name. One `git grep -E` of the Python files at `as_of` finds the
-  files with a star import line, and every plan at that commit shares its answer. A star
-  importer the plan cannot read, a notebook included, is a `star_import` site. When the
-  grep fails or does not finish in the build's deadline, every file whose include edges
-  reach the set counts as a star importer and the plan is not kept; an include-edge read
-  cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
-  is unresolved, never guessed.
+  files with a star import line, and every Python plan at that commit shares its answer. A
+  star importer the plan cannot read, a notebook included, is a `star_import` site. When
+  the grep fails or does not finish in the build's deadline, every file whose include
+  edges reach the set counts as a star importer and the plan is not kept; an include-edge
+  read cut at its bound makes the plan `edges_capped`. An import whose module cannot be
+  traced is unresolved, never guessed.
 - **TypeScript and JavaScript.** One scope walker (`js_scopes`) serves the `typescript`,
   `tsx` and `javascript` grammars. A TypeScript name binds in the type space, the value
   space or both, so an interface and a value of one name are two bindings, and a type
@@ -1229,10 +1229,12 @@ nothing but its cache rows; the agent applies the diff.
   is lost, and so is a declaration file whose JavaScript twin is lost, since its
   importers run that file. In these files an occurrence is no use of the target only
   when scope resolution binds it to another declaration or its receiver is proven to be
-  something else (a bound variable, or `this` in a method); a free name, a member read
-  through a global, an object literal's property of a member's name or an assignment
-  pattern's `{ Foo }` is a site. A namespace
-  import (`import * as m`) is the one binding whose members (`m.Foo`,
+  something else: `this` in a method, a variable typed by its annotation or a `new`, an
+  import of a package, or a namespace import of a module the plan read outside the set.
+  A free name, a member read through any other value (a parameter, an untyped variable,
+  an object's member, what a call returns), an object literal's property, method or
+  accessor of a member's name, and an assignment pattern's `{ Foo }` are sites. A
+  namespace import (`import * as m`) is the one binding whose members (`m.Foo`,
   `const { Foo } = m`) the plan renames; a member read through another import of a
   repository module, or past a namespace import's own member (`m.ns.Foo`), may be an
   `export * as` namespace and is left to the agent. `require`, `exports`,
@@ -1240,10 +1242,16 @@ nothing but its cache rows; the agent applies the diff.
   included, are not bound: their sites are `commonjs_module`, left to the agent. A
   class member binds through `this` in the class's methods, field initializers and
   static blocks, and through a receiver whose annotation is the class, or a `const`
-  constructed from it: a `let` or `var` may be assigned another object later. A barrel
-  whose other `export *` reaches a module of the new name, through the nested barrels
-  the plan reads, is a shadowing conflict; while the index defines the new name at
-  module level in a TypeScript, JavaScript or component file (`.vue`, `.svelte`,
+  constructed from it: a `let` or `var` may be assigned another object later. For a
+  module-level target, the rounds read each file whose include edges reach a file of
+  the set and whose text at `as_of` holds an `export *` line (one `git grep -E` of the
+  TypeScript, JavaScript and component files per commit), whether or not it names the
+  old name; one the plan cannot read is a `star_import` site. A barrel whose other
+  `export *` reaches a module of the new name, through the nested barrels the plan reads,
+  is a shadowing conflict, and so is a file of the set that keeps edits and has an
+  `export *` that does: an explicit export beats `export *`, so its renamed export would
+  take over every import of the new name through it. While the index defines the new name
+  at module level in a TypeScript, JavaScript or component file (`.vue`, `.svelte`,
   `.astro`, `.mdx`), so is one that reaches a module the plan could not read or resolve.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another

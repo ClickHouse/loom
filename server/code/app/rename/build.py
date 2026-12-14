@@ -17,7 +17,7 @@ import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.app.index import gitrepo
 from server.code.app.index.bootstrap import holds
@@ -44,7 +44,12 @@ from server.code.domain.rename import assemble
 from server.code.domain.rename.assemble import OWNER_KINDS, RENAME_GRAMMARS, RENAME_KINDS, Reads
 from server.code.domain.rename.bind import Placement, place
 from server.code.domain.rename.conflicts import module_definers
-from server.code.domain.rename.facts import FileFacts, failed_facts
+from server.code.domain.rename.facts import (
+    COMPONENT_SUFFIXES,
+    SCRIPT_GRAMMARS,
+    FileFacts,
+    failed_facts,
+)
 from server.code.domain.rename.index_facts import Def, IndexFacts
 from server.code.domain.rename.limits import (
     BUILD_DEADLINE_S,
@@ -70,21 +75,39 @@ logger = logging.getLogger(__name__)
 
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
-# The first line of every star import: `import *`, or `import \` that a backslash continues
-# onto the star's line. One in a comment or a string, or an import of names a backslash
-# continues, matches too: it adds a read, or a star_import site past MAX_FOLLOW.
-_STAR_IMPORT = r"import[[:space:]]*[*\\]"
-# The files the star grep reads under each path prefix, in any case: every file a Python
-# plan parses or keeps as `unsupported` (`assemble.file_kind`)
-_STAR_FILES = ("*.py", "*.pyi", "*.pyw", "*.pyx", "*.ipynb")
+
+
+class _StarGrep(NamedTuple):
+    """What the star grep of a plan's grammar matches: the first line of every star
+    import, in the files it reads under each path prefix, in any case, which are every
+    file a plan of the grammar parses or keeps as `unsupported` (`assemble.file_kind`).
+    One in a comment or a string matches too: it adds a read, or a star_import site past
+    MAX_FOLLOW."""
+
+    pattern: str
+    files: tuple[str, ...]
+
+
+# Python: `import *`, or `import \` that a backslash continues onto the star's line; an
+# import of names a backslash continues matches too.
+_PY_STARS = _StarGrep(r"import[[:space:]]*[*\\]", ("*.py", "*.pyi", "*.pyw", "*.pyx", "*.ipynb"))
+# TypeScript and JavaScript: `export *`, a barrel's re-export; `export * as ns`, which binds
+# one name, matches too. A namespace import (`import * as m`) binds one name and does not.
+_JS_STARS = _StarGrep(
+    r"export[[:space:]]*\*",
+    ("*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs")
+    + tuple(f"*{suffix}" for suffix in COMPONENT_SUFFIXES),
+)
+_STAR_GREPS = {"python": _PY_STARS, **dict.fromkeys(SCRIPT_GRAMMARS, _JS_STARS)}
 _WILDCARD = re.compile(r"[*?[\\]")  # what a pathspec reads as a wildcard or an escape
 # (git dir, as_of, old name, the entry's path prefixes) -> the paths that hold the name
 _CANDIDATES: TtlCache[tuple[str, str, str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
     900, name="code.rename_candidates", maxsize=256
 )
-# (git dir, as_of, the entry's path prefixes) -> the files `_STAR_IMPORT` matches: no
-# target is in the key, so every plan at the commit shares one grep
-_STARS: TtlCache[tuple[str, str, tuple[str, ...]], frozenset[str]] = TtlCache(
+# (git dir, as_of, the entry's path prefixes, the grep's pattern) -> the files its
+# `_StarGrep` matches: no target is in the key, so every plan of a grammar at the commit
+# shares one grep
+_STARS: TtlCache[tuple[str, str, tuple[str, ...], str], frozenset[str]] = TtlCache(
     900, name="code.rename_stars", maxsize=64
 )
 # a nested target is named in its own file alone: nothing imports it
@@ -818,11 +841,12 @@ async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
 
 async def _star_files(b: _Build) -> frozenset[str] | None:
     """The files under the entry's path prefixes whose text at as_of holds a star import
-    line: one `git grep -E` of the Python files (`_STAR_FILES`) per commit, cached for
-    every plan at it, in what the build deadline leaves. None when it fails or runs out
-    of time: noted, so the plan is not kept, cached nowhere, and not run again by this
-    build."""
-    key = (b.git_dir, b.head, b.cfg.path_prefixes)
+    line: one `git grep -E` of the files of the target's grammar (`_StarGrep`) per
+    commit, cached for every plan of the grammar at it, in what the build deadline
+    leaves. None when it fails or runs out of time: noted, so the plan is not kept,
+    cached nowhere, and not run again by this build."""
+    grep = _STAR_GREPS[b.t.grammar]
+    key = (b.git_dir, b.head, b.cfg.path_prefixes, grep.pattern)
     if (hit := _STARS.get(key)) is not None or b.stars_cut:
         return hit  # None after this build's grep did not finish
     # an entry without prefixes is the whole tree; a prefix is taken as written
@@ -832,8 +856,8 @@ async def _star_files(b: _Build) -> frozenset[str] | None:
             found = await gitrepo.grep_paths(
                 b.git_dir,
                 b.head,
-                _STAR_IMPORT,
-                tuple(f":(icase){p}{glob}" for p in prefixes for glob in _STAR_FILES),
+                grep.pattern,
+                tuple(f":(icase){p}{glob}" for p in prefixes for glob in grep.files),
                 limit=sys.maxsize,  # the set answers for any importer
                 timeout_s=max(0.1, b.req.started + BUILD_DEADLINE_S - time.monotonic()),
                 extended=True,
