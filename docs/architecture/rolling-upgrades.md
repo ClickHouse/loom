@@ -4996,7 +4996,12 @@ full stop covers it.
      process runs N. The rest N-1 rewrites without them: N-1's
      `code.repo.set_documents` stores the anchor switches at their defaults, which N's
      reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
-     so N's sync retags its documents without one. An erasure N-1 runs leaves the
+     so N's sync retags its documents without one. A sync turn N-1 serves writes the
+     documents it adds or changes with the trunk's tag alone and keeps the `repo_applied`
+     an N turn recorded, so N leaves them without the source's `repo:<id>` until their
+     text changes again: an operator sets a source's `repo` only once every process runs
+     N, and clears one set before then (`repo: ""`) once they do, then sets it again
+     after the source's next sync turn. An erasure N-1 runs leaves the
      `loom.document_rules` rows in its scope, which hold no document text, and a user's
      name where a repository's documents options record them as a setter, until N's
      `living_documents.delete` step runs for that scope again. A rollback leaves the

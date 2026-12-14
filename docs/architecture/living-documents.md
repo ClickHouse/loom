@@ -409,7 +409,11 @@ may have taken part of it.
 
 Marks are user state, not derived state: a re-parse of unchanged text closes no part and
 opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
-tables with the documents.
+tables with the documents. A user erasure deletes every key that holds a row of the user,
+but a mark of another writer's document keeps the user's name where it records them as
+its writer or closer (`actor`, `closed_by`, a part's `by`): a non-author whose write
+reached it, or the setter of a namespace or repository switch whose `auto_anchors_off`
+closes did.
 
 **The fetch unit.** A commit that changes code and the document describing it lands in
 one fetch. If the follow ran before the mirror wrote the document, it would mark a
