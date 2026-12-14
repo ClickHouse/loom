@@ -575,9 +575,10 @@ class Barrier:
     parked: bool = False
 
 
-def _parked_exists(kind: Parked, in_namespaces: str) -> str:
+def _parked_exists(kind: Parked, *, scoped: bool) -> str:
     """EXISTS over the parked deliveries of org $1 owing one of the targets $2 (`kind` as
-    `Parked` says), read through memory_deliveries_parked, which holds only parked rows."""
+    `Parked` says), in the namespaces $3 when `scoped`, read through
+    memory_deliveries_parked, which holds only parked rows."""
     if kind == "heads":
         joins = (
             " JOIN loom.memory_revisions r USING (org, namespace, seq)"
@@ -587,6 +588,7 @@ def _parked_exists(kind: Parked, in_namespaces: str) -> str:
         which = " AND c.row->>'tombstoned_at' IS NULL"
     else:
         joins, which = "", f" AND d.last_error <> '{PAYLOAD_CLEARED}'"
+    in_namespaces = " AND d.namespace = ANY($3::text[])" if scoped else ""
     return (
         f"EXISTS (SELECT 1 FROM loom.memory_deliveries d{joins} WHERE d.org = $1"
         f"{in_namespaces} AND {_PARKED_DELIVERY} AND d.targets & $2 <> 0{which})"
@@ -611,12 +613,11 @@ async def barrier(
     if pg.unstorable(org):
         return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = stamped = parked_in = ""
+    scoped = stamped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
         stamped = " AND s.namespace = ANY($3::text[])"
-        parked_in = " AND d.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     sql = (
@@ -634,7 +635,8 @@ async def barrier(
             f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
         )
     if parked is not None:
-        sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {_parked_exists(parked, parked_in)}"
+        exists = _parked_exists(parked, scoped=namespaces is not None)
+        sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
     kinds = {r["kind"] for r in rows}
@@ -647,7 +649,7 @@ async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked
     held = [n for n in namespaces if not pg.unstorable(n)]
     if pg.unstorable(org) or not held:
         return False  # Postgres holds no such scope, so nothing of it is parked
-    exists = _parked_exists(kind, " AND d.namespace = ANY($3::text[])")
+    exists = _parked_exists(kind, scoped=True)
     return bool(await pg.fetchval(f"SELECT {exists}", org, owed, held))
 
 

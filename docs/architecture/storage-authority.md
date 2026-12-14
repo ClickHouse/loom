@@ -858,7 +858,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   consistency, leaves the stamps out of the statement. In the same statement a
   `memory.search`, and a `memory.search_trace`, which explains one, looks for a parked
   delivery in the namespaces it reads, through `memory_deliveries_parked`
-  (`040_memory_deliveries_parked.sql`). A parked delivery is in no watermark, so nothing
+  (`041_memory_deliveries_parked.sql`). A parked delivery is in no watermark, so nothing
   waits for it. Without a time field, one counts while it owes a searched target and its
   revision is still its key's live head (`memory_current`): ClickHouse lacks that key's
   current row. A superseded revision or a delete does not count, since the validation below

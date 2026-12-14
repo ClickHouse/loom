@@ -404,7 +404,8 @@ reads every row written since then
 ([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
 or search document (`targets` holds 1 or 2) and its revision is its key's live head, a
 `memory.search` of its namespace answers with `memory.search: writes_parked` in `degraded`;
-a search with a time field does so for any revision whose payload is not cleared
+a search with a time field does so for any revision that owes its memory row (`targets`
+holds 1) and whose payload is not cleared
 ([search](../architecture/storage-authority.md#search)). This statement retries one (never a
 reconcile hold, which `loom reconcile` releases itself):
 
