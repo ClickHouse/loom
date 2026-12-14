@@ -45,8 +45,10 @@ nothing covered. The cases stay stored, the results recorded for the suite stop
 counting, and a change to what a required suite covered then needs no checks.
 
 `drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints
-each with its kind and prompt. A dismissed draft cannot be brought back. An agent files
-a draft with `loom call knowledge.suites.add_draft`.
+each with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as
+`show` prints it: the operation refuses the whole list for any other, so the command
+does first. A dismissed draft cannot be brought back. An agent files a draft with
+`loom call knowledge.suites.add_draft`.
 
 `results` prints how the cases went for one content of a memory key (`--key`) or of a
 document (`--source-uri`), named by its hash (`--sha256`): the state, one line a case
@@ -74,6 +76,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -109,6 +112,9 @@ _DOCUMENT_LISTS = ("source_uris", "source_uri_prefixes")
 _COMPARED = ("kind", "prompt", "expectation", "withdrawn")
 # The drafts one `knowledge.suites.dismiss_drafts` call takes.
 _DISMISSED_AT_MOST = 200
+# The id the server issues for a draft. The operation refuses the whole list for one id
+# of another shape, so the command refuses it first: a dry run cannot call it skipped.
+_DRAFT_ID = re.compile(r"draft-[0-9a-f]{12}")
 _JSON_OR_BODY = "print the operation's answer, or without --apply the body it would send"
 
 
@@ -784,6 +790,10 @@ def _dismiss(args: argparse.Namespace, base_url: str | None) -> int:
     ids = list(dict.fromkeys(args.case_ids))
     if len(ids) > _DISMISSED_AT_MOST:
         raise _Usage(f"name at most {_DISMISSED_AT_MOST} drafts in one command")
+    for case_id in ids:
+        if not _DRAFT_ID.fullmatch(case_id):
+            shape = "draft- and 12 lowercase hex characters"
+            raise _Usage(f'"{_line(case_id)}" is not a draft id: {shape}')
     body = {"suite": args.suite, "case_ids": ids}
     if args.dry_run and args.json:
         return _would_send(body)

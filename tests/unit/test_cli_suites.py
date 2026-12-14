@@ -6,7 +6,8 @@ cases went for one content and `submit` records a result set.
 
 These tests fail when a body holds a field nobody gave or lacks one the operation
 needs, when a dry run sends a write, when a file or a `name=value` argument names
-another scope than the flags, when the file `show --out` writes is not the revision
+another scope than the flags, when `drafts dismiss` takes an id for which the operation
+refuses the whole list, when the file `show --out` writes is not the revision
 read or is readable by others, when a publish or a retire that lost to a newer revision
 exits 0, when a retire that left the documents covered says the suite is retired, when
 a stored control character reaches the terminal, when a refusal hides the server's code
@@ -27,6 +28,7 @@ import httpx
 import pytest
 from loom import cli, cli_proposals, cli_suites
 from loom.cli_apply import APPLY_HINT
+from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
 from server.knowledge.api.models_suites import (
@@ -949,15 +951,14 @@ def test_retire_of_a_missing_suite_exits_1(
 def test_dismiss_is_a_dry_run_that_names_each_draft(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # An id given twice is counted once, and a `name=value` argument is one more id.
-    named = ("drafts", "dismiss", "finance", DRAFT, NO_DRAFT, DRAFT, "namespace=other")
+    # An id given twice is counted once.
+    named = ("drafts", "dismiss", "finance", DRAFT, NO_DRAFT, DRAFT)
     code, out, err = _run(capsys, *named)
     assert (code, err) == (0, "")
     assert out.split("\n") == [
-        "would dismiss 1 of 3 named drafts of finance",
+        "would dismiss 1 of 2 named drafts of finance",
         f"  {DRAFT}  expect  What is the refund window for a gift?",
         f"  {NO_DRAFT}  not a waiting draft of finance: skipped",
-        "  namespace=other  not a waiting draft of finance: skipped",
         "A dismissed draft cannot be brought back.",
         APPLY_HINT,
         "",
@@ -967,7 +968,7 @@ def test_dismiss_is_a_dry_run_that_names_each_draft(
     assert (code, out) == (1, "")
     assert err == "loom suites drafts dismiss: team has no suite ghost\n"
     server.calls.clear()
-    code, out, err = _run(capsys, *named[:-1], "--json")
+    code, out, err = _run(capsys, *named, "--json")
     assert (code, err) == (0, f"{APPLY_HINT}\n")
     assert json.loads(out) == {"suite": "finance", "case_ids": [DRAFT, NO_DRAFT]}
     assert server.calls == []
@@ -1006,6 +1007,26 @@ def test_dismiss_refuses_more_than_200_ids(
     assert code == 0 and server.calls[0][1]["case_ids"] == ids[:200]
     assert "the following arguments are required: ID" in _usage(capsys, "drafts", "dismiss", "x")
     assert "drafts_action" in _usage(capsys, "drafts")
+
+
+def test_dismiss_refuses_an_id_the_operation_would_refuse(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run calls skipped an id for which the operation refuses the whole
+    list, so that `--apply` dismisses none of the drafts named beside it."""
+    why = "is not a draft id: draft- and 12 lowercase hex characters"
+    shown = {f"{DRAFT}\n": f"{DRAFT}\\n"}
+    for named in ("namespace=other", "refund-window", DRAFT.upper(), DRAFT[:-1], f"{DRAFT}\n", ""):
+        with pytest.raises(ValidationError):
+            KnowledgeSuitesDismissDraftsInput(**SCOPE, suite="finance", case_ids=[DRAFT, named])
+        for flags in ((), ("--apply",), ("--json",)):
+            code, out, err = _run(capsys, "drafts", "dismiss", "finance", DRAFT, named, *flags)
+            assert (code, out) == (2, "")
+            assert err == f'loom suites drafts dismiss: "{shown.get(named, named)}" {why}\n'
+    assert server.calls == []
+    # The shape the command checks is the one the operation's input holds.
+    served = KnowledgeSuitesDismissDraftsInput.model_json_schema()["properties"]["case_ids"]
+    assert served["items"]["pattern"] == f"^{cli_suites._DRAFT_ID.pattern}$"
 
 
 def test_results_of_a_memory_key_print_one_line_per_case(
