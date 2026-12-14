@@ -5248,13 +5248,18 @@ full stop covers it.
      check and an N-1 replica took the call: the import names that call's queue id,
      whose facts carry its `import-batch:` tag, writes that window's turns, holds back
      the rest as on the refusal, and exits with code 4 even when no window was left to
-     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
-     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
-     and off before a rollback; a payload queued while it was on replays on N with its
-     class whatever the setting says. A rollback with such payloads still queued lets an
-     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
-     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
-     mixed-version gate does not check this rule.
+     hold back. While the namespace does not record conversations, N refuses a request
+     that declares `imported` with 422 `VALIDATION_FAILED` (`detail.reason`
+     `logging_disabled`), and the import stops before it writes that window's turns. N-1
+     queues the request, the import's next turn write is refused, and the run after
+     recording is back on extracts that window a second time. An import without
+     `--extract` sends no `memory.set_from_messages`, so it runs the same on N-1 and N.
+     Turn the setting on once no N-1 replica or worker runs, and off before a rollback;
+     a payload queued while it was on replays on N with its class whatever the setting
+     says. A rollback with such payloads still queued lets an N-1 worker store them
+     `extracted`. `tests/unit/test_observation_provenance.py` checks N's side, and
+     `tests/unit/test_cli_ingest_sessions.py` the import's; the mixed-version gate does
+     not check this rule.
 
 269. **Pages built from other documents** (`loom.document_links` and
      `loom.document_link_targets`, filled by `document_link_targets_mv`, migration
@@ -5406,6 +5411,18 @@ full stop covers it.
      reasons reads `document_replaced` once regenerated, and an older Rust client fails
      to parse a hit that carries it. A rollback leaves the edges, which N-1 reads as
      inert rows.
+
+277. **The Library shows built-from pages, replacements and properties** (no migration):
+     N's dashboard sends `property_equals` and `exclude_replaced` on `knowledge.list`
+     when a property filter or Hide replaced is on, and `replaces` on
+     `knowledge.update_metadata` from Replaces…. An N-1 replica names them in
+     `ignored_args`, and the dashboard shows that the server does not support the field
+     in place of the rows (on a later page too: N-1 takes N's list cursor) or the saved
+     list. N-1 serves no `derived_from`, `replaces`, `properties` or `replaced_by` on
+     `knowledge.get`, no `derived_into` on `knowledge.inspect` and no source marks, so
+     the document view shows no Built from, Built into or Properties panel, no Replaces…
+     action and no built-from callout for its answers. A rollback serves N-1's
+     dashboard, which sends none of them.
 
 ## What checks them
 

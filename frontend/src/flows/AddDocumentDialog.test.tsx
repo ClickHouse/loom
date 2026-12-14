@@ -1042,7 +1042,7 @@ describe("AddDocumentDialog", () => {
     expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added spec.pdf: revision 1", "ok"]);
   });
 
-  it("says the anchor warnings a text write answered, as served", async () => {
+  it("says the anchor and link warnings and the skipped properties a text write answered, as served", async () => {
     vi.mocked(addKnowledge).mockResolvedValue({
       doc_id: "d",
       chunks_created: 1,
@@ -1056,6 +1056,22 @@ describe("AddDocumentDialog", () => {
         },
         { code: "bad_syntax", declared: "src/**[" },
       ],
+      link_warnings: [
+        {
+          code: "replaces_unknown",
+          key: "replaces",
+          declared: "adr/9.md",
+          message: "Stored; replaces: adr/9.md is not linked: it names no document you can write.",
+        },
+        {
+          code: "bad_syntax",
+          key: "supersedes",
+          declared: "a b",
+          detail: "a space",
+          message: "Stored; supersedes: a b is not a document address (a space).",
+        },
+      ],
+      properties_skipped: ["reviewers: not a single value", "notes: value over 1024 characters"],
     });
     const { dialog, onAdded } = mount();
     const user = userEvent.setup();
@@ -1067,6 +1083,16 @@ describe("AddDocumentDialog", () => {
     expect(toast).toHaveBeenCalledWith("Added kb://setup", "ok");
     expect(toast).toHaveBeenCalledWith(
       "Stored with anchor warnings: `parse_config` names no definition at 0123456789ab; bad_syntax: src/**[.",
+      "info",
+      expect.objectContaining({ durationMs: expect.any(Number) }),
+    );
+    expect(toast).toHaveBeenCalledWith(
+      "Stored; replaces: adr/9.md is not linked: it names no document you can write. Stored; supersedes: a b is not a document address (a space).",
+      "info",
+      expect.objectContaining({ durationMs: expect.any(Number) }),
+    );
+    expect(toast).toHaveBeenCalledWith(
+      "Stored; not served as properties: reviewers: not a single value; notes: value over 1024 characters.",
       "info",
       expect.objectContaining({ durationMs: expect.any(Number) }),
     );

@@ -378,17 +378,12 @@ async def _register_setting(
 ) -> dict[str, Any]:
     """The `namespace.register` row that sets one field on `--namespace`: the stored owner
     and tags, which a register replaces, and the field. Sent unless the run is a dry run."""
+    # Imported here: `cli_namespace` imports this module when it loads.
+    from loom.cli_namespace import register_row, stored_row
+
     async with _session(args, base_url) as agent:
-        stored = await agent.call("namespace.get", {})
-        if not stored.get("found"):
-            raise ValueError(f"namespace {args.namespace!r} is not registered")
-        row = {
-            "org": agent.org,
-            "namespace": args.namespace,
-            "owner_email": stored["owner_email"],
-            "tags": list(stored.get("tags") or []),
-            field: value,
-        }
+        stored = await stored_row(agent, args.namespace)
+        row = register_row(agent.org, args.namespace, stored, {field: value})
         if not args.dry_run:
             await agent.call("namespace.register", row)
         return row

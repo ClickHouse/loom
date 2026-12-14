@@ -2,8 +2,8 @@
  *  repositories it tracks that were not checked, else its stewardship state. A mark of class
  *  `back` (every open part returned to its anchored text) is counted in no word. Pure: the
  *  Library row, the document view's jump list and the Repositories card all compose it here. */
-import type { AnchorWarningOut, CheckStateOut, KnowledgeEntry, MarkOut, PartOut, TrustClass } from "../api/knowledge";
-import { docsText, type DocsTextKey } from "./docsText";
+import type { CheckStateOut, KnowledgeEntry, MarkOut, PartOut, TrustClass } from "../api/knowledge";
+import { docsText, type DocsTextKey, linkedName } from "./docsText";
 import { STATE_LABEL, stateTone } from "./stewardship";
 
 export type TrustTone = "warning" | "neutral" | "info";
@@ -104,15 +104,16 @@ export function onlyMissing(mark: Pick<MarkOut, "parts">): boolean {
   return open.length > 0 && open.every((p) => p.state === "missing" || p.state === "unresolved");
 }
 
-/** A part as a confirm lists it: its declaration, its state and the kind of change. */
-export function partLine(p: PartOut): string {
+/** A part as a confirm lists it: its declaration, or the source it names when the caller
+ *  reads it, its state and the kind of change. A source is named and its `returned` worded
+ *  as Built from does on the page of namespace `pageNs` (the state word is a code anchor's). */
+export function partLine(p: PartOut, pageNs: string): string {
   const change = p.change_kind ? docsText(`ui.change.${p.change_kind}`) : "";
-  return [p.declared || p.key, stateWord(p.state), change].filter(Boolean).join(" · ");
+  if (!p.source) return [p.declared || p.key, stateWord(p.state), change].filter(Boolean).join(" · ");
+  const state = p.state === "returned" ? docsText("ui.links.state.returned") : stateWord(p.state);
+  return [p.source.readable && linkedName(p.source, pageNs), state, change].filter(Boolean).join(" · ");
 }
 
 /** An anchor as written, with the frontmatter key that declared it. */
 export const declaration = (p: Pick<PartOut, "declared" | "declared_in" | "key">) =>
   p.declared_in ? `${p.declared_in}: ${p.declared}` : p.declared || p.key;
-
-/** An anchor warning in words: the server's sentence, else its code and declaration. */
-export const anchorWarningLine = (w: AnchorWarningOut) => w.text || [w.code, w.declared].filter(Boolean).join(": ");
