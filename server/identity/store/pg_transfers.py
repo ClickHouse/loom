@@ -20,18 +20,21 @@ from uuid import UUID
 from server.core import jobs, pg
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.identity.domain.instance_map import TRANSFER_JOB_KIND, TRANSFER_JOB_ORG
+from server.identity.domain.transfer_jobs import KIND, ORG
 from server.identity.store.instance_transfers import COLUMNS, UPLOAD_IDLE
 
-KIND, ORG = TRANSFER_JOB_KIND, TRANSFER_JOB_ORG
 FIELDS = tuple(c for c in COLUMNS if c not in ("id", "version"))
 _TIMES = ("created_at", "updated_at", "expires_at")
+# A job is kept this long past its `expires_at`, as the ledger's TTL keeps a row: a day less
+# than the org index row an erasure finds it by.
+_KEPT_PAST_EXPIRY = timedelta(days=30)  # not a setting: the ledger's TTL
 
 _GET = "SELECT id, token, payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND id = $3"
 # The newest first, deleted ones left out, each without its map and result.
 _RECENT = (
-    "SELECT id, token, payload - 'map_yaml' - 'result' AS payload FROM loom.jobs "
-    "WHERE org = $1 AND kind = $2 AND state <> 'cancelled' ORDER BY created_at DESC LIMIT $3"
+    'SELECT id, token, payload || \'{"map_yaml": "", "result": ""}\'::jsonb AS payload '
+    "FROM loom.jobs WHERE org = $1 AND kind = $2 AND state <> 'cancelled' "
+    "ORDER BY created_at DESC LIMIT $3"
 )
 # A transfer no run holds failed (a stored bundle, a receiving upload): a running one is
 # left to its run.
@@ -105,7 +108,7 @@ def payload(row: Mapping[str, Any]) -> dict[str, Any]:
 def _row(job_id: Any, token: int, held: Mapping[str, Any]) -> dict[str, Any]:
     row: dict[str, Any] = {"id": str(job_id), "token": int(token)}
     for f in FIELDS:
-        row[f] = to_naive_utc(datetime.fromisoformat(held[f])) if f in _TIMES else held.get(f)
+        row[f] = to_naive_utc(datetime.fromisoformat(held[f])) if f in _TIMES else held[f]
     return row
 
 
@@ -115,10 +118,19 @@ def row_of(job: jobs.Job) -> dict[str, Any]:
 
 
 def _uuid(transfer_id: str) -> UUID | None:
+    """A caller's transfer id as a job's, or None: a caller may send any text."""
     try:
         return UUID(transfer_id)
     except ValueError:
         return None
+
+
+async def add(row: Mapping[str, Any], *, delay_s: float = 0) -> dict[str, Any]:
+    """Queue a new transfer, due `delay_s` from now; returns it as read here, its id the
+    job's."""
+    held = payload(row)
+    job_id = await jobs.enqueue(ORG, KIND, held, delay_s=delay_s)
+    return _row(job_id, 0, held)
 
 
 async def get(transfer_id: str) -> dict[str, Any] | None:
@@ -132,8 +144,7 @@ async def get(transfer_id: str) -> dict[str, Any] | None:
 async def recent(limit: int) -> list[dict[str, Any]]:
     """The newest transfers first, deleted ones left out, each with no map or result."""
     found = await pg.fetch(_RECENT, ORG, KIND, limit)
-    listed = [_row(r["id"], r["token"], r["payload"]) for r in found]
-    return [{**r, "map_yaml": "", "result": ""} for r in listed]
+    return [_row(r["id"], r["token"], r["payload"]) for r in found]
 
 
 async def claim(lease_s: float) -> jobs.Job | None:
@@ -147,27 +158,27 @@ async def save(job: jobs.Job, row: Mapping[str, Any]) -> None:
     await jobs.save(job, payload(row))
 
 
-async def finish(job: jobs.Job, row: Mapping[str, Any], *, retry_after_s: float = 0) -> None:
+async def finish(held: jobs.Held, row: Mapping[str, Any], *, retry_after_s: float = 0) -> None:
     """A run's outcome, in one transaction under its token: `ready` or `done` completes the
     job, `failed` fails it, and any other status (`queued`: held back, `running`: run
-    again) makes it due again `retry_after_s` from now."""
+    again) makes it due again `retry_after_s` from now. The renewals stop first."""
+    held.stop()
+    saved = payload(row)
     async with pg.transaction() as conn:
-        await jobs.save(job, payload(row), conn=conn)
+        await jobs.save(held.job, saved, conn=conn)
         if row["status"] in ("ready", "done"):
-            await jobs.complete(job, conn=conn)
+            await jobs.complete(held.job, conn=conn)
         elif row["status"] == "failed":
-            await jobs.fail(job, row["error"], conn=conn)
+            await jobs.fail(held.job, saved["error"], conn=conn)
         else:
-            await jobs.fail(job, row["error"], retry_after_s=retry_after_s, conn=conn)
+            await jobs.fail(held.job, saved["error"], retry_after_s=retry_after_s, conn=conn)
 
 
 async def fail(transfer_id: str, error: str) -> None:
     """Fail a transfer no run holds (a stored bundle an erasure reached, an upload past its
     retention); a deleted one, or one a run holds, is left as it is."""
-    if (job_id := _uuid(transfer_id)) is None:
-        return
     changes = _held({"status": "failed", "error": error, "updated_at": naive_utc_now()})
-    await pg.execute(_FAIL, ORG, KIND, job_id, changes, changes["error"])
+    await pg.execute(_FAIL, ORG, KIND, UUID(transfer_id), changes, changes["error"])
 
 
 async def delete(transfer_id: str) -> dict[str, Any] | None:
@@ -194,10 +205,9 @@ async def delete(transfer_id: str) -> dict[str, Any] | None:
 
 async def add_part(transfer_id: str, seq: int, *, last: bool, sha256: str) -> dict[str, Any] | None:
     """Count part `seq` of a receiving upload, and with `last` queue it for the worker's
-    check; None once the upload no longer takes parts (deleted, failed, or held by the
-    idle check)."""
-    if (job_id := _uuid(transfer_id)) is None:
-        return None
+    check; None once the upload no longer takes parts (deleted, failed, queued by its last
+    part, or held by the idle check)."""
+    job_id = UUID(transfer_id)
     async with pg.transaction() as conn:
         found = await conn.fetchrow(_LOCK, ORG, KIND, job_id)
         if found is None:
@@ -219,6 +229,7 @@ async def ended_bundles(keep: timedelta) -> list[str]:
     return [str(r["id"]) for r in found]
 
 
-async def sweep(keep: timedelta, *, limit: int) -> int:
-    """Delete up to `limit` transfers that ended more than `keep` ago."""
-    return await jobs.sweep(KIND, keep.total_seconds(), limit=limit)
+async def sweep(*, limit: int) -> int:
+    """Delete up to `limit` transfers whatever their state, each once the ledger's TTL
+    would have dropped its row: `_KEPT_PAST_EXPIRY` past its `expires_at`."""
+    return await jobs.sweep_expired(KIND, _KEPT_PAST_EXPIRY.total_seconds(), limit=limit)

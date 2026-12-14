@@ -106,8 +106,9 @@ def _idle_before() -> datetime:
 
 
 async def run_pass() -> int:
-    """Run the oldest open transfer no other process runs and the rollout does not hold;
-    how many ran (0 or 1)."""
+    """Run one open transfer no other process runs and the rollout does not hold: the
+    oldest ledger transfer, then under the Postgres authority the oldest due job; how many
+    ran (0 or 1)."""
     from server.core import leases
 
     await clear_scratch()
@@ -129,10 +130,10 @@ async def run_pass() -> int:
 
 
 async def _clear_leftovers() -> None:
-    """Drop what a run or a delete cut off (a crash, the pass's deadline) after its
-    transfer ended left behind: nothing else reaches it. Under the Postgres authority that
-    is the parts of a transfer job that failed or was deleted, and the jobs past the
-    ledger's retention are deleted."""
+    """Drop what a run or a delete left behind when it was cut off (a crash, the pass's
+    deadline) after its transfer ended: nothing else reaches it. Under the Postgres
+    authority also drop the parts of failed or deleted jobs, and delete the jobs the
+    ledger's TTL would have dropped."""
     for left in await store.leftovers(_SCAN):
         try:
             if left["status"] == "deleted" or left["kind"] == "import":
@@ -149,20 +150,19 @@ async def _clear_leftovers() -> None:
             await store.drop_parts(left_id)
         except Exception:  # one leftover must not stop the queue: the next pass retries it
             log.exception("instance transfer %s keeps its leftovers for now", left_id)
-    # As long as the ledger's TTL keeps a row past its bundle's expiry.
-    await pg_transfers.sweep(retention + timedelta(days=30), limit=_SCAN)
+    await pg_transfers.sweep(limit=_SCAN)
 
 
 async def _run_jobs() -> int:
     """Claim the transfer jobs due, oldest first, until one runs; how many ran (0 or 1).
-    One the rollout or an org holds is due again a pass later."""
+    One an org or the rollout holds back is due again a pass later."""
     for _ in range(_SCAN):
         job = await pg_transfers.claim(_LEASE_S)
         if job is None:
             return 0
         try:
             async with jobs.renewed(job, _LEASE_S) as held:
-                ran = await _settle(pg_transfers.row_of(job), held)
+                ran = await _settle(pg_transfers.row_of(job), _JobRun(held))
         except jobs.JobLost:  # a delete or an erasure took it: it ran as far as it got
             log.info("instance transfer %s was taken from its run", job.id)
             return 1
@@ -177,21 +177,104 @@ async def _run(transfer_id: str) -> bool:
     row = await store.get(transfer_id)  # after the claim: a delete before it is seen
     if row is None:
         return False
-    return await _settle(row)
+    if row["status"] == "receiving" and to_naive_utc(row["updated_at"]) >= _idle_before():
+        return False  # a part came since the scan
+    return await _settle(row, _LedgerRun())
 
 
-async def _settle(row: dict[str, Any], held: jobs.Held | None = None) -> bool:
-    """`_run` for a ledger transfer, or for a job `held` names, whose claim took it when it
-    was due: an upload's only once it took no part for `UPLOAD_IDLE`."""
+def _started(row: dict[str, Any]) -> dict[str, Any]:
+    # The error a run records is its own: a run cut off records none.
+    return {"status": "running", "attempts": row["attempts"] + 1, "error": ""}
+
+
+def _undone(claimed: dict[str, Any]) -> dict[str, Any]:
+    return {"status": "queued", "attempts": claimed["attempts"], "error": claimed["error"]}
+
+
+class _LedgerRun:
+    """How a run changes a ledger transfer, under the transfer's KeeperMap lease."""
+
+    async def start(self, row: dict[str, Any]) -> dict[str, Any]:
+        row = store.next_row(row, **_started(row))
+        await store.write(row)
+        return row
+
+    async def hold_back(self, row: dict[str, Any], claimed: dict[str, Any]) -> None:
+        # A rollback since this run began undoes its attempt; one cut off before it goes
+        # back to the queue too, so a transfer the rollout holds reads `queued`.
+        if row is not claimed or claimed["status"] == "running":
+            await self.end(row, _undone(claimed))
+
+    async def end(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+        """Write the transfer's outcome; a failed one, or one deleted meanwhile (by
+        `instance.transfer.delete` or an erasure), keeps no bundle and gets no outcome."""
+        current = await store.get(row["id"])
+        if current is not None and current["status"] != "deleted":
+            written = store.next_row(current, **changes)
+            await store.write(written)
+            if changes.get("map_yaml") == "":  # an outcome that keeps no map, nor its versions
+                await store.drop_older_versions(row["id"], written["version"])
+            # An erasure takes no claim: one that ended the transfer since the read finds
+            # this version when it drops the older ones, or this read finds its deleted one.
+            current = await store.get(row["id"])
+        gone = current is None or current["status"] == "deleted"
+        if current is not None and gone:
+            await store.drop_older_versions(row["id"])
+        if (gone or changes.get("status") == "failed") and row["kind"] in BUNDLES:
+            await store.drop_parts(row["id"])
+
+    async def put_part(self, transfer_id: str, seq: int, chunk: bytes, expires: datetime) -> None:
+        await store.put_part(transfer_id, seq, chunk, expires)
+
+
+class _JobRun:
+    """How a run changes a transfer job, under its claim: each change names its token."""
+
+    def __init__(self, held: jobs.Held) -> None:
+        self.held = held
+
+    async def start(self, row: dict[str, Any]) -> dict[str, Any]:
+        row = {**row, **_started(row), "updated_at": naive_utc_now()}
+        await pg_transfers.save(self.held.job, row)
+        return row
+
+    async def hold_back(self, row: dict[str, Any], claimed: dict[str, Any]) -> None:
+        await self.end(row, _undone(claimed))  # its claim took it, whatever it read
+
+    async def end(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+        """Write the outcome. One held back (`queued`) is due again a pass later, and one
+        an outage stopped at once; a failed one keeps no bundle."""
+        ended = {**row, **changes, "updated_at": naive_utc_now()}
+        wait = settings.instance_transfer_interval_seconds if ended["status"] == "queued" else 0
+        try:
+            await pg_transfers.finish(self.held, ended, retry_after_s=wait)
+        except jobs.JobLost:
+            # Deleted meanwhile: parts this run stored after the delete dropped them go now.
+            # An erasure drops them itself, and a run that claimed it since owns them.
+            current = await pg_transfers.get(row["id"])
+            if (current is None or current["status"] == "deleted") and row["kind"] in BUNDLES:
+                await store.drop_parts(row["id"])
+            return
+        if changes.get("status") == "failed" and row["kind"] in BUNDLES:
+            await store.drop_parts(row["id"])
+
+    async def put_part(self, transfer_id: str, seq: int, chunk: bytes, expires: datetime) -> None:
+        """Renew first, which checks the token, and send before the lease ends: an erasure
+        that took the job waits that long before it drops the parts."""
+        self.held.job = await jobs.renew(self.held.job, _LEASE_S)
+        with rmt_carry.under_lease(self.held.job.deadline):
+            await store.put_part(transfer_id, seq, chunk, expires)
+
+
+async def _settle(row: dict[str, Any], run: _LedgerRun | _JobRun) -> bool:
+    """Run or end a claimed transfer; False when it was left as it was (deleted, or run by
+    another process since the scan read it) or held back."""
     transfer_id = row["id"]
-    if row["status"] == "receiving":
-        # A part came since the scan read the ledger row; a job's claim takes it only idle.
-        if held is None and to_naive_utc(row["updated_at"]) >= _idle_before():
-            return False
-        await _end(row, {"status": "failed", "error": "the upload took no part for an hour"}, held)
+    if row["status"] == "receiving":  # claimed only once idle
+        await run.end(row, {"status": "failed", "error": "the upload took no part for an hour"})
         return True
     if row["status"] not in ("queued", "running"):
-        return False  # deleted, or run by another process since the scan read it
+        return False
     claimed = row
     try:
         rules, named = await _checked_orgs(row)
@@ -200,16 +283,16 @@ async def _settle(row: dict[str, Any], held: jobs.Held | None = None) -> bool:
             error = f"stopped {_ATTEMPTS} times before it ended"
             if row["error"]:
                 error = f"{error}, the last time with {row['error']}"[:2000]
-            await _end(row, {"status": "failed", "error": error}, held)
+            await run.end(row, {"status": "failed", "error": error})
             return True
-        row = await _start(row, held)
+        row = await run.start(row)
         tmp, lock = _scratch()  # inline: a cancel between its lock and the try would keep both
         try:
             with pipeline_actor(row["requested_by"]):
                 if row["kind"] == "import":
                     changes = await _import(row, tmp, rules, named)
                 elif row["kind"] == "export":
-                    changes = await _export(row, tmp, held)
+                    changes = await _export(row, tmp, run)
                 else:
                     changes = await _upload(row, tmp)
         finally:
@@ -220,12 +303,7 @@ async def _settle(row: dict[str, Any], held: jobs.Held | None = None) -> bool:
     except (_Held, _OrgWaits) as e:
         why = "an org it acts on" if isinstance(e, _OrgWaits) else "every replica to run its tables"
         log.info("instance transfer %s waits for %s", transfer_id, why)
-        # A rollback since this run began undoes its attempt; one cut off before it goes
-        # back to the queue too, so a transfer the rollout holds reads `queued`. A job goes
-        # back whatever it read: its claim took it.
-        if held is not None or row is not claimed or claimed["status"] == "running":
-            undone = {"attempts": claimed["attempts"], "error": claimed["error"]}
-            await _end(row, {"status": "queued", **undone}, held)
+        await run.hold_back(row, claimed)
         return False
     except jobs.JobLost:
         raise
@@ -236,66 +314,11 @@ async def _settle(row: dict[str, Any], held: jobs.Held | None = None) -> bool:
             or (isinstance(e, LoomServerError) and e.status_code < 500)
         ):
             log.exception("instance transfer %s failed; it runs again", transfer_id)
-            await _end(row, {"error": caller_text(e)[:2000]}, held)
+            await run.end(row, {"error": caller_text(e)[:2000]})
             return True
         changes = {"status": "failed", "error": str(e)[:2000]}  # may echo an upload's text
-    await _end(row, changes, held)
+    await run.end(row, changes)
     return True
-
-
-async def _start(row: dict[str, Any], held: jobs.Held | None) -> dict[str, Any]:
-    """The run's start written: `running`, one attempt more, and no error, since the error a
-    run records is its own and a run cut off records none."""
-    changes = {"status": "running", "attempts": row["attempts"] + 1, "error": ""}
-    if held is None:
-        row = store.next_row(row, **changes)
-        await store.write(row)
-        return row
-    row = {**row, **changes, "updated_at": naive_utc_now()}
-    await pg_transfers.save(held.job, row)
-    return row
-
-
-async def _end(row: dict[str, Any], changes: dict[str, Any], held: jobs.Held | None = None) -> None:
-    """Write the transfer's outcome; a failed one, or one deleted meanwhile (by
-    `instance.transfer.delete` or an erasure), keeps no bundle and gets no outcome."""
-    if held is not None:
-        await _end_job(row, changes, held)
-        return
-    current = await store.get(row["id"])
-    if current is not None and current["status"] != "deleted":
-        written = store.next_row(current, **changes)
-        await store.write(written)
-        if changes.get("map_yaml") == "":  # an outcome that keeps no map, nor its versions
-            await store.drop_older_versions(row["id"], written["version"])
-        # An erasure takes no claim: one that ended the transfer since the read finds this
-        # version when it drops the older ones, or this read finds its deleted one.
-        current = await store.get(row["id"])
-    gone = current is None or current["status"] == "deleted"
-    if current is not None and gone:
-        await store.drop_older_versions(row["id"])
-    if (gone or changes.get("status") == "failed") and row["kind"] in BUNDLES:
-        await store.drop_parts(row["id"])
-
-
-async def _end_job(row: dict[str, Any], changes: dict[str, Any], held: jobs.Held) -> None:
-    """`_end` for a job, under its run's token: one held back (`queued`) is due again a
-    pass later, and one whose error is an outage's at once."""
-    ended = {**row, **changes, "updated_at": naive_utc_now()}
-    wait = settings.instance_transfer_interval_seconds if ended["status"] == "queued" else 0
-    held.stop()
-    try:
-        await pg_transfers.finish(held.job, ended, retry_after_s=wait)
-    except jobs.JobLost:
-        # Deleted meanwhile: a part this run stored after the delete's drop goes now. One an
-        # erasure fenced is its to clean, and one claimed again past its lease is the new
-        # run's.
-        current = await pg_transfers.get(row["id"])
-        if (current is None or current["status"] == "deleted") and row["kind"] in BUNDLES:
-            await store.drop_parts(row["id"])
-        return
-    if changes.get("status") == "failed" and row["kind"] in BUNDLES:
-        await store.drop_parts(row["id"])
 
 
 _SCRATCH = "loom-transfer-"
@@ -407,7 +430,7 @@ def _opened(tar: Path, dest: Path) -> Bundle:
     return Bundle.open(dest)
 
 
-async def _export(row: dict[str, Any], tmp: Path, held: jobs.Held | None) -> dict[str, Any]:
+async def _export(row: dict[str, Any], tmp: Path, run: _LedgerRun | _JobRun) -> dict[str, Any]:
     from server.cli.instance_export import export
     from server.core.ch import get_client
 
@@ -428,7 +451,7 @@ async def _export(row: dict[str, Any], tmp: Path, held: jobs.Held | None) -> dic
     digest, size, seq = hashlib.sha256(), 0, 0
     with (tmp / "bundle.tar").open("rb") as fh:
         while chunk := fh.read(BUNDLE_PART_BYTES):
-            await _put_part(row["id"], seq, chunk, expires, held)
+            await run.put_part(row["id"], seq, chunk, expires)
             digest.update(chunk)
             size, seq = size + len(chunk), seq + 1
     # An erasure requested before the orgs were named may have run past the parts.
@@ -441,20 +464,6 @@ async def _export(row: dict[str, Any], tmp: Path, held: jobs.Held | None) -> dic
         "result": _summary(manifest),
         "expires_at": expires,
     }
-
-
-async def _put_part(
-    transfer_id: str, seq: int, chunk: bytes, expires: datetime, held: jobs.Held | None
-) -> None:
-    """Store an export's part. A job's run renews its lease first, which checks its token,
-    and sends the insert within the transit allowance of the lease's end, which an erasure
-    that took the job waits out before it drops the parts."""
-    if held is None:
-        await store.put_part(transfer_id, seq, chunk, expires)
-        return
-    held.job = await jobs.renew(held.job, _LEASE_S)
-    with rmt_carry.under_lease(held.job.deadline):
-        await store.put_part(transfer_id, seq, chunk, expires)
 
 
 def _pack(src: Path, tar: Path) -> None:

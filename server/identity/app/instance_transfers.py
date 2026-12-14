@@ -1,9 +1,9 @@
 """Handlers of the `instance.*` operations. They queue exports and imports, which the
 `instance_transfers` worker runs (`server.cli.instance_jobs`), and move a stored bundle's
 parts in and out. Only a token that wields `platform_admin` reaches them, with auth on: a
-bundle holds whole orgs. Under the Postgres authority a transfer is a row of the ledger or
-a job (`server.identity.store.pg_transfers`), and every path that reads or changes one
-serves either; a new transfer is written to the ledger."""
+bundle holds whole orgs. Under the Postgres authority a new transfer is a job
+(`server.identity.store.pg_transfers`); one a build before it queued stays in the ledger,
+and every path that reads or changes a transfer serves either."""
 
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ async def refuse_erased(row: dict[str, Any]) -> None:
         return
     await store.drop_parts(row["id"])
     error = f"erasures of its orgs were requested since the transfer began ({', '.join(erased)})"
-    # A job its run holds is the run's own, which records the failure this raises.
+    # A job under a run is left to the run, which fails it on the refusal raised here.
     await _fail(row, error)
     raise PreconditionFailedError(f"transfer {row['id']}: {error}; export or upload it again")
 
@@ -156,6 +156,15 @@ async def require_rollout() -> None:
 
 def _new_row(kind: str, status: str, actor: str, **fields: Any) -> dict[str, Any]:
     return store.new_row(kind, status, actor, settings.instance_bundle_retention_hours, **fields)
+
+
+async def _queue(row: dict[str, Any], *, delay_s: float = 0) -> dict[str, Any]:
+    """Write a new transfer: a job due `delay_s` from now under the Postgres authority, else
+    the ledger's first version. Returns it as written."""
+    if pg.enabled():
+        return await pg_transfers.add(row, delay_s=delay_s)
+    await store.write(row)
+    return row
 
 
 async def handle_export(inp: InstanceExportInput) -> Transfer:
@@ -186,7 +195,7 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
     # The row, then its orgs: a refusal its run records can name their rows (a document's
     # address, a memory's key), and an erasure of one finds the export, and blanks it, only
     # through the org index.
-    await store.write(row)
+    row = await _queue(row)
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     return transfer(row)
 
@@ -224,7 +233,7 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     # The row, then the orgs the map names (the source orgs, those its entries name and the
     # target orgs they land in), whose subjects the map and the plan name: an erasure of one
     # ends every transfer the org index names, or fails its census on one named after its read.
-    await store.write(row)
+    row = await _queue(row)
     await store.index_orgs(row["id"], named, row["expires_at"])
     return transfer(row)
 
@@ -295,8 +304,11 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
         if inp.seq != 0:
             raise ValidationError("a new upload starts at part 0")
         await require_rollout()
-        row = _new_row("upload", "receiving", actor)
-        await store.write(row)  # first: the parts of an upload are found through its row
+        # First: the parts of an upload are found through its row. A job falls due for the
+        # idle check an hour after its last part, and until its first is counted, an hour
+        # from now.
+        idle_s = store.UPLOAD_IDLE.total_seconds()
+        row = await _queue(_new_row("upload", "receiving", actor), delay_s=idle_s)
     else:
         row = await _get(inp.transfer_id)
         if row["kind"] == "upload" and row["status"] == "failed":
@@ -321,8 +333,20 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
             raise PreconditionFailedError(f"transfer {row['id']}: {error}; upload it again")
     await store.put_part(row["id"], inp.seq, data, row["expires_at"])
     if pg_transfers.is_job(row):
-        added = await pg_transfers.add_part(row["id"], inp.seq, last=inp.last, sha256=inp.sha256)
-        return transfer(await _ended_upload(row["id"], added or await read(row["id"])))
+        if added := await pg_transfers.add_part(
+            row["id"], inp.seq, last=inp.last, sha256=inp.sha256
+        ):
+            return transfer(added)
+        current = await _ended_upload(row["id"], await read(row["id"]))
+        if current["status"] == "receiving":  # the idle check took it since the read
+            await store.drop_parts(row["id"])
+            raise PreconditionFailedError(
+                f"transfer {row['id']}: the upload is being ended, as it took no part for an "
+                "hour; upload it again"
+            )
+        raise PreconditionFailedError(
+            f"transfer {row['id']} is a {current['status']} upload, not an upload taking parts"
+        )
     # The last part queues the upload for the worker's check, once every part is stored.
     last = {"status": "queued", "sha256": inp.sha256} if inp.last else {}
     # Versioned by how far the upload got from the row read, not by the clock as

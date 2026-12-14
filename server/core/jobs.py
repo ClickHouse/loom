@@ -174,6 +174,16 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     ORDER BY j.finished_at LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING 1)
 SELECT count(*) FROM gone
 """
+# A kind whose payload says when the job expires (`expires_at`) keeps it $3 seconds past
+# that, whatever its state.
+_SWEEP_EXPIRED = f"""
+WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
+    SELECT ctid FROM loom.jobs j WHERE j.kind = $1
+      AND (j.payload->>'expires_at')::timestamptz < now() - make_interval(secs => $3)
+      AND {_QUIET}
+    ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING 1)
+SELECT count(*) FROM gone
+"""
 _SWEEP_ENQUEUED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
@@ -487,30 +497,30 @@ async def renew(job: Job, lease_s: float, *, conn: Any = None) -> Job:
     return dataclasses.replace(job, deadline=pg_lease.lease_deadline(lease_s, started))
 
 
+@dataclasses.dataclass
 class Held:
     """A claimed job its run holds (`renewed`): `job` is the last renewal's, whose deadline
-    bounds the run's effects outside Postgres."""
+    bounds the run's effects outside Postgres. The writer of the job's end calls `stop`
+    first."""
 
-    def __init__(self, job: Job) -> None:
-        self.job = job
-        self.lost = False
-        self.renewer: asyncio.Task[None] | None = None
+    job: Job
+    lost: bool = False
+    stopped: bool = False
 
     def stop(self) -> None:
-        """Renew the job no more: its run writes the job's end next, within the lease it
-        holds, and no renewal finding it ended then cancels what the run does after."""
-        if self.renewer is not None:
-            self.renewer.cancel()
+        """Renew no more. Once the job has ended, a renewal would find it lost and cancel
+        what the run still does after its end."""
+        self.stopped = True
 
 
 @asynccontextmanager
 async def renewed(job: Job, lease_s: float) -> AsyncIterator[Held]:
     """Run the block with the job leased for `lease_s`, renewed every sixth of it. Once a
-    renewal finds the job lost, or none lands before the deadline, the block is cancelled
+    renewal finds the job lost, or none lands within half the lease, the block is cancelled
     and JobLost raised: another claim, a cancel or an erasure has the job."""
     held = Held(job)
     body = asyncio.current_task()
-    held.renewer = asyncio.create_task(_keep(held, lease_s, body), name=f"job {job.id}")
+    renewer = asyncio.create_task(_keep(held, lease_s, body), name=f"job {job.id}")
     try:
         yield held
     except asyncio.CancelledError:
@@ -518,22 +528,30 @@ async def renewed(job: Job, lease_s: float) -> AsyncIterator[Held]:
             raise JobLost(f"job {job.id} was lost while its run was under way") from None
         raise
     finally:
-        held.stop()
+        renewer.cancel()
 
 
 async def _keep(held: Held, lease_s: float, body: asyncio.Task[Any] | None) -> None:
-    while True:
-        await asyncio.sleep(lease_s / 6)
-        left = held.job.deadline - time.monotonic()
-        if left <= 0:
+    pause = lease_s / 6
+    while not held.stopped:
+        # Given up half a lease after the last renewal, well before another claim can take
+        # the job.
+        cutoff = held.job.deadline - lease_s / 2
+        await asyncio.sleep(max(0.0, min(pause, cutoff - time.monotonic())))
+        left = cutoff - time.monotonic()
+        if held.stopped or left <= 0:
             break
         try:
             # One try gets a twelfth of the lease, so a hung call leaves time for more.
             held.job = await asyncio.wait_for(renew(held.job, lease_s), min(left, lease_s / 12))
+            pause = lease_s / 6
         except JobLost:
             break
-        except Exception as e:  # noqa: BLE001 — an outage: try again until the deadline
+        except Exception as e:  # noqa: BLE001 — an outage: try again until the cutoff
             log.warning("job %s: renewal failed: %s", held.job.id, error_summary(e))
+            pause = lease_s / 12
+    if held.stopped:  # the run ended the job: a renewal that found it ended is no loss
+        return
     held.lost = True
     if body is not None:
         body.cancel()
@@ -596,6 +614,14 @@ async def sweep_enqueued(kind: str, keep_s: float, *, limit: int) -> int:
     job a run may still send under is left to a later pass."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
     return int(await pg.fetchval(_SWEEP_ENQUEUED, *args) or 0)
+
+
+async def sweep_expired(kind: str, keep_s: float, *, limit: int) -> int:
+    """Delete up to `limit` jobs of `kind` whose payload's `expires_at` passed more than
+    `keep_s` ago, whatever their state, oldest first, except one a run may still send
+    under; returns how many."""
+    args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
+    return int(await pg.fetchval(_SWEEP_EXPIRED, *args) or 0)
 
 
 async def _fence(conn: Any, org: str, locked: Sequence[Any], scrub: str, part: Any) -> Fenced:

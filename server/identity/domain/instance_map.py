@@ -1,8 +1,7 @@
 """The map file of a consolidation import (`loom instance import --map`, `instance.import`):
-parsed and checked with no target state, and the orgs it names; the version the transfer
-ledger gives a deleted transfer, which the ledger store and the erasure step write; and the
-kind and org of a transfer kept as a Postgres job, which its store and the erasure step
-name. Pure."""
+parsed and checked with no target state, and the orgs it names; and the version the
+transfer ledger gives a deleted transfer, which the ledger store and the erasure step
+write. Pure."""
 
 from __future__ import annotations
 
@@ -22,11 +21,6 @@ MAP_ORGS_MAX = 10_000  # not a setting: a bound on the orgs one map names
 # A deleted transfer's version, the largest UInt64, as `instance.transfer.delete` and an
 # erasure write it: no later write, made from a read before the delete, replaces it.
 DELETED_VERSION = 2**64 - 1
-# Under the Postgres authority a transfer may be a job of this kind (`loom.jobs`), under no
-# org since it spans orgs: ClickHouse's `loom.instance_transfer_orgs` names its orgs, as for
-# a ledger transfer.
-TRANSFER_JOB_KIND = "instance_transfer"
-TRANSFER_JOB_ORG = ""
 
 
 class MapError(ValidationError):

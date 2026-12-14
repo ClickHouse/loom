@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -57,11 +57,8 @@ from server.erasure.store.predicates import (
     session_pred,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
-from server.identity.domain.instance_map import (
-    DELETED_VERSION,
-    TRANSFER_JOB_KIND,
-    TRANSFER_JOB_ORG,
-)
+from server.identity.domain import transfer_jobs
+from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
@@ -258,10 +255,10 @@ async def drop_instance_transfers(
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
             params = {"ids": ids, "deleted": DELETED_VERSION}
             named = "transfer_id IN {ids:Array(String)}"
-            job_ids = _job_ids(ids) if pg.enabled() else []
+            job_ids = [UUID(t) for t in ids] if pg.enabled() else []
             if job_ids:
                 await pg.wait_out(
-                    await jobs.fence_ids(TRANSFER_JOB_ORG, TRANSFER_JOB_KIND, job_ids)
+                    await jobs.fence_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
                 )
             await count_then_mutate(
                 "loom.instance_transfer_parts",
@@ -301,7 +298,7 @@ async def drop_instance_transfers(
                 ch=ch,
             )
             if job_ids:
-                await jobs.delete_ids(TRANSFER_JOB_ORG, TRANSFER_JOB_KIND, job_ids)
+                await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
@@ -310,15 +307,6 @@ async def drop_instance_transfers(
                 ch=ch,
             )
     return total
-
-
-def _job_ids(transfer_ids: Sequence[str]) -> list[UUID]:
-    """The ids that may name a transfer job: a job's id is a UUID."""
-    found = []
-    for transfer_id in transfer_ids:
-        with suppress(ValueError):
-            found.append(UUID(transfer_id))
-    return found
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
