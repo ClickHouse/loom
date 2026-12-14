@@ -1683,6 +1683,8 @@ class Claimed:
     suspect: bool = False
     # A suspect that had no outcome again while other inserts landed: sent alone.
     isolate: bool = False
+    # Its sends as a suspect that had no outcome while other inserts landed.
+    silent_sends: int = 0
     # The vectors its writer staged for its version, when it did.
     staged: Staged | None = None
 
@@ -1782,7 +1784,7 @@ async def claim_due(
                   r.row IS NULL AS from_head, r.audit,
                   due.claim_order, due.replaced_lease_s,
                   d.fenced_until IS NOT NULL OR d.attempts > 0 AS suspect, d.isolate,
-                  st.agent AS staged_agent, st.user_id AS staged_user_id,
+                  d.silent_sends, st.agent AS staged_agent, st.user_id AS staged_user_id,
                   st.session_id AS staged_session_id, st.embedding_model, st.embedding,
                   st.key_embedding
         )
@@ -1835,6 +1837,7 @@ def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
         replaced_lease_s=float(r["replaced_lease_s"]),
         suspect=bool(r["suspect"]),
         isolate=bool(r["isolate"]),
+        silent_sends=int(r["silent_sends"]),
         staged=_staged(r, row),
     )
 
@@ -1923,13 +1926,16 @@ async def release(claims: Sequence[Claimed]) -> None:
 UNANSWERED_ALONE = "no answer to a send of this row alone while other inserts landed"
 
 
-async def hold_back(claims: Sequence[Claimed]) -> None:
-    """Hand back claims a pass sent nothing for, due again in 0.2 s, uncounted. A settled or
-    taken-over one is left alone."""
+async def hold_back(claims: Sequence[Claimed], *, started: bool = False) -> None:
+    """Hand back claims a pass has no send out for, due again in 0.2 s, uncounted: ones it
+    sent nothing for, or with `started` ones whose publish started and has no outcome yet
+    (`held`), as a refused send's claims waiting for their split. A settled or taken-over
+    one is left alone, and with `started` one whose outcome was recorded."""
     if not claims:
         return
+    where = "d.held AND NOT d.settled" if started else "NOT d.settled"
     await pg.execute(
-        _MINE.format(where="NOT d.settled") + "UPDATE loom.memory_deliveries d SET held = false, "
+        _MINE.format(where=where) + "UPDATE loom.memory_deliveries d SET held = false, "
         "lease_until = now() + make_interval(secs => 0.2) "
         "FROM mine WHERE (d.org, d.namespace, d.seq) = (mine.org, mine.namespace, mine.seq)",
         [c.org for c in claims],
@@ -1940,22 +1946,27 @@ async def hold_back(claims: Sequence[Claimed]) -> None:
 
 
 async def release_unanswered(
-    claims: Sequence[Claimed], *, isolate: Sequence[bool], counted: Sequence[bool]
+    claims: Sequence[Claimed],
+    *,
+    isolate: Sequence[bool],
+    silent: Sequence[bool],
+    counted: Sequence[bool],
 ) -> None:
     """Hand these claims back after a send with no outcome. Each may still land until its
     claim's lease ends, which becomes its fence (`fenced_until`, what an erasure, a
     redaction and the next claim's audit deferral wait out), and is due again a quarter
     of its age later, 0.2 s to 5 s, or in 0.2 s when its attempt is `counted`. `isolate`:
-    sent alone from now on. A settled or taken-over one is left alone."""
+    sent alone from now on; `silent`: one more of its `silent_sends`. A settled or
+    taken-over one is left alone."""
     if not claims:
         return
     await pg.execute(
         "WITH mine AS ("
-        "  SELECT d.org, d.namespace, d.seq, k.isolate, k.counted, "
+        "  SELECT d.org, d.namespace, d.seq, k.isolate, k.silent, k.counted, "
         "    extract(epoch FROM now() - r.committed_at) AS age "
         "  FROM loom.memory_deliveries d "
         "  JOIN unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::bool[], "
-        "    $6::bool[]) AS k(org, namespace, seq, token, isolate, counted) "
+        "    $6::bool[], $7::bool[]) AS k(org, namespace, seq, token, isolate, silent, counted) "
         "    ON (d.org, d.namespace, d.seq, d.lease_token) = (k.org, k.namespace, k.seq, k.token) "
         "  JOIN loom.memory_revisions r "
         "    ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
@@ -1965,14 +1976,16 @@ async def release_unanswered(
         "fenced_until = GREATEST(d.fenced_until, d.lease_until), "
         "lease_until = now() + make_interval(secs => CASE WHEN mine.counted "
         "  THEN 0.2 ELSE LEAST(5, GREATEST(0.2, 0.25 * mine.age)) END), "
-        "isolate = d.isolate OR mine.isolate, attempts = d.attempts + mine.counted::int, "
-        "last_error = CASE WHEN mine.counted THEN $7 ELSE d.last_error END "
+        "isolate = d.isolate OR mine.isolate, silent_sends = d.silent_sends + mine.silent::int, "
+        "attempts = d.attempts + mine.counted::int, "
+        "last_error = CASE WHEN mine.counted THEN $8 ELSE d.last_error END "
         "FROM mine WHERE (d.org, d.namespace, d.seq) = (mine.org, mine.namespace, mine.seq)",
         [c.org for c in claims],
         [c.namespace for c in claims],
         [c.seq for c in claims],
         [c.lease_token for c in claims],
         list(isolate),
+        list(silent),
         list(counted),
         UNANSWERED_ALONE,
     )
@@ -4244,11 +4257,12 @@ async def parked_to_release(org: str | None = None, namespace: str | None = None
 
 async def release_parked(org: str | None = None, namespace: str | None = None) -> int:
     """Make the parked deliveries (of `org`, of its `namespace`) due now with their
-    attempts at 0, once what refused them is fixed (`loom deliveries release`).
-    Each keeps its fence, which covers its last send. Returns how many."""
+    attempts and `silent_sends` at 0 and not isolated, once what refused them is fixed
+    (`loom deliveries release`). Each keeps its fence, which covers its last send. Returns
+    how many."""
     done = await pg.execute(
         "UPDATE loom.memory_deliveries SET lease_until = now(), attempts = 0, isolate = false, "
-        f"last_error = '' WHERE {_RELEASABLE}",
+        f"silent_sends = 0, last_error = '' WHERE {_RELEASABLE}",
         org,
         namespace,
         pg_lease.HELD_BY_RECONCILE,

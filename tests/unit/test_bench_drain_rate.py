@@ -195,7 +195,7 @@ def _claims(monkeypatch: pytest.MonkeyPatch, publish: Any) -> list[Any]:
     async def renew(claims: list[Any]) -> list[Any]:
         return claims
 
-    async def release(claims: list[Any]) -> None:
+    async def release(claims: list[Any], **_: Any) -> None:
         pass
 
     monkeypatch.setattr(pg_memory, "renew", renew)

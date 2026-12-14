@@ -2,11 +2,12 @@
 and this process's ClickHouse client: a lane pass publishes what a writer left, with the
 vectors it staged, and raises the write stamp the evidence rule reads; the delivery's
 completion drops its staged vectors and the retention sweep the ones no delivery owes; the
-statements that hand back a send with no answer (fenced, isolated, counted) or a claim held
-back unsent, and a claim that takes no more deliveries to send alone than it has room for;
-suspects beside a revision that hangs land; an admission's help ends with its wait and
-leaves nothing leased past it; parked deliveries are released with their attempts at 0; and
-two processes share the lane slots (server/memory/app/pg_lanes.py)."""
+statements that hand back a send with no answer (fenced, isolated, counted, a silent send) or
+a claim held back, and a claim that takes no more deliveries to send alone than it has room
+for; suspects beside a revision that hangs land, and suspects that hang together are
+isolated at their third silent send; an admission's help ends with its wait and leaves
+nothing leased past it; parked deliveries are released with their attempts at 0; and two
+processes share the lane slots (server/memory/app/pg_lanes.py)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import asyncio
 import os
 import time
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -136,7 +138,7 @@ async def _claim(org: str) -> pg_memory.Claimed:
 
 async def _delivery(org: str, namespace: str = "ns0") -> dict[str, Any]:
     row = await pg.fetchrow(
-        "SELECT held, attempts, isolate, last_error, fenced_until, "
+        "SELECT held, attempts, isolate, silent_sends, last_error, fenced_until, "
         "extract(epoch FROM lease_until - now()) AS due_in "
         "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
         org,
@@ -152,16 +154,17 @@ async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_un
     claim = await _claim(org)
     assert not claim.suspect and not claim.isolate
     (held,) = await pg_memory.renew([claim])
-    await pg_memory.release_unanswered([held], isolate=[True], counted=[True])
+    await pg_memory.release_unanswered([held], isolate=[True], silent=[True], counted=[True])
     after = await _delivery(org)
     assert not after["held"] and after["attempts"] == 1 and after["isolate"]
+    assert after["silent_sends"] == 1
     assert after["fenced_until"] is not None and after["last_error"] == pg_memory.UNANSWERED_ALONE
     assert 0 < after["due_in"] <= 0.2
     await asyncio.sleep(0.3)
     # Isolated now: a claim that takes none to send alone leaves it.
     assert await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"), alone=0) == []
     again = await _claim(org)
-    assert again.suspect and again.isolate and again.attempts == 1
+    assert again.suspect and again.isolate and again.attempts == again.silent_sends == 1
     # Held back unsent: due in 0.2 s, nothing counted, no fence moved.
     await pg_memory.hold_back([again])
     unsent = await _delivery(org)
@@ -172,7 +175,8 @@ async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_un
 async def test_a_claim_takes_no_more_to_send_alone_than_it_has_room_for(stores: None) -> None:
     org = (await _stage(6))[0]["org"]
     claims = await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"))
-    await pg_memory.release_unanswered(claims[:4], isolate=[True] * 4, counted=[False] * 4)
+    none = [False] * 4
+    await pg_memory.release_unanswered(claims[:4], isolate=[True] * 4, silent=none, counted=none)
     await pg_memory.hold_back(claims[4:])
     await asyncio.sleep(0.3)
     again = await pg_memory.claim_due(10, refused=[], alone=1)
@@ -192,7 +196,8 @@ async def test_suspects_beside_a_revision_that_hangs_land(
     org = unique_org("lanes")
     committed = await drain.stage([(org, f"ns{i}") for i in range(3)], 3)
     claims = await pg_memory.claim_due(10, refused=[])
-    await pg_memory.release_unanswered(claims, isolate=[False] * 3, counted=[False] * 3)
+    none = [False] * 3
+    await pg_memory.release_unanswered(claims, isolate=none, silent=none, counted=none)
     await asyncio.sleep(0.3)
     publish = pg_delivery._publish
 
@@ -202,7 +207,8 @@ async def test_suspects_beside_a_revision_that_hangs_land(
         return await publish(claims, **kw)
 
     monkeypatch.setattr(pg_delivery, "_publish", hangs_on_ns0)
-    monkeypatch.setattr(pg_delivery.random, "shuffle", lambda parts: None)  # ns0 first
+    no_shuffle = SimpleNamespace(shuffle=lambda claims: None)
+    monkeypatch.setattr(pg_delivery, "_rng", no_shuffle)  # ns0 first
     done = await pg_delivery.lane_pass()
     assert (done.claimed, done.published, done.failed, done.unanswered) == (3, 2, 0, 1)
     versions = {
@@ -215,6 +221,98 @@ async def test_suspects_beside_a_revision_that_hangs_land(
     }
     silent = await _delivery(org)
     assert silent["attempts"] == 0 and silent["fenced_until"] is not None
+
+
+async def _pass_when_due() -> pg_delivery.LanePass:
+    """The next lane pass that claims anything: suspects are due again 0.2 s to 5 s after
+    their send."""
+    for _ in range(100):
+        done = await pg_delivery.lane_pass()
+        if done.claimed:
+            return done
+        await asyncio.sleep(0.1)
+    raise AssertionError("nothing came due in 10 s")
+
+
+async def test_suspects_that_hang_together_are_isolated_at_their_third_silent_send(
+    stores: None, monkeypatch: pytest.MonkeyPatch, ch_client: Any
+) -> None:
+    """Two namespaces of two suspects, one revision in each that ClickHouse never answers,
+    split one in each half every pass while other inserts land: each silent send counts on
+    the four suspects and the third isolates them. Sent alone, the healthy two land and the
+    two that hang count an attempt each."""
+    org = unique_org("lanes")
+    await drain.stage([(org, "ns0"), (org, "ns0"), (org, "ns1"), (org, "ns1")], 2)
+    claims = await pg_memory.claim_due(10, refused=[])
+    none = [False] * 4
+    await pg_memory.release_unanswered(claims, isolate=none, silent=none, counted=none)
+    hang = {min((c.seq, c.namespace) for c in claims if c.namespace == ns) for ns in ("ns0", "ns1")}
+    publish = pg_delivery._publish
+
+    async def hangs_on_two(claims: list[Any], **kw: Any) -> int:
+        if not any((c.seq, c.namespace) in hang for c in claims):
+            return await publish(claims, **kw)
+        await asyncio.sleep(0.05)
+        async with pg.transaction() as conn:  # another insert lands meanwhile
+            await write_stamps.raise_stamps(conn, [(org, f"other-{time.monotonic_ns()}")])
+        raise TimeoutError
+
+    def apart(claims: list[Any]) -> None:
+        claims.sort(key=lambda c: (c.namespace, c.seq))  # one that hangs in each half
+
+    monkeypatch.setattr(pg_delivery, "_publish", hangs_on_two)
+    monkeypatch.setattr(pg_delivery, "_rng", SimpleNamespace(shuffle=apart))
+    for sends in (1, 2, 3):
+        done = await _pass_when_due()
+        assert (done.claimed, done.published, done.failed, done.unanswered) == (4, 0, 0, 4)
+        rows = await pg.fetch(
+            "SELECT isolate, silent_sends, attempts FROM loom.memory_deliveries WHERE org = $1",
+            org,
+        )
+        assert [(r["isolate"], r["silent_sends"], r["attempts"]) for r in rows] == [
+            (sends == 3, sends, 0)
+        ] * 4
+    # Isolated: each goes alone, beside the pass.
+    done = await _pass_when_due()
+    assert done.claimed == 4
+    await pg_delivery.drain_alone(10)
+    healthy = {
+        (c.org, c.namespace, c.row["memory_key"]): int(c.row["version"])
+        for c in claims
+        if (c.seq, c.namespace) not in hang
+    }
+    assert drain.verify(ch_client, org, healthy) == {
+        "missing": {"memory": 0, "memory_embeddings": 0}
+    }
+    for _, ns in hang:
+        hung = await _delivery(org, ns)
+        assert hung["attempts"] == 1 and hung["last_error"] == pg_memory.UNANSWERED_ALONE
+
+
+async def test_a_stopped_pass_holds_back_only_the_claims_still_held(stores: None) -> None:
+    """A pass that stops makes a refused claim that waits for its split due in 0.2 s, and
+    leaves one whose failure was counted due at its lease's end and one parked, parked."""
+    org = (await _stage(3))[0]["org"]
+    claims = await pg_memory.renew(await pg_memory.claim_due(10, refused=[], scope=(org, "ns0")))
+    counted, parked, waiting = claims
+    assert await pg_memory.record_failure([counted], RuntimeError("refused")) == 1
+    assert await pg_memory.record_failure([parked], RuntimeError("refused"), park=True) == 1
+    await pg_memory.hold_back(claims, started=True)
+    rows = {
+        int(r["seq"]): (r["held"], r["attempts"], r["parked"], r["due_in"])
+        for r in await pg.fetch(
+            "SELECT seq, held, attempts, lease_until = 'infinity' AS parked, "
+            "CASE WHEN lease_until < 'infinity' "
+            "THEN extract(epoch FROM lease_until - now()) END AS due_in "
+            "FROM loom.memory_deliveries WHERE org = $1",
+            org,
+        )
+    }
+    held, attempts, is_parked, due_in = rows[waiting.seq]
+    assert not held and attempts == 0 and not is_parked and 0 < due_in <= 0.2
+    held, attempts, is_parked, due_in = rows[counted.seq]
+    assert not held and attempts == 1 and not is_parked and due_in > 10
+    assert rows[parked.seq][:3] == (False, 1, True)
 
 
 async def test_an_admission_helping_is_cut_at_its_wait(
@@ -260,6 +358,9 @@ async def test_help_with_its_wait_nearly_up_leaves_nothing_leased(
 
 async def test_a_parked_delivery_is_released_with_its_attempts_at_0(stores: None) -> None:
     org = (await _stage(1))[0]["org"]
+    (held,) = await pg_memory.renew([await _claim(org)])
+    await pg_memory.release_unanswered([held], isolate=[True], silent=[True], counted=[False])
+    await asyncio.sleep(0.3)
     claim = await _claim(org)
     assert await pg_memory.record_failure([claim], RuntimeError("refused"), park=True) == 1
     assert await pg_memory.parked_to_release(org) == 1
@@ -267,6 +368,7 @@ async def test_a_parked_delivery_is_released_with_its_attempts_at_0(stores: None
     assert await pg_memory.release_parked(org) == 1
     released = await _delivery(org)
     assert released["attempts"] == 0 and released["last_error"] == ""
+    assert not released["isolate"] and released["silent_sends"] == 0
     assert released["due_in"] <= 0
     assert (await _claim(org)).attempts == 0
 
