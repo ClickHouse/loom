@@ -2408,12 +2408,19 @@ the table reads the next 100 and appends them; past the count the first read too
 toolbar says "the newest 300 proposals, more below". A change of order and a decision read
 the first page again. A server a release behind serves the first page only: the tab
 appends nothing and says "More proposals wait. This deployment lists only the first page
-for now." A key that two proposals hold on two pages is not shown as shared until both
-pages are loaded, and a batch that names it leaves that key undecided.
-For an administrator of the namespace, and for a writer in a namespace that is their own,
-each row has a checkbox, except a sensitive row and a row whose key another listed proposal holds, which say why and are
-decided from their own review. While rows are selected the toolbar holds **Reject…** and
-**Accept…**, and each opens a plan before anything is sent:
+for now." The checks on a key that several proposals hold, below, compare the rows loaded: a
+proposal on a page not yet loaded is not compared, and a decision whose hash it also lists
+lands on it, or on neither. For an administrator of the namespace, and for a writer in a
+namespace that is their own, each row has a checkbox, except a sensitive row, which says why
+and is decided from its own review. Each of several pending proposals under one key is
+decided from its own row, in its review or in a batch, and the decision names the row by the
+hash of the text read. When another listed proposal of the key lists that hash, the decision
+would land on that proposal, or on neither: the review offers no decision and says why, and
+an **Accept…** plan leaves the text out. A batch holds one row of a key: while one proposal
+of a key is selected, the checkbox of another proposal of that key is unavailable and says
+why, and the select-all checkbox takes one row of each key. A link that names such a key
+opens none of its proposals and says how many hold it. While rows are selected the toolbar
+holds **Reject…** and **Accept…**, and each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its

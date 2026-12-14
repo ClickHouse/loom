@@ -824,8 +824,10 @@ text, and holds both decisions: the tab supplies the displayed hash when an admi
 and a rejection can carry a reason. The tab does not undo a rejection:
 `memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
 the proposal back in the queue, waiting again from that moment.
-A call decides one pending row of a key, and the tab offers no decision for a key
-that more than one listed proposal holds. Accepting a proposal that recorded a
+A call decides one pending row of a key, and the tab decides each of several pending
+proposals of one key from its own row. When another listed proposal of the key lists the
+hash of the text a review read, the review offers no decision and says why: the decision
+would land on that proposal, or on neither. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab,
 unless every row it contradicted has been retired since.
 An administrator can also tick rows and decide them in one call. **Reject…** takes any
@@ -833,12 +835,13 @@ number of the listed rows: its plan shows each row's key, proposer and preview, 
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
 at most 20: its plan reads each text whole, shows it with format and bidirectional
 control characters drawn as code points, says which proposals land in Conflicts, leaves
-out a text it could not read, and sends the hash of each read. Each plan shows, beside
-each key, the hash its decision sends: the first 12 digits, with the whole hash in a
-tooltip and behind a copy control. A row with no hash is left out of the call and says
-why. A `high` row and a key
-that more than one listed proposal holds have no checkbox and are decided from their own
-review. The result counts the proposals decided and gives one line for each one left
+out a text it could not read or whose hash another listed proposal of its key lists, and
+sends the hash of each read. Each plan shows, beside each key, the hash its decision sends:
+the first 12 digits, with the whole hash in a tooltip and behind a copy control. A row with
+no hash is left out of the call and says why. A `high` row has no checkbox and is decided
+from its own review. A batch takes one row of a key: while one proposal of a key is
+selected, the checkbox of another proposal of that key is unavailable.
+The result counts the proposals decided and gives one line for each one left
 pending, worded from its `code`, or with its `reason` sentence when the dashboard does
 not know the code or the server sends none.
 Learnings have a review of their own:
@@ -1021,6 +1024,8 @@ two of them share decides neither. Among several pending proposals of one key a 
 named by the hash `memory.proposals` lists, so a value whose listed and full-read hashes
 differ, such as an object with a null field, is rejected with the listed hash, answers
 `changed` to an acceptance, and is accepted once it is the key's only pending proposal.
+A full-read hash that another pending proposal of the key lists names that proposal, so
+compare it with the key's listed hashes before sending it.
 A call whose keys hold more pending proposals than `memory_proposals_scan_cap` is refused
 with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
 text, so it rejects a key only while one pending proposal holds it.
