@@ -650,11 +650,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   for the session until it completes, then stop the deployment and export again. A session
   saga deletes for up to 7 days after its request, so the file holds session erasures from
   7 days after the audit log's retention bound (`sessions_from`): one whose start row the
-  retention dropped may have deleted until then. After the retention was lengthened, the
-  bound is no earlier than the time the server installed the longer one less the shorter
-  one, since until then the shorter one's merges may have dropped a row past it: the
-  reconcile pass writes a `retention.default_raised` audit row for each lengthening. At a
-  retention of 7 days or less that
+  retention dropped may have deleted until then. The retention is the one the audit log's
+  TTL carries. After it was lengthened, the bound is no earlier than the time the longer
+  one landed less the shorter one, since until then the shorter one's merges may have
+  dropped a row past it; the reconcile pass records each change of it in
+  `retention.audit_log_ttl` audit rows, and while a change has no `landed` row the export
+  takes its own time for the landing. The export refuses an audit log TTL Loom does not
+  compose. At a retention of 7 days or less, or within 7 days less the shorter retention
+  after a lengthening, `sessions_from`
   bound is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted

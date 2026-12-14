@@ -16,7 +16,6 @@ Pins the contract:
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -884,99 +883,30 @@ async def test_a_removed_usage_ttl_comes_back_while_the_window_is_set() -> None:
     ]
 
 
+
 @pytest.mark.asyncio
-async def test_a_pass_notes_the_defaults_its_tables_carry_after_it(
+async def test_the_audit_logs_alter_waits_for_its_audit_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The defaults a longer one is recorded from: a table whose TTL the pass found
-    unchanged, altered or removed carries its default after it; one whose ALTER failed
-    does not."""
-    from server.storage import retention_state
+    """An ALTER of the audit log's retention goes only once the record of its retention
+    changes notes it (`audit_retention`): one whose row fails waits for the next pass,
+    counted unapplied, and the other tables' ALTERs go."""
+    from server.storage import audit_retention, retention_state
 
-    noted: list[dict[str, int]] = []
+    noted: list[tuple[str, int]] = []
 
-    async def note(_ch: Any, installed: dict[str, int]) -> None:
-        noted.append(dict(installed))
-
-    monkeypatch.setattr(retention_state, "note_installed", note)
-
-    class FlakyCH(_DiffCH):
-        async def execute(self, sql: str, params: Any = None) -> None:
-            if "loom.documents" in sql:
-                raise RuntimeError("CH refused this one")
-            await super().execute(sql, params)
-
-    ch = FlakyCH(
-        {"audit_log": _planned_ttl("loom.audit_log"), "conversations": "ts + toIntervalDay(7)"}
-    )
-    settings_obj = _FakeSettings(
-        retention_audit_log_days=365, retention_memory_days=30, retention_documents_days=180
-    )
-    await retention_overrides.apply(settings_obj, ch=ch, namespace_overrides=[], leader=True)
-    assert "ALTER TABLE loom.conversations REMOVE TTL" in ch.execute_calls
-    days = {"loom.audit_log": 365, "loom.memory": 30, "loom.memory_versions": 30}
-    tables = [t.table for t in retention_overrides.TARGETS if t.table != "loom.documents"]
-    assert noted == [{table: days.get(table, 0) for table in tables}]
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-@pytest.mark.stamp_clauses  # the real record of the table defaults
-@pytest.mark.asyncio
-async def test_a_longer_default_is_recorded_once_installed_after_its_audit_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Before the ALTER, a pass records a first or lower default, not a longer one: the
-    shorter TTL may drop rows until the longer one is installed. Once it is, an audit row
-    names the table and both defaults at the server's time, then the record follows; a
-    row not written leaves the shorter default for the next pass. Forever is longer."""
-    from datetime import UTC, datetime, timedelta
-
-    from server.core.retention_stamps import FOREVER_DAYS
-    from server.observability import audit
-    from server.storage import retention_state
-
-    table = "loom.audit_log"
-    ch = KeptCH(tmp_path, ddl("retention_tables"), ddl("audit_log"))
-
-    async def recorded() -> retention_state.TableState:
-        return (await retention_state.table_states(ch))[table]
-
-    async def raised() -> list[dict[str, Any]]:
-        return await ch.query_all(
-            "SELECT org, namespace, actor, subject, ts FROM loom.audit_log "
-            "WHERE event_type = 'retention.default_raised' ORDER BY ts"
-        )
-
-    await retention_state.note_defaults(ch, {table: 7})
-    await retention_state.note_defaults(ch, {table: 30})
-    assert (await recorded()).default_days == 7
-
-    async def refused(*_a: Any, **_k: Any) -> str:
+    async def refused(_ch: Any, days: int) -> None:
+        noted.append(("loom.audit_log", days))
         raise RuntimeError("the audit insert failed")
 
-    with monkeypatch.context() as m:
-        m.setattr(audit, "emit_strict", refused)
-        with pytest.raises(RuntimeError):
-            await retention_state.note_installed(ch, {table: 30})
-    assert (await recorded()).default_days == 7
-
-    before = datetime.now(UTC) - timedelta(seconds=1)
-    await retention_state.note_installed(ch, {table: 30})
-    after = datetime.now(UTC) + timedelta(seconds=1)
-    assert (await recorded()).default_days == 30
-    (row,) = await raised()
-    assert (row["org"], row["namespace"], row["actor"]) == ("-", "-", "retention-reconcile")
-    assert json.loads(row["subject"]) == {"table": table, "from_days": 7, "to_days": 30}
-    assert before <= row["ts"].replace(tzinfo=UTC) <= after
-    # The same or a lower one installed writes nothing; a lower one is recorded before.
-    await retention_state.note_installed(ch, {table: 30, "loom.memory": 14})
-    await retention_state.note_installed(ch, {table: 14})
-    assert len(await raised()) == 1 and (await recorded()).default_days == 30
-    await retention_state.note_defaults(ch, {table: 14})
-    assert (await recorded()).default_days == 14 and (await recorded()).default_due
-    await retention_state.note_defaults(ch, {table: 0})
-    assert (await recorded()).default_days == 14
-    await retention_state.note_installed(ch, {table: 0})
-    assert (await recorded()).default_days == FOREVER_DAYS
-    *_, forever = await raised()
-    assert json.loads(forever["subject"]) == {"table": table, "from_days": 14, "to_days": 0}
+    monkeypatch.setattr(audit_retention, "note_issued", refused)
+    ch = _DiffCH({"conversations": "ts + toIntervalDay(7)"})
+    settings_obj = _FakeSettings(retention_audit_log_days=365, retention_memory_days=30)
+    n = await retention_overrides.apply(settings_obj, ch=ch, namespace_overrides=[], leader=True)
+    assert noted == [("loom.audit_log", 365)]
+    assert not any("loom.audit_log" in c for c in ch.execute_calls)
+    assert "ALTER TABLE loom.conversations REMOVE TTL" in ch.execute_calls
+    assert n == len(ch.execute_calls) == 3
+    gauge = retention_state.readings("ttl_unapplied")
+    assert gauge[(("table", "loom.audit_log"),)] == 1.0
+    assert gauge[(("table", "loom.memory"),)] == 0.0

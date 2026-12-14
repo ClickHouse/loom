@@ -274,9 +274,10 @@ _SESSION_OF = (
 # The session erasures an `erasure.started` row names that no `erasure.completed` row of
 # the session follows: a saga that never completed, or a receipt that was lost. A session
 # is its parsed namespace and id, however its scope was spelled; one with no completion
-# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since`, the audit
-# log's retention bound, on: expired rows go at each part's own TTL merge, so a start
-# past the bound may have left while its saga still deleted (`sessions_from`).
+# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since`, from where
+# the audit log holds every row (`audit_retention.kept_from`), on: expired rows go at each
+# part's own TTL merge, so a start past it may have left while its saga still deleted
+# (`sessions_from`).
 _SESSIONS_OPEN = (
     "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
@@ -289,15 +290,6 @@ _SESSIONS_OPEN = (
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
-)
-# From when each longer default the retention reconcile pass installed on the audit log
-# found it holding every row: the time it was installed, on the server's clock, less the
-# shorter default it replaced (`retention_state.note_installed`). The epoch when none was.
-_AUDIT_RAISED = (
-    "SELECT toUnixTimestamp64Milli(max(ts - toIntervalDay(JSONExtractUInt(subject, "
-    "'from_days')))) AS ms FROM loom.audit_log "
-    "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} "
-    "AND JSONExtractString(subject, 'table') = 'loom.audit_log'"
 )
 # When a process that may have written a session saga's audit rows best effort last beat,
 # on the server's clock as written: a build from the session scope's migration to the
@@ -405,8 +397,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "--past-erasure-window",
         action="store_true",
         help="apply although the point is older than the erasures the record holds (its "
-        "export less the ledger's 89 days), or than its session erasures (less "
-        "LOOM_RETENTION_AUDIT_LOG_DAYS, and from the last run of a build that wrote their "
+        "export less the ledger's 89 days), or than its session erasures (from where the "
+        "audit log held every row, under its retention and a shorter one before, and from "
+        "the last run of a build that wrote their "
         "audit rows best effort; each then with a session saga's 7 days after it): every "
         "other kind is carried, and an erasure "
         "requested before then is not. The apply names the line of the record that holds "
@@ -675,38 +668,14 @@ async def _open_sessions(
     ]
 
 
-async def _audit_days(ch: Any) -> int:
-    """The audit log's retention in days as the server installed it, 0 for good: its TTL
-    decides which rows the store holds, whatever this process's setting. The setting
-    stands only for a store whose server recorded none."""
-    from server.core.retention_stamps import FOREVER_DAYS
-    from server.settings import settings
-    from server.storage.retention_state import table_states
+async def _audit_record(ch: Any) -> tuple[int, list[Any]] | None:
+    """The days the audit log's installed TTL keeps a row (0 for good) and its record of
+    its retention changes (`audit_retention`), or None when its TTL cannot be read or is
+    not one the reconcile pass composes: its TTL, not a setting, decides what it holds."""
+    from server.storage import audit_retention
 
-    recorded = (await table_states(ch)).get("loom.audit_log")
-    if recorded is None or not recorded.default_days:
-        return max(0, int(settings.retention_audit_log_days))
-    return 0 if recorded.default_days == FOREVER_DAYS else recorded.default_days
-
-
-async def _audit_raised(ch: Any) -> datetime:
-    """From when the audit log held every row when its retention was last lengthened:
-    until the longer one was installed, the shorter one's merges may have dropped a row
-    past it (`_AUDIT_RAISED`). A row of a raise outlives every bound it sets. The epoch
-    when it never was. A build older than the receipts' migration records no raise, but
-    installs the TTL while it runs, before `receipts_from`."""
-    from server.storage.retention_state import DEFAULT_RAISED
-
-    row = await ch.query_one(_AUDIT_RAISED, {"event": DEFAULT_RAISED})
-    if row is None:
-        raise ValueError("loom.audit_log returned no row")
-    return UNIX_EPOCH + timedelta(milliseconds=int(row["ms"]))
-
-
-def _audit_kept_from(audited: int, raised: datetime, at: datetime) -> datetime:
-    """From when the audit log holds every row, by the server's clock at `at`: its
-    retention's bound (none for good), or `_audit_raised` when that is later."""
-    return max(raised, at - timedelta(days=audited)) if audited else raised
+    installed = await audit_retention.installed_days(ch)
+    return None if installed is None else (installed, await audit_retention.notes(ch))
 
 
 async def _receipts_from(ch: Any) -> datetime:
@@ -767,6 +736,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.core.shielded import in_thread
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
+    from server.storage import audit_retention
 
     def kept(org: str) -> bool:
         return orgs is None or org in orgs
@@ -794,10 +764,17 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         now = datetime.now(UTC)
-        audited = await _audit_days(ch)  # 0 keeps the audit log for good
-        raised = await _audit_raised(ch)
+        if (record := await _audit_record(ch)) is None:
+            print(
+                "loom restore-carry: refused: the audit log's TTL could not be read, or is "
+                "not one Loom composes (a delete `ts + N days` and moves): run it again, or "
+                "start the deployment until its retention reconcile pass installs its own",
+                file=sys.stderr,
+            )
+            return 2
+        audited, changes = record
         # From where the audit log holds every row: an older one may be dropped at any merge.
-        since = _audit_kept_from(audited, raised, await _server_time(ch))
+        since = audit_retention.kept_from(changes, audited, await _server_time(ch))
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
@@ -814,7 +791,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         # The ledger's window and the audit log's retention run on the server's clock: a
         # time read after every scan is no earlier than any scan's start.
         read = await _server_time(ch)
-        bound = _audit_kept_from(audited, raised, read)
+        bound = audit_retention.kept_from(changes, audited, read)
         # A saga whose start row the retention may have dropped, and whose receipt never
         # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
         run_on = timedelta(days=SESSION_RUN_DAYS)
@@ -959,9 +936,10 @@ async def _apply_refusal(
     if sessions_from is not None and point < sessions_from and not past_window:
         return (
             f"the point {point.isoformat()} is older than the session erasures the record "
-            f"holds (from {sessions_from.isoformat()}): the audit log keeps their rows for "
-            "LOOM_RETENTION_AUDIT_LOG_DAYS, and a session saga deletes for up to 7 days "
-            "after its request. Pass --past-erasure-window to carry every other "
+            f"holds (from {sessions_from.isoformat()}): the audit log holds their rows from "
+            "its retention's bound, or a shorter retention's before it was lengthened, and a "
+            "session saga deletes for up to 7 days after its request. Pass "
+            "--past-erasure-window to carry every other "
             "kind, then send `erasure.request` again for each session erased since the point"
         )
     receipts_from = _instant(header, "receipts_from", "")
@@ -1215,7 +1193,7 @@ def _uncarried_sessions(run: _Apply) -> bool:
         lines.append(
             f"  the session erasures that deleted before {run.sessions_from.isoformat()} are "
             "carried only where the ledger or a receipt still held them: the store's audit "
-            "log, which LOOM_RETENTION_AUDIT_LOG_DAYS bounds, may have dropped their receipts, "
+            "log, which its retention bounds, may have dropped their receipts, "
             "and the start row of one whose receipt never landed"
         )
     if run.point < run.receipts_from:

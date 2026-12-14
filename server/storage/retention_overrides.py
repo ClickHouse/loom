@@ -50,7 +50,7 @@ from server.core.ch_params import FIELD_BYTES
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
-from server.storage import retention_state
+from server.storage import audit_retention, retention_state
 from server.storage.retention_state import RETENTION, WARM, Hold
 
 log = logging.getLogger(__name__)
@@ -815,31 +815,44 @@ async def apply(
 
     plan = await _plan(settings_obj, ch, namespace_overrides)
     planned = plan.alters
-    defaults = {
-        t.table: planned[t.table][1]["retention_global"] if t.table in planned else 0
-        for t in TARGETS
-    }
     try:
-        await retention_state.note_defaults(ch, defaults)
+        await retention_state.note_defaults(
+            ch,
+            {
+                t.table: planned[t.table][1]["retention_global"] if t.table in planned else 0
+                for t in TARGETS
+            },
+        )
     except Exception:  # a failed record must not stop the TTL ALTERs
         log.exception("retention/tiering: the table defaults could not be recorded")
 
     issued = 0
     unsent: dict[tuple[tuple[str, str], ...], float] = {}
-    installed: dict[str, int] = {}  # the tables whose TTL carries this pass's default
     for target in TARGETS:
         outcome = await _install(ch, target.table, planned.get(target.table))
         unsent[(("table", target.table),)] = 1.0 if outcome == "unsent" else 0.0
         issued += outcome == "issued"
-        if outcome in ("carried", "issued"):
-            installed[target.table] = defaults[target.table]
     try:
-        await retention_state.note_installed(ch, installed)
-    except Exception:  # recorded at the next pass; the shorter default stands until then
-        log.exception("retention/tiering: a longer table default could not be recorded")
+        await audit_retention.note_landed(ch)
+    except Exception:  # noted at the next pass; the export counts it from its own time
+        log.exception("retention/tiering: the audit log's retention could not be noted")
     retention_state.publish("retention_reconcile", "ttl_unapplied", unsent)
     await _publish_holds(ch, plan)
     return issued
+
+
+async def _audit_noted(ch: Any, table: str, days: int) -> bool:
+    """Whether an ALTER that gives `loom.audit_log` a delete retention of `days` (0 for
+    none) may go: the audit log's record of its retention changes notes it first
+    (`audit_retention.note_issued`), and a note that fails holds it to the next pass."""
+    if table != "loom.audit_log":
+        return True
+    try:
+        await audit_retention.note_issued(ch, days)
+    except Exception:  # the ALTER waits: an unnoted change would overstate what it holds
+        log.exception("retention/tiering: the audit log's ALTER waits for its audit row")
+        return False
+    return True
 
 
 async def _install(
@@ -853,6 +866,8 @@ async def _install(
         if await current_ttl_matches(ch, table, alter_sql):
             log.info("retention/tiering: %s TTL unchanged; no ALTER", table)
             return "carried"
+        if not await _audit_noted(ch, table, int(params["retention_global"])):
+            return "unsent"
         statement = alter_statement(alter_sql)
         change = (
             f"global_retention={params['retention_global']}, "
@@ -868,6 +883,8 @@ async def _install(
         except Exception as e:  # noqa: BLE001 — an unreadable table is retried next pass
             log.warning("retention/tiering: TTL lookup failed for %s (%s); not removed", table, e)
             return "unread"
+        if not await _audit_noted(ch, table, 0):
+            return "unsent"
         statement = f"ALTER TABLE {table} REMOVE TTL"
         change = "no window set; removing its TTL"
     # Sent whatever mutations are pending: a metadata-only MODIFY TTL or REMOVE TTL
