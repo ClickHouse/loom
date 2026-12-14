@@ -5122,7 +5122,8 @@ class _AnchoredRepo:
 def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
     """A repository of a fresh org that members join by approval, registered in
     `loom.code_repos` at an indexed head with no file, once every server process has
-    read the registry again; its row is deleted afterwards."""
+    read the registry again; its row is made inactive afterwards, through the store
+    call `code.repo.remove` makes."""
     from server.code.app.index import repo_registry
     from server.code.domain.index.remote import repo_tag
     from server.code.store.index import CodeRepo
@@ -5148,11 +5149,7 @@ def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
         await CodeRepo().set_state(org, code_ns, "git_head", repo.head)
 
     async def unregister() -> None:
-        from server.core.ch import get_client
-
-        await get_client().execute(
-            "DELETE FROM loom.code_repos WHERE org = {org:String}", params={"org": org}
-        )
+        await CodeRepo().deactivate_code_repo(org, code_ns)
 
     _in_process.run(register)
     registry_change_adopted(time.monotonic())
@@ -10201,23 +10198,6 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
             assert c.post("/v1/code.search", json=body, headers=headers).status_code == 422
 
-    refused_call(alice, alice_session)
-    refused_call(alice, "")
-    refused_call(bob, "")
-    # After the calls, so each session's span holds its person's calls that named none.
-    ended = int(time.time() * 1000)
-    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
-    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
-    run_id = f"run-{tag}"
-    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
-    r = _post(
-        control_plane_url,
-        alice,
-        "run.begin",
-        {**begun, "run_id": run_id, "session_id": alice_session},
-    )
-    assert r.status_code == 200, r.text
-
     def timeline(token: str, **kw: Any) -> httpx.Response:
         body = {"org": org, "since_hours": 1, **kw}
         return _post(control_plane_url, token, "code.session_timeline", body)
@@ -10232,6 +10212,27 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
             return out if len(out["steps"]) == steps and out["unattributed"] else None
 
         return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
+
+    # The calls that name no session first, Alice's call in her session last: a call's row
+    # takes its time when it is stored, which is after the call is answered.
+    refused_call(bob, "")
+    refused_call(alice, "")
+    refused_call(alice, alice_session)
+    whole(alice, 2, session_id=alice_session)
+    # After the calls are stored, so each session's span holds its person's calls that
+    # named none and Alice's call comes before the event that closes her session.
+    ended = int(time.time() * 1000)
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
+    run_id = f"run-{tag}"
+    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
+    r = _post(
+        control_plane_url,
+        alice,
+        "run.begin",
+        {**begun, "run_id": run_id, "session_id": alice_session},
+    )
+    assert r.status_code == 200, r.text
 
     own = whole(alice, 3, session_id=alice_session)
     assert (own["own"], own["session_id"], len(own["unattributed"])) == (True, alice_session, 1)

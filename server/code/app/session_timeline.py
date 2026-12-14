@@ -36,6 +36,7 @@ from server.code.domain.index.repos import configured_repos
 from server.code.store.index import CodeRepo
 from server.core.background import gather_or_cancel
 from server.core.datetimes import utc_now
+from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
 from server.memory.app.provenance import label_actor
 from server.observability import degradations
@@ -56,6 +57,9 @@ async def handle_code_session_timeline(
     started = time.monotonic()
     require_code_intel()
     org = groups.org_of(input.org)
+    if bool(input.session_id) == bool(input.run_id):
+        # after the gate, so a refused principal never learns the shape
+        raise ValidationError("give exactly one of session_id and run_id ('-' names neither)")
     # What a cursor is bound to; `limit` may change from page to page.
     filters = {
         "org": org,

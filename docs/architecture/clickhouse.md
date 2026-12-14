@@ -70,7 +70,7 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres beside it under the Postgres authority), each namespace's last
+write, kept in Postgres instead under the Postgres authority), each namespace's last
 write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
 Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
 and the document bucket while rows name objects in it, gets every feature back. On the
@@ -2254,7 +2254,9 @@ bundle and older versions.
   serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
   of a key one writer holds in two sessions, only the memory the fold wrote last takes the
   folded totals. The other keeps its own row's counters, its write's values, so the stack's
-  recent section leaves it out and the score list ranks it at its write's counts.
+  recent section leaves it out and the score list ranks it at its write's counts. Under the
+  Postgres authority the score list serves its heads' counter rows, which the same fold
+  writes by memory, and orders its page by them.
 
   A row's counters are those of its last write, so a full-version insert cannot undo a
   fold, and there is nothing to repair. The usage events remain authoritative; the
@@ -2374,9 +2376,8 @@ bundle and older versions.
   graph write raises the namespace's write key with a version-checked UPDATE, one in
   flight per namespace per process. All are Keeper key operations. On a server without a
   Keeper the table is a MergeTree and every begin, end and write is a row under a 1-day
-  TTL. Under the Postgres authority each begin, end and write also goes to Postgres
-  (`loom.graph_inflight`, `loom.graph_writes`) and a walk reads both stores, while a
-  build that knows only this table may serve beside it
+  TTL. Under the Postgres authority each begin, end and write goes to Postgres
+  (`loom.graph_inflight`, `loom.graph_writes`) instead, and a walk reads Postgres alone
   ([rolling upgrades](rolling-upgrades.md), rule 246).
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the

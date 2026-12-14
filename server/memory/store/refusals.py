@@ -180,6 +180,7 @@ async def source_publication(
     from server.memory.store import pg_memory
     from server.memory.store.reads import memory_rows_by_identity_keys
     from server.memory.store.rows import build_memory_version_row, identity_key
+    from server.memory.store.write_fence import lease_name
 
     if (
         source.status not in SERVED_STATUSES
@@ -192,8 +193,13 @@ async def source_publication(
     key = identity_key(row)
     # Before the fence: a refused promotion takes no admission fence of its source key.
     await _refuse_unchecked_publication(ch, source, target_key, key)
+    # On ClickHouse every value writer of the source key holds its `memory_insert/` fence,
+    # so holding it too keeps a relabel out between the head check below and the shared
+    # send. Under Postgres the locked head read orders the two, and writers take no such
+    # fence there.
+    key_fence = [] if pg.enabled() else [lease_name(key)]
     async with lease_writes.fenced_many(
-        fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
+        key_fence + fence_names([row]), ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         async with AsyncExitStack() as stack:
             conn = None

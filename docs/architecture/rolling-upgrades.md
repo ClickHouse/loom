@@ -332,12 +332,7 @@ full stop covers it.
     bounded to the versions stamped before that census (rule 158). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
-    tombstoned by `memory.delete` or not. Under the Postgres authority, N-1's erasure
-    also leaves N's rows of `loom.suite_revisions`, `loom.suite_result_sets` and
-    `loom.suite_drafts` (rule 252): for a namespace saga the command deletes, under each
-    namespace's suite lock, the Postgres suite rows with no ClickHouse twin of their id,
-    and refuses once a build that writes Postgres alone has booted
-    (`loom.suites_backfill.pg_only_since`).
+    tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -2774,14 +2769,15 @@ full stop covers it.
      rows still serve it. `memory.list` and `memory.outcome` on N take the greater of the
      head's counts and the totals too, as `memory.get` and `memory.bulk_get` do under the
      ClickHouse authority; under the Postgres authority `memory.get` and `memory.bulk_get`
-     serve the head with its counter row, one fold pass behind the totals. On N-1 the four
-     serve the totals' sums where those are not zero, one evidence fewer than N for a memory
-     with evidence events. A row N-1's fold raised keeps those counts as the floor N serves:
-     a retraction on N lowers the totals but not the row, so `memory.get` and
-     `memory.outcome` on N serve no less than the row's count, and under the Postgres
-     authority each revision built from a head carries the head's folded counts into its
-     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
-     only raise counts N already serves, and both builds read the same cursor in
+     serve the head with its counter row instead, and `memory.list` by score the head's
+     counters, one fold pass behind the totals; the newest-first `memory.list` takes the
+     greater. On N-1 the four serve the totals' sums where those are not zero, one evidence
+     fewer than N for a memory with evidence events. A row N-1's fold raised keeps those
+     counts as the floor N serves: a retraction on N lowers the totals but not the row, so
+     `memory.get` and `memory.outcome` on N serve no less than the row's count, and under
+     the Postgres authority each revision built from a head carries the head's folded counts
+     into its `loom.memory` row, which sets that floor again. While an N-1 replica leads,
+     its writes only raise counts N already serves, and both builds read the same cursor in
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
      their totals and raise them again. N's fold also copies the totals it folds into the
      memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
@@ -4810,26 +4806,23 @@ full stop covers it.
      does not check this rule ([user corrections](../features/memory/user-corrections.md)).
 246. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
      `loom.graph_writes`, Postgres migration `034_graph_marks.sql`): under the Postgres
-     authority, N records each graph projection in flight and each graph write in both
-     `loom.graph_projections`, the KeeperMap N-1 reads and writes alone, and the two
-     Postgres tables, and a walk reads both before it serves or keeps a remembered walk.
-     So each build waits on the other's projections and a write on either retires the
-     other's remembered walks. Each stamp is compared only with its own store's clock: a
-     KeeperMap write with the ClickHouse server's clock at the walk's first read, a
-     Postgres write with the Postgres clock, and a remembered walk is served only while
-     the Postgres write generation is the one it was read at. What must count as a write
-     at the walk (a write of this process not recorded yet, a projection still in flight
-     after the wait, or one waited out before) is a flag, never a stamp. A failure in
-     either store is non-fatal, as before: a begin that recorded nothing in one store
-     counts as a write in both before the `memory.set` answers. Under the ClickHouse
-     authority N writes and reads the KeeperMap alone, as N-1 does. Under the Postgres
-     authority N+1 reads and writes the two Postgres tables alone; `loom.graph_projections`
-     stays, because the ClickHouse authority reads and writes it. A rollback needs no
-     step: the KeeperMap stays written throughout N.
-     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
-     store alone and a projection in flight in each store alone, and
-     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
-     one Postgres; the mixed-version gate does not check this rule.
+     authority, N records each graph projection in flight and each graph write in the two
+     Postgres tables alone, and a walk reads them alone before it serves or keeps a
+     remembered walk. N-1 records them in `loom.graph_projections`, the KeeperMap, so
+     neither build would wait on the other's projections or retire the other's
+     remembered walks: N is the first release after 1.4, whose upgrade is a full stop, so
+     no N-1 process serves beside it. Each stamp is the Postgres clock's, and a
+     remembered walk is served only while the namespace's write generation is the one it
+     was read at. What must count as a write at the walk (a write of this process not
+     recorded yet, a projection still in flight after the wait, or one waited out before)
+     is a flag, never a stamp. A failure is non-fatal, as before: a begin that recorded
+     nothing, or whose outcome is unknown, counts as a write before the `memory.set`
+     answers. Under the ClickHouse authority N writes and reads the KeeperMap alone, as
+     N-1 does, and `loom.graph_projections` stays for it. A rollback is the full stop's
+     restore: the marks hold no content, and a process starts with none in flight.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks each authority's marks,
+     and `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts
+     on one Postgres; the mixed-version gate does not check this rule.
 247. **Document writes record their sections and anchors** (`loom.document_parses` and
      `loom.document_anchors`, migrations `219_document_parses.sql` and
      `220_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
@@ -4913,29 +4906,27 @@ full stop covers it.
      this rule.
 
 252. **The regression suites in Postgres** (`loom.suite_revisions`,
-     `loom.suite_result_sets`, `loom.suite_drafts`, `loom.suites_backfill` and
-     `loom.suite_sends`, Postgres migration `037_suites.sql`; the `id` column of the three
-     ClickHouse suite tables, migration `221_knowledge_suite_ids.sql`): under the Postgres
-     authority, N commits every revision, result set and draft to both stores in one
-     Postgres transaction that holds the namespace's suite lock, with an `id` in both;
-     N-1 writes ClickHouse alone, with `id` `''`, and a publish on either build holds the
-     KeeperMap claim. N reads Postgres and N-1's ClickHouse rows stamped at or after the
-     backfill's boundary, which the `suites_backfill` worker moves as it copies N-1's
-     rows, so each build serves the other's writes. N never reads a ClickHouse row it
-     wrote itself, so a row whose Postgres commit was lost is served by N-1 alone, as a
-     lost reply's row is today, and N numbers a revision above every ClickHouse
-     revision so no number repeats where N-1 reads. N commits a send row before each
-     ClickHouse insert and deletes it in its commit; N's erasure waits out a live send
-     row before it deletes, so a write that ended without its commit cannot land a row
-     in an erased namespace. An erasure N-1 runs leaves N's Postgres rows (rule 14).
-     Under the ClickHouse authority N writes and reads ClickHouse alone, as N-1 does.
-     Under the Postgres authority the release after N reads and writes Postgres alone.
-     The three ClickHouse tables stay: the ClickHouse authority reads and writes them
-     alone. A rollback needs no step: ClickHouse stays written throughout N.
-     `tests/unit/test_suite_stores.py` checks the reads, writes and erasure, and
-     `tests/integration/test_suites_postgres.py` checks a write on N read by a
-     ClickHouse-only reader and an erasure racing a send; the mixed-version gate does
-     not check this rule.
+     `loom.suite_result_sets`, `loom.suite_drafts` and `loom.suites_backfill`, Postgres
+     migration `037_suites.sql`, whose `loom.suite_sends` no build writes; the `id` column
+     of the three ClickHouse suite tables, migration `221_knowledge_suite_ids.sql`): under
+     the Postgres authority, N reads and writes the suites in Postgres alone, each write
+     one Postgres transaction that holds the namespace's suite lock, and a publish takes
+     no KeeperMap claim. Before a process of N serves under the Postgres authority, its
+     boot copies once the rows a ClickHouse-only deployment left in the three ClickHouse
+     tables (`id` `''`): those of 1.4 under the Postgres authority, which kept the suites
+     in ClickHouse, or of a deployment moved from the ClickHouse authority
+     (`server/knowledge/app/suites_boot.py`). N-1 writes and reads ClickHouse alone, so
+     neither build would serve the other's writes: N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process serves beside it, and the copy ends
+     before the first process of N serves. N's erasure takes the namespace's lock
+     exclusive and deletes the ClickHouse rows and the Postgres rows, so neither a write
+     nor the copy brings back a row it erased. Under the ClickHouse authority N writes
+     and reads ClickHouse alone, as N-1 does, and the three ClickHouse tables stay for
+     it. A rollback is the full stop's restore: the suites written under N are in
+     Postgres alone. `tests/unit/test_suite_stores.py` and
+     `tests/unit/test_suites_boot.py` check the reads, writes, copy and erasure, and
+     `tests/integration/test_suites_postgres.py` checks them on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
 
 253. **Document marks and the anchor worker** (`loom.document_open_marks`,
      `loom.document_marks` and `loom.document_mark_events`, migration

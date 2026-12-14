@@ -70,6 +70,9 @@ authority every memory insert takes per-key Keeper fences. `memory.lock`,
 rows they read inside those fences and answer 503 `ADMISSION_CONTENDED` without
 inserting when a head has moved. Value writers
 take the same fences, so another replica cannot insert between that check and the copy.
+A promotion to `loom.shared`, and a repair of a shared row's vector, holds its source
+key's `memory_insert/` fence while it checks the source head and sends the shared row, so
+a value write of the source, such as a relabel to `high`, cannot land between the two.
 The comparison includes the served value and persisted metadata: clock skew can make
 two writers choose the same version. Derived usage fields (`recall_count`,
 `evidence_count`, `last_recalled_at`) and JSON projection formatting are excluded
@@ -213,6 +216,12 @@ included. A commit stores each row without the fields at their default
 default, and every stored field repeats its name. A writer that changes a stored row in
 place (a redaction) merges fields into it, and may store a field at its default.
 
+A head's identity, id, version and content hash are its typed columns, and every head reader
+lays them over the stored row (`head_row`, `pg_memory.decode_head`), so it serves the same
+row whether `row` repeats them or not. `memory_current` leaves a fifth of each page free
+(`fillfactor` 80, `039_memory_current_fillfactor.sql`), room for the new version of a head's
+update on the head's own page.
+
 A stored row always carries `requires_review`, including false. When that field
 is absent, decoding treats a proposed or rejected row as requiring review. Keeping
 false explicit lets an ordinary rejected fact remain correctable without clearing
@@ -246,10 +255,11 @@ counters from the row and the usage totals themselves (`server/core/usage_counte
 A counter row lags its totals by one fold pass. The totals' `bumped_at` is the time an
 event reached ClickHouse, so an event that lands late (a flush requeued while ClickHouse
 refused inserts) is folded on the next pass too. A heads read under the Postgres authority
-serves the row as it stands, `memory.get` and `memory.bulk_get` among them: their head
-statement reads the counter row, and no ClickHouse read of the totals follows it.
-`memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
-row's counters to the totals (`usage_counters.raised`) and do not lag.
+serves the row as it stands, `memory.get`, `memory.bulk_get` and `memory.list` by score
+among them: their head statement reads the counter row, and no ClickHouse read of the totals
+follows it. The score list orders its page by those counts. The newest-first `memory.list`,
+`memory.outcome` and a merge's read of the row it absorbs into raise the row's counters to
+the totals (`usage_counters.raised`) and do not lag.
 
 A totals row a ClickHouse replica shows later than `usage_fold_visibility_lag_seconds`
 after its stamp is behind the fold's watermark when it appears
@@ -457,7 +467,7 @@ sequenceDiagram
    after the read moves one. A write whose admission captured them (`memory.set`) starts
    over from its guards; a commit that took them itself answers 503
    `ADMISSION_CONTENDED` for its caller to send again. A commit whose rows would serve
-   content then reads the namespace's required regression suites from ClickHouse, also
+   content then reads the namespace's required regression suites from Postgres, also
    before the transaction
    ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads neither. Then one transaction
@@ -953,17 +963,20 @@ ClickHouse retrieves and ranks; Postgres says what is current
   write new entries in `memory_current`'s indexes. The usage fold writes its counters in
   `loom.memory_usage_counters` and never changes `row`. Without the index a pick reads every
   copy of the key while it holds a pool connection, a cost that grows with the key's copies
-  and that commits queue behind; with it a pick reads one index entry per key. Keying on
-  stored generated columns, as `memory_current_consolidated` does on its flag, would keep
-  only the scrub heap-only, since it changes neither `updated_at` nor `tombstoned_at`; a
-  revision changes `updated_at`. It is not done because adding a stored generated column
-  rewrites `memory_current` under an `ACCESS EXCLUSIVE` lock that stops every read and write
-  of the heads, and a column the writers fill would stay empty in rows a build N-1 writes.
-- **After a rollback the index stays.** A build without the pick leaves the index unused,
-  but `021_memory_current_newest_live.sql` stays recorded, and a boot of a build that
-  carries it refuses a recorded index that is absent. An index dropped anyway is rebuilt
-  with that file's `CREATE INDEX CONCURRENTLY` statement before such a build boots: the
-  runner never rebuilds a recorded file's index.
+  and that commits queue behind; with it a pick reads one index entry per key. Any head read
+  that filters on liveness may plan through the index. Dropping it re-plans those reads,
+  prepared ones included, and none fails: the pick and the other key reads onto
+  `memory_current_by_key`, a namespace page of live heads onto the primary key, the memories
+  recount onto a scan of the org's heads. Keying on stored generated columns, as
+  `memory_current_consolidated` does on its flag, would keep only the scrub heap-only, since
+  it changes neither `updated_at` nor `tombstoned_at`; a revision changes `updated_at`. It
+  is not done because adding a stored generated column rewrites `memory_current` under an
+  `ACCESS EXCLUSIVE` lock that stops every read and write of the heads, and a column the
+  writers fill would stay empty in rows a build N-1 writes.
+- **After a rollback the index stays.** `021_memory_current_newest_live.sql` stays
+  recorded, and a boot of a build that carries it refuses a recorded index that is absent.
+  An index dropped anyway is rebuilt with that file's `CREATE INDEX CONCURRENTLY` statement
+  before such a build boots: the runner never rebuilds a recorded file's index.
 
 ## Delivery
 
@@ -2042,7 +2055,7 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres unreachable                                 | writes, point reads, idempotent replays, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`; nothing falls back to ClickHouse's copy |
 | A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true`; a retry with the same idempotency key replays what committed                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ClickHouse unreachable before a commit               | a write of new served content answers 503 `BACKEND_UNAVAILABLE` with nothing committed, because the required regression suites could not be read; a write that serves no new content (a pin, a tag, a delete) commits                                                                                                                                                                                                                                                                                                      |
+| ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed; the required regression suites are read from Postgres                                                                                                                                                                                                                                                                                                                         |
 | ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions, searches and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                   |
 | A writer dies after its commit                       | its lease runs out within `LOOM_PG_REQUEST_LEASE_SECONDS`; the next admission in the namespace, or the worker, publishes the revision                                                                                                                                                                                                                                                                                                                                                                                      |
 | Two publishers of one delivery                       | both copies collapse; only the current token clears the target                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

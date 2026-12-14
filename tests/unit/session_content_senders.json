@@ -217,7 +217,7 @@
       "category": "scope",
       "reason": "Sends the organization, namespace and fixed offers-only flag."
     },
-    "integrations/cursor/cursor-session-hook.sh:<shell-entry>:d26a86f07b41aa77289e:0": {
+    "integrations/cursor/cursor-session-hook.sh:<shell-entry>:4646191afecbb955d684:0": {
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
@@ -509,7 +509,7 @@
     "integrations/codex-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",
     "integrations/codex-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
-    "integrations/cursor/cursor-session-hook.sh": "7ee279ac15f93a3ae418284b9ccb84298283393691b2738af76e1bb612a37609",
+    "integrations/cursor/cursor-session-hook.sh": "5f8cf2787f839b5ebc245cbbfffd63a51dd6d5971d0ae36b8ae9692ae93c6ce0",
     "integrations/generic/ingest.sh": "23b2410ce557114d83598ebd603431bd387f6af0ee9f1a7f4decb347d89b3e12",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
     "sdk/python/loom/integrations/claude_memory.py": "970aff889f2aa9d948457de51d58d8d32a6c0d7f91acbf390c25ac1230419f36",
