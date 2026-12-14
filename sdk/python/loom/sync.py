@@ -186,6 +186,20 @@ def _blocking(
     return method
 
 
+def _blocking_scope(
+    fn: Callable[Concatenate[RunScope, _P], Awaitable[_R]],
+) -> Callable[Concatenate[SyncRunScope, _P], _R]:
+    """The `RunScope` coroutine method `fn` as a blocking `SyncRunScope` method, run
+    on the agent's loop."""
+
+    @functools.wraps(fn)
+    def method(self: SyncRunScope, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        out: _R = self._owner._run(fn(self, *args, **kwargs))
+        return out
+
+    return method
+
+
 def _proxied(
     fn: Callable[Concatenate[Agent, _P], object],
 ) -> Callable[Concatenate[SyncAgent, _P], Any]:
@@ -417,17 +431,24 @@ class SyncRunScope(RunScope):
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
     run_id and `ask` credits its cited keys. Yields itself, the run's RunScope
     (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
-    whose `progress()` blocks."""
+    whose `progress()`, `note()`, `append_note()` and `trace()` block."""
+
+    # RunScope's own signatures and docstrings, blocking. Each runs on the loop, so
+    # `progress` takes the scope's next signal and waits for the entry report as the
+    # async form does. They are built under private names first, since mypy infers a
+    # call assigned to an inherited name from the inherited type, the coroutine.
+    _progress = _blocking_scope(RunScope.progress)
+    _note = _blocking_scope(RunScope.note)
+    _append_note = _blocking_scope(RunScope.append_note)
+    _trace = _blocking_scope(RunScope.trace)
+    progress = _progress  # type: ignore[assignment]
+    note = _note  # type: ignore[assignment]
+    append_note = _append_note  # type: ignore[assignment]
+    trace = _trace  # returns Any, which the override check accepts
 
     def __init__(self, owner: SyncAgent, **begin_kwargs: Any) -> None:
         super().__init__(owner._agent.run, **begin_kwargs)
         self._owner = owner
-
-    def progress(self, **fields: Any) -> dict[str, Any] | None:  # type: ignore[override]
-        """`RunScope.progress`, blocking. It runs on the loop, so it takes the scope's
-        next signal and waits for the scope's entry report as the async form does."""
-        out: dict[str, Any] | None = self._owner._run(super().progress(**fields))
-        return out
 
     def __enter__(self) -> SyncRunScope:
         turn = self._opened(self._owner._run(self._client.begin(**self._begin_kwargs)))

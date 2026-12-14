@@ -37,6 +37,8 @@ _ACTIVE_RUN: ContextVar[RunScope | None] = ContextVar("loom_active_run", default
 
 
 def current_run() -> RunScope | None:
+    """The scope of the run the caller is inside, or None. Inside a `SyncAgent` scope it
+    is that `SyncRunScope`, whose `progress`, `note`, `append_note` and `trace` block."""
     return _ACTIVE_RUN.get()
 
 
@@ -838,6 +840,7 @@ class RunScope:
 
     async def trace(
         self,
+        /,
         actor: str,
         messages: list[dict[str, object]],
         **kwargs: Any,
