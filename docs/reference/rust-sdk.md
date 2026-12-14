@@ -290,7 +290,8 @@ impl SessionProtectionStore for StateFile {
     }
 
     fn mark(&self) -> Result<(), StoreError> {
-        let mut file = fs::File::create(&self.0)?;
+        // Opened without truncation: a concurrent `read` never sees an empty file.
+        let mut file = fs::OpenOptions::new().write(true).open(&self.0)?;
         file.write_all(b"protected")?;
         Ok(file.sync_all()?)
     }
@@ -327,8 +328,8 @@ through the client it was made from and is never refused by the store's state.
 Match the two failures as `Error` variants, not as `Error::Api`:
 `Error::SessionProtectionUnavailable` (category `Dependency`) for a withheld
 answer and for an automatic call on a client without a store, and
-`Error::AutomaticCaptureSuppressed` (category `Input`) for an automatic call
-that was not sent. Neither is retryable.
+`Error::AutomaticCaptureSuppressed` (category `Input`) for an automatic call,
+or a resend of one, that the client refused to send. Neither is retryable.
 
 Use one store for one conversation and give it to every client of that
 conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run

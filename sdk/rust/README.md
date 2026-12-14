@@ -229,7 +229,8 @@ impl SessionProtectionStore for StateFile {
     }
 
     fn mark(&self) -> Result<(), StoreError> {
-        let mut file = fs::File::create(&self.0)?;
+        // Opened without truncation: a concurrent `read` never sees an empty file.
+        let mut file = fs::OpenOptions::new().write(true).open(&self.0)?;
         file.write_all(b"protected")?;
         Ok(file.sync_all()?)
     }
@@ -272,7 +273,7 @@ Both failures are `Error` variants, not `Error::Api`, and neither is retryable:
 | Variant                               | Category     | Meaning                                                    |
 | ------------------------------------- | ------------ | ---------------------------------------------------------- |
 | `Error::SessionProtectionUnavailable` | `Dependency` | An answer was withheld, or an automatic call had no store. |
-| `Error::AutomaticCaptureSuppressed`   | `Input`      | An automatic call was not sent.                            |
+| `Error::AutomaticCaptureSuppressed`   | `Input`      | An automatic call, or a resend of one, was refused.        |
 
 ## Request and response types
 

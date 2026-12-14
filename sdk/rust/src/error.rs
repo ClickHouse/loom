@@ -375,7 +375,8 @@ pub enum Error {
     SessionProtectionUnavailable,
     /// A call of [`Client::with_automatic_capture`](crate::Client::with_automatic_capture)
     /// was refused because the session protection store reads anything but clean.
-    /// Nothing was sent.
+    /// The refused attempt was not sent; when the refusal stops a resend, an earlier
+    /// attempt of the same call was.
     #[display("automatic session capture is suppressed")]
     AutomaticCaptureSuppressed,
 }
@@ -923,5 +924,21 @@ mod tests {
             (error.category(), error.retryable()),
             (ErrorCategory::Input, false)
         );
+        for (error, category, text) in [
+            (
+                Error::SessionProtectionUnavailable,
+                ErrorCategory::Dependency,
+                "session protection state could not be confirmed",
+            ),
+            (
+                Error::AutomaticCaptureSuppressed,
+                ErrorCategory::Input,
+                "automatic session capture is suppressed",
+            ),
+        ] {
+            assert_eq!((error.category(), error.retryable()), (category, false));
+            assert_eq!(error.to_string(), text);
+            assert!(std::error::Error::source(&error).is_none());
+        }
     }
 }

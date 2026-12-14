@@ -184,7 +184,8 @@
 //!     }
 //!
 //!     fn mark(&self) -> Result<(), StoreError> {
-//!         let mut file = fs::File::create(&self.0)?;
+//!         // Opened without truncation: a concurrent `read` never sees an empty file.
+//!         let mut file = fs::OpenOptions::new().write(true).open(&self.0)?;
 //!         file.write_all(b"protected")?;
 //!         Ok(file.sync_all()?)
 //!     }

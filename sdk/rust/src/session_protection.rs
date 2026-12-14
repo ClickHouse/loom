@@ -94,9 +94,9 @@ impl SessionProtection {
     }
 
     /// Latch first, so no send of the application's own starts while the store is
-    /// written, then ask the store to confirm. The blocking task finishes when the
-    /// caller drops the call. Every flagged answer asks again: nothing is remembered
-    /// as confirmed. The store's own error is dropped.
+    /// written, then ask the store to confirm. The blocking task runs to its end when
+    /// the caller drops the call. Every flagged answer asks again: nothing is
+    /// remembered as confirmed. The store's own error is dropped.
     pub(crate) async fn mark(&self) -> bool {
         self.tainted.store(true, Ordering::Release);
         let store = self.store.clone();
