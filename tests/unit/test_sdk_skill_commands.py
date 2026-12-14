@@ -7,8 +7,7 @@ what the notice says of the namespace token or names the wrong source, when a mi
 skill exits 0, or when a character of an answer reaches the terminal as a control
 sequence. They also fail when `--scope` or `--path` is not sent as the op's field, when a
 list the server cut reads as complete, when `--path` prints more than its one file under
-the notice, when a command the output prints leaves out the session options it was run
-with, or when what the server did not apply or could not read is not printed on
+the notice, or when what the server did not apply or could not read is not printed on
 standard error.
 """
 
@@ -17,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
-import time
 import typing
 from pathlib import Path
 from typing import Any
@@ -210,10 +208,21 @@ def test_list_names_a_namespaces_skill_as_show_takes_it_and_says_when_rows_remai
     )
 
 
-# A server, a profile and an org that are not the default ones, and how a printed
-# command repeats them: the profile as one shell word.
-ELSEWHERE = ["--org", "acme", "--server", "http://other.invalid", "--profile", "second profile"]
-REPEATED = " --org acme --server http://other.invalid --profile 'second profile'"
+def test_list_names_the_namespaces_not_listed_and_how_to_take_one_up() -> None:
+    """Fails when the namespaces whose skills no session of the caller is listed are
+    not printed, the command that takes one up is missing, or an answer without the
+    field prints either."""
+    answer = {"skills": [], "total": 0, "namespaces_not_listed": ["team-b", "team-c"]}
+    assert cli_skill.render_list(answer).splitlines() == [
+        "0 skills",
+        "Not listed to your sessions: team-b, team-c",
+        "  You can read these namespaces and have not taken them up. To take one up:",
+        "  loom call namespace.mark_seen --namespace <namespace>",
+    ]
+    for quiet in ({"skills": [], "total": 0}, {"skills": [], "namespaces_not_listed": []}):
+        assert cli_skill.render_list(quiet) == "0 skills"
+
+
 NOT_READ = [
     "Not read: team-d, team-e",
     "  A list reads the namespace addressed and a capped number of your others. "
@@ -223,52 +232,8 @@ NOT_READ = [
 NOT_LISTED = [
     "Not listed to your sessions: team-b, team-c",
     "  You can read these namespaces and have not taken them up. To take one up:",
-    "  loom namespace take-up <namespace>",
+    "  loom call namespace.mark_seen --namespace <namespace>",
 ]
-
-
-def _signed_in_elsewhere(tmp_path: Path) -> None:
-    """Store the sign-in a run with `ELSEWHERE` reads: a named profile sends its own
-    token, never the key of the environment."""
-    login = {
-        "server": "http://other.invalid",
-        "access_token": "t",
-        "expires_at": int(time.time()) + 3600,
-    }
-    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"second profile": login}}))
-
-
-def test_list_names_the_namespaces_not_listed_and_how_to_take_one_up(
-    server: _Server, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """Fails when the namespaces whose skills no session of the caller is listed are
-    not printed, the command that takes one up is missing or is not one `loom
-    namespace` runs, an answer without the field prints either, or a listing run with
-    `--org`, `--server` and `--profile` prints a command without them, which would take
-    the namespace up on the default profile's server."""
-    answer = {"skills": [], "total": 0, "namespaces_not_listed": ["team-b", "team-c"]}
-    assert cli_skill.render_list(answer).splitlines() == ["0 skills", *NOT_LISTED]
-    for quiet in ({"skills": [], "total": 0}, {"skills": [], "namespaces_not_listed": []}):
-        assert cli_skill.render_list(quiet) == "0 skills"
-    # The printed command is one the command line takes.
-    taken = shlex.split(NOT_LISTED[2].replace("<namespace>", "team-b"))[1:]
-    parsed = cli.build_parser().parse_args(taken)
-    assert (parsed.cmd, parsed.action, parsed.namespace) == ("namespace", "take-up", "team-b")
-    # Run elsewhere, both printed commands name where: each word quoted for a shell.
-    server.answers["skill.list"] = {**answer, "namespaces_skipped": ["team-d", "team-e"]}
-    _signed_in_elsewhere(tmp_path)
-    assert cli.main(["skill", "list", *ELSEWHERE]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines == [
-        "0 skills",
-        *NOT_READ[:2],
-        NOT_READ[2] + REPEATED,
-        *NOT_LISTED[:2],
-        NOT_LISTED[2] + REPEATED,
-    ]
-    for line in (lines[3], lines[6]):
-        again = cli.build_parser().parse_args(shlex.split(line)[1:])
-        assert [again.org, again.server, again.profile] == ELSEWHERE[1::2]
 
 
 def test_list_scope_is_sent_only_when_given(

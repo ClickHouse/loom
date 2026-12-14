@@ -285,6 +285,16 @@ def test_json_names_the_evidence_count_of_the_revision_replaced(
     assert (replaces["revision"], replaces["next"], replaces["evidence_count"]) == (1, 2, 1)
 
 
+class _Noted:
+    """An answer with a key its model does not hold, as the wire carries it."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def model_dump_json(self) -> str:
+        return json.dumps(self.body)
+
+
 @pytest.mark.parametrize("flags", [(), ("--apply",)], ids=["plan", "apply"])
 def test_a_server_that_ignores_from_memories_saves_nothing(
     server: Server,
@@ -296,36 +306,17 @@ def test_a_server_that_ignores_from_memories_saves_nothing(
     `ignored_args`. Fails if the command saves that answer or exits 0."""
     _three(server)
 
-    class _Ignored:
-        def __init__(self, body: dict[str, Any]) -> None:
-            self.body = body
-
-        def model_dump_json(self) -> str:
-            return json.dumps(self.body)
-
     async def behind(input: SkillCheckInput) -> Any:
         plain = SkillCheckInput(org=input.org, namespace=input.namespace, files=[])
         checked = await handle_skill_check(plain)
         dropped = ["from_memories", "name", "description"]
-        return _Ignored(
-            checked.model_dump(exclude={"draft", "evidence"}) | {"ignored_args": dropped}
-        )
+        return _Noted(checked.model_dump(exclude={"draft", "evidence"}) | {"ignored_args": dropped})
 
     monkeypatch.setitem(HANDLERS, "skill.check", (SkillCheckInput, behind))
     assert _save(*flags) == 2
     streams = capsys.readouterr()
     assert streams.err == "loom skill save: this server does not render drafts yet\n"
     assert streams.out == "" and server.ops() == ["skill.check"] and server.store.rows == []
-
-
-class _Noted:
-    """An answer with a key its model does not hold, as the wire carries it."""
-
-    def __init__(self, body: dict[str, Any]) -> None:
-        self.body = body
-
-    def model_dump_json(self) -> str:
-        return json.dumps(self.body)
 
 
 def test_a_from_memory_plan_and_save_print_the_notes_of_the_answer_they_print(

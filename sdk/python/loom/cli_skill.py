@@ -263,9 +263,9 @@ replaces: when the two cite other entries, the plan says how many each cites.
 --source-class declares that the folder's text is not your own: derived (built from
 other stored rows), imported (copied from elsewhere) or external (taken from a tool, a
 page or a document). Without it the draft is recorded as asserted. The plan names the
-class, and the command it prints carries it. A folder whose files the latest revision
-already holds is not saved again, so the class recorded stays. It does not go with
---from-memory, whose draft is saved as derived.
+class, and the command it prints carries it. A folder whose files and evidence the
+latest revision already holds is not saved again, so the class recorded stays. It does
+not go with --from-memory, whose draft is saved as derived.
 
 --from-memory NAMESPACE/KEY builds the draft from a memory instead of a folder; repeat
 it, 50 times at most with the --evidence flags counted. The value is split at its first
@@ -650,12 +650,11 @@ def _count_line(answer: dict[str, Any]) -> str:
     return f"{held:,} of {answer['total']:,} skills; {more:,} more (raise --limit)"
 
 
-def render_list(answer: dict[str, Any], count: str = "", session: str = "") -> str:
+def render_list(answer: dict[str, Any], count: str = "") -> str:
     """The catalog as text: one line a skill, then `count`, or without one how many
     skills are listed and how many follow them, then the namespaces the list left
     unread and the ones no session of the caller is listed, each with the command that
-    reaches one. `session` is the session options the listing was run with, as those
-    commands repeat them."""
+    reaches one."""
     skills = answer.get("skills") or []
     lines = []
     for skill in skills:
@@ -678,14 +677,14 @@ def render_list(answer: dict[str, Any], count: str = "", session: str = "") -> s
             f"Not read: {', '.join(str(name) for name in skipped[:SKIPPED_NAMED])}{rest}",
             "  A list reads the namespace addressed and a capped number of your others. "
             "To list one of these:",
-            f"  loom skill list --namespace <namespace> --scope this{session}",
+            "  loom skill list --namespace <namespace> --scope this",
         ]
     not_listed = answer.get("namespaces_not_listed") or []
     if not_listed:
         lines += [
             f"Not listed to your sessions: {', '.join(not_listed)}",
             "  You can read these namespaces and have not taken them up. To take one up:",
-            f"  loom namespace take-up <namespace>{session}",
+            "  loom call namespace.mark_seen --namespace <namespace>",
         ]
     return "\n".join(_shown(line) for line in lines)
 
@@ -978,10 +977,6 @@ async def _listing(
 
 
 def _list(args: argparse.Namespace, server: str | None) -> int:
-    # Imported here: the modules take their helpers from this one.
-    from loom.cli_namespace import _repeated
-    from loom.cli_stewardship import _session_flags
-
     if args.limit is not None and args.limit < 1:
         print("loom skill list: --limit takes a whole number from 1", file=sys.stderr)
         return 2
@@ -997,16 +992,13 @@ def _list(args: argparse.Namespace, server: str | None) -> int:
     if answer is None:
         _not_served(args, LIST_OP)
         return 2
-    # A command the listing prints runs where the listing ran.
-    session = _repeated(_session_flags(args))
     if args.json:
         print(json.dumps(answer, indent=2))
     elif failure is None:
-        print(render_list(answer, session=session))
+        print(render_list(answer))
     else:
         read, total = len(answer["skills"]), answer.get("total", 0)
-        count = f"{read:,} of {total:,} skills read before the failure"
-        print(render_list(answer, count, session))
+        print(render_list(answer, f"{read:,} of {total:,} skills read before the failure"))
     _print_notes(args, answer)
     if failure is not None:
         # Raised after what was read is printed: the caller prints the error and exits 1.
