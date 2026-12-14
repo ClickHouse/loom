@@ -99,7 +99,7 @@ class StewardshipItem(ProjectedRow):
     # false for a memory, and for a review that stored no revision.
     rewritten_since_review: bool = False
     # Open marks on a document target's sections; null for a memory target and when the
-    # count was not read (a review's answer reads none).
+    # count could not be read.
     open_marks: int | None = None
 
 

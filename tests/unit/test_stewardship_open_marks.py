@@ -1,7 +1,7 @@
 """Stewardship items count the open marks of a document target's sections: the list,
-`attention` (which the reminder shares) and `stewardship.get` alike; a memory item has
-no count, and a count that cannot be read serves none and notes it without failing the
-read."""
+`attention` (which the reminder shares), `stewardship.get` and a review's answer alike; a
+memory item has no count, and a count that cannot be read serves none and notes it
+without failing the read."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from server.memory.app import stewardship as app
 from server.observability import degradations
 from tests.unit.test_stewardship_assign import ANA, NS, ORG, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
-from tests.unit.test_stewardship_documents import URI, _get, _Library, _listed
+from tests.unit.test_stewardship_documents import URI, _get, _Library, _listed, _review
+from tests.unit.test_stewardship_documents import as_ana as as_ana  # a person reviews
 from tests.unit.test_stewardship_documents import library as library  # the documents
 
 
@@ -51,11 +52,13 @@ async def _assign(kind: str, key: str) -> None:
     )
 
 
+@pytest.mark.usefixtures("as_ana")
 async def test_document_items_carry_open_marks(
     world: _World, library: _Library, counts: _Counts
 ) -> None:
     """Fails when a document item does not carry its open marks on the list, in
-    `attention` or on `stewardship.get`, or one with none reads as unknown."""
+    `attention`, on `stewardship.get` or in a review's answer, or one with none reads as
+    unknown."""
     library.write("handbook/clean.md")
     await _assign("document", URI)
     await _assign("document", "handbook/clean.md")
@@ -65,6 +68,7 @@ async def test_document_items_carry_open_marks(
     assert {i.target_key: i.open_marks for i in derived.items} == by_key
     assert (await _get()).item.open_marks == 3  # type: ignore[union-attr]
     assert sorted(counts.asked[-2][2]) == sorted([URI, "handbook/clean.md"])
+    assert (await _review(library.rows[URI]["content_sha256"])).open_marks == 3
 
 
 async def test_memory_items_carry_none(world: _World, counts: _Counts) -> None:

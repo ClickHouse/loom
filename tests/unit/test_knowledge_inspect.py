@@ -16,6 +16,7 @@ the scope.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import UTC, datetime
@@ -492,6 +493,38 @@ async def test_a_report_of_one_document_reads_no_other_section(
     assert doc.stale_history == []
     none = await ki.handle_knowledge_inspect(_inp(source_uri="docs/none.md"))
     assert none.listed == []
+
+
+@pytest.mark.asyncio
+async def test_a_report_of_one_document_reads_its_marks_beside_its_history(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document's anchors and marks wait for its mark history: each read
+    here waits for the other to start, so reads made one after the other time out."""
+    started = {"history": asyncio.Event(), "living": asyncio.Event()}
+
+    async def meet(own: str, other: str) -> None:
+        started[own].set()
+        await asyncio.wait_for(started[other].wait(), 1)
+
+    page = ki.marks_read.marks_for
+
+    async def marks_for(*args: Any, **kw: Any) -> PageMarks:
+        await meet("history", "living")
+        return await page(*args, **kw)
+
+    async def document_living(*_args: Any) -> None:
+        await meet("living", "history")
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "superseded_at": None}]
+
+    monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(store, "one_document", one_document)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
+    assert [d.source_uri for d in out.listed] == ["docs/b.md"]
+    assert all(line.endswith(": not read for one document") for line in out.skipped)
 
 
 @pytest.mark.asyncio

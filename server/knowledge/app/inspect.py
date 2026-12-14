@@ -1093,8 +1093,9 @@ class _Inspect:
             )
 
     async def one(self) -> list[InspectDocument]:
-        """The one document the request names, live or deleted, with its revisions;
-        none for a withheld copy, which is not read."""
+        """The one document the request names, live or deleted, with its revisions, its
+        mark history and its anchors and marks; none for a withheld copy, which is not
+        read."""
         i = self.inp
         if await self.hides(i.source_uri):
             return []
@@ -1117,7 +1118,9 @@ class _Inspect:
             deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
         )
         await asyncio.gather(
-            self.revisions([doc]), self.guarded("stale_history", lambda: self.history(doc), None)
+            self.revisions([doc]),
+            self.guarded("stale_history", lambda: self.history(doc), None),
+            self.document_living([doc]),
         )
         return [doc]
 
@@ -1300,7 +1303,6 @@ async def _document_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     computed_at = naive_utc_now()
     await run.unpublished()
     listed = await run.one()
-    await run.document_living(listed)
     for name in _NAMESPACE_SECTIONS:
         run.skipped.append(f"{name}: not read for one document")
     return KnowledgeInspectOutput(

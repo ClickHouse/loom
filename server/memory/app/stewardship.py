@@ -300,13 +300,13 @@ def _item(
     standing: _Standing,
     fallback: str,
     now: datetime,
-    open_marks: Mapping[str, int] | None = None,
+    open_marks: Mapping[str, int] | None,
 ) -> StewardshipItem:
     """The target as every op serves it. An item not under stewardship and the
     namespace row have no state. The namespace row's steward is the fallback itself; an
     item not under stewardship names nobody responsible, because its steward's standing
     is not read. `open_marks` counts the open marks of document targets by address; None
-    when they were not read."""
+    when they could not be read."""
     kind, key, agent = target
     steward, days = assignment.steward, assignment.review_every_days
     under = head is not None and days > 0
@@ -723,8 +723,10 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     if live.unavailable is not None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
     fallback = _fallback(rows)
-    # Read before the writes: the answer needs it, and no read follows the insert.
-    standing = await _standing(org, ns, [assigned.steward, fallback])
+    # Read before the writes: the answer needs them, and no read follows the insert.
+    standing, counts = await asyncio.gather(
+        _standing(org, ns, [assigned.steward, fallback]), _open_marks(org, ns, [target])
+    )
     # A document's review stores the revision it read; a memory has none.
     revision = -1
     if target[0] == "document":
@@ -745,7 +747,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     # document's head), at the version that holds it and, for a document, the revision
     # the row stores, so the item answered never reads as rewritten since this review.
     head = rules.Head(content_sha256=review.sha256, version=version, revision=live.revision)
-    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now())
+    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now(), counts)
     await store.insert_event(
         store.review_row(
             org,

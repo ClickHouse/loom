@@ -774,9 +774,9 @@ and `mine` (the items the caller is responsible for) as filters; its `counts` co
 every item whatever the filters. `counts.nobody_to_act` is the number of items that
 have a state and nobody responsible: no steward that can act and no fallback steward
 that can. A document's item carries `open_marks`, the open marks on its sections
-([stale documents](../living-documents.md#the-stale-list)): null for a memory, in a
-review's answer, and when the count could not be read, which the answer's `degraded`
-names as `open_marks_unread`. A namespace that named a reminder inbox gets a
+([stale documents](../living-documents.md#the-stale-list)): null for a memory and when
+the count could not be read, which the answer's `degraded` names as
+`open_marks_unread`. A namespace that named a reminder inbox gets a
 [weekly reminder task](../../architecture/stewardship.md#reminders) while an item
 waits; it also counts the namespace's document sections to recheck.
 
