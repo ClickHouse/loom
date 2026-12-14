@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from functools import partial
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from server.code.api.models_ingest import (
     CodeCalibrateInput,
@@ -20,10 +20,14 @@ from server.code.domain.index.repos import (
     externally_indexed,
     repo_for_namespace,
 )
+from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError, caller_text
 from server.core.paths import CODE_CALIBRATION_PROBES
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.app.embedder_calibration import CalibrationResult
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +133,9 @@ async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutpu
     functions (the doc comment's first paragraph as the query, the unit without it as
     the positive, a unit in another language or another directory two levels deep as the
     distractor, or in another file when every unit shares one language and directory); a
-    namespace that yields fewer than `MIN_NAMESPACE_PROBES` probes with a distractor is
-    calibrated on the fixed corpus. Cosine distributions for code differ from prose, and
+    namespace that yields fewer than `MIN_NAMESPACE_PROBES` probes with a distractor, or
+    whose distractors score as close as most of its answers, is calibrated on the fixed
+    corpus. Cosine distributions for code differ from prose, and
     from one repository to the next: the namespace must not inherit another corpus's
     gates."""
     require_code_intel()
@@ -142,25 +147,52 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     """Derive and persist one code namespace's calibration, for the handler (after its
     auth and identity) and the `code_calibration` worker (under the namespace's own
     customer). The probes are the namespace's own documented functions, or the fixed
-    corpus when they yield fewer than `MIN_NAMESPACE_PROBES` probes with a distractor.
+    corpus when they yield fewer than `MIN_NAMESPACE_PROBES` probes with a distractor or
+    their distractors' 90th percentile reaches their answers' 75th.
     Raises `ValidationError` when the probes are too few or the embedder cannot be
     probed; the stored row stays."""
-    from server.memory.app.embedder_calibration import (
-        calibrate_embedder,
-        persist_namespace_calibration,
-    )
+    from server.memory.app.embedder_calibration import persist_namespace_calibration
 
     probes = await _namespace_probes(org, ns)
     source: Literal["namespace", "fixture"] = "namespace"
     if len(probes.distractors) < MIN_NAMESPACE_PROBES:  # each comes with a positive
         probes, source = _fixture_probes(), "fixture"
+    calibration = await _probe(probes)
+    # Distractors as close as most answers (near-identical docs, a weak embedder): no
+    # abstain the namespace's own probes give keeps its hits, so it takes the fixed corpus's.
+    if source == "namespace" and calibration.distractor_p90 >= calibration.question_fact_p75:
+        probes, source = _fixture_probes(), "fixture"
+        calibration = await _probe(probes)
+
+    await persist_namespace_calibration(org, ns, calibration)
+    repo = CodeRepo()
+    stamp = "namespace"
+    if source == "fixture":
+        stamp = await repo.get_state(org, ns, "extractor_stamp_chunk")
+    await repo.set_state(org, ns, CALIBRATION_SOURCE_KEY, stamp)
+    return CodeCalibrateOutput(
+        noise_floor=calibration.noise_floor,
+        abstain_threshold=calibration.abstain_threshold,
+        rerank_skip_above=calibration.rerank_skip_above,
+        embedder_model=calibration.embedder_model,
+        positives=len(probes.positives),
+        distractors=len(probes.distractors),
+        probe_source=source,
+        strata=probes.strata,
+    )
+
+
+async def _probe(probes: Probes) -> CalibrationResult:
+    """The embedder's calibration over `probes`; `ValidationError` when they are too few or
+    the embedder cannot be probed."""
+    from server.memory.app.embedder_calibration import calibrate_embedder
+
     positives, distractors = probes.positives, probes.distractors
     if len(positives) < 5 or len(distractors) < 3:
         raise ValidationError(
             f"probe corpus too small: {len(positives)} positives, "
             f"{len(distractors)} distractors (need >=5 / >=3)"
         )
-
     calibration = await calibrate_embedder(
         # code question->chunk pairs play both the paraphrase and the
         # question-fact roles: retrieval here IS query->code, there is no
@@ -175,15 +207,4 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
         raise ValidationError(
             "calibration probe failed (fake embedder or provider error) — thresholds unchanged"
         )
-
-    await persist_namespace_calibration(org, ns, calibration)
-    return CodeCalibrateOutput(
-        noise_floor=calibration.noise_floor,
-        abstain_threshold=calibration.abstain_threshold,
-        rerank_skip_above=calibration.rerank_skip_above,
-        embedder_model=calibration.embedder_model,
-        positives=len(positives),
-        distractors=len(distractors),
-        probe_source=source,
-        strata=probes.strata,
-    )
+    return calibration

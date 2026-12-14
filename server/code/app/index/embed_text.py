@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from server.embedding.documents import TRUNCATION_MARK as _MARK
+from server.embedding.documents import TRUNCATION_MARK
 
 EMBED_MAX_CHARS = 20_000
 EMBED_MAX_TOKENS = 8_000  # provider limit 8,191; leave headroom for the marker
@@ -33,7 +33,7 @@ def clip_for_embedding(
     shrink proportionally until the count fits; the char cap stays as the
     floor for embedders that cannot."""
     if len(text) > limit:
-        text = text[: limit - len(_MARK)] + _MARK
+        text = text[: limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
     if count_tokens is None:
         return text
     for _ in range(6):
@@ -44,5 +44,5 @@ def clip_for_embedding(
         if n <= max_tokens or len(text) <= 256:
             return text
         keep = max(256, int(len(text) * max_tokens / n * 0.9))
-        text = text[:keep] + _MARK
+        text = text[:keep] + TRUNCATION_MARK
     return text

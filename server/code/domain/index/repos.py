@@ -659,9 +659,9 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 git_dir=git_dir,
                 git_remote=git_remote,
                 git_branch=str(e.get("git_branch") or base.git_branch),
-                # An entry that names no prefixes indexes its whole tree (the denylist
-                # governs); the scalar's prefixes belong to the scalar entry alone
-                # a JSON list or a comma-separated string, as `exclude` takes them
+                # Prefixes as a JSON list or a comma-separated string, as `exclude` takes
+                # them. An entry that names none indexes its whole tree (the denylist
+                # governs); the scalar's prefixes belong to the scalar entry alone.
                 path_prefixes=_globs(e.get("path_prefixes")) or WHOLE_TREE,
                 # The deployment's GitHub token never goes to another forge's host
                 github_token=str(

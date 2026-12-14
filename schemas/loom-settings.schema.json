@@ -904,7 +904,7 @@
         "code_calibration_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass."
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds a fixed-corpus one its chunks have outgrown (a new chunk-stage stamp); one namespace a pass."
         },
         "code_calibration_interval_seconds": {
           "default": 3600,
@@ -1824,7 +1824,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run."
+          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths one ingest pass retires, with reconciliation on or off."
         },
         "code_reconcile_heal_reserve_share": {
           "default": 0.5,
@@ -1836,7 +1836,7 @@
         "code_reconcile_interval_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between reconciliation runs per namespace."
+          "description": "Seconds between reconciliation runs per namespace, and between the retirement scans of the paths an entry's rules refuse, which run with reconciliation on or off."
         },
         "code_reconcile_max_commits": {
           "default": 1000,

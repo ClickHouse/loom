@@ -6,9 +6,10 @@ was called serves the cluster's thresholds, and a row written under another
 embedder reads as missing. A row that holds the bare label, written before the
 fingerprint, records no embedding space: search keeps serving it, and a pass
 rewrites it under the served space's key. A pass calibrates the first configured
-namespace that has no row naming the served space and has finished embedding under
-it: its first index is built, no stub is left to embed, and one live chunk carries a
-vector under the served label. Only one namespace is calibrated a pass, so the cost
+namespace that has no row naming the served space, or whose row came from the fixed
+corpus before its chunks reached the running chunk-stage stamp, and has finished
+embedding under it: its first index is built, no stub is left to embed, and one live
+chunk carries a vector under the served label. Only one namespace is calibrated a pass, so the cost
 stays bounded.
 The predicate is stateless, so a restart or a second replica repeats nothing: the
 namespace's row, once written, answers it. The one thing a process remembers is which
@@ -71,8 +72,9 @@ class CodeCalibrationResult:
 
 
 async def needs_calibration(repo: Any, cfg: Any, model: str) -> bool:
-    """Whether the namespace has no calibration naming `model`'s embedding space and has
-    finished embedding under it: its first index is built, no live stub is left under
+    """Whether the namespace has no calibration naming `model`'s embedding space, or one
+    taken from the fixed corpus that its chunks have outgrown, and has finished
+    embedding under it: its first index is built, no live stub is left under
     `model` (as `code_embed_recovery` reads it), and one live chunk carries a vector
     under it. A namespace still building or embedding, or with nothing embedded under
     `model` yet, waits for a later pass. A row holding the bare label is not current:
@@ -83,7 +85,8 @@ async def needs_calibration(repo: Any, cfg: Any, model: str) -> bool:
 
     org, ns = cfg.org, cfg.namespace
     if await get_namespace_calibration_stored_key(org, ns) == shared_key(model):
-        return False
+        if not await _fixture_row_outgrown(repo, org, ns):
+            return False
     # The first index embeds slice by slice: between two slices there is no stub yet.
     if await awaits_first_index(cfg, repo):
         return False
@@ -92,6 +95,21 @@ async def needs_calibration(repo: Any, cfg: Any, model: str) -> bool:
     if await repo.pending_embed_chunks(org, ns, model, settings.code_embed_max_attempts, 1):
         return False
     return bool(await repo.has_embedded_chunk(org, ns, model))
+
+
+async def _fixture_row_outgrown(repo: Any, org: str, ns: str) -> bool:
+    """Whether a row calibrated on the fixed corpus, or written before its source was
+    recorded, is owed another try: the namespace's chunks have reached the running
+    chunk-stage stamp since. The chunker fills the doc rows the probes need, so the
+    namespace may now give probes of its own; one still too small is tried once a stamp."""
+    from server.code.domain.extract.extractor_stamp import stage_stamps
+    from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
+
+    states = await repo.get_states(org, ns, [CALIBRATION_SOURCE_KEY, "extractor_stamp_chunk"])
+    source = states.get(CALIBRATION_SOURCE_KEY, "")
+    chunks_at = states.get("extractor_stamp_chunk", "")
+    running = stage_stamps()["chunk"]
+    return bool(source != "namespace" and chunks_at == running and source != chunks_at)
 
 
 async def run_pass() -> CodeCalibrationResult:

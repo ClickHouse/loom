@@ -62,7 +62,9 @@ def continuation_prefix(leader: str) -> str:
 @functools.cache
 def continuation_prefixes() -> tuple[str, ...]:
     """Every prefix a chunker writes a continuation piece with, grammar and lane chunkers
-    alike: the list `code.calibrate`'s chunk read matches against.
+    alike. `code.calibrate`'s readers skip a piece that opens with one (the store's
+    `calibration_units` read and `calibration_probes.without_doc`), and `code.grep` reads
+    the whole unit's span for it.
 
     The grammar chunker writes the leader of its language (`_COMMENT_LEADER`); a lane cut
     by `lane_units.span_chunks` writes the first comment leader of its own options. The set

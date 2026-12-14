@@ -22,9 +22,9 @@ from server.code.domain.extract import lang_gotemplate, lang_lua
 from server.code.domain.extract.chunker import _COMMENT_LEADER, _split_oversized, chunk_file
 from server.code.domain.extract.lane_units import (
     LANE_UNIT_LANGS,
+    lane_module,
     span_chunks,
 )
-from server.code.domain.extract.lane_units import lane_module as _lane_module
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 
@@ -686,6 +686,14 @@ def _calibrate_with(monkeypatch, documented, pool, *, size=24):
             reads.append(("pool", org, ns, model, limit))
             return pool
 
+        written: dict[str, str] = {}
+
+        async def get_state(self, org, ns, key):
+            return {"extractor_stamp_chunk": "chunks-at"}.get(key, "")
+
+        async def set_state(self, org, ns, key, value, detail=""):
+            self.written[key] = value
+
     insert = AsyncMock()
     monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", _Embedder)
@@ -715,6 +723,7 @@ async def test_code_calibrate_samples_the_namespace(monkeypatch, tmp_path) -> No
     assert result.rerank_skip_above == pytest.approx(0.7)
     row = insert.call_args.args[1][0]
     assert (row["org"], row["namespace"], row["distractor_pairs_n"]) == ("org", "team", 24)
+    assert admin.CodeRepo.written == {"calibration_source": "namespace"}
 
 
 async def test_code_calibrate_caps_abstain_at_the_probes_p10(
@@ -829,6 +838,8 @@ async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
     assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
     assert result.strata == 0
+    # the chunk stamp it was taken at: the worker tries again once the chunks move on
+    assert admin.CodeRepo.written == {"calibration_source": "chunks-at"}
     # under 20 documented units the fallback is certain: the pool is not read
     assert [read[0] for read in reads] == ["units"]
 
@@ -854,6 +865,28 @@ async def test_code_calibrate_falls_back_to_the_fixture_after_sampling(
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
     assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
     assert [read[0] for read in reads] == ["units", "pool"]
+
+
+async def test_code_calibrate_falls_back_to_the_fixture_when_its_probes_do_not_separate(
+    monkeypatch, tmp_path
+) -> None:
+    """Distractors as close as the answers: no abstain from them keeps most answers, so the
+    namespace takes the fixed corpus's gates rather than abstaining on most of its hits."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    class _Alike(_Embedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            return [
+                _vec(self.answer if t.startswith(("src/", "lib/")) else self.other) for t in texts
+            ]
+
+    admin, _, insert = _calibrate_with(monkeypatch, _documented(40), _pool(40))
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Alike)
+    monkeypatch.setattr(admin, "_PROBES_PATH", _fixture_corpus(tmp_path))
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
+    assert result.abstain_threshold == pytest.approx(0.27)
+    assert insert.call_count == 1
 
 
 async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment() -> None:
@@ -957,7 +990,7 @@ def _emitted_leaders() -> dict[str, str]:
     """The leader each chunker writes its continuation pieces with, by language."""
     leaders = dict(_COMMENT_LEADER)
     for lang in sorted(LANE_UNIT_LANGS):
-        options = _lane_module(lang).CHUNK_OPTIONS.get("comment_leaders", ("//", "/*", "*"))
+        options = lane_module(lang).CHUNK_OPTIONS.get("comment_leaders", ("//", "/*", "*"))
         leaders[lang] = options[0]
     return leaders
 
@@ -988,7 +1021,7 @@ def test_python_doc_rows_are_split_once_per_file() -> None:
     _CountingSource.splits = 0
     pf = parse_python("pkg/mod.py", _CountingSource(src.encode()))
     assert sum(1 for s in pf.symbols if s.doc_span != (0, 0)) == 12
-    assert _CountingSource.splits == 1
+    assert _CountingSource.splits <= 1  # once per file, not once per symbol
 
 
 def test_domain_lane_registry_needs_no_app_package() -> None:

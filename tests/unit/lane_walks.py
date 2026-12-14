@@ -440,7 +440,7 @@ def _routes(path: str) -> Callable[[str], object]:
 
     def walk(text: str) -> object:
         from server.code.app.index.ingest_parse import parse_for_ingest
-        from server.code.domain.extract.lane_units import lane_module as _lane_module
+        from server.code.domain.extract.lane_units import lane_module
         from server.settings import settings
 
         if text not in parsed:
@@ -449,7 +449,7 @@ def _routes(path: str) -> Callable[[str], object]:
             assert pf is not None and pf.tree is not None, err
             parsed[text] = pf
         pf = parsed[text]
-        return _lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
+        return lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
 
     return walk
 

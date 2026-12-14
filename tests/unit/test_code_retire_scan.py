@@ -5,6 +5,7 @@ state, so a namespace larger than one pass's budget is covered across passes."""
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -34,6 +35,7 @@ class _Repo:
         self.pages: list[str] = []
         self.tombstoned: list[str] = []
         self.refuses: set[str] = set()  # paths whose tombstone write fails
+        self.state_reads = 0
 
     async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         assert (org, ns) == ("o", "code-a") and limit == PAGE
@@ -41,7 +43,12 @@ class _Repo:
         return sorted(p for p in self.live if p > after)[:limit]
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
+        self.state_reads += 1
         return self.state.get(key, "")
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        self.state_reads += 1
+        return {k: self.state[k] for k in keys if k in self.state}
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = value
@@ -85,12 +92,14 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(reconcile, "resolve_owed_dependents", nothing)
 
 
-def _pass(repo: _Repo, pages: int | None = None) -> ingest_budget.CodeIngestResult:
+def _pass(
+    repo: _Repo, pages: int | None = None, *, errors: list[str] | None = None
+) -> ingest_budget.CodeIngestResult:
     """One pass; `pages` is the checks the budget answers 'not spent' (None: no budget)."""
     result = ingest_budget.CodeIngestResult()
     budget: Any = _Checks(pages) if pages is not None else None
     asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=budget))
-    assert not result.errors
+    assert result.errors == (errors or [])
     return result
 
 
@@ -306,42 +315,65 @@ def test_a_failed_symbol_read_after_a_batch_is_recorded_and_stops_the_scan(
     assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""
 
 
-def test_a_failed_tombstone_on_a_full_page_keeps_the_page_for_the_next_pass(
+def test_a_failed_tombstone_is_recorded_and_retried_by_the_next_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_reconcile_enabled", False)
     repo = _Repo(["src/a_refused.py", *_live(7)])
     repo.refuses = {"src/a_refused.py"}
-    # checks: before page one, before its batch, before page two (spent)
-    result = _pass(repo, pages=2)
-    assert repo.tombstoned == [] and result.partial
-    assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""  # not past the failed path
+    _pass(repo, errors=["retire: 1 of 1 tombstones failed"])
+    assert repo.pages == ["", "src/f01.py", "src/f04.py"] and repo.tombstoned == []
+    assert repo.state.get(w._RETIRE_SCAN_KEY, "") == "" and repo.state[w._RETIRE_DONE_KEY]
     repo.refuses = set()
-    _pass(repo, pages=2)
-    assert repo.pages == ["", ""] and repo.tombstoned == ["src/a_refused.py"]
+    _pass(repo)  # not on the next pass: no scan is due
+    assert len(repo.pages) == 3 and repo.tombstoned == []
+    repo.state[w._RETIRE_DONE_KEY] = "0"  # the interval has passed
+    _pass(repo)
+    assert repo.pages[3] == "" and repo.tombstoned == ["src/a_refused.py"]
 
 
-def test_a_failure_on_a_later_page_holds_the_position_at_that_page_through_the_scan(
+def test_failing_paths_do_not_hold_the_scan_at_their_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_reconcile_enabled", False)
-    repo = _Repo([*_live(3), "src/g_refused.py", *[f"src/h{i}.py" for i in range(4)]])
-    repo.refuses = {"src/g_refused.py"}
-    _pass(repo, pages=None)  # no budget: the scan reads every page
-    assert repo.pages == ["", "src/f02.py", "src/h1.py"]
-    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"  # not wrapped to the start
-    repo.refuses = set()
-    _pass(repo, pages=None)
-    assert repo.pages[3] == "src/f02.py" and repo.tombstoned == ["src/g_refused.py"]
-    assert repo.state[w._RETIRE_SCAN_KEY] == ""  # a clean scan wraps
+    failing = [f"src/a{i}_refused.py" for i in range(PAGE)]
+    repo = _Repo([*failing, "src/b_refused.py", *_live(2)])
+    repo.refuses = set(failing)
+    _pass(repo, errors=[f"retire: {PAGE} of {PAGE} tombstones failed"])
+    assert repo.tombstoned == ["src/b_refused.py"] and not repo.state.get(w._RETIRE_SCAN_KEY)
 
 
-def test_a_failed_tombstone_is_not_held_once_the_scan_ends_on_a_short_first_page(
+def test_a_pass_with_no_scan_due_and_nothing_owed_reads_its_state_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
-    repo = _Repo(["src/a_refused.py", "src/f00.py"])
-    repo.refuses = {"src/a_refused.py"}
+    scopes: list[str] = []
+
+    async def scope(cfg: Any, head: str) -> Any:
+        scopes.append(head)
+        return lambda path: True
+
+    monkeypatch.setattr(w, "_scope_of", scope)
+    repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
+    before = dict(repo.state)
+    _pass(repo)
+    assert repo.state_reads == 1 and repo.state == before
+    assert repo.pages == [] and scopes == []
+
+
+def test_an_owed_record_is_settled_when_no_scan_is_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index import dependents
+
+    async def owed_record(repo: Any, org: str, ns: str) -> dict[str, Any]:
+        return {"src/f01.py": []}
+
+    settled: list[Any] = []
+
+    async def resolve(repo: Any, cfg: Any, head: str, owed: Any, **k: Any) -> None:
+        settled.append(dict(owed))
+
+    monkeypatch.setattr(dependents, "read_owed", owed_record)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolve)
+    repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
     _pass(repo, pages=5)
-    assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""  # the page starts at the start
-    assert "src/a_refused.py" in repo.live
+    assert settled == [{"src/f01.py": []}] and repo.pages == []
+    assert w._RETIRE_SCAN_KEY not in repo.state

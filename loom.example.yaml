@@ -2049,10 +2049,13 @@ settings:
   # `code_reconcile_heal_per_pass` stale paths. [restart]
   # code_reconcile_enabled: true
 
-  # Seconds between reconciliation runs per namespace. [restart]
+  # Seconds between reconciliation runs per namespace, and between the retirement scans
+  # of the paths an entry's rules refuse, which run with reconciliation on or off.
+  # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run. [restart]
+  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
+  # the refused paths one ingest pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
@@ -4035,8 +4038,8 @@ settings:
   # recalibration_interval_seconds: 604800
 
   # Calibrate a code namespace once it is embedded and has no calibration under the
-  # served embedder (a first embed, or an embedder change); one namespace a pass.
-  # [restart]
+  # served embedder (a first embed, or an embedder change), or holds a fixed-corpus one
+  # its chunks have outgrown (a new chunk-stage stamp); one namespace a pass. [restart]
   # code_calibration_enabled: false
 
   # Seconds between code calibration passes. [restart]

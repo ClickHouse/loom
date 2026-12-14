@@ -129,7 +129,7 @@ LOOM_CODE_REPOS_JSON='[
 | `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
 | `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
 | `git_branch`                         | the branch this namespace tracks                                                                                              |
-| `path_prefixes`                      | comma-separated prefixes to index; an entry without it indexes the whole tree minus the built-in denylist                     |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist           |
 | `exclude`                            | globs never indexed (list or comma-separated)                                                                                 |
 | `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them         |
 | `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                               |
@@ -474,8 +474,9 @@ Then:
   probes' 10th-percentile query-to-function cosine: functions of one repository share
   its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
   close to the right one read without it, and the distractor percentile alone would
-  abstain on many right answers. The cap is skipped when the distractors' 90th
-  percentile reaches the probes' 75th. The 10th-percentile cap is over the probe pairs
+  abstain on many right answers. When the distractors' 90th percentile reaches the
+  probes' 75th, no cosine separates a right function from an unrelated one, and the
+  namespace is calibrated on the fixed corpus as well. The 10th-percentile cap is over the probe pairs
   and does not bound abstention for unsampled functions or a query whose correct hit
   never enters the candidate set. Run it for every code namespace, and again
   after a change of embedding model. A namespace without its own calibration
@@ -1580,7 +1581,8 @@ Until the column is filled, a chunk holds `[]`. A unit whose doc the chunker wro
 of the body still gives up that copy, which is arithmetic on the chunk's own text; a unit
 whose doc stands inside the chunk behind other text is refused, so the drawn probe set is
 smaller, and a namespace left below the sampler's twenty usable pairs
-(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus. The answer says which:
+(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus, as does one whose distractors
+score as close as most of its answers. The answer says which:
 `code.calibrate` returns `probe_source` as `namespace` or `fixture`. A `fixture` answer on
 a large namespace can indicate that its doc rows still need backfilling.
 

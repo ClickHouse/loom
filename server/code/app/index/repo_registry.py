@@ -116,10 +116,13 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
-    """The fields of a row that decide how its namespace is indexed beyond the path rules
-    (migration 236), as `RepoConfig` keywords. A column that reads NULL, or is absent from a
-    row an earlier build wrote, leaves the field at the default a row has always had."""
+    """The fields of a row that decide how its namespace is indexed beyond its prefixes,
+    `exclude` and the compiler tier (migrations 235 and 236): what it embeds, its further
+    tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
+    absent from a row an earlier build wrote, leaves the field at the default a row has
+    always had."""
     out: dict[str, Any] = {
+        "embed_exclude": _strings(r.get("embed_exclude")),
         "forge": str(r.get("forge") or ""),
         "depends_on": _strings(r.get("depends_on")),
         "scip_extra_producers": _strings(r.get("scip_extra_producers")),
@@ -136,6 +139,7 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
     """`cfg`'s indexing fields as row columns, the inverse of `_indexing`: every one is
     written, so the row says how the entry indexes and no later default moves it."""
     return {
+        "embed_exclude": list(cfg.embed_exclude),
         "forge": cfg.forge,
         "depends_on": list(cfg.depends_on),
         "scip_extra_producers": list(cfg.scip_extra_producers),
@@ -161,13 +165,12 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_branch=str(r.get("git_branch") or "master"),
         # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
         # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
-        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)) or WHOLE_TREE,
+        path_prefixes=_strings(r.get("path_prefixes")) or WHOLE_TREE,
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
         scip_checkout_dir=checkout_dir_for(namespace),
-        exclude=tuple(str(p) for p in (r.get("exclude") or ()) if str(p)),
-        embed_exclude=tuple(str(p) for p in (r.get("embed_exclude") or ()) if str(p)),
+        exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,
         source="registry",
@@ -305,7 +308,6 @@ async def insert_entry(
     path_prefixes: list[str],
     exclude: list[str],
     created_by: str,
-    embed_exclude: list[str] | None = None,
     git_remote: str = "",
     exclude_generated: bool = True,
     scip_producer: str = "",
@@ -331,7 +333,6 @@ async def insert_entry(
             "git_branch": branch,
             "path_prefixes": list(path_prefixes),
             "exclude": list(exclude),
-            "embed_exclude": list(embed_exclude or ()),
             "exclude_generated": bool(exclude_generated),
             "scip_producer": str(scip_producer or ""),
             "row_kind": "page",

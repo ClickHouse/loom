@@ -444,7 +444,8 @@ cause disclosed when the compiler tier cannot rule it out.
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 `code/app/index/dependents.py` re-extracts only those files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation. A
+`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
+every `code_ingest` pass while reconciliation is off. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write it records those files' symbols in their own
@@ -745,15 +746,17 @@ scope refuses — a branch a worker of an earlier build bootstrapped under `.loo
 before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
 since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
 exists, whether or not reconciliation is enabled, from the rules at head and the file rows,
-with no commit walk. The pass reads the rows in ordered pages of `path`, as many rows as
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` allows it to retire at once, and checks its budget before
-each page. When the budget ends the scan it saves the last path read in the namespace's state
-(`retire_scan_after`), the next pass resumes after that path, and a scan that reaches the last
-path starts again from the first, so a large namespace is covered across passes. A reconcile
+with no commit walk. A scan starts once per `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` after the
+last one finished (`retire_scan_done_at`) and reads the rows in ordered pages of `path`, each
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` rows. A pass retires at most that many paths, and checks
+its budget before each page and each batch. When the budget or the batch ends the pass, the
+scan saves the start of the page it was on in the namespace's state (`retire_scan_after`),
+and the next pass resumes there, so a large namespace is covered across passes. A tombstone
+that fails is counted in the pass's errors, and the next scan retries its path. A reconcile
 that still finds such a row reports it `dropped` and judges
 it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
 generated stays: ingest keeps its declarations. A worker of an earlier build that is still
-running can index a retired path again, and the next pass of a current worker retires it again.
+running can index a retired path again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to

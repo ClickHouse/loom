@@ -1,7 +1,9 @@
 """A full `loom code backfill` of a namespace indexed at another commit, against a live
 ClickHouse and a real git repository: the run that writes the commit as the watermark
 tombstones the rows of the files that commit does not have, and keeps a file outside
-the entry's path prefixes that the commit still has.
+the entry's path prefixes that the commit still has: the backfill leaves that file to a
+worker's ingest pass, whose retirement scan reads the live rows with `live_paths_page`
+and tombstones it.
 
 The command's body runs in-process on the test's connection; skips without
 LOOM_CH_HOST (house rule).
@@ -149,7 +151,7 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
         k: v for k, v in live.items() if k not in changed
     }
     # the files the second commit has are live: the indexed one at that commit, and the
-    # one outside the prefixes as the first backfill left it
+    # one outside the prefixes as the first backfill left it, for the worker to retire
     assert {path: commit for path, commit, _blob in await repo.file_identities(ORG, ns)} == {
         "src/keep.py": second,
         "tools/tool.py": first,

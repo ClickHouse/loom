@@ -16,8 +16,9 @@ import pytest
 from server.code.api.models_ingest import CodeCalibrateOutput
 from server.code.app import admin
 from server.code.app.index import erasing
+from server.code.domain.extract.extractor_stamp import stage_stamps
 from server.code.domain.index import repos as repos_mod
-from server.code.domain.index.state import STAGE_KEY
+from server.code.domain.index.state import CALIBRATION_SOURCE_KEY, STAGE_KEY
 from server.code.store import index as cr
 from server.code.workers import calibration as w
 from server.core import ttl_cache
@@ -90,10 +91,12 @@ class _Repo:
         state: dict[str, tuple[int, int]],
         other_model: set[str] | None = None,
         stages: dict[str, str] | None = None,
+        index_state: dict[str, dict[str, str]] | None = None,
     ) -> None:
         self.state = state
         self.other_model = other_model or set()
         self.stages = stages or {}
+        self.index_state = index_state or {}
 
     async def pending_embed_chunks(
         self, org: str, ns: str, model: str, max_attempts: int, limit: int, **_: Any
@@ -107,6 +110,10 @@ class _Repo:
         if key == STAGE_KEY:
             return self.stages.get(ns, "ready")
         return "abc123"  # git_head: the first index is done
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        held = self.index_state.get(ns, {})
+        return {k: held[k] for k in keys if k in held}
 
 
 class _Embedder:
@@ -157,10 +164,11 @@ def _namespaces(
     *,
     other_model: set[str] | None = None,
     stages: dict[str, str] | None = None,
+    index_state: dict[str, dict[str, str]] | None = None,
 ) -> None:
     """The configured namespaces (in `state` order), their chunks, their calibration rows."""
     monkeypatch.setattr(repos_mod, "configured_repos", lambda: [_Cfg(n) for n in state])
-    monkeypatch.setattr(cr, "CodeRepo", lambda: _Repo(state, other_model, stages))
+    monkeypatch.setattr(cr, "CodeRepo", lambda: _Repo(state, other_model, stages, index_state))
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(rows))
 
 
@@ -220,6 +228,29 @@ async def test_a_row_under_the_served_embedder_is_kept(
     _namespaces(monkeypatch, {"a": (0, 5)}, {"a": _stored(SERVED)})
     await _pass()
     assert world.calibrated == []
+
+
+async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_stamp(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chunker fills the doc rows the namespace's own probes need: a row taken from the
+    fixed corpus before then, or written before its source was recorded, is tried again;
+    one taken from the fixed corpus at the running stamp, or from the namespace, is kept."""
+    running = stage_stamps()["chunk"]
+    at = {
+        "unrecorded": {"extractor_stamp_chunk": running},
+        "before": {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "older"},
+        "still-migrating": {"extractor_stamp_chunk": "older", CALIBRATION_SOURCE_KEY: "older"},
+        "at-running": {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: running},
+        "own": {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "namespace"},
+    }
+    calibrated = []
+    for ns, held in at.items():
+        world.calibrated.clear()
+        _namespaces(monkeypatch, {ns: (0, 5)}, {ns: _stored(SERVED)}, index_state={ns: held})
+        await _pass()
+        calibrated += world.calibrated
+    assert calibrated == ["unrecorded", "before"]
 
 
 async def test_one_namespace_is_calibrated_a_pass(

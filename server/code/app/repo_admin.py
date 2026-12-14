@@ -193,7 +193,6 @@ async def _register(
     path_prefixes: list[str],
     exclude: list[str],
     remote_head: str,
-    embed_exclude: list[str] | None = None,
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
@@ -255,7 +254,6 @@ async def _register(
                 github_token=github_token,
                 path_prefixes=path_prefixes,
                 exclude=exclude,
-                embed_exclude=embed_exclude,
                 created_by=subject,
                 exclude_generated=exclude_generated,
                 scip_producer=scip_producer,
@@ -671,20 +669,19 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     )
 
 
-def inherited_rules(src: Any) -> dict[str, Any]:
+def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     """How a branch added from `src` is indexed, the keywords of `_register`: the path
-    prefixes and exclusion rules of the index it is added from, so the two index the same
-    paths and embed the same chunks, its compiler tier (`scip_producer`; in `columns` the
-    further tiers and the TypeScript projects: a tier switched off there is off here) and
-    what it takes in beyond the path rules. `src` is the entry as resolved, an operator's
-    or a row, and an operator entry spells the whole tree `("",)`, which a row holds as
-    no prefix."""
+    prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
+    `columns`), so the two index the same paths and embed the same chunks, its compiler
+    tier (`scip_producer`; in `columns` the further tiers and the TypeScript projects: a
+    tier switched off there is off here) and what it takes in beyond the path rules.
+    `src` is the entry as resolved, an operator's or a row, and an operator entry spells
+    the whole tree `("",)`, which a row holds as no prefix."""
     return {
         "path_prefixes": [p for p in src.path_prefixes if p],
         "exclude": list(src.exclude),
-        "embed_exclude": list(src.embed_exclude),
-        "exclude_generated": bool(getattr(src, "exclude_generated", True)),
-        "scip_producer": str(getattr(src, "scip_producer", "") or ""),
+        "exclude_generated": src.exclude_generated,
+        "scip_producer": src.scip_producer,
         "columns": reg.indexing_columns(src),
     }
 
