@@ -1126,7 +1126,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
-    # A transfer's orgs are known only once its map is read: it waits as a whole.
+    # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
+    # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,
+    # and the check sends one an org holds back to wait a pass.
     "instance_transfers": _picks(
         "server.identity.store.instance_transfers.open_transfers",
         "server.cli.instance_jobs._wait_for_orgs",

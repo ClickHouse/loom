@@ -184,6 +184,10 @@ process died) is deleted as a queued transfer is, keeping what an import wrote b
 it. A delete stops only its own transfer: an import that already read the bundle goes on
 to apply it. No answer of these ops is kept in the replay cache.
 
+Under the Postgres authority a transfer may also be kept as a Postgres job, which a run
+claims by its token instead of a KeeperMap lease: a delete is refused while a run holds it,
+and an erasure that finds one waits out its run's lease before it drops the bundle.
+
 An erasure of any scope in an org deletes, in the same way, every transfer whose bundle,
 map or plan names the org, and the stored bundle of each such import that began to
 apply; a queued transfer ends unrun and leaves the list, a run under way ends with no

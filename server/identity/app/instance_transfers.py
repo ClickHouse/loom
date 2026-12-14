@@ -1,7 +1,9 @@
 """Handlers of the `instance.*` operations. They queue exports and imports, which the
 `instance_transfers` worker runs (`server.cli.instance_jobs`), and move a stored bundle's
 parts in and out. Only a token that wields `platform_admin` reaches them, with auth on: a
-bundle holds whole orgs."""
+bundle holds whole orgs. Under the Postgres authority a transfer is a row of the ledger or
+a job (`server.identity.store.pg_transfers`), and every path that reads or changes one
+serves either; a new transfer is written to the ledger."""
 
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from typing import Any
 
 from server.auth import authz, machines, tenancy
 from server.auth.context import current_auth
-from server.core import ch, leases
+from server.core import ch, leases, pg
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
@@ -38,6 +40,7 @@ from server.identity.api.models_instance import (
 )
 from server.identity.domain.instance_map import load_map, named_orgs, org_refusal, quoted
 from server.identity.store import instance_transfers as store
+from server.identity.store import pg_transfers
 from server.memory.app.provenance import writer_actor
 from server.operations.base import Role
 from server.settings import settings
@@ -85,8 +88,24 @@ def transfer(row: dict[str, Any]) -> Transfer:
     return Transfer.model_validate({**row, "status": status_of(row), "result": result})
 
 
+async def read(transfer_id: str) -> dict[str, Any] | None:
+    """The transfer: its job under the Postgres authority, else its ledger row's latest
+    version."""
+    if pg.enabled() and (row := await pg_transfers.get(transfer_id)) is not None:
+        return row
+    return await store.get(transfer_id)
+
+
+async def _fail(row: dict[str, Any], error: str) -> None:
+    """Fail a transfer no run holds; its caller drops its bundle."""
+    if pg_transfers.is_job(row):
+        await pg_transfers.fail(row["id"], error)
+    else:
+        await store.write(store.next_row(row, status="failed", error=error))
+
+
 async def _get(transfer_id: str) -> dict[str, Any]:
-    row = await store.get(transfer_id)
+    row = await read(transfer_id)
     if row is None or row["status"] == "deleted":
         raise NotFoundError(f"no transfer {transfer_id!r}")
     return row
@@ -117,7 +136,8 @@ async def refuse_erased(row: dict[str, Any]) -> None:
         return
     await store.drop_parts(row["id"])
     error = f"erasures of its orgs were requested since the transfer began ({', '.join(erased)})"
-    await store.write(store.next_row(row, status="failed", error=error))
+    # A job its run holds is the run's own, which records the failure this raises.
+    await _fail(row, error)
     raise PreconditionFailedError(f"transfer {row['id']}: {error}; export or upload it again")
 
 
@@ -219,7 +239,10 @@ async def handle_list(inp: TransferListInput) -> TransferListOutput:
     """The newest transfers first, without their maps and results (`instance.transfer.get`)."""
     _admin()
     rows = await store.recent(inp.limit)
-    return TransferListOutput(transfers=[transfer(r) for r in rows])
+    if pg.enabled():
+        rows += await pg_transfers.recent(inp.limit)
+        rows = sorted(rows, key=lambda r: to_naive_utc(r["created_at"]), reverse=True)
+    return TransferListOutput(transfers=[transfer(r) for r in rows[: inp.limit]])
 
 
 async def handle_delete(inp: TransferDeleteInput) -> Transfer:
@@ -229,6 +252,16 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
     running = PreconditionFailedError(
         f"transfer {inp.transfer_id} is running: delete it once it ends"
     )
+    # A job is deleted under its row lock, which a claim takes too, and refused while a run
+    # holds it under a lease that has not passed.
+    if pg.enabled():
+        try:
+            gone = await pg_transfers.delete(inp.transfer_id)
+        except pg_transfers.TransferRunning:
+            raise running from None
+        if gone is not None:
+            await store.drop_parts(gone["id"])
+            return transfer(gone)
     # Under the worker's claim, which a run takes before it writes `running` and renews
     # while it runs: no run starts between the read and the write, so a queued import
     # deleted is never applied, and a `running` row read here is a run cut off (its
@@ -283,10 +316,13 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
                 "the upload ran past the retention from its first part "
                 "(LOOM_INSTANCE_BUNDLE_RETENTION_HOURS)"
             )
-            await store.write(store.next_row(row, status="failed", error=error))
+            await _fail(row, error)
             await store.drop_parts(row["id"])
             raise PreconditionFailedError(f"transfer {row['id']}: {error}; upload it again")
     await store.put_part(row["id"], inp.seq, data, row["expires_at"])
+    if pg_transfers.is_job(row):
+        added = await pg_transfers.add_part(row["id"], inp.seq, last=inp.last, sha256=inp.sha256)
+        return transfer(await _ended_upload(row["id"], added or await read(row["id"])))
     # The last part queues the upload for the worker's check, once every part is stored.
     last = {"status": "queued", "sha256": inp.sha256} if inp.last else {}
     # Versioned by how far the upload got from the row read, not by the clock as
@@ -298,13 +334,19 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     version = int(row["version"]) + gained
     row = {**row, **last, "parts": parts, "version": version, "updated_at": naive_utc_now()}
     await store.write(row)
-    current = await store.get(row["id"])
+    await _ended_upload(row["id"], await store.get(row["id"]))
+    return transfer(row)
+
+
+async def _ended_upload(transfer_id: str, current: dict[str, Any] | None) -> dict[str, Any]:
+    """`current`, the upload read after a part was stored; one that ended meanwhile has its
+    parts dropped, and the part is refused."""
     if current is None or current["status"] in ("deleted", "failed"):
-        await store.drop_parts(row["id"])  # ended while this part was stored
+        await store.drop_parts(transfer_id)
         if current is not None and current["status"] == "failed":
             raise _upload_failed(current)
-        raise NotFoundError(f"no transfer {row['id']!r}")
-    return transfer(row)
+        raise NotFoundError(f"no transfer {transfer_id!r}")
+    return current
 
 
 async def handle_get_part(inp: BundleGetPartInput) -> BundlePart:

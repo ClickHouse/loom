@@ -835,7 +835,10 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
     # A job's payload may hold memory content: counted through the namespace it acts in,
-    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`).
+    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`). An
+    # instance transfer's job is under no org and acts in no namespace: the step
+    # `instance_transfers.drop` deletes it, found and counted through
+    # `loom.instance_transfer_orgs` as a ledger transfer is.
     "pg:loom.jobs": "pg_cell_jobs.delete",
     **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
 }

@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
-from server.core import lease_writes, leases, pg, rmt_carry
+from server.core import jobs, lease_writes, leases, pg, rmt_carry
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
@@ -56,7 +57,11 @@ from server.erasure.store.predicates import (
     session_pred,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
-from server.identity.domain.instance_map import DELETED_VERSION
+from server.identity.domain.instance_map import (
+    DELETED_VERSION,
+    TRANSFER_JOB_KIND,
+    TRANSFER_JOB_ORG,
+)
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )
@@ -238,7 +243,10 @@ async def drop_instance_transfers(
     the statements name the transfers read here as parameters (a mutation with a subquery
     is refused on a replicated table), so a transfer named after the read keeps its org
     row and fails the census. Every read is sequential: the rows were written on any
-    replica. Returns the org rows deleted."""
+    replica. Under the Postgres authority a transfer kept as a job is cancelled first, its
+    token raised so its run writes nothing more, and the step waits out that run's lease
+    before it deletes the parts, then deletes the job before the org rows. Returns the org
+    rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
     total = 0
@@ -250,6 +258,11 @@ async def drop_instance_transfers(
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
             params = {"ids": ids, "deleted": DELETED_VERSION}
             named = "transfer_id IN {ids:Array(String)}"
+            job_ids = _job_ids(ids) if pg.enabled() else []
+            if job_ids:
+                await pg.wait_out(
+                    await jobs.fence_ids(TRANSFER_JOB_ORG, TRANSFER_JOB_KIND, job_ids)
+                )
             await count_then_mutate(
                 "loom.instance_transfer_parts",
                 count_where=named,
@@ -287,6 +300,8 @@ async def drop_instance_transfers(
                 final=False,
                 ch=ch,
             )
+            if job_ids:
+                await jobs.delete_ids(TRANSFER_JOB_ORG, TRANSFER_JOB_KIND, job_ids)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
@@ -295,6 +310,15 @@ async def drop_instance_transfers(
                 ch=ch,
             )
     return total
+
+
+def _job_ids(transfer_ids: Sequence[str]) -> list[UUID]:
+    """The ids that may name a transfer job: a job's id is a UUID."""
+    found = []
+    for transfer_id in transfer_ids:
+        with suppress(ValueError):
+            found.append(UUID(transfer_id))
+    return found
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
