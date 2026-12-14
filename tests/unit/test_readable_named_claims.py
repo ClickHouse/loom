@@ -319,5 +319,9 @@ def test_a_token_with_a_role_map_never_reads_an_org_whole() -> None:
     with acting_as(mapped):
         scope = asyncio.run(context.resolve_org_scope(ORG))
     assert scope.accessible and scope.params == {"ns_list": ["team"]}
+    # No subject changes nothing: a token with a map is never the auth-off caller.
+    with acting_as(_token("", **claims, ns_roles=(("team", "viewer"),))):
+        nameless = asyncio.run(context.resolve_org_scope(ORG))
+    assert nameless.accessible and nameless.params == {"ns_list": ["team"]}
     # The same claims without the map read the org whole.
     assert context.reads_every_namespace(_token("alice", **claims), ORG)
