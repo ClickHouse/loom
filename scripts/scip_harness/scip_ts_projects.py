@@ -63,6 +63,11 @@ _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 NO_REFERENCES_PREFIX = ".scip-norefs."
 _CONFIG_DIR = "${configdir}"
 _GLOB_CHARS = re.compile(r"[*?]")
+# The `exports` conditions TypeScript resolves an `extends` entry's package under, a
+# CommonJS lookup with types; a `types@<range>` key applies too, taken here under any range.
+_CONFIG_CONDITIONS = frozenset({"require", "types", "node", "default"})
+# The targets a config lookup reads the `.json` file beside, in place of the target.
+_CONFIG_BESIDE = (".d.ts", ".ts", ".js")
 
 
 def strip_jsonc(text: str) -> str:
@@ -267,13 +272,14 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
 
 def _extends_candidates(config: Path, spec: str) -> list[Path]:
     """The files an `extends` entry can name, in the order TypeScript tries them: a
-    relative path, or a config under node_modules: the files the package's `exports`
-    maps the entry's subpath to when it has one (`_exported`), else the path, where a
-    package's `package.json` can name its config in its `tsconfig` field
-    (`_package_config`)."""
+    relative path, and the path with `.json` added when it has no such ending, or a
+    config under node_modules: the files the package's `exports` maps the entry's
+    subpath to when it has one (`_exported`), else the path, where a package's
+    `package.json` can name its config in its `tsconfig` field (`_package_config`).
+    TypeScript reads the first that exists."""
     if spec.startswith(".") or os.path.isabs(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
-        return [path, path.with_name(path.name + ".json")]
+        return [path] if spec.endswith(".json") else [path, path.with_name(path.name + ".json")]
     name, subpath = _package_name(spec)
     candidates = []
     for parent in (config.parent, *config.parent.parents):
@@ -306,9 +312,8 @@ def _manifest(package: Path) -> dict[str, Any]:
 
 
 def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
-    """The files the `exports` of the package in `package` maps `subpath` to, under every
-    condition: TypeScript picks one by the conditions it resolves with, and any of them
-    can be the config the entry names. A key that names the subpath wins, then the `*`
+    """The files the `exports` of the package in `package` maps `subpath` to, in the order
+    TypeScript tries them (`_targets`). A key that names the subpath wins, then the `*`
     pattern with the longest part before the star, which stands for the rest of it."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
@@ -326,15 +331,27 @@ def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
 
 
 def _targets(entry: object) -> list[str]:
-    """The relative paths of JSON files an `exports` entry holds, through its conditions
-    and lists. A config lookup also reads the `.json` file beside a target of another
-    kind, which this does not follow."""
+    """The relative paths of the configs an `exports` entry can resolve to, in the order
+    TypeScript tries them, the next when one does not exist: through its lists, and its
+    conditions a config lookup resolves under (`_CONFIG_CONDITIONS`), in their order. A
+    JSON target is itself; a `.js`, `.ts` or `.d.ts` one names the `.json` file beside it
+    (`_CONFIG_BESIDE`), and a target of another kind none."""
     if isinstance(entry, str):
-        return [entry] if entry.startswith("./") and entry.lower().endswith(".json") else []
+        if not entry.startswith("./"):
+            return []
+        if entry.lower().endswith(".json"):
+            return [entry]
+        ending = next((e for e in _CONFIG_BESIDE if entry.endswith(e)), "")
+        return [entry.removesuffix(ending) + ".json"] if ending else []
     if isinstance(entry, list):
         return [t for e in entry for t in _targets(e)]
     if isinstance(entry, dict):
-        return [t for e in entry.values() for t in _targets(e)]
+        return [
+            t
+            for key, e in entry.items()
+            if key in _CONFIG_CONDITIONS or key.startswith("types@")
+            for t in _targets(e)
+        ]
     return []
 
 
@@ -594,9 +611,11 @@ def is_project_config_change(relpath: str) -> bool:
 def extended_configs(checkout: Path) -> set[str]:
     """The checkout-relative paths of the configs a tracked `tsconfig*.json` or
     `jsconfig*.json` extends, at any depth: a `paths` alias in one moves an import as one
-    in a tsconfig does, whatever the file is named. A config outside the checkout, or one
-    that cannot be read, adds nothing. One the checkout no longer holds adds each path the
-    entry could name, so a window that deletes it changes a config."""
+    in a tsconfig does, whatever the file is named. Each file an `extends` entry can name
+    counts, whether the checkout holds it or not (`_extends_candidates`): TypeScript reads
+    the first that exists, so a window that adds, changes or deletes any of them can
+    change the config, and each that exists is followed in turn. A config outside the
+    checkout, or one that cannot be read, adds nothing."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -622,13 +641,11 @@ def extended_configs(checkout: Path) -> set[str]:
             if not isinstance(spec, str):
                 continue
             candidates = _extends_candidates(config, spec)
-            base = next((path for path in candidates if path.is_file()), None)
-            for path in candidates if base is None else [base]:
+            for path in candidates:
                 found |= _reported_names(path, checkout, root)
             for manifest in _manifests_read(config, spec):
                 found |= _reported_names(manifest, checkout, root)
-            if base is not None:
-                todo.append(base)
+            todo += [path for path in candidates if path.is_file()]
     return found
 
 

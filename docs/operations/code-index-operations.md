@@ -756,7 +756,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
   failed or interrupted install is retried without advancing the compiler watermark. A
   window that changes a `tsconfig*.json` or `jsconfig*.json`, a config one of them extends
-  (under any name), a package manifest or a lockfile converts the whole index of the
+  (under any name; for a package `extends`, each file TypeScript can resolve the package's
+  `exports` to under the `require`, `types`, `node` or `default` condition, as it resolves
+  a config), a package manifest or a lockfile converts the whole index of the
   project (of each selected member, under an umbrella root; of every member when the
   changed config is an extended one), since a `paths` alias or a package's `exports` can
   retarget an import in a file that did not change. A window that deletes a config a

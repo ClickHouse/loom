@@ -716,6 +716,49 @@ def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
     assert select_projects_for_delta(projects, changed, extended) == projects
 
 
+@pytest.mark.parametrize(
+    ("exports", "read", "unread"),
+    [
+        # under `require`, whichever condition comes first
+        ({"import": "./esm.json", "require": "./cjs.json"}, "cjs.json", "esm.json"),
+        # a condition whose config does not exist gives way to the next
+        (
+            {"import": "./esm.json", "require": "./gone.json", "default": "./d.json"},
+            "d.json",
+            "esm.json",
+        ),
+        # a JavaScript entry names the config beside it
+        ({"browser": "./browser.json", "default": "./index.js"}, "index.json", "browser.json"),
+    ],
+    ids=["require", "missing-target", "beside-a-js-target"],
+)
+def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resolves(
+    tmp_path: Path, exports: dict[str, str], read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves a package `extends` as a CommonJS
+    lookup with types, trying the conditions of `exports` in their order and moving to
+    the next when a target does not exist: a window that edits only the path aliases of
+    the config it reads rebuilds every member, and one that edits a config it never
+    reads, under `import` or `browser`, rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    manifest = {"name": "@org/config", "exports": {".": exports}}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    for name in (read, unread):
+        _write(tmp_path, f"packages/config/{name}", json.dumps(aliases))
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        changed = [f"packages/config/{name}"]
+        assert select_projects_for_delta(projects, changed, extended) == rebuilt, name
+
+
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
     tmp_path: Path,
 ) -> None:
