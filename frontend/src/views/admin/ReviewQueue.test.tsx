@@ -3073,12 +3073,13 @@ describe("ReviewQueue", () => {
   // Fails when a refused or failed check leaves the tab held: the address keeps `tab=auto`.
   it("hands the address back to Conflicts when the Auto-resolved check fails", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
-    vi.mocked(hasAutoResolved).mockRejectedValueOnce(new Error("refused"));
+    vi.mocked(hasAutoResolved).mockClear().mockRejectedValueOnce(new Error("refused"));
     window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    await waitFor(() => expect(hasAutoResolved).toHaveBeenCalled(), WAIT);
     await waitFor(() => expect(address()).toBe(QUEUE), WAIT);
+    // A second check would answer from the default mock and settle the tab without the fix.
+    expect(hasAutoResolved).toHaveBeenCalledTimes(1);
     selected(/Conflicts/);
     expect(screen.queryByRole("tab", { name: /Auto-resolved/ })).toBeNull();
   });
