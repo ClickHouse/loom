@@ -10,12 +10,7 @@ import pytest
 
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_validation as validation
-from tests.unit.test_code_embed_credentials import (
-    _ARGUMENT,
-    _gemini_bad_key,
-    _gemini_compatible_bad_key,
-    _google_400,
-)
+from tests.unit.test_code_embed_credentials import _gemini_bad_key, _gemini_compatible_bad_key
 
 
 def setup_input(**changes: object) -> ProviderSetupInput:
@@ -199,7 +194,10 @@ async def test_geminis_400_for_a_bad_key_is_invalid_credentials(
 async def test_geminis_400_about_an_input_is_a_provider_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    error = _google_400({**_ARGUMENT, "message": "Invalid input"})
+    request = httpx.Request("POST", "https://provider.test/v1beta/openai/embeddings")
+    body = {"error": {"code": 400, "message": "Invalid input", "status": "INVALID_ARGUMENT"}}
+    response = httpx.Response(400, request=request, json=body)
+    error = httpx.HTTPStatusError("400 Bad Request", request=request, response=response)
     monkeypatch.setattr(validation, "_probe_embedding", AsyncMock(side_effect=error))
     result = await validation._check("embedding", "compatible", "gemini-embedding-001", "key", 768)
     assert (result.code, result.detail) == ("provider_error", "HTTP 400 (400)")
