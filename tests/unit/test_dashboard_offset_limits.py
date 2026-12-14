@@ -7,8 +7,9 @@ kind in full at the largest `limit` namespace.worklist takes, its audit card's O
 windows are days namespace.findings_history answers, its bulk label takes as many tags as
 memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
 and knowledge.corrections.list take, a hit it names in a report's search reference has a key
-knowledge.reports.submit takes, and its passage search's folder is one `uri_prefix` entry
-knowledge.search takes. Each constant in frontend/src/api, the session id pattern in
+knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
+knowledge.search takes, and its confirms keep to the note and entry bounds of
+knowledge.update_metadata. Each constant in frontend/src/api, the session id pattern in
 frontend/src/lib/sessionId.ts and the folder's length in
 frontend/src/views/LibraryPassageFilters.tsx must equal the server's bound, or the request
 is a 422."""
@@ -32,7 +33,7 @@ from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
 from server.knowledge.api.models_corrections import KnowledgeCorrectionsListInput
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeUpdateMetadataInput
 from server.knowledge.api.models_reports import (
     KnowledgeReportSearchHit,
     KnowledgeReportsUpdateInput,
@@ -75,6 +76,12 @@ def test_the_runs_search_limit_is_run_list_q_max_length() -> None:
 def test_the_quote_bounds_are_the_citation_checks() -> None:
     assert _constant("knowledge.ts", "QUOTE_MIN") == MIN_QUOTE_CHARS
     assert _constant("knowledge.ts", "QUOTE_MAX") == MAX_QUOTE_CHARS
+
+
+def test_the_confirm_bounds_are_update_metadata_bounds() -> None:
+    model = KnowledgeUpdateMetadataInput
+    assert _constant("livingDocs.ts", "CONFIRM_NOTE_MAX") == _bound(model, "note", "max_length")
+    assert _constant("livingDocs.ts", "CONFIRM_MAX") == _bound(model, "confirm", "max_length")
 
 
 def test_the_agent_use_windows_are_since_days_bounds() -> None:

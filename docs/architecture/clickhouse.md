@@ -1872,6 +1872,33 @@ page's rows as described above. So does the lexical leg of a hybrid search over 
 namespace with assigned sources: that search ranks its pools again beside the sources'
 copies, by the distance of every pooled hit (`source_ranking.rank`).
 
+**The exact-key leg** takes the same three steps over its own statements
+(`lexical_leg.keys_page`). Its score is the number of the query's keys a chunk holds:
+
+- The ranking keeps the chunks under the request's filters whose `keys` hold one of the
+  query's (`hasAny`, which the `keys` bloom index prunes by granule) and returns the
+  first `2 × top_k` keys by `length(arrayIntersect(keys, query keys))`, then key, one
+  row a key. It reads `keys`, the key columns and the columns the request filters on:
+  no vector and no text.
+- The row read fetches the hit's columns, the exact distance and the keys matched at the
+  page's keys, as above.
+- The page rule is the one above, with that count in place of the score bits. In
+  case 3 one statement keeps the chunks that hold exactly the group's count and orders
+  them by the bare distance, with `LIMIT` the places the group fills. Its short list
+  is 10 rows for each row of the leg's page, whatever part of the page the group
+  fills, at least the codes-first read's own floor and at most 1,000 rows for each
+  place the group fills, which is ClickHouse's largest multiplier: on 5,000 chunks of
+  one key with vectors of 3,072 dimensions around five centres, the default
+  multiplier of 3 kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
+  (`tests/integration/test_keys_leg_ch.py`).
+
+A search sends one ranking and at most one group statement for the leg, whatever the
+number of query keys. Each of its pages adds one to `loom.knowledge.keys_tie_group`
+under the same `resolution`, and the answer names `keys` in `tie_shortlisted_legs` when
+the leg's group was ordered through the short list. The leg's hits carry their rows in
+a hybrid search too: most of its chunks tie on the count, and the distance that orders
+them is read with the row.
+
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written
 their postings, and one that was reset. It can be removed once no namespace is searched

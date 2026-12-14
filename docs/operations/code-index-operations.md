@@ -411,14 +411,23 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it, unless batches were written side by side by this run or by an earlier run that
   left the pass owed).
+  A Python file's `super()` and inherited `self.m()` calls bind through its bases'
+  `inherits` edges, which the pass itself rewrites. So once the pass ends, it resolves a
+  second time, in its workers when it has them, the files it parsed as Python up to three
+  levels below a class whose bases it wrote. A subclass's calls then bind whatever order
+  the pass ran its files in. A subclass declared in its base's own file does not by
+  itself bring that file in, since the file binds the base from its own parse; the files
+  below that subclass are still resolved again.
   The run records that it owes the pass before its first batch and clears the record
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
-  after an interrupted pass, still runs it. A file that fails in the pass is named on
-  stderr and counted in `errors`, and does not keep the pass owed, whatever made it fail
-  (its own content, or a read that timed out) and also when the errors make the command
-  exit 1. A full rerun runs the pass again, as `--edges-second-pass` does on any run; a
-  rerun with `--no-edges-second-pass` skips it. `--dialect-folder-pass` lets SQL files
-  of undecided dialect take the dialect their directory agrees on.
+  after an interrupted pass, still runs it. A file that fails in the pass, or in that
+  second resolution, is named on stderr and counted in `errors`, once for each of the
+  index phase, the pass and the rounds of the second resolution it fails in. It does not keep the pass
+  owed, whatever made it fail (its own content, or a read that timed out) and also when
+  the errors make the command exit 1. A full rerun runs the pass again, as
+  `--edges-second-pass` does on any run; a rerun with `--no-edges-second-pass` skips it.
+  `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their
+  directory agrees on.
 - A failed insert of rows the index phase buffered, for example one that ran past
   `LOOM_CH_TIMEOUT_WRITE_S`, stops the run. The round of files that write belongs to
   finishes, no later round or batch starts (under `--workers`, the batches already
@@ -429,7 +438,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   edge pass stopped this way stays owed, so the re-run resumes there, keeps the rows
   already in the index and writes the rest. One failed write can drop rows of several
   files, so it is not a file error: with no row left out, a run of 100 files or more
-  exits 0 with up to 1% of its files failing, a smaller run with none. The record of a
+  exits 0 with `errors` at most 1% of its file count, a smaller run with none. The record of a
   file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is written on its own, and a failure there
   is that file's error. Any other failed write ends the command with the error itself
   and no such lines: the closing write of a round that a held model call or a signal

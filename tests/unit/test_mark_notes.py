@@ -489,6 +489,7 @@ _CATALOGUE = frozenset(
         "checkout.changes",
         "checkout.still_names",
         "checkout.predates",
+        "documents_enable_effects",
         "documents_off_notice",
         "documents_off.can_enable",
         "documents_off.ask_admin",
@@ -614,6 +615,18 @@ def test_location_names_a_section_by_its_file_or_its_address() -> None:
     assert mark_notes.location(loom, source_uri="notes/a", title="", section_path=["H"]) == (
         "[notes/a] › H"
     )
+
+
+def test_enable_effects_are_the_notices_effects_without_also() -> None:
+    """`loom docs enable` prints the effects sentence the documents-off notice words as one
+    more thing turning it on does."""
+    effects = mark_notes.documents_enable_effects("widgets")
+    assert effects == (
+        "Turning it on puts widgets' Markdown in loom_search and the file hook for everyone "
+        "who reads widgets, and makes Loom's copies read-only (you edit the file and commit)."
+    )
+    notice = mark_notes.documents_off_notice("widgets", can_enable=True)
+    assert effects.replace("Turning it on ", "Turning it on also ") in notice
 
 
 def test_mirrored_refusal_is_prd_text() -> None:

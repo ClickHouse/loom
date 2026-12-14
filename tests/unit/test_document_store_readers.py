@@ -86,6 +86,7 @@ READS: dict[str, frozenset[str]] = {
             "retag_candidates",
             "revision_by_ingestion",
             "revision_heads",
+            "section_slice",
             "shared_document_exists",
             "written_since",
         }
@@ -230,6 +231,9 @@ APPLIES = frozenset(
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.covering._read_page",
+        "knowledge.app.covering._rows",
+        "knowledge.app.covering.covering_rows",
+        "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
@@ -296,6 +300,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._wave": "writer",
     # the heads of a covering page only drop the rows `page_rows` read
     "knowledge.app.covering._deleted_at_head": ("inner", "knowledge.app.covering._read_page"),
+    # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
+    "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
     "knowledge.app.document_gate.admit": "writer",
     "knowledge.app.document_reads._ordinary_rows": (

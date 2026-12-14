@@ -4,11 +4,11 @@
 of the string catalogue; the functions below pick and fill them: how a write that stored
 nothing names the live revision (`conflict_note`), where a document's text is fixed
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
-`mark_note`), a repository's check state (`check_line`), an anchor warning
-(`warning_text`), how a line names a section (`location`) and the file hook's lines
-(`hook_row_lines`, `edit_line`, `checkout_lines`, `overflow_line`,
-`documents_off_notice`). A template's `[...]` part is printed only when every value it
-names is set (`_fill`). Pure: no I/O."""
+`mark_note`), a repository's check state (`check_line`), what turning its documents on
+does (`documents_enable_effects`), an anchor warning (`warning_text`), how a line names a
+section (`location`) and the file hook's lines (`hook_row_lines`, `edit_line`,
+`checkout_lines`, `overflow_line`, `documents_off_notice`). A template's `[...]` part is
+printed only when every value it names is set (`_fill`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -300,13 +300,18 @@ TEMPLATES: dict[str, str] = {
         "  {n} more marked sections: loom_op knowledge.outline "
         "{{namespace: {ns}, source_uri: {uri}}}"
     ),
-    # What a person is told once when a repository's own Markdown files are not documents
-    # (`documents_off_notice`), the same for every client; the agent's own instruction is
-    # served apart (`DOCUMENTS_OFF_AGENT`), never in the relayed text.
+    # What turning a repository's own Markdown files into documents does, for the person who
+    # decides (`documents_enable_effects`), and what a person is told once while they are not
+    # (`documents_off_notice`), which words the effects as one more thing it does ({also}):
+    # the same for every client; the agent's own instruction is served apart
+    # (`DOCUMENTS_OFF_AGENT`), never in the relayed text.
+    "documents_enable_effects": (
+        "Turning it on {also}puts {poss_repo} Markdown in loom_search and the file hook for "
+        "everyone who reads {repo}, and makes Loom's copies read-only (you edit the file and "
+        "commit)."
+    ),
     "documents_off_notice": (
-        "Loom can mark docs in {repo} when the code they describe changes. Turning it on also "
-        "puts {poss_repo} Markdown in loom_search and the file hook for everyone who reads "
-        "{repo}, and makes Loom's copies read-only (you edit the file and commit). "
+        "Loom can mark docs in {repo} when the code they describe changes. {effects} "
     ),
     "documents_off.can_enable": "Run loom docs enable --repo {repo_arg} in your terminal.",
     "documents_off.ask_admin": "Ask an admin of {repo} to run loom docs enable --repo {repo_arg}.",
@@ -1187,18 +1192,29 @@ def marks_overflow_line(n: int, namespace: str, source_uri: str) -> str:
     return TEMPLATES[key].format(n=n, ns=json_literal(namespace), uri=json_literal(source_uri))
 
 
-def _poss(name: str) -> str:
-    """`widgets'` for `widgets`, `payments-svc's` for `payments-svc`."""
-    return f"{name}'" if name.endswith("s") else f"{name}'s"
+def _documents_fields(repo: str, *, also: str = "") -> dict[str, str]:
+    """`repo` (a display name) as the documents sentences print it: as is, possessive
+    (`widgets'`, `payments-svc's`), and quoted for a shell command; `also` words the
+    effects as one more thing turning it on does."""
+    poss = f"{repo}'" if repo.endswith("s") else f"{repo}'s"
+    return {"repo": repo, "poss_repo": poss, "repo_arg": shlex.quote(repo), "also": also}
+
+
+def documents_enable_effects(repo: str) -> str:
+    """What turning on the repository's own Markdown files as documents does, for the
+    person who decides."""
+    return TEMPLATES["documents_enable_effects"].format_map(_documents_fields(repo))
 
 
 def documents_off_notice(repo: str, *, can_enable: bool) -> str:
     """What a person is told once of a repository whose Markdown files are not
     documents: the same text for every client, with no instruction to an agent
     (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
-    fields = {"repo": repo, "poss_repo": _poss(repo), "repo_arg": shlex.quote(repo)}
+    fields = _documents_fields(repo, also="also ")
+    effects = TEMPLATES["documents_enable_effects"].format_map(fields)
     tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
-    return TEMPLATES["documents_off_notice"].format_map(fields) + TEMPLATES[tail].format_map(fields)
+    notice = TEMPLATES["documents_off_notice"].format(repo=repo, effects=effects)
+    return notice + TEMPLATES[tail].format_map(fields)
 
 
 DOCUMENTS_OFF_AGENT = TEMPLATES["documents_off.agent"]

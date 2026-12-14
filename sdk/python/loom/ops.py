@@ -10244,6 +10244,10 @@ class CodeRepoDocuments(TypedDict, total=False):
     auto_anchors: NotRequired[bool]
     auto_anchor_exclude: NotRequired[list[str]]
     body_marks: NotRequired[Literal["demote", "label"]]
+    repo_id: NotRequired[str]
+    can_enable: NotRequired[bool]
+    notice: NotRequired[str]
+    enable_effects: NotRequired[str]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):

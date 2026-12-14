@@ -5135,6 +5135,16 @@ full stop covers it.
      and is not posted for an old mark alone; the week's create key is the same, so the
      fleet posts one reminder a week either way. A rollback leaves nothing behind.
 
+264. **Repository-document notices and the terminal commands that confirm**: nothing is
+     gated and nothing stored changes. N's `code.repos` `documents` carries `repo_id`,
+     `can_enable`, `notice` and `enable_effects`; N-1 serves none of them. Against an
+     N-1 answer `loom docs enable` says the server does not support it and exits 2
+     before it asks or writes, `/loom-setup` prints no notice, a `loom docs` command
+     whose target is a path with `--repo` exits 2 in place of addressing
+     `repo-doc:<repo_id>:<path>`, and a file of the checkout is read as a source_uri.
+     `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
+     on an answer that did not apply them. A rollback leaves nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

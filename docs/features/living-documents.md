@@ -4,9 +4,9 @@ A knowledge document that names code with [anchors](./knowledge.md#code-anchors)
 track of that code: when a trunk commit changes it, Loom marks the section, and every read
 of the section says so. This page covers what a reader is told: the fields of a search hit
 and of `knowledge.get`, the note, how a stale section ranks, what a caller who cannot read
-the repository sees, where the text is fixed, which sections describe a file, and the
-list of stale documents. Needs the anchor worker, on by default
-(`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
+the repository sees, where the text is fixed, which sections describe a file, the list
+of stale documents and the dashboard's views of them. Needs the anchor worker, on by
+default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
 [code index](./code-index/repositories.md).
 
 ## What a search hit says
@@ -317,6 +317,51 @@ states in `client_channel` (`dashboard`, `cli`, `cli_unattended` for a terminal-
 `http` when it states none). The field is hidden from MCP tools, whose calls always
 record `mcp`.
 
+## From a terminal: `loom docs stale` and `confirm`
+
+`loom docs stale` and `loom docs confirm` run with the session `loom login` stored, from
+any terminal. They print the server's notes as served.
+
+```bash
+loom docs stale                         # the repository of this checkout's origin remote
+loom docs stale --repo acme/widgets --by-commit
+loom docs confirm docs/auth.md --repo widgets --section 'Token validation' \
+  --seen a1b2c3d4e5f6 --note "validate() still rejects expired tokens"
+loom docs confirm --row 3 --note "only its logging changed"
+loom docs confirm --commit a1b2c3d4e5f6 --moved --repo widgets --note "a rename only"
+```
+
+`stale` lists the marked sections of a repository's documents, or of `--namespace`'s:
+a header with each repository's check state (and how many commits your local trunk is
+ahead of what Loom checked), the count by class, then one numbered row a section with
+its class, the served note, who made the change, and the confirm line to run once you
+have read it. A confirm line names the document by its full address
+(`<repo path> --repo <repo>` or `knowledge:<namespace>/<uri>`) and quotes each value, so
+it runs as printed from any directory. A caller known to hold only `viewer` on the
+document's namespace gets a line naming who can confirm in its place.
+`--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
+by the commit that marked them, and `--refresh` asks Loom to check the repository now
+(its hint shows only for a writer or admin of it; a refused refresh still lists). The
+listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
+removes the saved one, since its rows are not numbered. It exits 0 when it listed,
+empty or not, and 2 for a repository the server does not know or you cannot read.
+
+`confirm` takes one of three forms, each with a `--note`:
+
+| Form                                                        | Confirms                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                     |
+| `--row <n>`                                                 | row `n` of the saved listing, refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing |
+| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit |
+
+`--commit` lists the sections before it writes and leaves out documents you are known
+not to be able to write. A write records the client `cli` from a terminal and
+`cli_unattended` from a script or an agent's shell. `confirm` exits 0 when every section
+was confirmed, 1 when one was not (its mark changed or is no longer open, or `--commit`
+left out a document you are known not to be able to write; a conflict prints the
+server's note), and 2 when it could not run, a refusal of the server included. Against a
+server that does not apply a field the command sends, both commands say so and exit 2.
+
 ## A document's history and outline
 
 `knowledge.inspect` with `source_uri` answers `stale_history`: every episode of the
@@ -499,6 +544,113 @@ none: the server's table of the files each client loads by itself has no row for
 
 `LOOM_FILE_CONTEXT_DOCS=off` turns all of this off; the budgets are among the plugin's
 [tuning knobs](./integrations/claude-code.md#tuning-knobs).
+
+## In the dashboard
+
+The dashboard shows the same marks, notes and check states as the ops above. It prints
+the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` and
+`reason_text`) as served and composes no wording of its own for them.
+
+### Library
+
+- **Trust word.** A row shows its open marks counted by class, worst first: **Possibly
+  stale (n)**, **Code changed (body) (n)** for a body change its repository labels, and
+  **Code moved (n)**. A repository the document tracks that Loom has not checked adds
+  **Not checked:** with its `reason_text`. With no such word, a stewarded document shows
+  its stewardship state, and any other document shows nothing. A mark whose code came
+  back to its anchored text is counted in no word.
+- **Filters.** **Possibly stale** lists with `stale: true, order: "stale_since"`, and
+  **Mine to act on** with `mine: true`, alone or together. They show where they can
+  apply: a listed document with a word or a tracked repository, or a filter already on.
+  Above the stale list, each repository's check state is a line, with **Turn on repository
+  documents** where the repository's documents are off, its remote names a host, owner and
+  name, and `code.repos` says the caller can turn them on (`can_enable`); it asks with the
+  repository's `enable_effects` as served, and a server that serves none offers no Turn on.
+  **Confirm all back to anchored text (n)** follows per commit for the sections whose code
+  came back and whose change the caller reads, where n counts the sections the caller may
+  write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
+  **Stewardship…**. A server that ignores a filter, on any page, or refuses the order lists
+  nothing and says `This server does not support <field>; nothing was listed.`
+- **Callouts.** A document with an open mark opens on its extracted text, with one
+  callout directly above the first line of each marked section (the document level above
+  the text). A document with no stored file shows that text in place of the file. Above
+  the text, outside its fold, a jump list titled by the trust word lists every callout;
+  an entry opens the text and moves focus to its callout. A callout names its class, the
+  section, the server's note, the first two anchors and their channel and, for a reader of
+  the change, the commits and their author. **View change** opens the changed file at the
+  commit through the repository's link template, each path segment percent-encoded as the
+  server fills the template. **Fix in …** opens where the text is owned: the repository
+  file, the source page, **Upload a new revision**, or **Replace…** with the current text,
+  stored only over the revision it was read at
+  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). Each
+  missing anchor offers **Update or remove the anchor** with its declaration. A link with
+  `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that mark's callout.
+- **Still accurate.** The dialog lists every open part the confirm closes, with its
+  state and kind of change, and requires a note. It sends `knowledge.update_metadata`
+  with `confirm` at the mark's `latest_commit`, the revision read and
+  `client_channel: "dashboard"`. When the section's code changed again, the dialog shows
+  the server's note and **Reload the document**; when the document was written after the
+  revision read, it says what is live now and offers **Reload**, as a Library write does.
+  When every open part is missing or unresolved, **Ignore the missing anchors** takes its
+  place and lists the anchors it mutes. A caller who cannot read the change sees the
+  mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
+  disabled with the writer role they need.
+- **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
+  document's open `outdated` reports, each linking to the Review queue, and counts them
+  as 20+ when more are open (**Your open outdated reports** for someone who does not
+  administer the namespace, who sees only their own). **Covers** lists each anchor with
+  its channel, what it resolved to, its state and whether it tracks code changes, then
+  the anchor warnings. When the document's scope names a repository, the caller reads
+  every repository of that scope, and no wider switch (the repository, an excluded path,
+  the namespace) turns automatic anchors off, it starts with **Automatic anchors for this
+  document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
+  read and reads the outline again; a document written since says what is live now and
+  offers **Reload**. A known viewer sees it disabled with the writer role they need.
+  **Stale history** lists every episode: when it opened and closed, how, and who closed it
+  ("Dana (person, via CLI)"); only an open episode carries a trust word. A history the
+  server did not serve is said to be unread, never shown as empty.
+- **Writes.** After a text write through **Add document**, the anchor warnings the write
+  answered are shown as served.
+
+### Elsewhere in the dashboard
+
+- **Assistant worklist.** A `stale_section` entry is listed as **Possibly stale
+  sections** and opens its document in the Library at the section's callout.
+- **Stewardship.** On the Review queue's Stewardship tab, a document's row shows **Open
+  marks: n** when its `open_marks` is above 0.
+- **Knowledge sources.** A source registered with the shared credential takes **Repository
+  its documents describe**, chosen from the repositories the person reads and sent as
+  `repo`, so the names its documents write as code become anchors there. A server that
+  ignores `repo` adds the source without it, and the dashboard says the repository was not
+  saved. The source's edit dialog leaves it as stored.
+
+### Repositories
+
+On a repository whose Markdown files are documents, the card's **Documents** panel lists
+each file with its trust word and its anchor warnings. A file opens with its callouts,
+and **Fix in** opens the file. Above the files are the repository's check state as the
+server words it and its open marks over the last 30 days, drawn as a line with a table
+of the days. **Possibly stale, by commit** groups the marks on this repository's code by
+the commit that changed it, oldest mark first. A mark served with no commit, as one
+whose change the caller cannot read is, is listed under **Commit not shown**, with its
+`cannot_check_note`. The documents' built-from marks follow under **Built from a source**.
+A commit's group offers **Still accurate for every moved section of this commit** and
+**Confirm all back to anchored text (n)** for the sections whose code came back, each
+confirming every section at that commit; the other groups offer no action. A group
+confirm sends only documents the caller may write and names the others; it sends up to
+four documents at once, and a document's sections in calls of at most 50, one after
+another, naming no revision.
+
+**Markdown files as documents** takes the repository's **Automatic anchors**, its
+**Excluded paths** and how **Body-only code changes** mark a section
+([automatic anchors, exclusions and body-only changes](./code-index/repositories.md#automatic-anchors-exclusions-and-body-only-changes)).
+With the documents off, it shows what turning them on does, the repository's
+`enable_effects` as served. A maintainer turns them on with **Turn on repository
+documents**, which asks with that sentence and keeps the stored paths and link template,
+and anyone else is told to ask an admin. A repository whose remote names no host, owner
+and name cannot have them on and shows neither. A namespace's settings hold **Automatic
+anchors** and **Documents here describe repository** for its own documents, with the
+chosen repository's exclusions shown read-only.
 
 ## Related
 

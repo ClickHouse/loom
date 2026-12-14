@@ -19,12 +19,13 @@ from server.operations.base import Operation
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
 
-def _new_op(name: str, monkeypatch: pytest.MonkeyPatch) -> Operation:
-    """An op the registry does not serve, with input and output models of its own."""
+def _new_op(name: str, monkeypatch: pytest.MonkeyPatch, like: str = "memory.get") -> Operation:
+    """An op the registry does not serve, with input and output models of its own and
+    every other trait of the served op `like`."""
     monkeypatch.setitem(OP_BUDGETS_P99_MS, name, 500)
     stem = "".join(part.title() for part in name.replace(".", "_").split("_"))
     return replace(
-        registry.OPERATIONS_BY_NAME["memory.get"],
+        registry.OPERATIONS_BY_NAME[like],
         name=name,
         input_model=create_model(f"{stem}Input", org=(str, ...)),
         output_model=create_model(f"{stem}Output", ok=(bool, ...)),
@@ -65,6 +66,28 @@ def test_two_changes_that_each_add_an_op_merge_into_the_generated_table(
         return build()
 
     assert _merge(tmp_path, table(), table(first), table(second)) == table(first, second)
+
+
+def test_two_changes_that_each_add_a_session_content_op_merge_into_the_ruby_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the Ruby table of session-content ops writes its names on one line:
+    # both changes rewrite that line, and git reports a conflict.
+    first = _new_op("memory.merge_probe", monkeypatch, like="memory.set")
+    second = _new_op("task.merge_probe", monkeypatch, like="memory.set")
+    assert first.session_content and second.session_content
+    served = list(registry.ALL_OPERATIONS)
+
+    def table(*added: Operation) -> str:
+        monkeypatch.setattr(registry, "ALL_OPERATIONS", [*served, *added])
+        return sdk_rb_gen.build_ops()
+
+    merged = _merge(tmp_path, table(), table(first), table(second))
+    assert merged == table(first, second)
+    rows = merged.split("SESSION_CONTENT_OPS = [\n", 1)[1].split("      ].freeze", 1)[0]
+    names = [line.strip().rstrip(",").strip('"') for line in rows.splitlines()]
+    marked = [op.name for op in served if op.session_content]
+    assert names == sorted([*marked, first.name, second.name])
 
 
 def test_two_changes_that_each_add_an_error_code_merge_into_the_generated_classes(
