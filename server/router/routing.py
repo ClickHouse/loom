@@ -277,8 +277,8 @@ def decide(
     # The shared host. Until the first cell serves, rule 4's cell verifies everything.
     if not table.first_serving:
         return _to(table.rule4(), _rule4_missing(table))
-    token = claims(revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization))
-    iss = token.get("iss", "")
+    named = claims(revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization))
+    iss = named.get("iss", "")
     scim = path == "/scim/v2" or path.startswith("/scim/v2/")
     if scim and not (path.startswith("/scim/v2/Groups") and iss):
         iss = ""  # SCIM on the shared host is the first cell's
@@ -288,7 +288,7 @@ def decide(
     if route is None:
         # An end-user token names its one org: it goes to that org's cell, and an org
         # placed nowhere yet to the first cell, whose gate places or refuses it.
-        org = token.get("org", "")
+        org = named.get("org", "")
         if not org or iss in table.refused_issuers:
             return Decision(status=401, reason="no cell accepts this token's issuer")
         route = table.by_cell.get(org_cells.get(org, ""))

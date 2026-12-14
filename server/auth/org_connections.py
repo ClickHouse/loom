@@ -23,6 +23,7 @@ from typing import Any, TypeGuard
 from server.auth import oidc, org_host, org_rows, scim_people
 from server.core import pg
 from server.core.secrets_at_rest import seal, unseal
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 SECRET_PURPOSE = "org_oidc_connections.client_secret"
@@ -166,12 +167,17 @@ def _count_orgs(n: int) -> None:
     metrics.record_org_sso_orgs(n)
 
 
+_ROWS_CACHE: TtlCache[str, tuple[Connection, ...]] = TtlCache(
+    lambda: settings.org_identity_cache_s,
+    name="auth.org_connections",
+    maxsize=lambda: settings.org_identity_cache_orgs,
+)
 _STORE = org_rows.OrgRows(
     "sign-in connections",
     rows_sql=_ROWS,
     enabled_orgs_sql=_ENABLED_ORGS,
     make=_connection,
-    cache_name="auth.org_connections",
+    cache=_ROWS_CACHE,
     gauge=_count_orgs,
 )
 rows = _STORE.rows

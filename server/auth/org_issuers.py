@@ -17,11 +17,13 @@ from typing import Any
 
 from server.auth import org_rows
 from server.core import pg
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 NEEDS_POSTGRES = "an org's own token issuers need the Postgres memory authority"
-# Not a setting: every process that sees an org's tokens reads its rows and fetches each
-# row's key set, so one org's rows stay few.
+# Every process that sees an org's tokens reads its rows and fetches each row's key set,
+# so one org's rows stay few.
+# not a setting: org.issuers.set's description and security.md state the number
 MAX_PER_ORG = 20
 
 _COLUMNS = "org, issuer, jwks_url, audiences, enabled, version"
@@ -71,12 +73,17 @@ def _count_orgs(n: int) -> None:
     metrics.record_org_issuer_orgs(n)
 
 
+_ROWS_CACHE: TtlCache[str, tuple[OrgIssuer, ...]] = TtlCache(
+    lambda: settings.org_identity_cache_s,
+    name="auth.org_issuers",
+    maxsize=lambda: settings.org_identity_cache_orgs,
+)
 _STORE = org_rows.OrgRows(
     "token issuers",
     rows_sql=_ROWS,
     enabled_orgs_sql=_ENABLED_ORGS,
     make=_issuer,
-    cache_name="auth.org_issuers",
+    cache=_ROWS_CACHE,
     gauge=_count_orgs,
 )
 rows = _STORE.rows

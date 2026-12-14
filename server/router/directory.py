@@ -1686,21 +1686,17 @@ async def update_configuration(
     expected: Control,
 ) -> Attaching:
     """Reserve acceptance and configured placements in one bounded directory commit."""
+    held_pair = (expected.values.get("current_fp"), expected.values.get("next_fp"))
     try:
-        current, pending = fingerprints.configuration_pair(
-            expected.values.get("current_fp"), expected.values.get("next_fp"), target, action
-        )
+        current, pending = fingerprints.configuration_pair(*held_pair, target, action)
     except fingerprints.ConfigurationRefused as error:
         raise OperatorRefused(error.reason) from None
     accepted = [value for value in (current, pending) if value is not None]
     if reason := fingerprints.suffix_refusal(
-        accepted,
-        cell_state.normalise_host(settings.org_host_suffix),
-        held=[expected.values.get("current_fp"), expected.values.get("next_fp")],
+        accepted, cell_state.normalise_host(settings.org_host_suffix), held=held_pair
     ):
         raise OperatorRefused(reason)
     desired_orgs = _reserved(accepted)
-    held_pair = (expected.values["current_fp"], expected.values["next_fp"])
     prior_orgs = _reserved([value for value in held_pair if value is not None])
     named = sorted({*desired_orgs, *prior_orgs})
     _refuse_long(named)

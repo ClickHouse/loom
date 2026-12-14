@@ -32,22 +32,18 @@ class OrgRows[T]:
         rows_sql: str,
         enabled_orgs_sql: str,
         make: Callable[[Any], T],
-        cache_name: str,
+        cache: TtlCache[str, tuple[T, ...]],
         gauge: Callable[[int], None],
     ) -> None:
-        """`rows_sql` reads one org's rows ($1), `enabled_orgs_sql` the orgs with an enabled
-        row; `make` builds a row, `gauge` records the set's size, and `what` names the
-        rows in a 503's message."""
+        """`rows_sql` reads one org's rows ($1) into `cache`, `enabled_orgs_sql` the orgs
+        with an enabled row; `make` builds a row, `gauge` records the set's size, and
+        `what` names the rows in a 503's message."""
         self._what = what
         self._rows_sql = rows_sql
         self._enabled_orgs_sql = enabled_orgs_sql
         self._make = make
         self._gauge = gauge
-        self.cache: TtlCache[str, tuple[T, ...]] = TtlCache(
-            lambda: settings.org_identity_cache_s,
-            name=cache_name,
-            maxsize=lambda: settings.org_identity_cache_orgs,
-        )
+        self.cache = cache
         self.index: PolledCopy[frozenset[str]] = PolledCopy(
             f"org {what} index", self._read_enabled_orgs, log
         )
