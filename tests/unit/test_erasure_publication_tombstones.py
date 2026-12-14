@@ -204,8 +204,8 @@ async def test_correction_insert_waits_for_erasure(monkeypatch):
     waited = []
 
     @asynccontextmanager
-    async def fenced_many(names, *, ch=None, wait_s=0.0):
-        waited.append(names)
+    async def fenced_many(names, *, slots=(), ch=None, wait_s=0.0):
+        waited.append(slots)
         await released.wait()
         yield lambda uncertain: None
 
