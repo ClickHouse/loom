@@ -32,6 +32,7 @@ from concurrent.futures import Future
 from types import TracebackType
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
+from loom._logging import logger
 from loom.agent import Agent
 from loom.retry import RetryPolicy
 from loom.run import _ACTIVE_RUN, RunClient, RunScope
@@ -429,12 +430,17 @@ class SyncRunScope:
         scope = self._scope
         turn = scope._opened(self._owner._run(scope._client.begin(**scope._begin_kwargs)))
         # Set in this thread before the turn report, which copies its context and so carries
-        # the run's label. A report that does not return (a timeout) leaves no exit to
-        # unset it, so it is unset here.
+        # the run's label.
         self._token = _ACTIVE_RUN.set(scope)
         try:
             self._owner._run(turn)
+        except Exception as e:  # noqa: BLE001 — the turn report never fails the block
+            # A report past `call_timeout_s` finishes on the loop, or fails there.
+            logger.warning(
+                "run.progress: run %s entered without its turn report: %r", scope.run_id, e
+            )
         except BaseException:
+            # An interrupt fails the entry, which no exit follows: unset the run here.
             _ACTIVE_RUN.reset(self._token)
             self._token = None
             raise

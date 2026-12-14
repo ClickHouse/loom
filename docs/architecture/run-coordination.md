@@ -5,9 +5,10 @@ branch and head it works on, whether a turn is open, a prompt waiting on the per
 what it is doing and when it last did anything. `loom.run_state` holds it, one row a run
 begun with `run.begin`. Readers of the run's namespace read it with `run.get`, which
 computes a state label from it, and nothing outside the namespace reads it. This page
-describes the table, the version rule every write follows, how the state is computed,
-the erasure of the rows and how two builds serve the table side by side. What a caller
-sends and reads is in [live state](../features/runs.md#live-state).
+describes the table, the version rule every write follows, how a call names its run,
+how the state is computed, the erasure of the rows and how two builds serve the table
+side by side. What a caller sends and reads is in
+[live state](../features/runs.md#live-state).
 
 ## Tables
 
@@ -22,7 +23,8 @@ report and every begin reads one run by its whole key under `FINAL`, which reads
 granule of each part. Over 100,000 rows in five parts, a point read read 1,487 rows and
 59 KB at 256 against 54,894 rows and 2.25 MB at 8192
 (`bench/run_coordination_seed.py --point-reads`). Rows expire 30 days after their last write,
-and no read relies on the expiry: every read filters status and time itself. A bloom
+and no read relies on the expiry: a read of one run is a point read by its key, takes the
+run's status from its run row, and leaves to `state_of` how recent its reports are. A bloom
 index on `repo_id` lets a read across namespaces find the runs of one repository under
 `FINAL`. Engine, TTL and erasure are listed with the other run tables in
 [storage layout](storage-layout.md#runs-tasks-and-leases).
@@ -80,9 +82,9 @@ A begin or a report that names a Loom task id (a UUID) also stores the task's in
 `task_inbox` when the writer may read the task (`task_inbox_of`), so a later read of the
 task is a read by its whole key `(org, inbox, task_id)`. A begin or a report reads the
 task only when the run's `task_id` changes, never on a retry or a poll. A begin reads
-it, and resolves a repository the run does not have yet, after the stored row and
-outside its sequential scope; a begin that opens a new run row reads no stored row, so
-it starts them at once. Any other `task_id` stores `''`.
+it, and resolves a repository the run does not have yet, concurrently, after the stored
+row and outside its sequential scope; a begin that opens a new run row reads no stored
+row, so it starts them at once. Any other `task_id` stores `''`.
 
 Free text is cleaned before it is stored: `clean` in `server/tasks/domain/run_text.py`
 drops control characters, replaces every credential-shaped span with `[redacted]`
@@ -91,10 +93,11 @@ limit, so a cut never leaves half a credential. `masked` in `server/tasks/app/ru
 then stores a text (`doing`, `last_action`) that a blacklist pattern of the namespace
 matches as `''`, counts the hit and names the field in the answer's `skipped`. The names a
 run reports (`branch`, `task_id`, and the `owner/name` a repository reference spells) go
-through `clean` alone: an emptied branch or task would leave a run nobody can place. The run row's own texts go through
-`masked` too, with nothing named: each requirement's text a `run.begin` sends, the
-`done` and `dropped` texts of a `run.complete` summary, and the items a session brief
-adds to the summary (`_begin_texts`, `_close_summary` and `fill_summary_from_brief` in
+through `clean` alone: an emptied branch or task would leave a run nobody can place. The
+run row's own texts go through `masked_texts`, which stores them as `masked` does and
+names nothing: each requirement's text a `run.begin` sends, the `done` and `dropped`
+texts of a `run.complete` summary, and the items a session brief adds to the summary
+(`_begin_texts`, `_close_summary` and `fill_summary_from_brief` in
 `server/tasks/app/run.py`); a `dropped` item so emptied is left out.
 
 ### The version rule
@@ -123,9 +126,13 @@ report makes four.
 `run.progress` draws a rate-limit bucket of its own (`run.progress` in
 `server/core/ratelimit.py`): by default 50 reports a second for a namespace and 150 for
 an org, so reports never spend the `default` bucket a run's begin and close draw from.
-One replica with its own Keeper served 250 reports a second at p99 348 ms; at 500 a
-second its ClickHouse connection pool, which every op on the replica shares, ran out and
-answered 503 `OVERLOADED` (`bench/run_coordination_seed.py --progress-rate`).
+A report costs ClickHouse about 16 ms of CPU, 15 of them the two `FINAL` point reads
+(8 ms the live state's, 7 the run row's). On one 32-core host running ClickHouse with every
+table replicated and its own Keeper, the server and the load, 250 reports a second
+answered at p99 361 ms. At 500 a second ClickHouse took about 18 of the cores, its
+statements slowed from p50 17 ms to 72 ms, and the server answered 503 `OVERLOADED` as its
+connection pool ran out (`bench/run_coordination_seed.py --progress-rate`): that rate needs
+ClickHouse CPU beyond such a host, which a second server on it does not add.
 
 A report computed from a row older than a begin or a close has a version below it, so
 under `FINAL` the lifecycle row stands whatever the insert order: a late report cannot
@@ -158,6 +165,24 @@ never chose, the run's `environment` as its client, and the caller's principal a
 the run's state owns it from then on. The seeded row starts at version 0 with no
 signal, since the run row read carries neither, so the report writes it at 1 (the gap is
 0 before a run's first signal): any begin or close takes the clock and stands above it.
+
+## How a call names its run
+
+`run.progress` acts on the run its `run_id` names in the call's namespace (`resolve_run`
+in `server/tasks/app/run_resolve.py`). A `run_id` of `-` or blank is refused (422): the
+`X-Loom-Run-Id` header labels a call's ledger rows and never names the run a report
+writes. The run row is read with sequential consistency, so a run begun a moment ago on
+another replica is found, and the live-state row is read beside it under the same scope.
+
+A run id is an address, and every run the caller cannot reach answers 404 with one
+message, never 403, so an answer never confirms that such a run exists:
+
+- no run of that id in the call's namespace (the transport admitted the caller there as
+  a writer, so a run of another namespace is one of these);
+- a run outside a narrowed token's read scope (`_run_in_scope` in
+  `server/tasks/app/run.py`);
+- an MCP session's run or a curator's (`is_session_run_id`, `is_curator_run_id`), which
+  the server opens and which has no live state; their ids are refused before any read.
 
 ## States
 
@@ -234,7 +259,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on.
 - `server/tasks/domain/repo_ref.py`, `server/tasks/app/repo_ref.py` — the repository
   reference.
-- `server/tasks/domain/run_text.py`, `server/tasks/app/run_text.py` — `clean`, `masked`.
+- `server/tasks/domain/run_text.py`, `server/tasks/app/run_text.py` — `clean`, `masked`,
+  `masked_texts`.
 - `server/erasure/store/steps_ledgers.py` — `delete_run_ledger_by_namespace`,
   `delete_run_ledger_by_user`, `delete_run_ledger_by_session`.
 

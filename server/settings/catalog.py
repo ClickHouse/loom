@@ -7918,10 +7918,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "profile_schema.get": 50,
     # One synchronous insert.
     "profile_schema.set": 100,
-    # The run row's point read and, for a run that exists, its live state's (sequentially
-    # consistent), concurrent with a task read for a Loom task id; then the two inserts,
-    # concurrent.
-    "run.begin": 200,
+    # For a sent run id, its Keeper claim and the run row's read; then the run row's insert
+    # beside its live state's write, then the claim's release. For a run that exists, that
+    # write reads the live state (sequentially consistent), then, concurrently, a new Loom
+    # task id's task (org-wide, sequentially consistent) and a new repository's registry
+    # entry, then inserts. A re-begin naming a new task: p99 136 to 213 ms on a replicated
+    # table.
+    "run.begin": 250,
     # Two grouped reads of one item's range of the receipts, pruned by the window, then
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
@@ -7932,9 +7935,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.grade": 800,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
-    # concurrent; two Keeper transactions each), then one batched insert. On one replica
-    # with its own Keeper, p99 was 134 ms at 50 reports a second on one namespace and
-    # 348 ms at 250 a second over ten (bench/run_coordination_seed.py --progress-rate).
+    # concurrent; two Keeper transactions each), then one batched insert. With every table
+    # replicated and its own Keeper, p99 was 127 ms at 50 reports a second on one namespace
+    # and 361 ms at 250 a second over ten (bench/run_coordination_seed.py --progress-rate).
     "run.progress": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's

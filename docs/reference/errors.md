@@ -1005,10 +1005,6 @@ Raised in `server/code/app/repo_admin.py`.
 
 Raised in `server/identity/app/grants.py`, `server/identity/app/invites.py`, `server/identity/app/namespace_membership.py`.
 
-#### `RUN_REQUIRED`
-
-HTTP 422, raised as `server.core.errors.RunRequiredError`. 422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this namespace: pass run_id. Category `input`, retryable: no.
-
 #### `SANDBOX_UNAVAILABLE`
 
 Raised in `server/code/app/repo_admin.py`.

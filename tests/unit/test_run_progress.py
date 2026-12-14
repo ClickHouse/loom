@@ -5,7 +5,6 @@ records, and the rate-limit bucket reports draw."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -16,7 +15,6 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import NotFoundError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.memory.app import blacklist_guard
-from server.observability.run_context import claimed_run_var
 from server.tasks.api.models_run import RunProgressInput
 from server.tasks.app import run_progress
 from tests.unit.ch_fake import RecordingCH, server_error
@@ -33,9 +31,8 @@ TASKS = {
 
 
 @pytest.fixture(autouse=True)
-def _caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _caller(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ana reports, no blacklist pattern matches, and she reads namespace `n` alone."""
-    token = claimed_run_var.set("")
     monkeypatch.setattr(run_progress, "label_actor", lambda: ANA)
     monkeypatch.setattr(run_progress, "source_class_for", lambda **kw: kw["default"])
 
@@ -51,8 +48,6 @@ def _caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(run_progress, "own_actor_spellings", spellings)
     monkeypatch.setattr(blacklist_guard, "find_match", no_match)
     monkeypatch.setattr(run_progress, "_readable", readable)
-    yield
-    claimed_run_var.reset(token)
 
 
 def _ledger(status: str = "active", **over: Any) -> dict[str, Any]:

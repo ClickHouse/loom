@@ -644,12 +644,9 @@ async def _bind_context_and_policy(
     # body's `run_id` (which would filter the read to the run's own rows).
     # Bound to this request's context; the ledger rows (agent_events,
     # memory_exposures) fall back to it.
-    from server.observability.run_context import set_claimed_run, set_ledger_run
+    from server.observability.run_context import set_ledger_run
 
     set_ledger_run(request.headers.get("X-Loom-Run-Id") or "")
-    # The same header as a claim on the caller's run, for an op that resolves its run
-    # without a body run_id (`run_resolve`).
-    set_claimed_run(request.headers.get("X-Loom-Run-Id") or "")
     # The coding-agent plugins name the checkout's repository and their client: a memory
     # the repository's instruction file already carries for that client is not served.
     set_request_repo(request.headers.get("X-Loom-Repo"))

@@ -103,36 +103,37 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     run from its own person, or from any writer for a service run; the rest are named in
     `skipped`. A run begun before its namespace's server wrote live state gets its row
     from the report (the first writer owns it)."""
-    org, ns = input.org, input.namespace
+    org, ns, run_id = input.org, input.namespace, clean_run_id(input.run_id)
     ch = get_client()
     with own_write_reads():
-        resolved, stored = await asyncio.gather(
-            resolve_run(org, ns, input.run_id),
-            state_store.fetch_state(ch, org, ns, clean_run_id(input.run_id)),
+        run, stored = await asyncio.gather(
+            resolve_run(org, ns, run_id),
+            state_store.fetch_state(ch, org, ns, run_id),
             return_exceptions=True,
         )
     # Both reads have ended: a run the caller cannot reach answers as missing before a
     # failed state read.
-    if isinstance(resolved, BaseException):
-        raise resolved
+    if isinstance(run, BaseException):
+        raise run
     if isinstance(stored, BaseException):
         raise stored
     reported = {f: v for f in STATE_FIELDS if (v := getattr(input, f)) is not None}
-    out = RunProgressOutput(run_id=resolved.run_id)
+    out = RunProgressOutput(run_id=run_id)
     if stored is not None:
         out.live_signal_at = _iso(stored.get("live_signal_at"))
     if not reported:
         return out
-    refusal = await _refusal(org, str(resolved.row.get("status") or ""), stored)
+    status = str(run.get("status") or "")
+    refusal = await _refusal(org, status, stored)
     metrics.record_run_progress(part="state", accepted=not refusal)
     if refusal:
         out.skipped = [f"{f}: {refusal}" for f in reported]
         return out
     now = naive_utc_now_ms()
-    base = stored if stored is not None else _seed(resolved.row, now)
+    base = stored if stored is not None else _seed(run, now)
     changes, out.skipped = await _changes(org, ns, reported, base)
     row, older = merge_progress(base, changes, now, signal_seq=input.signal_seq)
-    row["status"] = str(resolved.row.get("status") or "active")
+    row["status"] = status
     await state_store.insert_state(ch, row)
     out.skipped += older
     out.state_recorded = True

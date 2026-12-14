@@ -21,9 +21,11 @@ after.
 `--senders K` sends the reports from K processes: one Python process starts a few
 hundred reports a second at most, and `send_lag_p99_ms` says when the senders, not the
 server, set the rate. A report past a rate-limit bucket (the namespace's or the org's,
-of the `run.progress` class: 50 and 150 a second) answers 429 and counts under `errors`;
-raise the org's and the namespaces' buckets with `POST /v1/admin/ratelimit.set` to
-measure the op rather than the limiter.
+of the `run.progress` class: 50 and 150 a second) answers 429 and counts under `errors`,
+as does one past the org's share of `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` in one server
+process; raise the org's and the namespaces' buckets with
+`POST /v1/admin/ratelimit.set` and the org's cap with `POST /v1/admin/tenant_inflight.set`
+to measure the op rather than the limits.
 
 Free: no provider is called. The rows land under the org `--org` (default
 `run-coord-<run>`, one per run), and nothing is deleted, so point it at a private

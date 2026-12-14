@@ -211,20 +211,13 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
     }
 
 
-async def _masked_texts(org: str, namespace: str, texts: Sequence[tuple[str, int]]) -> list[str]:
-    """Each `(text, limit)` as a run stores it (`run_text.masked`): cleaned and cut, and ''
-    when a blacklist pattern of `namespace` matches it."""
-    out, _ = await run_text.masked(org, namespace, {str(i): t for i, t in enumerate(texts)})
-    return [out[str(i)] for i in range(len(texts))]
-
-
 async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
     """The summary and requirements a begin writes: the summary the run's row holds, and
     the requirements sent, their texts masked, else the stored ones (a begin that sends
     none clears none)."""
     requirements = str(prior.get("requirements") or "[]")
     if input.requirements:
-        texts = await _masked_texts(
+        texts = await run_text.masked_texts(
             input.org, input.namespace, [(r.text, REQUIREMENT_CHARS) for r in input.requirements]
         )
         requirements = requirements_json(
@@ -239,7 +232,7 @@ async def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str
     run may have filled it)."""
     if input.summary is None:
         return str(existing.get("summary") or "")
-    done, *dropped = await _masked_texts(
+    done, *dropped = await run_text.masked_texts(
         input.org,
         input.namespace,
         [(input.summary.done, DONE_CHARS), *((d, DROPPED_CHARS) for d in input.summary.dropped)],
@@ -1319,7 +1312,7 @@ async def fill_summary_from_brief(
         row = await runs_store.fetch_run(ch, org, namespace, run_id, versioned=True)
     if row is None or not _run_in_scope(row):
         return False
-    texts = await _masked_texts(
+    texts = await run_text.masked_texts(
         org, namespace, [*((d, DONE_CHARS) for d in done), *((d, DROPPED_CHARS) for d in dropped)]
     )
     summary = brief_summary(str(row.get("summary") or ""), texts[: len(done)], texts[len(done) :])

@@ -1,12 +1,11 @@
 """The SDK's run live state: `RunClient.begin` and `RunClient.progress` send only the
 fields given, and a run scope opens its turn once on entry, in the async and the blocking
-form, without a failed report ever failing the block, and without an interrupted one
-leaving the scope bound as the active run."""
+form, without a failed, cancelled or slow report ever failing the block, and without an
+interrupted one leaving the scope bound as the active run."""
 
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 from typing import Any
 
 import pytest
@@ -17,9 +16,12 @@ from loom.run import current_run
 class _Transport:
     session_protection = None
 
-    def __init__(self, *, progress_error: BaseException | None = None) -> None:
+    def __init__(
+        self, *, progress_error: BaseException | None = None, progress_stall_s: float = 0.0
+    ) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.progress_error = progress_error
+        self.progress_stall_s = progress_stall_s
 
     async def post(
         self, op_path: str, payload: dict[str, Any], idempotency_key: Any = None, **_: Any
@@ -27,6 +29,8 @@ class _Transport:
         self.calls.append((op_path, payload))
         if op_path == "/v1/run.progress" and self.progress_error is not None:
             raise self.progress_error
+        if op_path == "/v1/run.progress":
+            await asyncio.sleep(self.progress_stall_s)
         if op_path == "/v1/run.begin":
             return {"run_id": "run-1"}
         return {"run_id": payload.get("run_id", "")}
@@ -145,10 +149,44 @@ async def test_an_interrupted_turn_report_leaves_no_active_run() -> None:
     assert current_run() is None
 
 
-def test_an_interrupted_blocking_turn_report_leaves_no_active_run() -> None:
+def _blocking_block(t: _Transport, **agent: Any) -> list[str]:
+    """The block of a blocking scope runs bound to its run and completes it; the ops sent."""
+    with SyncAgent("o", "n", "ag", base_url="http://x", api_key="k", **agent) as sa:
+        sa._agent.transport = t  # type: ignore[assignment]
+        with sa.run_scope(goal="g") as run:
+            assert current_run() is run
+        assert current_run() is None
+    return [o for o, _ in t.calls]
+
+
+def test_a_cancelled_blocking_turn_report_never_fails_the_block() -> None:
     t = _Transport(progress_error=asyncio.CancelledError())
+    assert _blocking_block(t)[-1] == "/v1/run.complete"
+    assert t.bodies("/v1/run.complete")[0]["status"] == "completed"
+
+
+def test_a_blocking_turn_report_past_the_call_timeout_never_fails_the_block() -> None:
+    t = _Transport(progress_stall_s=0.5)
+    ops = _blocking_block(t, call_timeout_s=0.05)
+    assert ops == ["/v1/run.begin", "/v1/run.progress", "/v1/run.complete"]
+    assert t.bodies("/v1/run.complete")[0]["status"] == "completed"
+
+
+def test_an_interrupted_blocking_turn_report_leaves_no_active_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t = _Transport()
     with SyncAgent("o", "n", "ag", base_url="http://x", api_key="k") as sa:
         sa._agent.transport = t  # type: ignore[assignment]
-        with pytest.raises(concurrent.futures.CancelledError), sa.run_scope(goal="g"):
+        run_on_loop = sa._run
+
+        def interrupted(coro: Any) -> Any:
+            if coro.__qualname__ != "RunScope.progress":
+                return run_on_loop(coro)
+            coro.close()
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(sa, "_run", interrupted)
+        with pytest.raises(KeyboardInterrupt), sa.run_scope(goal="g"):
             pass
         assert current_run() is None
