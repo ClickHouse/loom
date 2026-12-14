@@ -915,10 +915,11 @@ declaration list ends with the `code.outline` call for the rest.
 and Codex a `loom_code_rename_plan` call starts the hook too, which adds the
 files the checkout changed since the indexed commit (the committed part above
 and `git status`, untracked files included) to the call's `changed_paths`, so
-the plan never edits a file that differs locally. The hook approves the call
-as it rewrites it: the op is a read that edits nothing. A plan for another
-repository, a checkout whose changes cannot be told, or more than 5,000 paths
-runs as sent.
+the plan never edits a file that differs locally, and names the checkout's
+namespace on a call that names none. The hook approves the call as it
+rewrites it: the op is a read that edits nothing. A plan for another
+repository, a checkout whose changes cannot be told, more than 5,000 paths or
+a path the op refuses runs as sent.
 
 **Off switches.** `LOOM_CODE_SHUNT=off`, `local_first` /
 `LOOM_CODE_LOCAL_FIRST=on`, and `git config loom.codeShunt off` (or

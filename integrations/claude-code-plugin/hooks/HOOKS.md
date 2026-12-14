@@ -1120,12 +1120,16 @@ in.
 --untracked-files=all --ignored=no` (a renamed file under both its paths),
   so the plan never edits a file that differs locally. The output is
   `permissionDecision: "allow"` with `updatedInput`, which also approves the
-  call: the op is a read that edits nothing. The call runs as sent when its
-  `namespace` or `org` names another repository than the checkout's, when the
-  checkout's changes cannot be told (no base both sides hold, over 20,000
+  call: the op is a read that edits nothing. A call that names no
+  `namespace` also gets the checkout's `org` and `namespace`, since the server
+  fills them from the connection only on the plugin's own entry: the plan and
+  its changed files are then of one repository. The call runs as sent when
+  its `namespace` or `org` names another repository than the checkout's, when
+  the checkout's changes cannot be told (no base both sides hold, over 20,000
   files in the checkout's diff or 5,000 in the server's list, a `git status`
-  with no answer in time) and when the union is over 5,000 paths, the op's
-  cap; it records no event.
+  with no answer in time), when the union is over 5,000 paths, the op's cap,
+  and when the op would refuse one of its paths as not repository-relative
+  (empty, absolute, drive-led or with a `..` segment); it records no event.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off,
   and a rename plan runs as sent.

@@ -52,7 +52,7 @@ that needs no thought. Catch these:
 | Rename a symbol by **editing each reference** | `code.rename_plan` with `name` and `new_name` (the code hook adds the files your checkout changed as `changed_paths`) | a git-apply diff of every reference the index binds, plus the sites it could not bind; files in `changed_paths` are never edited |
 | Draw **callers, a change or modules** for the user | `code.diagram` with `kind` (`calls`, `change`, `module`, or `service` for a `repo_group`) | a Mermaid diagram whose edges come only from index rows; paste `mermaid` unchanged in a mermaid code block |
 | Read **every file in a directory** | `code.read` with `prefix` and `token_budget`; `count_only=true` sizes it first | one bundle within the budget: whole files when they fit, else every file's outline plus the most-called bodies |
-| Search or find callers **across several repositories** | `code.search`, `code.callers` or `code.impact` with `repo_group` in place of `namespace` | one call over the group's member repositories; `code.repos` lists the groups each repository is in |
+| Search or find callers **across several repositories** | `code.search` with `repo_group` (in place of `namespaces`); `code.callers` or `code.impact` with `repo_group` and `namespace` set to a member | one call over the group's member repositories; `code.repos` lists the groups each repository is in |
 | Work in an **unindexed repo or branch** | plain grep/rg — loom cedes this | no index, no answer; the abstentions will tell you |
 
 ## Reading a result

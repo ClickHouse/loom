@@ -1,6 +1,7 @@
 // A call of the Loom rename-plan tool runs with the files the checkout
 // changed since the indexed commit added to its `changed_paths`, which the
-// plan never edits (lib/code-policy.mjs fillRenamePlan). Real git
+// plan never edits, and with the checkout's org and namespace when it names
+// none (lib/code-policy.mjs fillRenamePlan). Real git
 // repositories in a temp directory, a stub server for code.changed_paths, the
 // policy called in process, and the entry run as Claude Code and Codex start
 // it, Codex with the payload it was recorded handing the hook.
@@ -131,7 +132,12 @@ test("a rename plan runs with the checkout's committed, modified and untracked f
     for (const cwd of [dir, path.join(dir, "new dir")]) {
       assert.deepEqual(await plan(cwd, input), {
         action: "rewrite",
-        input: { ...input, changed_paths: [".gitignore", "a.py", "b.py", "c.py", "new dir/d.py", "z.py"] },
+        input: {
+          ...input,
+          org: "o",
+          namespace: "code-x",
+          changed_paths: [".gitignore", "a.py", "b.py", "c.py", "new dir/d.py", "z.py"],
+        },
         events: [],
         decision: "allow",
       });
@@ -146,7 +152,7 @@ test("a clean checkout at the indexed commit sends the caller's list as given, a
   await session(t, dir, sha, {}, async () => {
     assert.deepEqual(await plan(dir, { name: "a", new_name: "b" }), {
       action: "rewrite",
-      input: { name: "a", new_name: "b", changed_paths: [] },
+      input: { name: "a", new_name: "b", org: "o", namespace: "code-x", changed_paths: [] },
       events: [],
       decision: "allow",
     });
@@ -224,6 +230,47 @@ test("a plan for another repository, a call outside an indexed checkout and a ho
   }
 });
 
+test("a plan that names no namespace is sent for the checkout's repository, the org it names kept", async (t) => {
+  const { dir, sha } = repository(t);
+  fs.writeFileSync(path.join(dir, "a.py"), "def a():\n    return 6\n");
+  await session(t, dir, sha, {}, async () => {
+    // The server would fill neither from a connection the checkout does not bind.
+    assert.deepEqual((await plan(dir, { name: "a", new_name: "b" }, "codex")).input, {
+      name: "a",
+      new_name: "b",
+      org: "o",
+      namespace: "code-x",
+      changed_paths: ["a.py"],
+    });
+    const named = await plan(dir, { name: "a", new_name: "b", org: "o" });
+    assert.deepEqual([named.input.org, named.input.namespace], ["o", "code-x"]);
+  });
+});
+
+test("a changed path the op would refuse runs the plan as sent", async (t) => {
+  const { dir, sha } = repository(t);
+  await session(t, dir, sha, {}, async () => {
+    // Untracked files git lists that the op refuses as not repository-relative.
+    for (const name of ["c:notes.txt", "C:\\Users\\x\\out.txt", " ", "\x1c"]) {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, "x\n");
+      assert.equal(await plan(dir, { name: "a", new_name: "b" }), ALLOW, JSON.stringify(name));
+      fs.rmSync(file);
+    }
+    // So does one of the caller's own: the op then names it at its own index.
+    for (const given of ["/abs.py", "../up.py", "src/../x.py", ".\\..\\x.py", ""]) {
+      const input = { name: "a", new_name: "b", changed_paths: ["a.py", given] };
+      assert.equal(await plan(dir, input), ALLOW, JSON.stringify(given));
+    }
+    // A path the op reads as repository-relative once trimmed is sent as git lists it.
+    fs.writeFileSync(path.join(dir, " lead.py"), "x\n");
+    assert.deepEqual((await plan(dir, { name: "a", new_name: "b", changed_paths: ["./b.py"] })).input.changed_paths, [
+      " lead.py",
+      "./b.py",
+    ]);
+  });
+});
+
 test("the entry gives Claude Code and Codex the filled input with the allow decision", async () => {
   const session = await indexedSession({});
   try {
@@ -239,7 +286,7 @@ test("the entry gives Claude Code and Codex the filled input with the allow deci
     };
     const expected =
       '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",' +
-      '"updatedInput":{"name":"f0","new_name":"f1","changed_paths":["src/a.h"]}}}\n';
+      '"updatedInput":{"name":"f0","new_name":"f1","org":"o","namespace":"code-x","changed_paths":["src/a.h"]}}}\n';
     for (const [args, input] of [
       [["PreToolUse"], claude],
       [["PreToolUse", "codex"], payload("codex", "mcp-rename-plan", session.dir)],

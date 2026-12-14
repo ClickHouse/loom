@@ -674,16 +674,34 @@ function judgeToolCall(call) {
   return { action: "allow", events: [event], scope };
 }
 
+// The server refuses a whole rename plan for one changed path that is not
+// repository-relative (server/code/app/rename/handler.py changed_paths): an
+// empty path, one that starts with `/` or a drive (`c:`), holds a NUL or has a
+// `..` segment, once its ends are trimmed, `\` is read as `/` and each leading
+// `./` is dropped. PY_SPACE trims what Python's str.strip() does and U+FEFF
+// too, which can only make a call run as sent.
+const PY_SPACE = /^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g;
+
+function repoRelative(raw) {
+  let rel = raw.replace(PY_SPACE, "").replaceAll("\\", "/");
+  while (rel.startsWith("./")) rel = rel.slice(2);
+  return Boolean(rel) && !/^(\/|[A-Za-z]:)/.test(rel) && !rel.includes("\0") && !rel.split("/").includes("..");
+}
+
 /**
  * A call of the Loom rename-plan tool (`call.rename_plan.input`, its input),
  * run with the checkout's changed files in its `changed_paths`, which the plan
  * never edits: the files committed since the indexed commit (localChanges) and
  * the working tree's changes, untracked files included (worktreeChanges), with
- * the caller's own, sorted. It runs as asked outside an indexed checkout, with
- * the hook off, for a plan that names another repository than the checkout's,
- * where the changed files cannot be told (no base both sides hold, more files
- * than git lists here, no git answer in time) and when they are more than the
- * op takes. No event: the hook judged no read or search.
+ * the caller's own, sorted. A call that names no namespace is sent with the
+ * checkout's org and namespace, as the server fills them only on a connection
+ * bound to the checkout, so the plan and its changed files are of one
+ * repository. It runs as asked outside an indexed checkout, with the hook
+ * off, for a plan that names another repository than the checkout's, where
+ * the changed files cannot be told (no base both sides hold, more files than
+ * git lists here, no git answer in time), when they are more than the op
+ * takes and when the op would refuse one of them (repoRelative). No event:
+ * the hook judged no read or search.
  */
 async function fillRenamePlan(call, ctx) {
   const { input } = call.rename_plan;
@@ -697,10 +715,11 @@ async function fillRenamePlan(call, ctx) {
   if (!worktree) return ALLOW;
   const given = Array.isArray(input.changed_paths) ? input.changed_paths.map(String) : [];
   const paths = [...new Set([...state.committed, ...worktree, ...given])].sort();
-  if (paths.length > RENAME_CHANGED_PATHS_MAX) return ALLOW;
+  if (paths.length > RENAME_CHANGED_PATHS_MAX || !paths.every(repoRelative)) return ALLOW;
+  const scope = { org: input.org || repo.org, namespace: repo.namespace };
   // Allowed: a rewrite with no decision can be refused in auto mode, and Codex
   // 0.177.3 was recorded applying the input only with one. The plan edits nothing.
-  return { action: "rewrite", input: { ...input, changed_paths: paths }, events: [], decision: "allow" };
+  return { action: "rewrite", input: { ...input, ...scope, changed_paths: paths }, events: [], decision: "allow" };
 }
 
 /**

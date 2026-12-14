@@ -5,7 +5,6 @@ import asyncio
 import json
 import re
 from pathlib import Path
-from typing import get_args
 from unittest.mock import patch
 
 import pytest
@@ -401,30 +400,28 @@ def test_the_skill_applies_a_rename_plan_by_the_fields_the_plan_serves():
 def test_the_primer_bundle_sends_what_code_read_takes_and_reads_what_it_serves():
     """The session-start hook asks code.read for a count, then a bundle, of the whole
     repository within a budget the request schema takes, at most what the primer's
-    text can hold at 4 characters a token, and prints the bundle's summary and files."""
+    text can hold at 4 characters a token. tests/session-start.test.mjs asserts that it
+    sends the fixture's requests and reads its replies, an outlined file among them."""
     lib = (_PLUGIN / "lib/session-start.mjs").read_text()
     least, most = _js_number(lib, "PRIMER_BUNDLE_MIN"), _js_number(lib, "PRIMER_BUNDLE_MAX")
     assert least == bundle.MIN_BUDGET < most <= bundle.HTTP_MAX
     assert most * max(CHARS_PER_TOKEN.values()) == _js_number(lib, "PRIMER_TEXT_MAX")
-    hook = (_PLUGIN / "hooks/loom-session-start.mjs").read_text()
-    asked = re.search(r"async function primerBundle\(.*?\n\}\n", hook, re.S)
-    assert asked
-    for sent in ('prefix: ""', "token_budget: budget", "count_only: true", "consumer: "):
-        assert sent in asked.group(0), sent
-    for budget in (least, most):
-        for count_only in (True, False):
-            CodeReadInput(
-                org="o",
-                namespace="n",
-                prefix="",
-                token_budget=budget,
-                count_only=count_only,
-                consumer="claude-code-session-start",
-            )
-    assert {"bundle", "counts"} <= CodeReadOutput.model_fields.keys()
-    assert {"fits", "total_tokens"} <= CountBlock.model_fields.keys()
-    assert {"summary", "files"} <= BundleBlock.model_fields.keys()
-    assert {"path", "mode", "text"} <= BundleFile.model_fields.keys()
-    # The block marks an outline by the mode the bundle serves it as.
-    assert '"outline"' in lib
-    assert "outline" in get_args(BundleFile.model_fields["mode"].annotation)
+    wire = json.loads((_FIXTURES / "code-query-wire.json").read_text())["primer_bundle"]
+    count, read = wire["count"], wire["bundle"]
+    for leg in (count, read):
+        assert leg["request"].keys() <= CodeReadInput.model_fields.keys()
+        assert leg["response"].keys() <= CodeReadOutput.model_fields.keys()
+        for budget in (least, most):
+            CodeReadInput.model_validate({**leg["request"], "token_budget": budget})
+    asked = CodeReadInput.model_validate(count["request"])
+    assert asked.count_only and asked.prefix == ""
+    assert count["request"] == {**read["request"], "count_only": True}
+    assert not CodeReadInput.model_validate(read["request"]).count_only
+    counts = count["response"]["counts"]
+    assert counts.keys() <= CountBlock.model_fields.keys()
+    assert CodeReadOutput.model_validate(count["response"]).counts is not None
+    served = read["response"]["bundle"]
+    assert served.keys() <= BundleBlock.model_fields.keys()
+    assert all(f.keys() <= BundleFile.model_fields.keys() for f in served["files"])
+    block = CodeReadOutput.model_validate(read["response"]).bundle
+    assert block is not None and {f.mode for f in block.files} == {"full", "outline"}

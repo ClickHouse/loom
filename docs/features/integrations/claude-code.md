@@ -3059,11 +3059,13 @@ carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays
 A `loom_code_rename_plan` call starts the shunt too. The call runs with the files the
 checkout changed since the indexed commit added to its `changed_paths`: the committed part
 above, and `git status` with untracked files, so the plan never edits a file that differs
-locally. The hook approves the call as it rewrites the input
-(`permissionDecision: "allow"` with `updatedInput`): the op is a read that edits nothing.
-A plan whose `namespace` or `org` names another repository runs as sent, as does one in a
-checkout whose changes cannot be told (`index_base_unknown`, `base_diff_capped`) or one
-whose list would pass the op's 5,000 paths. Apply the plan by running its `patch_command`.
+locally. A call that names no `namespace` also gets the checkout's `org` and `namespace`,
+so the plan and its changed files are of one repository. The hook approves the call
+as it rewrites the input (`permissionDecision: "allow"` with `updatedInput`): the op is a
+read that edits nothing. A plan whose `namespace` or `org` names another repository runs as
+sent, as does one in a checkout whose changes cannot be told (`index_base_unknown`,
+`base_diff_capped`), one whose list would pass the op's 5,000 paths and one with a path the
+op refuses as not repository-relative. Apply the plan by running its `patch_command`.
 
 ### Turning it off
 

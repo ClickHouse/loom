@@ -2700,10 +2700,19 @@ function committedCheckout(t) {
   return { ...box, head: git("rev-parse", "HEAD") };
 }
 
+// The count and bundle code.read requests the primer sends and the replies it
+// reads, which tests/unit/test_plugin_code_query_contract.py checks against the
+// server's wire models.
+const PRIMER_WIRE = JSON.parse(
+  fs.readFileSync(new URL("./fixtures/code-query-wire.json", import.meta.url), "utf8"),
+).primer_bundle;
+
 /** A fake Loom whose index of x/y is at `head`, with `groups`, and whose
- *  code.read answers a count with `counts` and a bundle with `bundle`;
- *  `pack` and `answers` as fakeLoom's. */
-function bundleLoom(head, { counts, bundle, groups, delays, pack, answers = {} } = {}) {
+ *  code.read answers a count with `countReply` and a bundle with
+ *  `bundleReply`, by default the wire fixture's; `pack` and `answers` as
+ *  fakeLoom's. Its `reads` are the code.read bodies, in order. */
+function bundleLoom(head, { countReply, bundleReply, groups, delays, pack, answers = {} } = {}) {
+  const reads = [];
   const loom = fakeLoom({
     repos: { repos: [{ ...REPOS.repos[0], git_head: head }] },
     status: { git_head: head, ...(groups ? { groups } : {}) },
@@ -2712,24 +2721,20 @@ function bundleLoom(head, { counts, bundle, groups, delays, pack, answers = {} }
     answers: { ...answers, "code.read": () => read() },
   });
   let server;
-  const read = () => (server.bodies["code.read"].count_only ? { counts } : { bundle });
+  const read = () => {
+    reads.push(server.bodies["code.read"]);
+    if (reads.at(-1).count_only) return countReply || PRIMER_WIRE.count.response;
+    return bundleReply || PRIMER_WIRE.bundle.response;
+  };
   return loom.then((s) => {
     server = s;
-    return s;
+    return Object.assign(s, { reads });
   });
 }
 
-const BUNDLE = {
-  summary: "2 files whole, 40 tokens",
-  files: [
-    { path: "src/a.py", blob: "1", mode: "full", tokens: 20, text: "def a():\n    pass\n" },
-    { path: "src/b.py", blob: "2", mode: "full", tokens: 20, text: "def b():\n    pass\n" },
-  ],
-};
-
 test("the bundle is off by default: no code.read is asked", async (t) => {
   const { home, dir, head } = committedCheckout(t);
-  const loom = await bundleLoom(head, { counts: { fits: true, total_tokens: 40 }, bundle: BUNDLE });
+  const loom = await bundleLoom(head);
   t.after(loom.close);
   await startSession(loom.url, dir, home, { client: "codex" });
   assert.ok(loom.ops.includes("code.index_status"));
@@ -2739,46 +2744,37 @@ test("the bundle is off by default: no code.read is asked", async (t) => {
 test("a repository within the bundle budget is in the primer, less the files the checkout changed", async (t) => {
   const { home, dir, head } = committedCheckout(t);
   fs.writeFileSync(path.join(dir, "src", "b.py"), "def b():\n    return 1\n");
-  const loom = await bundleLoom(head, { counts: { fits: true, total_tokens: 40 }, bundle: BUNDLE });
+  const loom = await bundleLoom(head);
   t.after(loom.close);
   const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
   assert.match(
     out,
-    /\n\n# Loom code bundle: 2 files whole, 40 tokens\nread locally: src\/b\.py\n==> src\/a\.py <==\ndef a\(\):\n {4}pass\n/,
+    new RegExp(
+      String.raw`\n\n# Loom code bundle: 2 files whole and 1 outline, 40 tokens\nread locally: src/b\.py\n` +
+        String.raw`==> src/a\.py <==\ndef a\(\):\n {4}pass\n==> src/c\.py \(outline\) <==\n1-2 function c\(\)\n`,
+    ),
   );
   assert.doesNotMatch(out, /==> src\/b\.py/);
-  assert.deepEqual(
-    loom.ops.filter((op) => op === "code.read"),
-    ["code.read", "code.read"],
-  );
-  assert.deepEqual(loom.bodies["code.read"], {
-    org: "o",
-    namespace: "code-x",
-    prefix: "",
-    token_budget: 2000,
-    consumer: "claude-code-session-start",
-  });
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request, PRIMER_WIRE.bundle.request]);
 });
 
 test("a repository over the bundle budget is said in one sentence, and no bundle is read", async (t) => {
   const { home, dir, head } = committedCheckout(t);
-  const loom = await bundleLoom(head, { counts: { fits: false, total_tokens: 120_000 }, bundle: BUNDLE });
+  const recorded = PRIMER_WIRE.count.response;
+  const counts = { ...recorded.counts, fits: false, total_tokens: 120_000 };
+  const loom = await bundleLoom(head, { countReply: { ...recorded, counts } });
   t.after(loom.close);
   const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
   assert.match(out, /\n\n# Loom code bundle: the repository is over the primer bundle budget \(120,000 tokens\)\.\n/);
-  assert.deepEqual(
-    loom.ops.filter((op) => op === "code.read"),
-    ["code.read"],
-  );
-  assert.equal(loom.bodies["code.read"].count_only, true);
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request]);
 });
 
 test("a bundle that would take the primer past what Claude Code shows whole gives way to one sentence", async (t) => {
   const { home, dir, head } = committedCheckout(t);
   const text = "def a():\n" + "    x = 1\n".repeat(1200);
+  const bundle = { summary: "1 file whole, 1,990 tokens", files: [{ path: "src/a.py", mode: "full", text }] };
   const loom = await bundleLoom(head, {
-    counts: { fits: true, total_tokens: 1990 },
-    bundle: { summary: "1 file whole, 1,990 tokens", files: [{ path: "src/a.py", mode: "full", text }] },
+    bundleReply: { ...PRIMER_WIRE.bundle.response, bundle },
     pack: () => ({ rendered: "Deploys go out on Tuesdays." }),
     answers: { health: () => ({ extraction_queue_enabled: false, fake_llm: true }) },
   });
@@ -2798,11 +2794,7 @@ test("a bundle that would take the primer past what Claude Code shows whole give
 test("a bundle that does not answer in time leaves the primer as it is without one", async (t) => {
   const { home, dir, head } = committedCheckout(t);
   const env = { LOOM_HOOK_TIMEOUT_MS: "1500" };
-  const loom = await bundleLoom(head, {
-    counts: { fits: true, total_tokens: 40 },
-    bundle: BUNDLE,
-    delays: { "code.read": 4000 },
-  });
+  const loom = await bundleLoom(head, { delays: { "code.read": 4000 } });
   t.after(loom.close);
   const without = await startSession(loom.url, dir, home, { client: "codex", env });
   const timedOut = await startSession(loom.url, dir, home, {

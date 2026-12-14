@@ -1,10 +1,9 @@
 {
   "session_id": "01a2741a-e507-72c1-8797-75d73b692a23",
   "turn_id": "01a2741a-e51c-7670-a2b6-be13f455a676",
-  "transcript_path": "{home}/.codex/sessions/2026/12/14/rollout-2026-12-14T10-30-49-01a2741a-e507-72c1-8797-75d73b692a23.jsonl",
+  "transcript_path": "{home}/.codex/sessions/rollout-cx01.jsonl",
   "cwd": "{cwd}",
   "hook_event_name": "PreToolUse",
-  "model": "gpt-5.1-codex",
   "permission_mode": "bypassPermissions",
   "tool_name": "mcp__loom__loom_code_rename_plan",
   "tool_input": {

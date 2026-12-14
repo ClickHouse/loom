@@ -1767,11 +1767,16 @@ The hook is one policy and a thin adapter per client:
   So is a rename plan (`fillRenamePlan`): its `changed_paths` become the sorted union of
   the caller's list and the files the checkout changed since the indexed commit (the
   committed part the hook keeps, and `git status` with untracked files), so the plan
-  never edits a file that differs locally. The reply is `permissionDecision: "allow"`
-  with `updatedInput`, since `code.rename_plan` is a read that edits nothing: Codex
-  0.177.3 was recorded applying the input to the MCP call with that decision and
-  ignoring it without one. A plan for another repository, a checkout whose changes
-  cannot be told, a hook turned off and a list over the op's 5,000 paths run as sent.
+  never edits a file that differs locally. A call that names no namespace also gets the
+  checkout's org and namespace: the server fills them from the connection's code scope,
+  which only the Claude Code plugin's entry sends, so without them the plan could be of
+  the default repository with this checkout's paths. The reply is
+  `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
+  that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
+  that decision and ignoring it without one. A plan for another repository, a checkout
+  whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths and
+  a list holding a path the op refuses (`changed_paths()` in
+  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 

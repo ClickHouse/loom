@@ -755,21 +755,21 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
 /** The checkout's local changes against the indexed commit
  *  (lib/code-policy.mjs localChanges) and whether the code hook runs here
  *  (`on`): computed now so the session's first judged call finds them cached.
- *  With `bundle`, also where the hook is off, and `changed` holds every path
+ *  With `forBundle`, also where the hook is off, and `changed` holds every path
  *  the checkout changed since the indexed commit, its working tree's
  *  included, or null when they cannot be told. Neither, where the hook is
  *  off and no bundle is asked for, and on a failure: the first judged call
  *  computes them then. */
-async function localState(root, entry, bundle) {
+async function localState(root, entry, forBundle) {
   const none = { on: false, state: null, changed: null };
   if (!root || !entry.namespace) return none;
   try {
     const policy = await import("../lib/code-policy.mjs");
     const deadline = Date.now() + 2500;
     const on = policy.shuntOn() && !policy.repositoryOff(root, deadline);
-    if (!on && !bundle) return none;
+    if (!on && !forBundle) return none;
     const state = await policy.localChanges(root, entry, { deadline });
-    const told = bundle && (state.mode === "local" || state.mode === "server");
+    const told = forBundle && (state.mode === "local" || state.mode === "server");
     const worktree = told ? policy.worktreeChanges(root, deadline) : null;
     return { on, state, changed: worktree && new Set([...state.committed, ...worktree]) };
   } catch {
