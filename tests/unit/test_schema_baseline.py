@@ -280,7 +280,8 @@ def test_the_journal_files() -> None:
         "228_entity_decisions.sql",
         "229_document_links.sql",
         "230_document_parses_links.sql",
-        "231_memory_recheck.sql",
+        "231_hidden_text_review.sql",
+        "232_memory_recheck.sql",
     ]
 
 

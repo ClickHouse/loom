@@ -284,6 +284,12 @@ adds an extractor capability, such as hidden-text detection (`hidden_text`), upg
 extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
 in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
 
+Documents extracted before the extractor checked for hidden text stay not checked until they are checked again from
+their stored originals. Once every server and the extractor run the new release, run
+`loom docs recheck-hidden --org <org>` to count them and add `--apply` to check them
+([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
+`rollout_incomplete`.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -1303,7 +1309,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 274). A namespace erasure the previous build runs leaves the
+(rule 275). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

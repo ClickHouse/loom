@@ -36,6 +36,8 @@ export interface AcrossPage {
   ignored: string[];
   /** What was checked of the repositories the rows and, on the stale list, the places describe. */
   checked: CheckStateOut[];
+  /** The server ignored `holds_hidden_text` (a build a release behind): the rows are every document. */
+  hiddenIgnored: boolean;
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -77,6 +79,7 @@ export async function listAcross(
       rangeIgnored: false,
       ignored: [],
       checked: [],
+      hiddenIgnored: false,
     };
   }
   const read = (names: string[]) =>
@@ -98,6 +101,7 @@ export async function listAcross(
       rangeIgnored: ignored.includes("since") || ignored.includes("until"),
       ignored,
       checked: page.checked ?? [],
+      hiddenIgnored: ignored.includes("holds_hidden_text"),
     };
   };
   try {

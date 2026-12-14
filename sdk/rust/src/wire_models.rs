@@ -34560,7 +34560,12 @@ pub struct KnowledgeIngestInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub upload_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upload_id: Option<String>,
     pub source_uri: String,
     #[serde(
         default,
@@ -34634,13 +34639,19 @@ pub struct KnowledgeIngestInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_hidden: Option<bool>,
 }
 impl KnowledgeIngestInput {
-    pub fn new(upload_id: impl Into<String>, source_uri: impl Into<String>) -> Self {
+    pub fn new(source_uri: impl Into<String>) -> Self {
         Self {
             org: None,
             namespace: None,
-            upload_id: upload_id.into(),
+            upload_id: None,
             source_uri: source_uri.into(),
             title: None,
             description: None,
@@ -34654,6 +34665,7 @@ impl KnowledgeIngestInput {
             agent: None,
             session_id: None,
             source_class: None,
+            recheck_hidden: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -34662,6 +34674,10 @@ impl KnowledgeIngestInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn upload_id(mut self, upload_id: impl Into<String>) -> Self {
+        self.upload_id = Some(upload_id.into());
         self
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -34726,6 +34742,10 @@ impl KnowledgeIngestInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn recheck_hidden(mut self, recheck_hidden: bool) -> Self {
+        self.recheck_hidden = Some(recheck_hidden);
         self
     }
     pub async fn send(
@@ -35452,6 +35472,40 @@ pub struct MemoryFindingRef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct HiddenReasonCount {
+    pub reason: String,
+    pub label: String,
+    pub excluded: bool,
+    pub documents: Integer,
+    #[serde(default = "default_hidden_reason_count_samples")]
+    pub samples: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HiddenTextTotals {
+    #[serde(default = "default_hidden_text_totals_checkable")]
+    pub checkable: Option<Integer>,
+    #[serde(default = "default_hidden_text_totals_holding")]
+    pub holding: Option<Integer>,
+    #[serde(default = "default_hidden_text_totals_not_checked")]
+    pub not_checked: Option<Integer>,
+    #[serde(default = "default_hidden_text_totals_not_checked_no_original")]
+    pub not_checked_no_original: Option<Integer>,
+    #[serde(default = "default_hidden_text_totals_new_since_review")]
+    pub new_since_review: Option<Integer>,
+    #[serde(default = "default_hidden_text_totals_by_reason")]
+    pub by_reason: Vec<HiddenReasonCount>,
+    #[serde(default = "default_hidden_text_totals_not_checked_listed")]
+    pub not_checked_listed: Vec<String>,
+    #[serde(default = "default_hidden_text_totals_no_original_listed")]
+    pub no_original_listed: Vec<String>,
+    #[serde(default = "default_hidden_text_totals_extractors_without")]
+    pub extractors_without: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnchorStateCount {
     pub state: String,
     pub channel: String,
@@ -35571,6 +35625,8 @@ pub struct KnowledgeInspectOutput {
     pub ingest_findings: Vec<IngestFinding>,
     #[serde(default = "default_knowledge_inspect_output_memory_findings")]
     pub memory_findings: Vec<MemoryFindingRef>,
+    #[serde(default = "default_knowledge_inspect_output_hidden_text")]
+    pub hidden_text: HiddenTextTotals,
     #[serde(default = "default_knowledge_inspect_output_anchors")]
     pub anchors: AnchorTotals,
     #[serde(default = "default_knowledge_inspect_output_repositories")]
@@ -35807,6 +35863,30 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub responsible: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub hidden_checked: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub holds_hidden_text: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub hidden_new_since_review: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub hidden_reviewed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35966,6 +36046,18 @@ pub struct KnowledgeListInput {
         deserialize_with = "present_value"
     )]
     pub mine: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub holds_hidden_text: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub hidden_not_checked: Option<bool>,
 }
 impl Default for KnowledgeListInput {
     fn default() -> Self {
@@ -35994,6 +36086,8 @@ impl KnowledgeListInput {
             stale: None,
             repo: None,
             mine: None,
+            holds_hidden_text: None,
+            hidden_not_checked: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -36093,6 +36187,14 @@ impl KnowledgeListInput {
     }
     pub fn mine(mut self, mine: bool) -> Self {
         self.mine = Some(mine);
+        self
+    }
+    pub fn holds_hidden_text(mut self, holds_hidden_text: bool) -> Self {
+        self.holds_hidden_text = Some(holds_hidden_text);
+        self
+    }
+    pub fn hidden_not_checked(mut self, hidden_not_checked: bool) -> Self {
+        self.hidden_not_checked = Some(hidden_not_checked);
         self
     }
     pub async fn send(
@@ -44266,6 +44368,8 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub confirm_results: Vec<ConfirmResultOut>,
     #[serde(default = "default_knowledge_update_metadata_output_note")]
     pub note: String,
+    #[serde(default = "default_knowledge_update_metadata_output_hidden_visible")]
+    pub hidden_visible: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44372,6 +44476,36 @@ pub enum KnowledgeUpdateMetadataInputClientChannel {
     Http,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeUpdateMetadataInputHiddenVisible1 {
+    #[serde(rename = "all_current")]
+    AllCurrent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeUpdateMetadataInputHiddenVisible {
+    Variant0(Vec<String>),
+    Variant1(KnowledgeUpdateMetadataInputHiddenVisible1),
+}
+impl<'de> Deserialize<'de> for KnowledgeUpdateMetadataInputHiddenVisible {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Vec<String>>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) =
+            serde_json::from_value::<KnowledgeUpdateMetadataInputHiddenVisible1>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeUpdateMetadataInputHiddenVisible",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeUpdateMetadataInput {
@@ -44442,6 +44576,12 @@ pub struct KnowledgeUpdateMetadataInput {
         deserialize_with = "present_value"
     )]
     pub client_channel: Option<KnowledgeUpdateMetadataInputClientChannel>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub hidden_visible: Option<Option<KnowledgeUpdateMetadataInputHiddenVisible>>,
 }
 impl KnowledgeUpdateMetadataInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -44458,6 +44598,7 @@ impl KnowledgeUpdateMetadataInput {
             confirm: None,
             note: None,
             client_channel: None,
+            hidden_visible: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44529,6 +44670,17 @@ impl KnowledgeUpdateMetadataInput {
         client_channel: KnowledgeUpdateMetadataInputClientChannel,
     ) -> Self {
         self.client_channel = Some(client_channel);
+        self
+    }
+    pub fn hidden_visible(
+        mut self,
+        hidden_visible: KnowledgeUpdateMetadataInputHiddenVisible,
+    ) -> Self {
+        self.hidden_visible = Some(Some(hidden_visible));
+        self
+    }
+    pub fn hidden_visible_null(mut self) -> Self {
+        self.hidden_visible = Some(None);
         self
     }
     pub async fn send(
@@ -93153,6 +93305,39 @@ fn default_knowledge_inspect_output_ingest_findings() -> Vec<IngestFinding> {
 fn default_knowledge_inspect_output_memory_findings() -> Vec<MemoryFindingRef> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_hidden_text_totals_checkable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hidden_text_totals_holding() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hidden_text_totals_not_checked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hidden_text_totals_not_checked_no_original() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hidden_text_totals_new_since_review() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hidden_reason_count_samples() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_hidden_text_totals_by_reason() -> Vec<HiddenReasonCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_hidden_text_totals_not_checked_listed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_hidden_text_totals_no_original_listed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_hidden_text_totals_extractors_without() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_inspect_output_hidden_text() -> HiddenTextTotals {
+    serde_json::from_str("{\"checkable\":null,\"holding\":null,\"not_checked\":null,\"not_checked_no_original\":null,\"new_since_review\":null,\"by_reason\":[],\"not_checked_listed\":[],\"no_original_listed\":[],\"extractors_without\":[]}").expect("schema default")
+}
 fn default_anchor_totals_anchored_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -94435,6 +94620,9 @@ fn default_knowledge_update_metadata_output_confirm_results() -> Vec<ConfirmResu
 }
 fn default_knowledge_update_metadata_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_hidden_visible() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_upsert_output_outcome() -> Option<KnowledgeUpsertOutputOutcome> {
     serde_json::from_str("null").expect("schema default")

@@ -24,16 +24,28 @@ BODY = (
 )
 
 
-async def ingest(c: httpx.AsyncClient, org: str, ns: str, uri: str, token: str) -> None:
-    """Upload the DOCX at `uri` with `token`, queue its ingest and run the job in this
-    process. Skips when the extractor does not detect hidden text in DOCX."""
-    from server.knowledge.app import extractors, ingest_run
+async def run_job(org: str, ns: str, job_id: str) -> str | None:
+    """The ingest job run in this process, as the ingest worker runs it."""
+    from server.knowledge.app import ingest_run
     from server.knowledge.store import ingestions
+
+    async with _in_process.stores():
+        found = await ingestions.get_ingestion(org, ns, job_id)
+        assert found is not None
+        return await ingest_run.take_and_run(found)
+
+
+async def ingest(
+    c: httpx.AsyncClient, org: str, ns: str, uri: str, token: str, body: str = BODY
+) -> None:
+    """Upload `body` as a DOCX at `uri` with `token`, queue its ingest and run the job in
+    this process. Skips when the extractor does not detect hidden text in DOCX."""
+    from server.knowledge.app import extractors
 
     caps = await extractors.capabilities("http://extractor:8790")
     if not caps.hidden_text or "docx" not in caps.formats:
         pytest.skip("the extractor does not detect hidden text in DOCX")
-    data = docx(BODY)
+    data = docx(body)
     auth = {"Authorization": f"Bearer {token}"}
     r = await c.post(
         "/v1/knowledge.upload",
@@ -53,7 +65,4 @@ async def ingest(c: httpx.AsyncClient, org: str, ns: str, uri: str, token: str) 
         headers=auth,
     )
     assert job.status_code == 200, job.text
-    async with _in_process.stores():
-        found = await ingestions.get_ingestion(org, ns, str(job.json()["ingestion_id"]))
-        assert found is not None
-        assert await ingest_run.take_and_run(found) == "ready"
+    assert await run_job(org, ns, str(job.json()["ingestion_id"])) == "ready"

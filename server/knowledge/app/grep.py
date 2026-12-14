@@ -425,7 +425,9 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
     if not row.hidden_json:
         return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
-    s = hidden_reads.served(text[1], row.hidden_json, op="knowledge.grep", include=include_hidden)
+    s = hidden_reads.served(
+        text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
+    )
     hidden = _passage_lines(s.text, s.passages)
     return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
 

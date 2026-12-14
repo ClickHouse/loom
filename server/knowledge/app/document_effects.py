@@ -2,11 +2,11 @@
 
 Every route that publishes or deletes a document calls one of these, inside its claim,
 right after the insert: the document's sections and anchors are recorded
-(`anchoring`), with the sources it names and its source mark (`link_effects`), and the
-pages built from it are marked when its title or text changed or it went. A
-multi-document route hands its documents over at once; they are planned a few at a time
-over one read of their parse records and open marks, and inserted in waves, one insert per
-table a wave.
+(`anchoring`), with the sources it names and its source mark (`link_effects`), the
+pages built from it are marked when its title or text changed or it went, and a hidden
+passage that arrived after a person's review is audited. A multi-document route hands its
+documents over at once; they are planned a few at a time over one read of their parse
+records and open marks, and inserted in waves, one insert per table a wave.
 
 The effects never fail a write that was stored: a failure is logged and counted, the
 document answers no anchor warnings, and its parse record stays behind its text until
@@ -35,8 +35,10 @@ from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.link_effects import InertEdges, LinkItem, LinkOutcome, LinkWave
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.source_claims import ClaimNested
+from server.knowledge.domain import hidden_text
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
+from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
 from server.settings import settings
@@ -294,7 +296,40 @@ async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome
     outcomes: list[AnchorOutcome] = []
     for wave in batched(ctxs, WAVE_MAX):
         outcomes += await _wave(wave)
+    for ctx in ctxs:
+        await _audit_new_hidden(ctx)
     return outcomes
+
+
+def _unreviewed(row: DocumentRow | None) -> list[str]:
+    if row is None:
+        return []
+    return hidden_text.new_since_review(hidden_text.row_spans(row), row.hidden_reviewed)
+
+
+async def _audit_new_hidden(ctx: WriteContext) -> None:
+    """`knowledge.hidden_text_new` for the hidden passages the stored row holds that no
+    person reviewed and its prior did not hold unreviewed: hashes and reasons, no text.
+    Only on a document a person has reviewed; never raises (`audit.emit`)."""
+    row = ctx.row
+    if row is None or not row.hidden_visible_by:
+        return
+    arrived = set(_unreviewed(row)) - set(_unreviewed(ctx.prior))
+    if not arrived:
+        return
+    reasons = {s.reason for s in hidden_text.row_spans(row) if s.passage_sha256 in arrived}
+    await audit.emit(
+        "knowledge.hidden_text_new",
+        org=ctx.org,
+        namespace=ctx.namespace,
+        actor=ctx.actor,
+        subject={
+            "source_uri": ctx.source_uri,
+            "revision": row.revision,
+            "passages": sorted(arrived),
+            "reasons": sorted(reasons),
+        },
+    )
 
 
 async def after_publish(ctx: WriteContext) -> AnchorOutcome:

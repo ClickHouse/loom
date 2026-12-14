@@ -1371,6 +1371,18 @@ stale** and **Mine to act on** filters, and a marked document opens on its text 
 callout above each marked section ([living documents in the
 dashboard](living-documents.md#library)).
 
+A document whose original hid text carries a **Hidden text** badge (**New hidden text**
+when a passage arrived after a person's review), one whose extraction did not check for
+it **Not checked for hidden text**, and **Holds hidden text** beside the sort lists only
+those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
+every document, and the page drops the filter and says so). Its preview reads the
+passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
+one with where it sits in the original, and, for someone who can write there, **Show to
+agents** or **Hide from agents** beside each, **Show all to agents** and **Reset**
+(`knowledge.update_metadata hidden_visible`; a choice a server a release behind ignored
+is said not to be available); the text shows each passage dimmed, struck through while
+agents do not read it ([hidden text](knowledge.md#hidden-text)).
+
 See [knowledge](knowledge.md).
 
 ### Library writes and the revision you opened

@@ -2290,6 +2290,10 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `auto_anchors_off` UInt8 DEFAULT 0,
     `hidden_checked` UInt8 DEFAULT 0,
     `hidden_json` String DEFAULT '',
+    `hidden_visible` Array(String) DEFAULT [],
+    `hidden_visible_by` String DEFAULT '',
+    `hidden_visible_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `hidden_reviewed` Array(String) DEFAULT [],
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

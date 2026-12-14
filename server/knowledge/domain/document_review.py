@@ -78,6 +78,7 @@ ROUTES: tuple[Route, ...] = (
             "internal:source-sync",
             "internal:rechunk",
             "internal:reindex",
+            "internal:recheck-hidden",
             "internal:erasure",
             "internal:retention",
             "internal:namespace-delete",
@@ -166,6 +167,9 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
 
 # writers whose act is never refused: they own the text they write
 EXEMPT_ACTORS: frozenset[str] = frozenset({SYNC_WORKER_ACTOR, REPO_DOCUMENTS_ACTOR})
+# The writer of a hidden-text recheck's publish (`internal:recheck-hidden`): it stores the
+# live revision's own text again, with the passages its original hid marked.
+RECHECK_HIDDEN_ACTOR = "worker:recheck-hidden"
 
 Decision = Literal["publish", "mirrored"]
 

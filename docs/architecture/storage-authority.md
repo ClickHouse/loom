@@ -31,6 +31,7 @@ locks; ClickHouse keeps doing what it is good at, scanning vectors and text.
 | Scope generations (admission)                                    | Postgres `loom.scope_generations`                                                     |
 | Knowledge document heads, their delivery jobs, deletion evidence | Postgres `loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.erased_documents` |
 | Knowledge ingestion jobs                                         | Postgres `loom.knowledge_jobs`                                                        |
+| The jobs of the queues that run under this authority             | Postgres `loom.jobs`, `loom.job_users`, `loom.job_memories`                           |
 | Knowledge dataset catalog: serving snapshots, schema approvals   | Postgres `loom.knowledge_datasets`                                                    |
 | Vectors, lexical and vector search, the searchable memory rows   | ClickHouse `loom.memory_embeddings`, `loom.memory`                                    |
 | Revision history, the audit trail, usage                         | ClickHouse `loom.memory_versions`, `loom.audit_log`, usage tables                     |
@@ -206,6 +207,9 @@ that moves it.
 | `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                          |
 | `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                     |
 | `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                             |
+| `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                   |
+| `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                            |
+| `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                      |
 | `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                          |
 | `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                             |
@@ -334,14 +338,15 @@ folded from the memory matches on `row`, which the partial index
 
 Every commit sets a revision's payload; only the payload clearing pass clears it.
 
-Eleven maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
+Fourteen maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
 `knowledge_deliveries (lease_until)` `WHERE NOT settled` (the delivery workers' queues
-across tenants), the same two `WHERE settled`, `audit_outbox (due_at)`,
-`idempotency (expires_at)`, `erased_memories (erased_at)`,
-`erased_documents (erased_at)`, `knowledge_jobs (updated_at)` and
-`erasure_ledger (requested_at)` (the sweeps), and `memory_revisions_payload` (the
-payload clearing pass across tenants). All eleven are local to a Postgres database,
-and a tenant's rows are still found by their primary keys.
+across tenants), the same two `WHERE settled`, `jobs (kind, org, lease_until)` (the claim's
+scan of a kind's orgs), `audit_outbox (due_at)`, `idempotency (expires_at)`,
+`erased_memories (erased_at)`, `erased_documents (erased_at)`,
+`knowledge_jobs (updated_at)`, `jobs (kind, finished_at)`, `jobs (kind, created_at)` and
+`erasure_ledger (requested_at)` (the sweeps), and `memory_revisions_payload` (the payload
+clearing pass across tenants). All fourteen are local to a Postgres database, and a tenant's
+rows are still found by their primary keys.
 
 ### Payload clearing
 
@@ -1124,6 +1129,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   or successor `memory.get` and `memory.list` name, are read from the heads too. Each read
   applies its status and the reader's scope before it picks the newest copy of an id, as the
   ClickHouse statement does, so an id held under two keys answers alike in both modes.
+- **Chunk parents, usage counters and set-chunk values** are read from the heads, not from
+  `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
+  key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
+  read would not serve, and keeps one whose parent has none. A chunk whose session has no
+  digest takes the newest dates over the live heads of its parent's key under any identity
+  ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
+  keys' live heads by namespace and key, inside the reader's user and session, the evidence
+  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
+  matched against its row's head. A failed head read leaves out the chunk rows, the counters
+  or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
@@ -2278,6 +2293,15 @@ also takes those, the newer version of a dataset winning, and an approval of a d
 only ClickHouse holds commits it to Postgres through its approval's commit ([rolling
 upgrades](rolling-upgrades.md#the-rules), rule 42).
 
+## Jobs
+
+`loom.jobs` holds the jobs of the queues that run under this authority, keyed by
+`(org, id)`, and `loom.job_users` and `loom.job_memories` index the users and memories each
+job's payload carries (`schemas/pg_migrations/046_jobs.sql`, `server/core/jobs.py`).
+[Storage layout](storage-layout.md#jobs) states the protocol: claims, fencing, erasure (the
+step `pg_cell_jobs.delete`), redaction and retention. A ClickHouse-only deployment has no
+such table and runs no statement on it.
+
 ## Failure
 
 | Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -2291,7 +2315,7 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                     |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                     |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 274) |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 275) |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## No impact between modes

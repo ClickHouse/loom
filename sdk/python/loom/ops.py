@@ -7211,7 +7211,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {"finding": "", "sample_cursor": ""},
-    "knowledge.list": {"delimiter": "", "mine": "", "property_equals": "", "repo": "", "stale": ""},
+    "knowledge.list": {
+        "delimiter": "",
+        "hidden_not_checked": "",
+        "holds_hidden_text": "",
+        "mine": "",
+        "property_equals": "",
+        "repo": "",
+        "stale": "",
+    },
+    "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {"include_hidden": ""},
     "knowledge.synthesize": {"include_hidden": ""},
@@ -7219,6 +7228,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "auto_anchors": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
+        "hidden_visible": "hidden_visible",
     },
     "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
     "memory.for_file": {"include_documents": ""},
@@ -15821,7 +15831,7 @@ class KnowledgeIngestInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    upload_id: Required[str]
+    upload_id: NotRequired[str]
     source_uri: Required[str]
     title: NotRequired[str]
     description: NotRequired[str]
@@ -15835,6 +15845,7 @@ class KnowledgeIngestInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    recheck_hidden: NotRequired[bool]
 
 
 class KnowledgeIngestOptions(TypedDict, total=False):
@@ -15848,7 +15859,7 @@ class KnowledgeIngestBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    upload_id: Required[str]
+    upload_id: NotRequired[str]
     source_uri: Required[str]
     title: NotRequired[str]
     description: NotRequired[str]
@@ -15862,6 +15873,7 @@ class KnowledgeIngestBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    recheck_hidden: NotRequired[bool]
 
 
 class KnowledgeIngestOutput(TypedDict, total=False):
@@ -15965,6 +15977,7 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     extraction: Required["ExtractionTotals"]
     ingest_findings: NotRequired[list["IngestFinding"]]
     memory_findings: NotRequired[list["MemoryFindingRef"]]
+    hidden_text: NotRequired["HiddenTextTotals"]
     anchors: NotRequired["AnchorTotals"]
     repositories: NotRequired[list["RepoAnchorTotals"]]
     skipped: NotRequired[list[str]]
@@ -16314,6 +16327,30 @@ class MemoryFindingRef(TypedDict, total=False):
     remedy: Required[str]
 
 
+class HiddenTextTotals(TypedDict, total=False):
+    "Hidden text in the namespace's live documents. Only DOCX, HTML and PDF files Loom"
+
+    checkable: NotRequired[Optional[int]]
+    holding: NotRequired[Optional[int]]
+    not_checked: NotRequired[Optional[int]]
+    not_checked_no_original: NotRequired[Optional[int]]
+    new_since_review: NotRequired[Optional[int]]
+    by_reason: NotRequired[list["HiddenReasonCount"]]
+    not_checked_listed: NotRequired[list[str]]
+    no_original_listed: NotRequired[list[str]]
+    extractors_without: NotRequired[list[str]]
+
+
+class HiddenReasonCount(TypedDict, total=False):
+    "The live documents holding a passage their original hid for one reason."
+
+    reason: Required[str]
+    label: Required[str]
+    excluded: Required[bool]
+    documents: Required[int]
+    samples: NotRequired[list[str]]
+
+
 class AnchorTotals(TypedDict, total=False):
     anchored_documents: NotRequired[Optional[int]]
     anchors: NotRequired[list["AnchorStateCount"]]
@@ -16400,6 +16437,8 @@ class KnowledgeListInput(TypedDict, total=False):
     stale: NotRequired[bool]
     repo: NotRequired[str]
     mine: NotRequired[bool]
+    holds_hidden_text: NotRequired[bool]
+    hidden_not_checked: NotRequired[bool]
 
 
 class KnowledgeListBody(TypedDict, total=False):
@@ -16424,6 +16463,8 @@ class KnowledgeListBody(TypedDict, total=False):
     stale: NotRequired[bool]
     repo: NotRequired[str]
     mine: NotRequired[bool]
+    holds_hidden_text: NotRequired[bool]
+    hidden_not_checked: NotRequired[bool]
 
 
 class KnowledgeListOutput(TypedDict, total=False):
@@ -16457,6 +16498,10 @@ class KnowledgeListEntry(TypedDict, total=False):
     tracks_code_in: NotRequired[list[str]]
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
+    hidden_checked: NotRequired[Optional[bool]]
+    holds_hidden_text: NotRequired[bool]
+    hidden_new_since_review: NotRequired[bool]
+    hidden_reviewed_by: NotRequired[str]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -19133,6 +19178,7 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
     note: NotRequired[str]
     client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+    hidden_visible: NotRequired[Union[list[str], Literal["all_current"], None]]
 
 
 class ConfirmIn(TypedDict, total=False):
@@ -19168,6 +19214,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
     note: NotRequired[str]
     client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+    hidden_visible: NotRequired[Union[list[str], Literal["all_current"], None]]
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
@@ -19188,6 +19235,7 @@ class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
     chunks_reindexed: NotRequired[int]
     confirm_results: NotRequired[list["ConfirmResultOut"]]
     note: NotRequired[str]
+    hidden_visible: NotRequired[Optional[list[str]]]
 
 
 class ConfirmResultOut(TypedDict, total=False):
