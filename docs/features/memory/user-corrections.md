@@ -66,8 +66,9 @@ times out or answers without a `user_corrections` list writes no row at all, so 
 reads as "no data" rather than as a window with no correction; the capture notes the
 degradation `user_corrections_unread` and writes its facts as usual. A failure to record
 the rows notes `user_corrections_record_failed`, and the capture stands: a read the rows
-need (which memories the session was served, whether the namespace records, the
-blacklist, the deleted values) that fails, or a write that fails or that the refusal
+need (which memories the session was served, the corrections earlier captures recorded
+for the window's turns, whether the namespace records, the blacklist, the deleted values)
+that fails, or a write that fails or that the refusal
 fence refuses after an erasure of their scope.
 
 An event carries the identity tuple of the capture, its session (which is also the

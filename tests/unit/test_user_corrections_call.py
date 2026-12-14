@@ -322,7 +322,7 @@ async def test_cache_counts_include_the_corrections_call(
 
 
 async def test_items_are_kept_whole_and_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every listed item is kept, past `MAX_ITEMS` too: the recorder reads the first ones
+    """Every listed object is kept, past `MAX_ITEMS` too: the recorder reads the first ones
     and counts the turn of each as reported."""
     item = {"turn": 1, "subject": "package_manager", "instruction": "use pnpm"}
     reply = json.dumps({"user_corrections": ["x", 3, *[item] * (uc.MAX_ITEMS + 2)]})

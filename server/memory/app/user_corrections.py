@@ -148,7 +148,7 @@ class Found:
 
 async def find_corrections(state: WorkflowState) -> Found:
     """The user corrections of a capture asked for them, from a model call of their own
-    beside the fact call, whose prompt and input stay as they are: every item the reply
+    beside the fact call, whose prompt and input stay as they are: every object the reply
     lists, unchecked (`record` validates the first `MAX_ITEMS`). Its system prompt ends
     with the operator's extraction policy, as the fact call's does. No call for any other
     capture (items None), nor for a window where no user turn answers an assistant turn
