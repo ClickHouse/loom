@@ -1333,8 +1333,9 @@ and **All documents** say nothing of it.
 **Share**, beside **Add document** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
-who**, the same dialog with its controls unavailable. The collection's menu also holds
-**Budget…**, unavailable below admin, and for its admins **Move…** and **Delete
+who**, the same dialog with its controls unavailable. Besides **Take it up**, the
+collection's menu holds **Budget…**, unavailable below admin, and for its admins
+**Move…** and **Delete
 collection**: they move it under another collection or to the top (`collection.move`;
 beside the tree, dragging it onto a collection it may go inside, or onto **Drop here for
 the top level**, opens that move set to it) and delete it, which erases what it holds
@@ -1996,18 +1997,18 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-Learnings appears only while a learning waits for review, Exceptions only while the
-namespace holds an exception, and Auto-resolved while it holds a retirement from the
-last 30 days or, with a notice saying why, when the dashboard cannot read retirements
-for the caller. The Review queue's tabs, in tab-bar order:
+The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
-- **Learnings**: learnings proposed for promotion.
-- **Auto-resolved**: memories Loom retired on its own, each with an Undo.
+- **Learnings**: learnings proposed for promotion, shown only while one waits for
+  review.
+- **Auto-resolved**: memories Loom retired on its own, each with an Undo, shown while
+  one was retired in the last 30 days or, with a notice of what the caller needs, when
+  the dashboard does not know that the caller's role reaches viewer.
 - **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
   coexist, each with whether it applies only to the text it was allowed for or to any
-  text.
+  text, shown only while the namespace holds one.
 - **Proposals**: facts on trial, each accepted or rejected.
 - **Skills**: for an admin, the skill drafts that wait for review.
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
@@ -2020,7 +2021,7 @@ for the caller. The Review queue's tabs, in tab-bar order:
   allowed. Each name shows its definitions side by side, each with the team, product or
   period it applies to and the reason given, which a writer declares in a dialog, and
   **Scope not valid** on a definition whose stored scope the read does not accept.
-  `/admin/review_queue?tab=definitions&term=<name>` filters them to the one name, with
+  `/admin/review_queue?tab=definitions&term=<name>` filters the list to that name, with
   **Clear the name filter** above the list. For an admin, **Allow both** on a name whose
   two definitions disagree records with a reason that both apply; this holds until
   either is edited, after which the name reads **Changed since it was allowed**. An
