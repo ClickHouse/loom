@@ -417,7 +417,9 @@ unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: 3 overdue, 1 due, 2 with nobody to act
 reminders: inbox curation
-  last reminder: 2027-W02, blocked
+  last reminder: 2027-W02, blocked, posted 2027-01-11T00:05:07.123Z, task 5f0c8a52-3d0e-4d0a-9a55-7f3c4d6f0b11
+  read it with `loom tasks show 5f0c8a52-3d0e-4d0a-9a55-7f3c4d6f0b11 --namespace support`
+  close it with `loom tasks dismiss 5f0c8a52-3d0e-4d0a-9a55-7f3c4d6f0b11 --namespace support --reason TEXT`
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
@@ -461,7 +463,7 @@ not met: The namespace has a guide (needed for model opinions; a namespace admin
 last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
 questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
-budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
+budget: the curator spent $0.0000 of its $1.2500 share over the current hour and the 24 before it; the namespace $0.4000 of its $5.0000 daily cost cap
 ```
 
 In a namespace with a mirrored document source, a line after the questions line says
@@ -510,22 +512,28 @@ many items wait for a person, by state, and how many name nobody who can act, or
 `nothing waits`. The `reminders` line names the task inbox that receives the namespace's
 weekly reminder. It reads `off` when the namespace named none, and
 `not posted, the inbox is not this namespace's` when the named inbox is no longer one
-the namespace owns. Under it is the newest reminder, with its week and its status.
+the namespace owns. Under it is the newest reminder, with its week, its status, when it
+was posted and its task's id, then the command that reads the task, `loom tasks show`,
+and, while the reminder waits, the one that closes it, `loom tasks dismiss`. Neither
+command is printed for an inbox the namespace no longer owns.
 
 A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its key, whether its question is still kept, or
-the id of the missing-knowledge report it answers, and the quote check's verdict, with
-the reason of one that is not `found`. A `decided` line under the `drafts` line says
+`drafts` line and one line per draft: its id, its key, whether its question is still
+kept, or the id of the missing-knowledge report it answers, and the quote check's
+verdict, with the reason of one that is not `found`. A `decided` line under the `drafts` line says
 how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
-days. A namespace where no draft waits prints the two lines when a draft was decided in
-that time, in every curator mode:
+days. After the drafts come the commands that read one draft by its id and list them
+all. A namespace where no draft waits prints the first two lines when a draft was
+decided in that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
   decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days
-  curator/gap/3f9a1c0b7d2e: question current, evidence found
-  curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
-  curator/report/7c1d0a9e44b2: report 0d4c6f0e5b7a4c1e9a3f2b8d6e1c7a90, evidence found
+  0b7c6a1e-6c1f-4a55-9f0e-2f4f3a1d9c10  curator/gap/3f9a1c0b7d2e: question current, evidence found
+  5d2e8f44-1b7a-4c0d-8a3e-7e6b9c2d1f08  curator/gap/a81b22c94f10: question expired, evidence unchecked (superseded)
+  9a4f1c7e-2d3b-4e6f-8a1c-0b5d7e9f2a34  curator/report/7c1d0a9e44b2: report 0d4c6f0e5b7a4c1e9a3f2b8d6e1c7a90, evidence found
+  read one with `loom learnings show ID --namespace support --source-kind curator_draft`
+  list them with `loom learnings list --namespace support --source-kind curator_draft`
 ```
 
 No question, report text, drafted answer or passage is printed. `knowledge.reports.get`

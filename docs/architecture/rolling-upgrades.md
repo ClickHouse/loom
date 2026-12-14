@@ -5286,7 +5286,23 @@ full stop covers it.
      deletes them (rule 247). A rollback leaves the tables, which N-1 ignores; their
      source marks stay open until N runs again.
 
-270. **A recheck time on a memory** (migration `230_memory_recheck.sql`: `recheck_at` and
+270. **A commit takes its namespace's generation row last** (no migration, no setting):
+     under the Postgres authority N's commit locks its heads first and the namespace's
+     generation row in its one write statement, only while the row holds the generation
+     the commit judged; a commit that judges again holding the row takes its heads
+     without waiting (`NOWAIT`), so no N transaction waits for a head while it holds the
+     row. N's redaction and erasure page lock their heads before the row too. N-1's
+     commit, redaction and erasure page take the row before the heads, so an N-1 and an
+     N transaction of one namespace can each hold what the other waits for; Postgres
+     then aborts one (`40P01`), which answers 503 `POSTGRES_UNAVAILABLE` with nothing of
+     it committed. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process commits beside it, and N retries no deadlock. Under the ClickHouse
+     authority nothing changes. A rollback is the full stop's restore: the rows are the
+     same, and N-1 reads the generations N advanced.
+     `tests/integration/test_pg_commit_generation.py` checks N's order; the mixed-version
+     gate does not check this rule.
+
+271. **A recheck time on a memory** (migration `230_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5361,7 +5377,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 270);
+  recheck columns (rule 271);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
