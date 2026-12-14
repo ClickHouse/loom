@@ -779,7 +779,8 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     lambda); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
     root of the class a typed root names, bound, since a star import may supply either
     when nothing in the file binds it (`star_import`), and each proven (`_root_doubt`):
-    the root read from the occurrence's scope, the class's root from the root's.
+    the root read from the occurrence's scope, the class's root from each scope its
+    class is read in (`_type_scopes`).
     For a member target, a receiver that may be an instance of a subclass (`self`,
     `cls`, `super()`, a typed variable, an edge) reaches the target only when every
     family subclass's bases are family classes the facts read (`dynamic_dispatch`);
@@ -801,10 +802,10 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     free_root = o.receiver_var == ROOT_FREE and not sup  # `super` names the method's class
     if ff.star_specs and (free_root or (cls and typed is None)):
         return SITE, "star_import"
-    for v, dotted, scope in (
-        (root, o.call_name or o.receiver, o.scope),
-        (typed, cls, root.scope if root is not None else 0),
-    ):
+    reads = [(root, o.call_name or o.receiver, o.scope)]
+    if root is not None and typed is not None:
+        reads += [(typed, cls, s) for s in _type_scopes(f, root)]
+    for v, dotted, scope in reads:
         if v is not None and (doubt := _root_doubt(f, v, dotted, scope)) is not None:
             return doubt
     if p.place.scope != "member" or (
@@ -1224,9 +1225,26 @@ def _class_name(o: Occ, v: Variable | None) -> str:
 
 def _type_root(f: _File, o: Occ, v: Variable | None) -> Variable | None:
     """The variable the root of a typed receiver's class names (`Owner` of `x = Owner()`,
-    `mod` of `x: mod.Owner`), read from `v`'s scope."""
+    `mod` of `x: mod.Owner`): the same one from every scope `_type_scopes` reads the
+    class in, else None."""
     cls = _class_name(o, v)
-    return _visible(f, v.scope, cls.partition(".")[0]) if cls and v is not None else None
+    if not cls or v is None:
+        return None
+    roots = [_visible(f, s, cls.partition(".")[0]) for s in _type_scopes(f, v)]
+    return roots[0] if all(r is roots[0] for r in roots) else None
+
+
+def _type_scopes(f: _File, v: Variable) -> set[int]:
+    """The scopes the class each binding of `v` types it with is read from: where an
+    assignment runs (`x = Owner()`, `x: Owner = ...`), and for a parameter the scope
+    around its def, where its annotation is evaluated: a method's class body, or the
+    def's annotation scope, which sees it (PEP 649, PEP 695)."""
+    ff = f.ff
+    scopes = (ff.occs[d].scope for d in v.decls)
+    return {
+        ff.scopes[s].parent if kind == "param" else s
+        for s, kind in zip(scopes, v.kinds, strict=True)
+    }
 
 
 def _visible(f: _File, scope: int, name: str) -> Variable | None:

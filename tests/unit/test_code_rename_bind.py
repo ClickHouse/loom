@@ -1099,6 +1099,12 @@ def test_a_member_targets_definition_file(generic: str) -> None:
             {2: "edit", 3: "dynamic_dispatch"},
         ),
         ("from pkg.models import Owner\ndef f(x: Owner):\n    x.save()\n", {3: "edit"}),
+        # a parameter's annotation reads the class body around its def, which rebinds it
+        (
+            "from pkg.models import Owner\nclass C:\n    Owner = Thing\n"
+            "    def m(self, x: Owner):\n        x.save()\n",
+            {5: "dynamic_dispatch"},
+        ),
         # the owner or its module rebound beside its import may be another object
         (
             "from pkg.models import Owner\nOwner = wrap(Owner)\nOwner.save(x)\nOwner().save()\n",
