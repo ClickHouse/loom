@@ -17,6 +17,7 @@ import hashlib
 import json
 import shlex
 import stat
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -84,6 +85,11 @@ READ_AT, SEEN_AT, APPLIES_BY = "2027-02-01T10:02:11Z", "2027-02-01T10:02:11", "2
 WIDEST = len("effective_retention_conversations_days")
 NOT_REGISTERED = "loom namespace: namespace 'support' is not registered\n"
 NOT_TAKEN = "the namespace is the first argument and the org is --org"
+# A server and a profile that are not the default ones, and how a printed command
+# repeats them: after the org, the profile as one shell word.
+OTHER_SERVER, OTHER_PROFILE = "http://other.invalid", "second profile"
+ELSEWHERE = ("--server", OTHER_SERVER, "--profile", OTHER_PROFILE)
+REPEATED = " --server http://other.invalid --profile 'second profile'"
 GUIDE_NOW = "# Guide\nKeys are kebab-case."
 GUIDE_NEXT = f"{GUIDE_NOW}\nPrefixes: billing/, support/."
 
@@ -270,6 +276,13 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]
     return code, printed.out, printed.err
 
 
+def _signed_in_elsewhere(tmp_path: Path) -> None:
+    """Store the sign-in a run with `ELSEWHERE` reads: a named profile sends its own
+    token, never the key of the environment."""
+    login = {"server": OTHER_SERVER, "access_token": "t", "expires_at": int(time.time()) + 3600}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {OTHER_PROFILE: login}}))
+
+
 def _refused(capsys: pytest.CaptureFixture[str], action: str, why: str, *args: str) -> None:
     """The command stops with exit 2 and `why`, and prints nothing else."""
     assert _run(capsys, action, "support", *args) == (2, "", f"loom namespace {action}: {why}\n")
@@ -338,6 +351,12 @@ def test_a_row_that_reads_no_prints_the_take_up_line(
     assert out[-2:] == [TAKE_UP + "billing --org acme", ""]
     assert sum(line.startswith("Take one up") for line in out) == 1
     assert CREATOR not in out
+    # Run against another server and profile, the line names both: as printed, the
+    # command records the visit where this one read the list.
+    _signed_in_elsewhere(tmp_path)
+    code, out, err = _list(capsys, *ELSEWHERE)
+    assert (code, err) == (0, "")
+    assert out[-2:] == [TAKE_UP + "billing --org acme" + REPEATED, ""]
     wire.rows = [_row("team", True)]
     code, out, err = _list(capsys)
     assert (code, err) == (0, "")
@@ -800,6 +819,15 @@ def test_tune_sends_its_tokens_and_out_keeps_them_with_the_answer(
         "then add --apply",
         "",
     ]
+    # Run against another server and profile, the `--from` command names both.
+    _signed_in_elsewhere(tmp_path)
+    code, out, err = _run(capsys, "tune", "support", "--out", str(kept), *ELSEWHERE)
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-2] == (
+        f"written to {quoted}; read the chosen drafts with "
+        f"`loom namespace tune support --org acme{REPEATED} --from {quoted} --only INDEX`, "
+        "then add --apply"
+    )
     # `--json` prints the answer and still writes the file.
     kept.unlink()
     code, out, err = _run(capsys, "tune", "support", "--out", str(kept), "--json")
@@ -1012,13 +1040,14 @@ def test_the_commands_the_output_prints_parse(
     server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a command the output tells the person to run is not one the parser
-    takes, or reads another org than the command that printed it: the take-up line of
-    `list` and the `--from` line of `tune --out`."""
+    takes, or reads another org, server or profile than the command that printed it: the
+    take-up line of `list` and the `--from` line of `tune --out`."""
     server.rows = [_row("billing", False)]
-    _, listed, _ = _list(capsys)
+    _signed_in_elsewhere(tmp_path)
+    _, listed, _ = _list(capsys, *ELSEWHERE)
     take_up = next(line for line in listed if line.startswith("Take one up: "))
     kept = str(tmp_path / "my drafts.json")
-    _, out, _ = _run(capsys, "tune", "support", "--out", kept)
+    _, out, _ = _run(capsys, "tune", "support", "--out", kept, *ELSEWHERE)
     written = next(line for line in out.split("\n") if line.startswith("written to "))
     # `--only` takes a number where the line prints the placeholder.
     read = written.split("`")[1].replace("INDEX", "1")
@@ -1028,8 +1057,10 @@ def test_the_commands_the_output_prints_parse(
         parsed = parser.parse_args(words)
         assert (program, parsed.cmd, parsed.action) == ("loom", "namespace", action)
         assert parsed.org == "acme"
+        assert ("--server", parsed.server, "--profile", parsed.profile) == ELSEWHERE
     assert (parsed.namespace, parsed.drafts, parsed.only) == ("support", kept, [1])
-    # Run without `--org`, the commands name none: each reads the org as this one did.
+    # Run with no session option, the commands name none: each reads the org, the server
+    # and the profile as this one did.
     assert cli.main(["namespace", "list"]) == 0
     assert TAKE_UP + "billing" in capsys.readouterr().out.split("\n")
     assert cli.main(["namespace", "tune", "support", "--out", kept]) == 0

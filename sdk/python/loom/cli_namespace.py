@@ -61,6 +61,7 @@ from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_skill import _shown
+from loom.cli_stewardship import _session_flags
 from loom.cli_suites import _ask
 
 OP = "namespace.list_mine"
@@ -439,17 +440,18 @@ def _role(row: Mapping[str, Any]) -> str:
     return role
 
 
-def _org_flag(org: str | None) -> str:
-    """` --org <org>` for a command the output prints, when this command was run with
-    `--org`: without it the printed command reads the org from the token, which may
-    name another."""
-    return f" --org {_line(shlex.quote(org))}" if org else ""
+def _repeated(session: Sequence[str]) -> str:
+    """The session options this command was run with, as a command the output prints
+    repeats them, each word quoted for a shell: without them the printed command runs
+    on the default profile's server and reads the org from its token."""
+    return "".join(f" {_line(shlex.quote(word))}" for word in session)
 
 
-def render(org: str, rows: list[Any], given_org: str | None) -> str:
+def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     """The table, then who can approve each waiting request, then the command that takes
     up the first namespace that reads `no` and whose taking up is the caller's own act,
-    then who takes up an inherited one. `given_org` is the `--org` of this command."""
+    then who takes up an inherited one. `session` is the `--org`, `--server` and
+    `--profile` this command was given."""
     served = [r for r in rows if isinstance(r, Mapping)]
     if not served:
         return f"You reach no namespace in {_line(org)}."
@@ -474,8 +476,7 @@ def render(org: str, rows: list[Any], given_org: str | None) -> str:
     own = next((r for r in missing if not r.get("inherited")), None)
     if own is not None:
         lines.append(
-            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}"
-            f"{_org_flag(given_org)}"
+            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}{_repeated(session)}"
         )
     if any(r.get("inherited") for r in missing):
         lines.append(
@@ -489,7 +490,7 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     served = answer.get("rows")
     rows = served if isinstance(served, list) else []
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
-    _say(_json(rows) if args.json else render(org, rows, args.org), answer)
+    _say(_json(rows) if args.json else render(org, rows, _session_flags(args)), answer)
     return 0
 
 
@@ -682,12 +683,12 @@ def _drafts(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def render_drafts(
-    answer: Mapping[str, Any], namespace: str, out: str | None, given_org: str | None
+    answer: Mapping[str, Any], namespace: str, out: str | None, session: Sequence[str]
 ) -> str:
     """One line for each draft `namespace.tune` answered: its place in `proposals`, from
     1, its target, its title and whether this command applies it; then the sections
-    that drafted nothing, then what to run next. `given_org` is the `--org` of this
-    command."""
+    that drafted nothing, then what to run next. `session` is the `--org`, `--server`
+    and `--profile` this command was given."""
     drafts = _drafts(answer)
     name = _line(namespace)
     lines = [f"No draft for {name}."]
@@ -713,7 +714,7 @@ def render_drafts(
         file = _line(shlex.quote(out))
         lines.append(
             f"written to {file}; read the chosen drafts with "
-            f"`loom namespace tune {name}{_org_flag(given_org)} --from {file} --only INDEX`, "
+            f"`loom namespace tune {name}{_repeated(session)} --from {file} --only INDEX`, "
             "then add --apply"
         )
     elif any(_applies(d) for d in drafts):
@@ -742,7 +743,7 @@ def _tune_read(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(_json(answer))
     else:
-        _say(render_drafts(answer, args.namespace, args.out, args.org), answer)
+        _say(render_drafts(answer, args.namespace, args.out, _session_flags(args)), answer)
     return 0
 
 
