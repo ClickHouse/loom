@@ -26,7 +26,6 @@ from typing import Any, Final
 from server.cli import _client, native_memory
 from server.cli._apply import add_apply_flags
 from server.cli._client import (
-    DEFAULT_BASE_URL,
     add_client_options,
     agent_mode,
     connect,
@@ -548,11 +547,12 @@ class _Target:
 
     def undo_command(self, batch: str) -> str:
         """The undo of `batch` as any shell runs it: the flags that name where its rows
-        are, the server and org only when they are not the defaults, and the `--profile`
-        the import was given, so the undo signs with that session on its server."""
+        are. The server is always named, since a shell given none resolves its own, from
+        its `LOOM_BASE_URL`, its `loom login` session or its config file. The org is
+        named when it is not the token's, and the `--profile` when the import was given
+        one, so the undo signs with that session on its server."""
         argv = ["loom", "import-native-memory", "--client", self.client]
-        if self.base != DEFAULT_BASE_URL:
-            argv += ["--server-url", self.base]
+        argv += ["--server-url", self.base]
         if self.profile:
             argv += ["--profile", self.profile]
         if self.org != str(jwt_claims(self.token).get("org") or "default"):
