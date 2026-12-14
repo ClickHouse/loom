@@ -569,20 +569,21 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
         await erasure_pg_ledger.record(row)
-    if input.scope_type == "session" and not run.started:
-        # A run again deletes the turns written since the last one, and after the ledger's
-        # rows leave, the audit log is its only record: a start before any step, which only
-        # a receipt from then on closes (`restore_carry._SESSIONS_OPEN`).
-        try:
-            await audit_started(input, row, erasure_id, strict=True)
-        except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
-            log.warning("erasure %s: start not written: %s", erasure_id, error_summary(e))
-            return ErasureStepError("audit.started", e)
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
     run.completed = await _reopen_checkpointed_steps(
         input.org, erasure_id, run.completed, residue, census_scope
     )
+    if input.scope_type == "session" and not run.started:
+        # A run again deletes the turns written since the last one, and after the ledger's
+        # rows leave, the audit log is its only record: a start before any step, which only
+        # a receipt from then on closes (`restore_carry._SESSIONS_OPEN`). After the reopen:
+        # a run that fails here leaves the reopened steps out of its failed row.
+        try:
+            await audit_started(input, row, erasure_id, strict=True)
+        except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
+            log.warning("erasure %s: start not written: %s", erasure_id, error_summary(e))
+            return ErasureStepError("audit.started", e)
     if run.resumes_abandoned:
         # Its row reads abandoned until a checkpoint: the fences would miss this run.
         await _checkpoint_running(row, run.completed)

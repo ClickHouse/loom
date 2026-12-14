@@ -667,7 +667,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   as long as the audit log keeps the row. Each run of the saga writes a start row before
   its steps, a resumed one too, and one not written fails the run before any delete. Its
   own `erasure.completed` row from its last start on closes it, and so does another
-  request's of the session from 7 days after its first start on, once the saga deletes no
+  request's of the session from 7 days after its last start on, once the saga deletes no
   more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
   with its org's state when the org is suspended and the time from which a receipt closes

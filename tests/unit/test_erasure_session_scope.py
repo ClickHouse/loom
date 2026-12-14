@@ -507,10 +507,12 @@ async def test_a_session_saga_run_again_writes_its_start_before_any_step(
     worker, whose run deletes the turns written to the session since and writes another
     receipt. Its start row, before any step, tells `loom restore-carry export` that it may
     delete past the first receipt: one not written fails the run before any step, and the
-    worker runs it again. The run that follows the request writes no second one."""
+    worker runs it again from the row it wrote, which leaves out the steps the census
+    reopened. The run that follows the request writes no second one."""
     saga_runner(monkeypatch)
     ran = _recorded_steps(monkeypatch)
     written: list[str] = []
+    rows: list[dict[str, Any]] = []
     failing = {"completed"}
 
     async def checkpoint_row(row: Any) -> None:
@@ -518,6 +520,7 @@ async def test_a_session_saga_run_again_writes_its_start_before_any_step(
             failing.discard(status)
             raise BackendUnavailableError("erasure ledger unavailable")
         written.append(status)
+        rows.append(dict(row))
 
     async def strict(event_type: str, **kw: Any) -> str:
         if event_type in failing:
@@ -553,9 +556,11 @@ async def test_a_session_saga_run_again_writes_its_start_before_any_step(
     result = recovery.RecoveryResult()
     await recovery._resume_one(row=since, cfg=recovery.RecoveryConfig(), result=result)
     assert ran == [] and written == ["failed"] and result.completed == 0
+    (failed,) = rows[-1:]
+    assert "raw_evidence.delete" not in failed["steps_completed"]
     failing.clear()
     written.clear()
-    await recovery._resume_one(row=since, cfg=recovery.RecoveryConfig(), result=result)
+    await recovery._resume_one(row=failed, cfg=recovery.RecoveryConfig(), result=result)
     assert ran == ["raw_evidence.delete"] and result.completed == 1
     assert written[0] == "erasure.started"
     assert written[-2:] == ["erasure.completed", "completed"]

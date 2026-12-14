@@ -5628,7 +5628,7 @@ full stop covers it.
      when that write fails, which the recovery worker runs again.
      `loom restore-carry export` refuses while the ledger no longer holds a session saga whose
      last `erasure.started` row neither its own later `erasure.completed` row nor another
-     request's of the session from 7 days after the first start on closes. N-1 writes
+     request's of the session from 7 days after that start on closes. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the

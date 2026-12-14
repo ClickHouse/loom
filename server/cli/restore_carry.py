@@ -279,10 +279,12 @@ _SESSION_OF = (
 # The session erasures an `erasure.started` row names that no receipt closes: a saga that
 # never completed, or a receipt that was lost. Each run of the saga writes a start before
 # its steps (`saga.run_saga`), so its own `erasure.completed` row closes it from its last
-# start on, and so does another request's of the session from `run_days` after its first
-# start on, once the started saga deletes no more: one before then may be followed by its
-# resumed deletes. A session is its parsed namespace and id, however its scope was spelled; one
-# with no completion row reads as completed at 1970 (`join_use_nulls = 0`). Starts from
+# start on, and so does another request's of the session from `run_days` after that start
+# on, once the started saga deletes no more: one before then may be followed by its
+# resumed deletes. A run again is not bounded by the first start: an apply's rerun names
+# its own time as the request's (`_rerun`), which its later runs read. A session is its
+# parsed namespace and id, however its scope was spelled; one with no completion row
+# reads as completed at 1970 (`join_use_nulls = 0`). Starts from
 # `since`, from where the audit log holds every row (`audit_retention.kept_from`), on, or
 # every start the log holds when its record is not whole: expired rows go at each
 # part's own TTL merge, so a start past it may have left while its saga still deleted
@@ -292,7 +294,8 @@ _SESSION_RECEIPTS = (
     "AND JSONExtractString(subject, 'scope_type') = 'session'"
 )
 _SESSIONS_OPEN = (
-    "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
+    "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at, "
+    "s.last_started AS last_started "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     f"any(JSONExtractString(subject, 'scope_value')) AS scope_value, {_SESSION_OF}, "
     "min(ts) AS started_at, max(ts) AS last_started FROM loom.audit_log "
@@ -303,7 +306,7 @@ _SESSIONS_OPEN = (
     "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
     f"max(ts) AS own_at {_SESSION_RECEIPTS} GROUP BY org, id) AS r "
     "ON s.org = r.org AND s.id = r.id "
-    "WHERE c.done_at < s.started_at + INTERVAL {run_days:UInt32} DAY "
+    "WHERE c.done_at < s.last_started + INTERVAL {run_days:UInt32} DAY "
     "AND r.own_at < s.last_started ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
 # When a process that may have written a session saga's audit rows best effort last beat,
@@ -752,10 +755,11 @@ def _start_line(r: dict[str, Any]) -> str:
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
 
     org = f"{r['org']} {r['state']}" if r["state"] else r["org"]
-    started = _when(r["started_at"])
-    closed = datetime.fromisoformat(started) + timedelta(days=SESSION_RUN_DAYS)
+    started, last = _when(r["started_at"]), _when(r["last_started"])
+    closed = datetime.fromisoformat(last) + timedelta(days=SESSION_RUN_DAYS)
+    again = f", last run {last}" if last != started else ""
     return (
-        f"{r['id']} ({org} {r['scope_value']}, started {started}, closed by a receipt "
+        f"{r['id']} ({org} {r['scope_value']}, started {started}{again}, closed by a receipt "
         f"from {closed.isoformat()})"
     )
 
@@ -815,7 +819,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             listed = ", ".join(_start_line(r) for r in open_)
             print(
                 "loom restore-carry: refused: session erasures have no erasure.completed "
-                f"audit row, and the ledger no longer holds them: {listed}. "
+                f"audit row after their last start, and the ledger no longer holds them: {listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
                 "started saga deletes no more (for one that completed, it also removes the "

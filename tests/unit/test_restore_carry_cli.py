@@ -1839,27 +1839,40 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     dropped unfinished, may have deleted turns the record would not name: its started row
     outlives the ledger's, and the export refuses until a request completes for it. One
     the ledger still holds is the ledger's, another org's is not this export's, and a
-    deleted org's goes with its deletion."""
+    deleted org's goes with its deletion. One run again is closed by another request's
+    receipt only from 7 days after its last start."""
 
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
 
-    def row(erasure_id: str, org: str) -> dict[str, Any]:
+    def row(erasure_id: str, org: str, last: str = "2000-01-01 00:00:05.000") -> dict[str, Any]:
         at = "2000-01-01 00:00:05.000"
-        return {"id": erasure_id, "org": org, "scope_value": scope, "started_at": at}
+        return {
+            "id": erasure_id,
+            "org": org,
+            "scope_value": scope,
+            "started_at": at,
+            "last_started": last,
+        }
 
     out = tmp_path / "carry.jsonl"
     held = _store(started=[row("e-1", "o"), row("e-x", "x")])
     assert asyncio.run(restore_carry.export(held, out, orgs={"o"})) == 0
     capsys.readouterr()
     out.unlink()
-    ch = _store(started=[row("e-1", "o"), row("e-s", "o"), row("e-x", "x")])
+    again = row("e-r", "o", last="2000-01-31 00:00:05.000")
+    ch = _store(started=[row("e-1", "o"), row("e-s", "o"), row("e-x", "x"), again])
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 2
     err = capsys.readouterr().err
-    assert "session erasures have no erasure.completed audit row" in err
+    assert "session erasures have no erasure.completed audit row after their last start" in err
     started = (
         "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
     )
     assert f"e-s (o {scope}, {started})" in err
+    last = (
+        "started 2000-01-01T00:00:05+00:00, last run 2000-01-31T00:00:05+00:00, closed by a "
+        "receipt from 2000-02-07T00:00:05+00:00"
+    )
+    assert f"e-r (o {scope}, {last})" in err
     assert "e-1" not in err and "e-x" not in err
     assert "send `erasure.request` for each session again until it completes from" in err
     assert not out.exists()
@@ -2787,7 +2800,8 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     closes it, and so does a later request's of its session, however the request spelled
     the scope, from 7 days after the start on, when the started saga deletes no more; an
     earlier one, one before then, or another org's does not, and another scope's start is
-    no session's. A run again writes another start, which only a receipt after it closes.
+    no session's. A run again writes another start, which only its own receipt after it
+    closes, or another request's from 7 days after it.
     A start row as a request writes it is read the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
@@ -2857,6 +2871,15 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         audit("erasure.completed", "e-19", "2026-01-01 00:12:05", "s13"),
         audit("erasure.started", "e-19", "2026-01-01 00:21:00", "s13"),
         audit("erasure.completed", "e-19", "2026-01-01 00:21:05", "s13"),
+        # Run again 30 days on, as an apply's rerun lets it: another request's receipt 8
+        # days after the first start, before that run, closes neither; one 7 days after
+        # the last start closes it.
+        audit("erasure.started", "e-20", "2026-01-01 00:30:00", "s14"),
+        audit("erasure.completed", "e-21", "2026-01-09 00:30:00", "s14"),
+        audit("erasure.started", "e-20", "2026-01-31 00:30:00", "s14"),
+        audit("erasure.started", "e-22", "2026-01-01 00:31:00", "s15"),
+        audit("erasure.started", "e-22", "2026-01-31 00:31:00", "s15"),
+        audit("erasure.completed", "e-23", "2026-02-07 00:31:00", "s15"),
     ]
     setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))
     # Written by the request's own writer, in another spelling; closed by a receipt.
@@ -2884,7 +2907,10 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         ("e-14", "o", scope("s10"), "2026-01-01 00:08:00"),
         ("e-17", "p", scope("s11"), "2026-01-01 00:10:00"),
         ("e-18", "o", scope("s12"), "2026-01-01 00:11:00"),
+        ("e-20", "o", scope("s14"), "2026-01-01 00:30:00"),
     ]
+    (again,) = [r for r in rows if r["id"] == "e-20"]
+    assert again["last_started"][:19] == "2026-01-31 00:30:00"
     older = clickhouse_local.run(
         setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1), "run_days": 7}
     )
@@ -2899,7 +2925,7 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
     """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the
     engine has no Keeper) and the migrations ledger, `_receipts_from` itself. 1.4's beat,
     before the session scope's migration was applied, sets no bound. A build from 205 to
-    236 does, whenever it beat: a server that does not migrate at boot serves before the
+    238 does, whenever it beat: a server that does not migrate at boot serves before the
     ledger records 205. So does an older one that beat after 205 was applied: one before
     176 pruned the newer beats an hour old after a rollback. This build's does not, and a
     ledger with no 205 row counts every older beat."""
