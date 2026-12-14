@@ -247,6 +247,20 @@ async def test_stale_since_keeps_the_property_filter(world: World) -> None:
     assert (params["parsed_org"], params["parsed_ns"]) == ("acme", [NS])
 
 
+async def test_stale_since_keeps_the_replaced_filter(world: World) -> None:
+    """Fails when a stale_since list reads past `exclude_replaced`, which the list by time
+    applies, and so lists a stale document a live replaces edge names."""
+    world.keys = [_key("doc://a.md", 1)]
+    world.rows = [_row("doc://a.md")]
+    await document_reads.handle_knowledge_list(
+        _input(stale=True, order="stale_since", exclude_replaced=True)
+    )
+    params: dict[str, Any] = {}
+    sql = world.asked["stale_page"][0]["documents_term"](params)
+    assert "(namespace, source_uri) NOT IN (" in sql and "loom.document_link_targets" in sql
+    assert (params["replaced_org"], params["replaced_ns"]) == ("acme", [NS])
+
+
 async def test_rows_that_sort_last_come_after(world: World) -> None:
     """Fails when a document whose marks all sort last is not listed after the others, or
     a marked document with no live row ends the list early."""

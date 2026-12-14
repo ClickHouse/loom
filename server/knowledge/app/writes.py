@@ -2161,9 +2161,9 @@ async def _store_bulk_under_claim(
     (`_settle_entry`), a rebuild that no longer settles `unchanged` there refusing the
     batch (HeadMoved: its text was not embedded); then one insert of every chunk and one
     of every document row, each over its head (`_insert_bulk`), and the effects of the
-    committed entries and of every entry that settles `unchanged` with `derived_from`,
-    which their `published` and `unchanged` outcomes answer. Answers the entries
-    committed."""
+    committed entries and of every entry that settles `unchanged` with `derived_from` or
+    `replaces`, which their `published` and `unchanged` outcomes answer. Answers the
+    entries committed."""
     org, ns = b.input.org, b.input.namespace
     held = [e for e, _ in writing] + rebuilding
     heads = await source_claims.heads_under_claim(

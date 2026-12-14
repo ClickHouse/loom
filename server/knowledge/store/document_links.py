@@ -233,19 +233,26 @@ async def replaced(
     return {(e["target_namespace"], e["target_uri"]) for e in edges}
 
 
-# S5: `AND` the documents of the listed namespaces ({ns:Array(String)}) that no live
-# replaces edge names. Keys come from the reverse table's (org, target_namespace) range,
-# decided on this table's newest versions; the replacer's liveness is not joined (a live
-# edge implies a live replacer).
-REPLACED_TARGETS_SQL = f"""
+_REPLACED_TARGETS_SQL = f"""
     AND (namespace, source_uri) NOT IN (
         SELECT target_namespace, target_uri FROM {TABLE} FINAL
-        WHERE org = {{org:String}} AND kind = 'replaces'
-          AND target_namespace IN {{ns:Array(String)}} AND tombstoned_at IS NULL
+        WHERE org = {{replaced_org:String}} AND kind = 'replaces'
+          AND target_namespace IN {{replaced_ns:Array(String)}} AND tombstoned_at IS NULL
           AND (org, namespace, source_uri, kind, edge_id) IN (
               SELECT org, namespace, source_uri, kind, edge_id FROM {TARGETS_TABLE}
-              WHERE org = {{org:String}} AND target_namespace IN {{ns:Array(String)}}
+              WHERE org = {{replaced_org:String}}
+                AND target_namespace IN {{replaced_ns:Array(String)}}
                 AND kind = 'replaces' AND tombstoned_at IS NULL))"""
+
+
+def replaced_targets_sql(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str:
+    """S5: ' AND …' keeping the documents of `org`'s `namespaces` that no live replaces
+    edge names. Keys come from the reverse table's (org, target_namespace) range, decided
+    on this table's newest versions; the replacer's liveness is not joined (a live edge
+    implies a live replacer). It binds the org and namespaces it reads, so it needs no
+    parameter of the statement it is nested in."""
+    params["replaced_org"], params["replaced_ns"] = org, list(namespaces)
+    return _REPLACED_TARGETS_SQL
 
 
 async def indexed_keys(

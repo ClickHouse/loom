@@ -11,9 +11,9 @@ open marks, and inserted in waves, one insert per table a wave.
 
 The effects never fail a write that was stored: a failure is logged and counted, the
 document answers no anchor warnings, and its parse record stays behind its text until
-the next parse. The one exception is a write that sent `derived_from`: the list is in no
-text a later parse could read it from, so a failure to write its own edges fails the
-call, which the caller retries.
+the next parse. The one exception is a write that sent `derived_from` or `replaces`: the
+list is in no text a later parse could read it from, so a failure to write its own edges
+fails the call, which the caller retries.
 """
 
 from __future__ import annotations

@@ -72,10 +72,15 @@ async def test_the_stale_list_holds_the_stale_document_with_its_check_state(
 ) -> None:
     """AC 12 (`checked` on the list): the document whose cited function changed is the
     stale list's one row, with its mark, and `checked` says the repository is checked up
-    to the commit; an ordinary list carries the fresh document's tracked repository."""
+    to the commit, also with `exclude_replaced`, as no replaces edge names it; an ordinary
+    list carries the fresh document's tracked repository."""
     stale, fresh, changed = await _stale_and_fresh(repo)
     out = await _list(repo, repo.ns, repo.trunk, stale=True, order="stale_since")
     assert [r.source_uri for r in out.rows] == [stale]
+    kept = await _list(
+        repo, repo.ns, repo.trunk, stale=True, order="stale_since", exclude_replaced=True
+    )
+    assert [r.source_uri for r in kept.rows] == [stale]
     (row,) = out.rows
     assert [m.state for m in row.marks] == ["changed"] and row.tracks_code_in == [repo.rid]
     assert row.text_owner is not None and row.text_owner.kind == "loom"

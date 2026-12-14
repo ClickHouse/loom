@@ -919,10 +919,10 @@ document, grouped under `FINAL`, its oldest alarm (or opening), whether every op
 sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
 page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
 document with no live row is dropped, so a page can hold fewer rows than `limit` while a
-cursor follows it. The tag, date, `property_equals` and withhold filters reach that
-statement as a term over the two key columns (`documents.documents_term`), built only
-when one is set, from the clauses the list by time uses, so each keeps the same documents
-in either order. A list's cursor is bound to the org, its order and its namespaces
+cursor follows it. The tag, date, `property_equals`, `exclude_replaced` and withhold
+filters reach that statement as a term over the two key columns
+(`documents.documents_term`), built only when one is set, from the clauses the list by
+time uses, so each keeps the same documents in either order. A list's cursor is bound to the org, its order and its namespaces
 (`encode_bound_cursor`), and a `repo` list's to the repository alone: its namespaces
 are derived and gated again on every page, so one that gains its first open mark in the
 repository or loses its last between two pages leaves the keyset valid. A stale or
@@ -1739,9 +1739,10 @@ and notes `links_unread`. A mark's history (`knowledge.inspect`) names the docum
 whose link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
 `page_links` also reads the ended replaces edges naming the document, and `serve` maps
 each edge id to its declaring document as the reader may know of it. `exclude_replaced`
-adds S5 (`document_links.REPLACED_TARGETS_SQL`: a `NOT IN` over the reverse table's range
-of the listed namespaces, decided on `document_links FINAL`) to the list and folder
-statements; a mirrored copy is never a target, so the mirror leg is unchanged.
+adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
+of the listed namespaces, decided on `document_links FINAL`, binding its own org and
+namespaces) to the list and folder statements and to a stale list's document term; a
+mirrored copy is never a target, so the mirror leg is unchanged.
 
 ## Invariants
 
@@ -1885,7 +1886,7 @@ statements; a mirrored copy is never a target, so the mirror leg is unchanged.
 - `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
   `server/knowledge/app/link_targets.py`: `frontmatter_targets`;
   `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
-  `replaced`, `REPLACED_TARGETS_SQL`.
+  `replaced`, `replaced_targets_sql`.
 
 ## Related
 
