@@ -47,8 +47,8 @@ CHECK_SHAPES = "(e) the CPU a held slot-second, by shape"
 TAG = "gate.scan_slots_check"
 SAMPLE_S = 1.0  # not a setting: one sample a second
 BUCKET_S = 10  # not a setting: the CPU is judged over every 10 s
-# Every statement that ran in the window ends inside its hold and is logged before the log is
-# read (the log flushes every 7.5 s by default).
+# Every statement that ran in the window ends inside its hold and is logged before the log
+# is read (the log flushes every 7.5 s by default).
 LOG_WAIT_S = scan_slots.HOLD_S + 20  # not a setting: the wait before the log is read
 STATEMENT_MS = 5000  # not a setting: a bound on each Postgres read of the watch
 # The most orgs or shapes one check lists.
@@ -132,9 +132,9 @@ SHAPES_SQL = (
     f"AND {_NAMED} AND {_OF_THE_ORGS} "
     "GROUP BY request) GROUP BY op, subject ORDER BY held_s DESC LIMIT {shown:UInt32}"
 )
-# Each caller's counted statements of the window that name no request, and their CPU on
-# every replica: private work, such as a search over mirrored sources, or work outside a
-# request. The shapes above leave them out.
+# Each caller's counted statements of the window that name no request, each counted once,
+# and their CPU on every replica: private work, such as a search over mirrored sources, or
+# work outside a request. The shapes above leave them out.
 UNNAMED_SQL = (
     f"SELECT {_SUBJECT} AS subject, countIf(is_initial_query = 1) AS statements, "
     f"sum({_CPU_S}) AS cpu_s FROM system.query_log WHERE {_ENDED_IN} AND {_COUNTED} "
@@ -259,6 +259,10 @@ def _judged(seen: Collection[str], orgs: Collection[str]) -> list[str]:
     return sorted(orgs) if orgs else sorted(seen)
 
 
+def _counted(n: int) -> str:
+    return f"{n:,} counted statement" + ("" if n == 1 else "s")
+
+
 def _verdict(name: str, lines: list[str], *, failed: bool, measured: bool, error: str) -> Check:
     """A check of sampled figures: a failure stands on the samples taken, a pass needs the
     whole watch."""
@@ -331,7 +335,7 @@ def check_threads(watched: Watched, bounds: Bounds, orgs: Collection[str]) -> Ch
     ]
     found = sorted(((o, peaks[o]) for o in judged if o in peaks), key=lambda p: -p[1].threads)
     lines += [
-        f"{org}: at most {p.threads:,} threads in {p.counted:,} counted statements at once "
+        f"{org}: at most {p.threads:,} threads in {_counted(p.counted)} at once "
         f"({p.other:,} uncounted beside)"
         for org, p in found[:SHOWN]
     ]
@@ -396,9 +400,9 @@ def check_pin(ended: Ended, watched: Watched, bounds: Bounds) -> Check:
             if len(running) > most:
                 most, request = len(running), rid
     lines = [
-        f"counted statements that ended in the window {counted:,}, unpinned or above "
-        f"{bounds.pin} threads: {sum(off.values()):,}"
-        + "".join(f"; {n:,} {_at(t)}" for t, n in sorted(off.items())),
+        f"counted statements that ended in the window, each counted once on each replica "
+        f"that ran it: {counted:,}; unpinned or above {bounds.pin} threads: "
+        f"{sum(off.values()):,}" + "".join(f"; {n:,} {_at(t)}" for t, n in sorted(off.items())),
         f"most counted statements of one request running at once {most:,}"
         + (f" (request {request})" if request else ""),
     ]
@@ -423,25 +427,39 @@ def check_pin(ended: Ended, watched: Watched, bounds: Bounds) -> Check:
 # (e)
 
 
+def _no_request(u: Unnamed) -> str:
+    return f"{_counted(u.statements)} with no request id took {u.cpu_s:,.1f} CPU-s"
+
+
 def record_shapes(shapes: Sequence[Shape], unnamed: Mapping[str, Unnamed]) -> Check:
     """The CPU a held slot-second of each shape, recorded. A shape of a caller with counted
-    statements that name no request is not: its requests' figures miss them."""
+    statements that name no request is not: its requests' figures miss them, so the
+    caller's statements and their CPU are given instead."""
     lines = []
+    flagged: set[str] = set()
     for s in shapes:
         if s.held_s <= 0:
             continue
         caller = f"{s.op} as {s.subject or '(the org)'}"
         if u := unnamed.get(s.subject):
-            lines.append(
-                f"{caller}: not recorded, {u.statements:,} counted statements of the caller "
-                f"took {u.cpu_s:,.1f} CPU-s and name no request (private work, such as a "
-                "search over mirrored sources, or work outside a request), so its requests' "
-                "figures miss them"
-            )
+            flagged.add(s.subject)
+            lines.append(f"{caller}: not recorded, the caller's {_no_request(u)}")
             continue
         lines.append(
             f"{caller}: {s.requests:,} requests held {s.held_s:,.1f} slot-s and took "
             f"{s.cpu_s:,.1f} CPU-s, {s.cpu_s / s.held_s:.2f} CPU a held slot-second"
+        )
+    # A caller no shape above names, such as one whose counted work all ran as private work,
+    # gets a line of its own.
+    rest = sorted(
+        ((who, u) for who, u in unnamed.items() if who not in flagged), key=lambda c: -c[1].cpu_s
+    )
+    lines += [f"{who or '(the org)'}: {_no_request(u)}" for who, u in rest[:SHOWN]]
+    if unnamed:
+        lines.append(
+            "a statement with no request id is private work, such as a search over mirrored "
+            "sources, or work outside a request; its caller's shapes would miss its CPU, so "
+            "none is recorded"
         )
     return Check(CHECK_SHAPES, RECORDED, lines or ["no counted request in the window"])
 

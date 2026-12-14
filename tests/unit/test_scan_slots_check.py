@@ -127,7 +127,7 @@ def test_uncounted_statements_are_not_summed() -> None:
     check = ssc.check_threads(ssc.Watched([sample(running(), *rows)]), BOUNDS, [])
     assert check.verdict == ssc.PASS
     assert (
-        "at most 2 threads in 1 counted statements at once (40 uncounted beside)" in check.lines[1]
+        "at most 2 threads in 1 counted statement at once (40 uncounted beside)" in check.lines[1]
     )
 
 
@@ -183,7 +183,8 @@ def test_every_counted_statement_pinned_and_two_at_once_pass() -> None:
     check = ssc.check_pin(ssc.Ended({2: 900}), watched, BOUNDS)
     assert check.verdict == ssc.PASS
     assert check.lines == [
-        "counted statements that ended in the window 900, unpinned or above 2 threads: 0",
+        "counted statements that ended in the window, each counted once on each replica "
+        "that ran it: 900; unpinned or above 2 threads: 0",
         "most counted statements of one request running at once 2 (request r1)",
         "pass line: every counted statement pinned, at max_threads 2 or below, and at most 2 "
         "of one request running at once",
@@ -272,6 +273,12 @@ def test_shapes_are_recorded() -> None:
     assert ssc.record_shapes([], {}).lines == ["no counted request in the window"]
 
 
+_NO_REQUEST = (
+    "a statement with no request id is private work, such as a search over mirrored sources, "
+    "or work outside a request; its caller's shapes would miss its CPU, so none is recorded"
+)
+
+
 def test_a_shape_of_a_caller_with_private_work_is_not_recorded() -> None:
     # A search over mirrored sources runs as private work, which names no request: its
     # requests keep only the reads before it, so their figure would be far too low.
@@ -282,12 +289,28 @@ def test_a_shape_of_a_caller_with_private_work_is_not_recorded() -> None:
     check = ssc.record_shapes(shapes, {"alice": ssc.Unnamed(2, 12.0)})
     assert check.verdict == ssc.RECORDED
     assert check.lines == [
-        "knowledge.search as alice: not recorded, 2 counted statements of the caller took "
-        "12.0 CPU-s and name no request (private work, such as a search over mirrored "
-        "sources, or work outside a request), so its requests' figures miss them",
+        "knowledge.search as alice: not recorded, the caller's 2 counted statements with no "
+        "request id took 12.0 CPU-s",
         "memory.search as bob: 4 requests held 2.0 slot-s and took 3.0 CPU-s, 1.50 CPU a "
         "held slot-second",
+        _NO_REQUEST,
     ]
+
+
+def test_a_caller_whose_counted_work_all_names_no_request_is_given() -> None:
+    # context.pack, loom_search and memory.stack count only inside private work, so their
+    # requests name no counted statement and have no shape.
+    shapes = [ssc.Shape("memory.search", "bob", 4, 2.0, 3.0)]
+    unnamed = {"": ssc.Unnamed(1, 0.5), "alice": ssc.Unnamed(40, 240.0)}
+    check = ssc.record_shapes(shapes, unnamed)
+    assert check.lines[1:] == [
+        "alice: 40 counted statements with no request id took 240.0 CPU-s",
+        "(the org): 1 counted statement with no request id took 0.5 CPU-s",
+        _NO_REQUEST,
+    ]
+    assert ssc.record_shapes([], {"alice": ssc.Unnamed(40, 240.0)}).lines[0] == (
+        "alice: 40 counted statements with no request id took 240.0 CPU-s"
+    )
 
 
 # The statements, on clickhouse-local over recorded rows
@@ -368,12 +391,15 @@ def test_the_pins_and_the_shapes_read_only_counted_statements() -> None:
             T0 + 5, T0 + 6, 1.5, comment="scan_slot", query_id="uuid-1", initial=0, threads="1"
         ),
         _logged(T0 + 5, T0 + 6, 9.0, key="beta:bob", comment="scan_slot", query_id="uuid-2"),
+        # uncounted private work, and a counted statement of no org
+        _logged(T0 + 5, T0 + 6, 3.0, comment="", query_id="uuid-3"),
+        _logged(T0 + 5, T0 + 6, 2.0, key="", comment="scan_slot", query_id="uuid-4"),
     ]
     window = ssc.window_params(T0, T0 + 60)
     pins = clickhouse_local.run(setup, _on_stub(ssc.PINS_SQL), window)
     got = sorted((int(r["threads"]), int(r["statements"]), int(r["unnamed"])) for r in pins)
-    # every replica's statements, the unnamed ones too
-    assert got == [(1, 2, 2), (2, 5, 1), (8, 1, 0)]
+    # every replica's statements, the unnamed ones and those of no org too
+    assert got == [(1, 2, 2), (2, 6, 2), (8, 1, 0)]
     params = {**window, "linger_s": 0.025, "orgs": ["acme"], "shown": ssc.SHOWN}
     shapes = clickhouse_local.run(setup, _on_stub(ssc.SHAPES_SQL), params)
     assert len(shapes) == 1
@@ -382,11 +408,15 @@ def test_the_pins_and_the_shapes_read_only_counted_statements() -> None:
     # r1 held [0, 1.525] and r2 [10, 10.225]
     assert round(float(shape["held_s"]), 3) == 1.75
     assert round(float(shape["cpu_s"]), 3) == 3.8
-    # the statements the shapes leave out, by caller: one statement on two replicas
-    unnamed = clickhouse_local.run(setup, _on_stub(ssc.UNNAMED_SQL), {**window, "orgs": ["acme"]})
-    assert [(r["subject"], int(r["statements"]), float(r["cpu_s"])) for r in unnamed] == [
-        ("alice", 1, 5.5)
-    ]
+
+    # the counted statements the shapes leave out, by caller of an org: one statement on two
+    # replicas
+    def unnamed(orgs: list[str]) -> list[tuple[str, int, float]]:
+        rows = clickhouse_local.run(setup, _on_stub(ssc.UNNAMED_SQL), {**window, "orgs": orgs})
+        return sorted((r["subject"], int(r["statements"]), float(r["cpu_s"])) for r in rows)
+
+    assert unnamed(["acme"]) == [("alice", 1, 5.5)]
+    assert unnamed([]) == [("alice", 1, 5.5), ("bob", 1, 9.0)]
 
 
 @needs_clickhouse
