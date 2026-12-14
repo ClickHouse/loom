@@ -503,10 +503,13 @@ def test_a_retired_version_of_another_model_at_the_same_address_does_not_hide_a_
     assert asyncio.run(chunks_repo.count_active_for_doc("o", "a", "doc", ch=ch)) == 1
     counts = asyncio.run(documents_repo._live_chunk_counts("o", [("a", "doc")], ch))
     assert counts == {("a", "doc"): 1}
-    # At a past time: the search legs' scan under each model, and a read across models.
+    # At a time after the retirement: the vector leg under each model, and the reads
+    # across models.
     after = datetime(2100, 1, 1)
     at = {"k": 7, "k_s": after}
-    assert found(dataclasses.replace(_search("a", width=3072), record_ns=10**19)) == {("a", "doc")}
+    past = dataclasses.replace(_search("a", width=3072), record_ns=4_102_444_800 * 10**9)
+    assert found(past) == {("a", "doc")}
+    assert found(dataclasses.replace(past, embedding_model=OTHER_MODEL)) == set()
     passages = asyncio.run(past_time_repo.passages_at("o", "a", MODEL, "doc", **at, ch=ch))
     assert [p["doc_version"] for p in passages] == [1]
     ingestions = past_time_repo.ingestions_at("o", "a", OTHER_MODEL, ["doc"], **at, ch=ch)
