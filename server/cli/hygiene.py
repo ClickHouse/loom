@@ -906,6 +906,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             # The owners of every table the fresh census, or the ledger's for a store it
             # could not read, found rows in run again, checkpointed or not (`run_saga`).
             last = erasure_census.parse_residue(row.get("residue"))
+            abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
             out = await run_saga(
                 input=input_obj,
                 row=request_row_template(
@@ -920,9 +921,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 requested_at=row["requested_at"],
                 previously_completed=set(done),
                 residue={**last, **census},
-                resumes_abandoned=str(row.get("failure_reason") or "").startswith(
-                    ABANDONED_REASON_PREFIX
-                ),
+                resumes_abandoned=abandoned,
             )
             touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
             skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))

@@ -7,8 +7,9 @@ authority the readers' erasure fences read it too (`ledger_reads`).
 A saga's row is written before its first ClickHouse checkpoint, and gets `completed_at`
 or `abandoned_at` with its terminal one. `backfill` copies in the erasures only
 ClickHouse records (an earlier build's) and the terminal states this ledger missed.
-Rows older than LOOM_ERASURE_LEDGER_DAYS are swept (`sweep`). How the row follows a saga
-that runs again: docs/architecture/storage-authority.md, on the erasure fences."""
+Completed rows are swept after LOOM_ERASURE_LEDGER_DAYS, unfinished ones once ClickHouse's
+ledger TTL would drop them (`sweep`). How the row follows a saga that runs again:
+docs/architecture/storage-authority.md, on the erasure fences."""
 
 from __future__ import annotations
 
