@@ -2073,6 +2073,25 @@ async def key_heads_across_sessions(
     return [dict(r) for r in rows]
 
 
+async def head_versions_at_keys(
+    org: str, namespace: str, memory_keys: Sequence[str], *, scope: Any
+) -> list[dict[str, Any]]:
+    """The identity, `memory_id` and version of every head at `memory_keys` inside
+    `scope`, deleted heads included: what the history must hold for a reader of the keys'
+    versions to be caught up."""
+    keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
+    if not keys or pg.unstorable(org) or pg.unstorable(namespace):
+        return []
+    args: list[Any] = [org, namespace, keys]
+    rows = await pg.fetch(
+        "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, version "
+        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+        f"AND memory_key = ANY($3::text[]){_scope_sql(scope, args)}",
+        *args,
+    )
+    return [dict(r) for r in rows]
+
+
 async def head_by_key(
     key: IdentityKey,
     *,

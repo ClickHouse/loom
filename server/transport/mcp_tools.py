@@ -909,7 +909,13 @@ _WHY_LABELS: dict[str, str] = {
 }
 # Base scores, not reasons (a reranked row's own fused score among them), and a move
 # printed in places.
-_WHY_SKIP = {"rank_score_raw", "rank_score", "rank_score_pre_rerank", "code_changed_places"}
+_WHY_SKIP = {
+    "rank_score_raw",
+    "rank_score",
+    "rank_score_pre_rerank",
+    "code_changed_places",
+    "upstream_changed_places",
+}
 
 
 def why_note(hit: dict[str, Any]) -> str:
@@ -927,10 +933,14 @@ def why_note(hit: dict[str, Any]) -> str:
         moved = comps.get("rerank_delta")
         if isinstance(moved, int | float) and moved:
             parts.append(f"reranked{int(moved):+d}")
-        # places a memory whose code changed was moved down
-        stale = comps.get("code_changed_places")
-        if isinstance(stale, int | float) and stale:
-            parts.append(f"code_changed{int(stale):+d}")
+        # places a memory whose code or upstream changed was moved down
+        for term, label in (
+            ("code_changed_places", "code_changed"),
+            ("upstream_changed_places", "upstream_changed"),
+        ):
+            stale = comps.get(term)
+            if isinstance(stale, int | float) and stale:
+                parts.append(f"{label}{int(stale):+d}")
         ranked = sorted(
             ((str(k), float(v)) for k, v in comps.items() if isinstance(v, int | float)),
             key=lambda kv: -abs(kv[1]),
@@ -996,11 +1006,12 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared. An undecided or out-of-date hit's line carries its
-    label (`served_label.line_label`) before its served text and no `[use: …]`, under
-    the legend of the labels printed (`served_label.legend`). An out-of-date line prints
-    no code note, and names the writer of a row the caller did not write (`by=`, from
-    its event's `writer`, set only on a server with sign-in).
+    sentence on what was compared. An undecided, out-of-date or upstream-changed hit's
+    line carries its label (`served_label.line_label`) before its served text and no
+    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    out-of-date or upstream-changed line prints no code note, and an out-of-date one
+    names the writer of a row the caller did not write (`by=`, from its event's
+    `writer`, set only on a server with sign-in).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1049,6 +1060,7 @@ def _memory_section_lines(
             h.get("said_by") or "",
             event,
             contradicted_on=h.get("contradicted_by_user") or "",
+            upstream=h.get("upstream_change"),
             scope=h.get("fact_scope_label") or "",
         )
         for h, event in zip(shown, events, strict=True)
@@ -1078,8 +1090,10 @@ def _memory_section_lines(
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        # An event's label is the line's one parenthetical: no code note beside it.
-        code = "" if event else code_change.hit_note(h)
+        # An event's or an upstream label is the line's one parenthetical: no code note
+        # beside it.
+        quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
+        code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)

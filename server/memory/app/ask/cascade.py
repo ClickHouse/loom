@@ -611,11 +611,13 @@ async def _audit_answer(
     # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
     # Nor is one a cut read built (a code grounding search's literal read), nor one over
     # definitions of one name: a second claim written, or an exception recorded or
-    # removed, changes the right answer and no row of the window.
+    # removed, changes the right answer and no row of the window. Nor one over a row a
+    # memory it rests on changed under: settling that note changes no row either.
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
         and not holds_definitions_of_one_name(run.memories)
+        and not any(getattr(m, "upstream_changed", None) for m in run.memories)
         and not ans.deep_fired
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
         and degradations.keepable()

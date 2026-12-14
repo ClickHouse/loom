@@ -660,7 +660,7 @@ export interface CodeLesson {
 
 export interface UseGuidance {
   next_step: "inspect_only" | "clarify_dispute" | "recheck_source" | "obtain_review" | "validate_lead" | "follow_if_applicable";
-  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided">;
+  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "upstream_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided">;
   source_class: "asserted" | "extracted" | "observed" | "derived" | "imported" | "external" | "unknown";
   lifecycle: GuidanceLifecycle;
   review: "human" | "process" | "stale" | "none" | "unknown";
@@ -679,6 +679,7 @@ export interface GuidanceFreshness {
   source: "unchanged" | "changed" | "missing" | "not_syncing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
   event?: "closed" | "not_applicable";
+  upstream?: "changed" | "unchanged" | "unknown" | "not_applicable";
 }
 
 export interface DefinitionDisputeDetail {
@@ -3188,6 +3189,7 @@ export interface ContextUseGuidance {
   /** Zero-based item index within the rendered section. */
   item_index: number;
   use_guidance: UseGuidance;
+  upstream_changed?: boolean | null;
 }
 
 export interface ScopedEnded {
@@ -9271,6 +9273,8 @@ export interface MemorySearchHit {
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   event?: EventFlag | null;
+  upstream_changed?: boolean | null;
+  upstream_change?: UpstreamFlag | null;
   explanation?: string;
   session_id?: string;
   speaker?: string;
@@ -9287,6 +9291,13 @@ export interface MemorySearchHit {
   resolved_from?: string | null;
 }
 
+export interface UpstreamFlag {
+  key: string;
+  change: "revised" | "superseded" | "retired" | "expired";
+  changed_at: string; // date-time
+  more?: number;
+}
+
 export interface MemoryAskOutput {
   answer?: string;
   coverage?: Coverage | null;
@@ -9295,6 +9306,7 @@ export interface MemoryAskOutput {
   abstain_reason?: string;
   memory_keys?: string[];
   memory_key_versions?: string[];
+  upstream_changed_keys?: string[];
   results?: MemorySearchHit[];
   cited_sessions?: string[];
   next?: string;
@@ -9540,6 +9552,8 @@ export interface MemoryGetOutput {
   code?: CodeLink[];
   events?: EventRef[];
   instruction_refs?: InstructionRef[];
+  upstream_changes?: UpstreamChange[];
+  upstream_changes_more?: number;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -9589,6 +9603,33 @@ export interface InstructionRef {
   state: "present" | "kept" | "declined";
   current: boolean;
   rewrite_declined?: boolean;
+}
+
+export interface UpstreamChange {
+  key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  relation: "depends_on" | "derived_from";
+  change: "revised" | "superseded" | "retired" | "expired";
+  changed_at: string; // date-time
+  changed_by?: string | null;
+  successor?: SuccessorRef | null;
+  since: string; // date-time
+  version_then?: string | null;
+  version_then_at?: string | null;
+  version_then_by?: string | null;
+  version_now?: string | null;
+  also_settles_other_writers?: number;
+}
+
+export interface SuccessorRef {
+  key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
 }
 
 export interface RecallByAgent {
@@ -10652,6 +10693,8 @@ export interface MemoryGetByIdOutput {
   on_expire?: string;
   expire_reason?: string;
   instruction_refs?: InstructionRef[];
+  upstream_changes?: UpstreamChange[];
+  upstream_changes_more?: number;
 }
 
 export interface MemoryHealthInput {

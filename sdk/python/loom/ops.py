@@ -8106,6 +8106,7 @@ class UseGuidance(TypedDict, total=False):
                 "source_recheck_needed",
                 "code_recheck_needed",
                 "event_recheck_needed",
+                "upstream_recheck_needed",
                 "review_pending",
                 "review_hash_mismatch",
                 "required_evidence_unknown",
@@ -8157,6 +8158,7 @@ class GuidanceFreshness(TypedDict, total=False):
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
     event: NotRequired[Literal["closed", "not_applicable"]]
+    upstream: NotRequired[Literal["changed", "unchanged", "unknown", "not_applicable"]]
 
 
 class DefinitionDisputeDetail(TypedDict, total=False):
@@ -11712,6 +11714,7 @@ class ContextUseGuidance(TypedDict, total=False):
     citation: Required[str]
     item_index: Required[int]
     use_guidance: Required["UseGuidance"]
+    upstream_changed: NotRequired[Optional[bool]]
 
 
 class ScopedEnded(TypedDict, total=False):
@@ -19874,6 +19877,7 @@ class MemoryAskOutput(TypedDict, total=False):
     abstain_reason: NotRequired[str]
     memory_keys: NotRequired[list[str]]
     memory_key_versions: NotRequired[list[str]]
+    upstream_changed_keys: NotRequired[list[str]]
     results: NotRequired[list["MemorySearchHit"]]
     cited_sessions: NotRequired[list[str]]
     next: NotRequired[str]
@@ -19995,6 +19999,8 @@ class MemorySearchHit(TypedDict, total=False):
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
+    upstream_changed: NotRequired[Optional[bool]]
+    upstream_change: NotRequired[Optional["UpstreamFlag"]]
     explanation: NotRequired[str]
     session_id: NotRequired[str]
     speaker: NotRequired[str]
@@ -20009,6 +20015,15 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+
+
+class UpstreamFlag(TypedDict, total=False):
+    "The newest upstream change of a search hit."
+
+    key: Required[str]
+    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    more: NotRequired[int]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):
@@ -20284,6 +20299,8 @@ class MemoryGetOutput(TypedDict, total=False):
     code: NotRequired[list["CodeLink"]]
     events: NotRequired[list["EventRef"]]
     instruction_refs: NotRequired[list["InstructionRef"]]
+    upstream_changes: NotRequired[list["UpstreamChange"]]
+    upstream_changes_more: NotRequired[int]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -20335,6 +20352,37 @@ class InstructionRef(TypedDict, total=False):
     state: Required[Literal["present", "kept", "declined"]]
     current: Required[bool]
     rewrite_declined: NotRequired[bool]
+
+
+class UpstreamChange(TypedDict, total=False):
+    "One changed upstream row on one edge of the row a read served."
+
+    key: Required[str]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    changed_by: NotRequired[Optional[str]]
+    successor: NotRequired[Optional["SuccessorRef"]]
+    since: Required[str]  # date-time as ISO-8601 text
+    version_then: NotRequired[Optional[str]]
+    version_then_at: NotRequired[Optional[str]]
+    version_then_by: NotRequired[Optional[str]]
+    version_now: NotRequired[Optional[str]]
+    also_settles_other_writers: NotRequired[int]
+
+
+class SuccessorRef(TypedDict, total=False):
+    "The live row that replaced a superseded or retired upstream row."
+
+    key: Required[str]
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -21832,6 +21880,8 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
     instruction_refs: NotRequired[list["InstructionRef"]]
+    upstream_changes: NotRequired[list["UpstreamChange"]]
+    upstream_changes_more: NotRequired[int]
 
 
 class MemoryHealthInput(TypedDict, total=False):

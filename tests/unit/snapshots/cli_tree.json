@@ -27646,6 +27646,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "runs": {
+     "prog": "loom runs",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "guardrails": {
      "prog": "loom guardrails",
      "usage": null,
@@ -27772,6 +27796,7 @@
     "stewardship": "loom stewardship",
     "tasks": "loom tasks",
     "git-hook": "loom git-hook",
+    "runs": "loom runs",
     "guardrails": "loom guardrails"
    },
    "choices_help": [
@@ -28274,6 +28299,11 @@
      "dest": "git-hook",
      "help": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`).",
      "metavar": "git-hook"
+    },
+    {
+     "dest": "runs",
+     "help": "List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served).",
+     "metavar": "runs"
     },
     {
      "dest": "guardrails",

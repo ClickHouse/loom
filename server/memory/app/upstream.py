@@ -1,0 +1,508 @@
+"""Upstream notes for the rows a read serves (`server.memory.domain.upstream`).
+
+`notes_for_rows` works per namespace of the rows, and reads each namespace only for its
+own rows: the watched edges out of the rows' keys (one statement; with none the read
+ends there), the versions of the rows' keys and of the upstream keys (one statement),
+under the Postgres authority the heads those versions must hold, and, rarely, the source
+keys of moved rows, the values of versions whose hashes differ and the successors of rows
+that left. Every statement reads plainly, inside a caller's sequential scope too: a note
+can show for the replica lag after a settle, where sequential statements would make every
+read that serves a row wait. The reader's read scope bounds every row counted or named.
+
+It never raises: a read that fails or outruns its slice, a history cut below the
+reference time, or a Postgres head the history does not hold yet answers `unknown`,
+never `changed`, and names `upstream_unavailable` in `degraded`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from typing import Any, Final, Literal, NamedTuple, cast
+
+import server.memory.store as memory_repo
+from server.core.ch import plain_reads, statement_timeout
+from server.core.datetimes import as_aware_utc
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
+from server.memory.api.models_upstream import (
+    Relation,
+    SuccessorRef,
+    UpstreamChange,
+    UpstreamFlag,
+)
+from server.memory.app.provenance import others_writer
+from server.memory.domain.upstream import (
+    LINEAGE_HOPS,
+    Change,
+    Edge,
+    Note,
+    SameClaims,
+    Successor,
+    Version,
+    alive,
+    changes,
+    content_run,
+    counted,
+    event_times,
+    lineage,
+    reference_time,
+)
+from server.memory.store import operator_edges, upstream_reads
+from server.memory.store.past_time import KeyId, version_rows
+from server.memory.store.rows import MemoryRow
+from server.observability import degradations
+
+log = logging.getLogger(__name__)
+
+# not a setting: the most a read waits for its notes. A row whose upstream changed takes
+# three statements one after another (edges, versions, the values whose hashes differ),
+# about 18 ms on a local ClickHouse; a page with no watched edge pays one, about 3 ms.
+SLICE_S: Final = 0.05
+# not a setting: the changes memory.get lists, newest first
+GET_CHANGES: Final = 10
+# not a setting: rounds of value reads for versions whose hashes differ
+_TEXT_ROUNDS: Final = 3
+# not a setting: the supersessions a successor is followed through
+_SUCCESSOR_HOPS: Final = 5
+
+UpstreamState = Literal["changed", "unchanged", "unknown"]
+# key -> memory id -> the row's states in version order
+_States = dict[str, dict[str, list[Version]]]
+
+
+class RowRef(NamedTuple):
+    """A served row: its namespace, writer identity and key."""
+
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+
+
+@dataclass(frozen=True, slots=True)
+class RowNotes:
+    """A row's upstream state and its notes. `held`: a person holds the row, so search
+    leaves it in place. `others` counts, per edge `(to_key, relation)`, the other writers'
+    live rows at the key with an open note on that edge (only `with_others`)."""
+
+    state: UpstreamState
+    notes: tuple[Note, ...] = ()
+    held: bool = False
+    others: Mapping[tuple[str, str], int] = field(default_factory=dict)
+
+
+_UNKNOWN: Final = RowNotes("unknown")
+
+
+@dataclass
+class _Progress:
+    """What one namespace's read learned before it ended: the row keys with a watched
+    edge, once read, and why a row answered unknown."""
+
+    edge_keys: set[str] | None = None
+    unknown_reason: str = ""
+
+
+async def notes_for_rows(
+    org: str,
+    rows: Sequence[RowRef],
+    *,
+    scope: ReadFilters,
+    slice_s: float = SLICE_S,
+    with_others: bool = False,
+    op: str = "memory.search",
+) -> dict[RowRef, RowNotes]:
+    """Each row's notes, for the rows with a watched edge; a row with none is absent.
+    Rows may span namespaces; each namespace is read for its own rows only. `with_others`
+    also counts other writers' rows at the same keys (`RowNotes.others`). Never raises."""
+    by_ns: dict[str, list[RowRef]] = {}
+    for ref in dict.fromkeys(rows):
+        by_ns.setdefault(ref.namespace, []).append(ref)
+    if not by_ns:
+        return {}
+    progress = {ns: _Progress() for ns in by_ns}
+    out: dict[RowRef, RowNotes] = {}
+
+    async def one(namespace: str, refs: list[RowRef]) -> None:
+        found = await _namespace_notes(
+            org, namespace, refs, scope, with_others, progress[namespace]
+        )
+        out.update(found)
+
+    reasons = set()
+    try:
+        with plain_reads(), statement_timeout(slice_s):
+            async with asyncio.timeout(slice_s):
+                await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
+    except Exception as e:  # noqa: BLE001 — an unread upstream answers unknown, never fails the read
+        log.debug("upstream notes unavailable: %s", type(e).__name__)
+        reasons.add(type(e).__name__)
+        for ns, refs in by_ns.items():
+            keys = progress[ns].edge_keys
+            for ref in refs:
+                if ref not in out and (keys is None or ref.memory_key in keys):
+                    out[ref] = _UNKNOWN
+    reasons |= {p.unknown_reason for p in progress.values() if p.unknown_reason}
+    if reasons:
+        degradations.partial(op, "upstream_unavailable", ", ".join(sorted(reasons)))
+    return out
+
+
+async def _namespace_notes(
+    org: str,
+    namespace: str,
+    refs: list[RowRef],
+    scope: ReadFilters,
+    with_others: bool,
+    progress: _Progress,
+) -> dict[RowRef, RowNotes]:
+    edges = [
+        e
+        for e in await operator_edges.counted_edges(org, namespace, [r.memory_key for r in refs])
+        if counted(e)
+    ]
+    progress.edge_keys = {e.from_key for e in edges}
+    if not edges:
+        return {}
+    keys = sorted(progress.edge_keys | {e.to_key for e in edges})
+    (versions, cut), heads = await asyncio.gather(
+        upstream_reads.ladder_versions(org, namespace, keys, scope=scope),
+        upstream_reads.pg_head_versions(org, namespace, keys, scope=scope),
+    )
+    await _read_sources(org, namespace, versions, cut, scope)
+    lagging = _lagging(versions, heads)
+    states, corrections = _states(versions)
+    edges_of: dict[str, list[Edge]] = {}
+    for e in edges:
+        edges_of.setdefault(e.from_key, []).append(e)
+    asked = [r for r in refs if r.memory_key in progress.edge_keys]
+    dependents = list(dict.fromkeys(asked + (_other_rows(asked, states) if with_others else [])))
+    now = datetime.now(UTC)
+    same = SameClaims()
+    found: dict[RowRef, RowNotes] = {}
+    for attempt in range(_TEXT_ROUNDS + 1):
+        same.missing = set()
+        found = {
+            r: _row_notes(r, edges_of[r.memory_key], states, corrections, same, now, cut, lagging)
+            for r in dependents
+        }
+        if not same.missing:
+            break
+        if attempt == _TEXT_ROUNDS:
+            found = dict.fromkeys(dependents, _UNKNOWN)
+            break
+        read = await version_rows(org, namespace, sorted(same.missing), scope=scope)
+        same.texts.update({ref: row.value_text for ref, row in read.items()})
+    if lagging and any(found[r] is _UNKNOWN for r in asked):
+        progress.unknown_reason = "projection_lag"
+    elif any(found[r] is _UNKNOWN for r in asked):
+        progress.unknown_reason = "history_cut"
+    successors = await _successors(org, namespace, [found[r] for r in asked], scope, now)
+    out: dict[RowRef, RowNotes] = {}
+    for ref in asked:
+        notes = found[ref]
+        if successors:
+            notes = replace(
+                notes, notes=tuple(_with_successors(n, successors) for n in notes.notes)
+            )
+        if with_others:
+            notes = replace(notes, others=_others(ref, dependents, found, now))
+        out[ref] = notes
+    return out
+
+
+async def _read_sources(
+    org: str,
+    namespace: str,
+    versions: dict[str, list[Version]],
+    cut: set[KeyId],
+    scope: ReadFilters,
+) -> None:
+    """Read into `versions` the keys moved rows came from (`Version.moved_from`), their
+    own sources too, up to `LINEAGE_HOPS`."""
+    for _ in range(LINEAGE_HOPS):
+        sources = {v.moved_from[1] for vs in versions.values() for v in vs if v.moved_from}
+        sources -= versions.keys()
+        if not sources:
+            return
+        more, more_cut = await upstream_reads.ladder_versions(
+            org, namespace, sorted(sources), scope=scope
+        )
+        versions.update(more)
+        cut |= more_cut
+
+
+def _lagging(
+    versions: Mapping[str, list[Version]], heads: Mapping[KeyId, tuple[str, int]]
+) -> set[KeyId]:
+    """The identities and keys whose Postgres head the ClickHouse history does not hold
+    yet, as the same row and version."""
+    held: dict[KeyId, set[tuple[str, int]]] = {}
+    for vs in versions.values():
+        for v in vs:
+            held.setdefault(v.identity, set()).add((v.memory_id, v.version))
+    return {key_id for key_id, head in heads.items() if head not in held.get(key_id, set())}
+
+
+def _states(versions: Mapping[str, list[Version]]) -> tuple[_States, dict[str, list[Version]]]:
+    """Each key's rows as their states, and every row's `memory.amend` corrections."""
+    states: _States = {}
+    corrections: dict[str, list[Version]] = {}
+    for key, vs in versions.items():
+        rows = states.setdefault(key, {})
+        held, fixes = event_times(vs)
+        for v in held:
+            rows.setdefault(v.memory_id, []).append(v)
+        for c in fixes:
+            corrections.setdefault(c.memory_id, []).append(c)
+    return states, corrections
+
+
+def _other_rows(refs: Sequence[RowRef], states: _States) -> list[RowRef]:
+    """The rows other writers hold at the keys of `refs`."""
+    return [
+        RowRef(r.namespace, *vs[-1].identity)
+        for r in refs
+        for vs in states.get(r.memory_key, {}).values()
+        if vs[-1].identity != r[1:]
+    ]
+
+
+def _row_notes(
+    ref: RowRef,
+    edges: Sequence[Edge],
+    states: _States,
+    corrections: Mapping[str, Sequence[Version]],
+    same: SameClaims,
+    now: datetime,
+    cut: set[KeyId],
+    lagging: set[KeyId],
+) -> RowNotes:
+    """One row's notes over its watched edges, or unknown when its history or an upstream
+    key's cannot be read whole."""
+    identity = ref[1:]
+    mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
+    if not mine or identity in lagging:
+        return _UNKNOWN
+    own = max(mine, key=lambda vs: vs[-1].version)
+    run = content_run(lineage(own, states), same, dependent=True, cut=identity in cut)
+    if run is None:
+        return _UNKNOWN
+    lagging_keys = {key_id[3] for key_id in lagging}
+    notes = []
+    for edge in edges:
+        if edge.to_key in lagging_keys:
+            return _UNKNOWN
+        rows = {mid: lineage(vs, states) for mid, vs in states.get(edge.to_key, {}).items()}
+        since = reference_time(edge, run)
+        found = changes(
+            edge,
+            since,
+            rows,
+            same,
+            now,
+            corrections=corrections,
+            cut={mid for mid, vs in rows.items() if vs[-1].identity in cut},
+        )
+        if found is None:
+            return _UNKNOWN
+        if found:
+            notes.append(Note(run[0], edge, since, tuple(found)))
+    return RowNotes("changed" if notes else "unchanged", tuple(notes), held=run[0].held)
+
+
+def _others(
+    ref: RowRef, dependents: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
+) -> dict[tuple[str, str], int]:
+    """Per edge, the live rows at `ref`'s key that someone other than the caller wrote and
+    whose note on that edge is open."""
+    counts: Counter[tuple[str, str]] = Counter()
+    for other in dependents:
+        notes = found[other].notes
+        if other == ref or other.memory_key != ref.memory_key or not notes:
+            continue
+        head = notes[0].dependent
+        if alive(head, now) and others_writer(head.actor):
+            counts.update({(n.edge.to_key, n.edge.relation) for n in notes})
+    return dict(counts)
+
+
+def _as_version(row: MemoryRow) -> Version:
+    """A head read by id, as the rule reads a version."""
+    return Version(
+        memory_key=row.memory_key,
+        memory_id=str(row.memory_id),
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        version=int(row.version or 0),
+        stamped_at=datetime.now(UTC),
+        status=row.status,
+        content_sha256=row.content_sha256,
+        actor=row.actor,
+        tombstoned_at=as_aware_utc(row.tombstoned_at),
+        expires_at=as_aware_utc(row.expires_at),
+        valid_to=as_aware_utc(row.valid_to),
+        on_expire=row.on_expire,
+        superseded_by=row.superseded_by,
+        duplicate_of=row.duplicate_of,
+        redaction_reason=row.redaction_reason,
+    )
+
+
+async def _successors(
+    org: str, namespace: str, found: Sequence[RowNotes], scope: ReadFilters, now: datetime
+) -> dict[str, tuple[Successor | None, str | None]]:
+    """For each row a change names as its successor: the live row the chain of
+    supersessions from it ends in, inside `scope`, and the actor of the row itself (who
+    superseded); None for a chain that leaves the scope or ends in no live row."""
+    ids = {c.successor_id for rn in found for n in rn.notes for c in n.changes if c.successor_id}
+    if not ids:
+        return {}
+    heads: dict[str, Version] = {}
+    asked: set[str] = set()
+    frontier = ids
+    for _ in range(_SUCCESSOR_HOPS):
+        asked |= frontier
+        got = await memory_repo.heads_by_ids(org, namespace, sorted(frontier))
+        heads.update({mid: _as_version(row) for mid, row in got.items()})
+        frontier = {
+            nxt
+            for v in heads.values()
+            if not alive(v, now) and (nxt := v.superseded_by or v.duplicate_of)
+        } - asked
+        if not frontier:
+            break
+
+    def readable(v: Version | None) -> bool:
+        return v is not None and row_in_read_scope(scope, v.user_id, v.session_id)
+
+    out: dict[str, tuple[Successor | None, str | None]] = {}
+    for mid in ids:
+        first = heads.get(mid)
+        actor = first.actor if first is not None and readable(first) else None
+        v = first
+        for _ in range(_SUCCESSOR_HOPS):
+            if v is None or not readable(v):
+                v = None
+                break
+            if alive(v, now):
+                break
+            nxt = v.superseded_by or v.duplicate_of
+            v = heads.get(nxt) if nxt else None
+        successor = None
+        if v is not None and alive(v, now):
+            successor = Successor(v.memory_key, v.memory_id, v.agent, v.user_id, v.session_id)
+        out[mid] = (successor, actor)
+    return out
+
+
+def _with_successors(
+    note: Note, successors: Mapping[str, tuple[Successor | None, str | None]]
+) -> Note:
+    """`note` with each departed row's successor, and who superseded it."""
+
+    def filled(c: Change) -> Change:
+        if not c.successor_id:
+            return c
+        successor, actor = successors.get(c.successor_id, (None, None))
+        return replace(c, successor=successor, changed_by=actor if c.kind == "superseded" else None)
+
+    return replace(note, changes=tuple(filled(c) for c in note.changes))
+
+
+def change_entries(notes: RowNotes) -> tuple[list[UpstreamChange], int]:
+    """A row's changes as `memory.get` lists them: newest first, at most `GET_CHANGES`, and
+    how many more there are."""
+    flat = sorted(
+        ((n, c) for n in notes.notes for c in n.changes),
+        key=lambda nc: nc[1].changed_at,
+        reverse=True,
+    )
+    entries = [
+        UpstreamChange(
+            key=c.row.memory_key,
+            memory_id=c.row.memory_id,
+            agent=c.row.agent,
+            user_id=c.row.user_id,
+            session_id=c.row.session_id,
+            relation=cast(Relation, c.edge.relation),
+            change=c.kind,
+            changed_at=c.changed_at,
+            changed_by=c.changed_by or None,
+            successor=SuccessorRef(
+                key=c.successor.memory_key,
+                memory_id=c.successor.memory_id,
+                agent=c.successor.agent,
+                user_id=c.successor.user_id,
+                session_id=c.successor.session_id,
+            )
+            if c.successor
+            else None,
+            since=n.since,
+            version_then=str(c.then.version) if c.then else None,
+            version_then_at=c.then.stamped_at if c.then else None,
+            version_then_by=(c.then.actor or None) if c.then else None,
+            version_now=str(c.row.version),
+            also_settles_other_writers=notes.others.get((c.edge.to_key, c.edge.relation), 0),
+        )
+        for n, c in flat[:GET_CHANGES]
+    ]
+    return entries, max(0, len(flat) - GET_CHANGES)
+
+
+def upstream_flag(notes: RowNotes) -> UpstreamFlag | None:
+    """A search hit's newest upstream change, and how many other upstreams changed."""
+    found = [c for n in notes.notes for c in n.changes]
+    if not found:
+        return None
+    newest = max(found, key=lambda c: c.changed_at)
+    others = {c.edge.to_key for c in found} - {newest.edge.to_key}
+    return UpstreamFlag(
+        key=newest.edge.to_key,
+        change=newest.kind,
+        changed_at=newest.changed_at,
+        more=len(others),
+    )
+
+
+async def upstream_changes(
+    org: str, row: MemoryRow, *, scope: ReadFilters, op: str
+) -> tuple[list[UpstreamChange], int]:
+    """The upstream changes `memory.get` lists for the row it serves, and how many more
+    there are; none for a row with no watched edge."""
+    ref = RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
+    found = await notes_for_rows(org, [ref], scope=scope, with_others=True, op=op)
+    notes = found.get(ref)
+    return change_entries(notes) if notes else ([], 0)
+
+
+async def row_flags(
+    org: str, rows: Sequence[Mapping[str, Any]], *, op: str
+) -> list[tuple[str, UpstreamFlag | None]]:
+    """For each row read as a mapping (its `namespace`, writer identity and
+    `memory_key`), its upstream state, `not_applicable` with no watched edge, and its
+    newest upstream change, read in the request's scope."""
+    refs = [
+        RowRef(
+            str(r.get("namespace") or ""),
+            str(r.get("agent") or ""),
+            str(r.get("user_id") or ""),
+            str(r.get("session_id") or ""),
+            str(r.get("memory_key") or ""),
+        )
+        for r in rows
+    ]
+    found = await notes_for_rows(
+        org, [r for r in refs if r.memory_key], scope=request_scope(), op=op
+    )
+    return [
+        (notes.state, upstream_flag(notes)) if (notes := found.get(r)) else ("not_applicable", None)
+        for r in refs
+    ]
