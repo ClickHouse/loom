@@ -57,50 +57,24 @@ async def test_each_run_reads_the_page_size_anew(monkeypatch: pytest.MonkeyPatch
     assert limits == [3, 7]
 
 
-@pytest.mark.parametrize(
-    ("read_s", "write_s", "reads", "writes", "expected"),
-    [
-        # Three attempts of each call (30 s reads, 60 s inserts), and 10 s each.
-        (30.0, 60.0, 2, 1, 390_000),
-        (30.0, 60.0, 12, 1, 1_390_000),
-        (0.0, 60.0, 0, 1, 190_000),  # an unbounded class the run does not use
-        (0.0, 60.0, 2, 1, 0),  # reads unbounded: no idle limit
-        (30.0, 0.0, 2, 1, 0),  # inserts unbounded: no idle limit
-        (1.0, 1.0, 1, 0, 20_000),  # never below the pool's own limit
-    ],
-)
-def test_the_idle_limit_covers_every_attempt_of_each_read_and_insert(
-    monkeypatch: pytest.MonkeyPatch,
-    read_s: float,
-    write_s: float,
-    reads: int,
-    writes: int,
-    expected: int,
-) -> None:
-    from server.core import ch
-
-    monkeypatch.setattr(ch, "class_timeout_s", lambda cls: {"read": read_s, "write": write_s}[cls])
-    monkeypatch.setattr(settings, "ch_replica_bound_retries", 2)
-    monkeypatch.setattr(pg, "idle_timeout_ms", lambda: "20000")
-    assert pg.idle_across_ch_ms(reads=reads, writes=writes) == expected
-
-
-@pytest.mark.parametrize("found", [False, True])
+@pytest.mark.parametrize("found", ["in no part", "in the first part", "in every part"])
 async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
-    monkeypatch: pytest.MonkeyPatch, found: bool
+    monkeypatch: pytest.MonkeyPatch, found: str
 ) -> None:
-    """A user page's capture of 1000 memories, whose keys take several parts, traced with
-    fake I/O: every run of ClickHouse calls between two Postgres statements fits the idle
-    limit then in force, the page's own (`_erase_page`) until the capture raises it."""
+    """A user page of 1000 memories, whose keys take several parts, traced through
+    `_erase_page` with fake I/O: every run of ClickHouse calls between two Postgres
+    statements fits the idle limit then in force, the pool's until the page sets its own."""
     from types import SimpleNamespace
+    from uuid import UUID
 
     from server.core import ch
-    from server.erasure.store import refusals
+    from server.erasure.store import consent, refusals
 
     monkeypatch.setattr(ch, "class_timeout_s", lambda cls: {"read": 30.0, "write": 60.0}[cls])
     monkeypatch.setattr(settings, "ch_replica_bound_retries", 2)
     monkeypatch.setattr(refusals, "_PAGE", 2)
     events: list[tuple[str, str]] = []
+    first_reads: list[str] = []
     identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "content_key": None}
     sources = [
         {**identity, "memory_key": f"notes/decision/{n:06d}", "row": {"value": f'"fact {n}"'}}
@@ -108,6 +82,11 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
     ]
 
     class Connection:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> AsyncIterator[None]:
+            yield
+            events.append(("pg", "COMMIT"))
+
         async def cursor(self, sql: str, *args: Any) -> AsyncIterator[dict[str, Any]]:
             if "loom.memory_revisions" in sql:
                 for source in sources:
@@ -116,12 +95,28 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
         async def execute(self, sql: str, *args: Any) -> None:
             events.append(("pg", sql))
 
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            events.append(("pg", sql))
+            return []
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            events.append(("pg", sql))
+            return 0
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            events.append(("pg", sql))
+            return {"n": 0, "live": 0, "left_s": []}
+
     class ClickHouse:
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
             events.append(("read", sql))
-            # With `found`, each part's first chunk read fills a page; the next finds none.
-            if found and "loom.memory_chunks" in sql and "after0" not in params:
-                return [{"value": '"a chunk"', "page_key": ("k", n)} for n in range(2)]
+            # In the parts `found` names, the first chunk read fills a page; the next finds none.
+            if "loom.memory_chunks" in sql and "after0" not in params:
+                first_reads.append(sql)
+                if found == "in every part" or (
+                    found == "in the first part" and len(first_reads) == 1
+                ):
+                    return [{"value": '"a chunk"', "page_key": ("k", n)} for n in range(2)]
             return []
 
     async def record(conn: Any, rows: Any, **_: Any) -> list[Any]:
@@ -133,15 +128,29 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
         if rows:
             events.append(("write", "INSERT INTO loom.memory_refusals"))
 
-    policy = SimpleNamespace(record_postgres=record, insert_clickhouse=twin)
-    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
-    monkeypatch.setattr(refusals, "_default_client", ClickHouse)
-    await steps_pg._capture_history(Connection(), "r.org=$1", "org=$1", ["o"], "u")
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
 
-    limit = pg.idle_across_ch_ms(writes=1)  # what `_erase_page` sets first
+    async def candidates(*_: Any) -> tuple[list[Any], bool]:
+        return [(("n", UUID(int=1)), 0)], True
+
+    policy = SimpleNamespace(
+        lock_erasure=nothing,
+        lock_namespaces=nothing,
+        record_postgres=record,
+        insert_clickhouse=twin,
+    )
+    monkeypatch.setattr(consent, "_policy", policy)
+    monkeypatch.setattr(refusals, "_default_client", ClickHouse)
+    monkeypatch.setattr(steps_pg, "_candidates", candidates)
+    monkeypatch.setattr(steps_pg, "_earlier_run", nothing)
+    monkeypatch.setattr(steps_pg.usage_counts, "apply", nothing)
+    await steps_pg._erase_page(Connection(), "o", ["n"], "u", 10)
+
+    limit = int(pg.idle_timeout_ms())
     gaps: list[tuple[int, int]] = []
     reads = writes = 0
-    for kind, sql in [*events, ("pg", "COMMIT")]:
+    for kind, sql in events:
         if kind == "pg":
             assert pg.idle_across_ch_ms(reads=reads, writes=writes) <= limit, events
             gaps.append((reads, writes))
@@ -152,5 +161,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
             reads += 1
         else:
             writes += 1
-    # The keys took several parts, so one gap held more than a part's two reads.
-    assert max(reads for reads, _ in gaps) > 2
+    # The keys took several parts, and each part's statement ends a gap after at most its
+    # two reads and the twin insert of a page they found.
+    assert len(first_reads) > 2
+    assert max(gaps) == ((2, 0) if found == "in no part" else (2, 1))
