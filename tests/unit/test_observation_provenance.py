@@ -227,15 +227,16 @@ async def test_a_declared_request_extracts_no_turn_removed_from_its_thread(
 
 
 @pytest.mark.asyncio
-async def test_a_declared_request_extracts_nothing_while_its_namespace_does_not_record(
+async def test_a_declared_request_is_refused_while_its_namespace_does_not_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a request that declares a class is extracted, or queued, while its
-    namespace does not record conversations: the importer's turns are refused then, so
-    it sends the window again once the namespace records, and the window would be
-    extracted twice. A replay still runs (its window's turns may be stored), and a
-    request that declares no class, such as a plugin's capture, does not read the
-    switch."""
+    """Fails when a request that declares a class is extracted or queued, or answered
+    without an error, while its namespace does not record conversations: the importer
+    must stop before it writes the window's turns, or a window whose turns are then
+    stored (recording back on) is never extracted, and one whose turns are refused is
+    extracted again by the next run. A replay still runs (its window's turns may be
+    stored), and a request that declares no class, such as a plugin's capture, does not
+    read the switch."""
     import server.knowledge.app.conversations as conversations
     from server.memory.app.extract import handler
     from server.settings import settings
@@ -251,11 +252,11 @@ async def test_a_declared_request_extracts_nothing_while_its_namespace_does_not_
     monkeypatch.setattr(handler, "_set_from_messages", extract)
     monkeypatch.setattr(handler, "request_rule_agent", lambda agent: agent)
     monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
-    imported = _set_from_messages_input(source_class="imported", agent_learnings=True)
+    imported = _set_from_messages_input(source_class="imported")
 
-    out = await handler.handle_memory_set_from_messages(imported)
-    assert (out.deferred, out.queue_id, out.written) == (False, "", [])
-    assert out.ignored_args == ["agent_learnings"] and ran == []
+    with pytest.raises(ValidationError, match="does not record conversations") as refused:
+        await handler.handle_memory_set_from_messages(imported)
+    assert refused.value.to_detail()["reason"] == "logging_disabled" and ran == []
     recording.assert_awaited_once_with("o", "n")
 
     await handler.handle_memory_set_from_messages(imported, rule_agent="", replayed=True)

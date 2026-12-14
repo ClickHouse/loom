@@ -405,11 +405,13 @@ Ranking and the excerpt length are in
   file import stops at the first turn the server does not store and prints
   `stopped after 0 turn(s)`. Both print
   `Record conversations is off for <namespace>, so nothing is stored.` with who turns it
-  on, and exit 0 (4 after a replica that ignores `source_class` queued a call, above).
-  Turn logging on and run the same command again: the turns were never stored, so the
-  second run writes them. Logging turned off during a session import stops it at the
-  first turn refused, the same way; with `--extract` the server queues no window while
-  logging is off, so the second run extracts it once.
+  on, and exit 0. Turn logging on and run the same command again: the turns were never
+  stored, so the second run writes them. Logging turned off during a session import
+  stops it at the first turn refused, the same way, and exits 4 when a replica that
+  ignores `source_class` had queued a call (above). With `--extract` the server refuses
+  a window's extraction while logging is off, and the run stops before it writes that
+  window's turns. A window already queued when logging was turned off is extracted
+  whole, and the second run extracts its refused turns again.
 - **A zip turn is redacted and cut on the client** before the request. The client
   redacts private keys, tokens, secret assignments, and the caller's own token, then
   cuts the text to
