@@ -7187,6 +7187,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeSessionTimelineOutput>, crate::CallFailure> {
         self.call("code.session_timeline", &request, options)
     }
+    /// Call `code.rename_plan`.
+    pub fn code_rename_plan(
+        &self,
+        request: crate::CodeRenamePlanInput,
+    ) -> Result<crate::CodeRenamePlanOutput, crate::Error> {
+        self.code_rename_plan_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.rename_plan` with per-request options and metadata.
+    pub fn code_rename_plan_with_options(
+        &self,
+        request: crate::CodeRenamePlanInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRenamePlanOutput>, crate::CallFailure> {
+        self.call("code.rename_plan", &request, options)
+    }
     /// Call `policy.set`.
     pub fn policy_set(
         &self,

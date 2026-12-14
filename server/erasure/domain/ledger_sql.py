@@ -11,6 +11,12 @@ from typing import Any
 
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 
+# Days `loom.erasure_requests` keeps a saga's rows: the table's TTL (migration 205).
+LEDGER_TTL_DAYS = 90  # not a setting: the table's TTL fixes it
+# Days a ledger read acts on (`ledger.LIVE_LEDGER`), a day short of the TTL, which drops a
+# saga's rows part by part. LOOM_ERASURE_LEDGER_DAYS stops at it.
+LIVE_LEDGER_DAYS = LEDGER_TTL_DAYS - 1
+
 # The ledger's TTL drops a session saga's rows 7 days after `requested_at`, part by part, so
 # near the end an older checkpoint can outlive the terminal row and read as the saga's state.
 # A session saga ends within about 25 minutes (the recovery worker's 5 attempts 300 s apart),

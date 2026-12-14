@@ -475,7 +475,7 @@ python scripts/codegen/docs_reference.py
 | `loom reports` | List a namespace's reports on memories and documents, read, file and settle one (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
-| `loom namespace` | List the namespaces you reach and whether each is in your sessions (`loom namespace --help`). |  |
+| `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`). |  |
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
 | `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host). |  |

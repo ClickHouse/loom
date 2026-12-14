@@ -268,6 +268,7 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
         "code.impact",
         "code.read",
         "code.edit_context",
+        "code.rename_plan",
     }
 )
 

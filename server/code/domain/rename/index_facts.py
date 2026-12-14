@@ -56,7 +56,7 @@ class Family:
 class IndexFacts:
     target: tuple[Def, ...]  # every row of the target's qualified name
     same_name: tuple[Def, ...]  # every definition named old (at most MAX_SAME_NAME_DEFS)
-    new_name_defs: tuple[Def, ...]  # every definition named new
+    new_name_defs: tuple[Def, ...]  # every definition named new (at most MAX_SAME_NAME_DEFS)
     # (path, line) -> edges into same-name ids
     edges_at: Mapping[tuple[str, int], tuple[EdgeHit, ...]]
     includes: Mapping[str, frozenset[str]]  # path -> the paths its imports resolve to
@@ -68,7 +68,8 @@ class IndexFacts:
     indexed: frozenset[str]
     scip_stale: frozenset[str]  # files whose compiler-tier rows predate their blob
     family: Family | None
-    causes: tuple[str, ...]  # plan causes the reads met: edges_capped, name_too_common
+    # plan causes the reads met: edges_capped, name_too_common, new_name_too_common
+    causes: tuple[str, ...]
 
     def target_ids(self) -> frozenset[str]:
         return frozenset(i for d in self.target for i in d.ids)

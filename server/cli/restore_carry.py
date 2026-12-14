@@ -762,8 +762,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
-    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
-    from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
+    from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS, SESSION_RUN_DAYS
+    from server.erasure.store.ledger import LIVE_LEDGER
     from server.storage import audit_retention
 
     def kept(org: str) -> bool:
@@ -1149,8 +1149,7 @@ async def _skipped_erasures_held(path: Path, point: datetime, ch: Any) -> str:
     request the ledger's TTL may have dropped since is left out: a session saga's after
     `SESSION_ROW_DAYS`, every other's after `LIVE_LEDGER_DAYS`."""
     from server.core.ch_params import chunks
-    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
-    from server.erasure.store.ledger import LIVE_LEDGER_DAYS
+    from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS, SESSION_ROW_DAYS
 
     since, now = _since(point), datetime.now(UTC)
 

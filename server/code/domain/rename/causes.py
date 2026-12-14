@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from server.code.domain.rename.limits import MAX_SAME_NAME_DEFS
-
 # The reply's `RenameVerdict` and `RenameTarget.scope` values. Another build's cached plan
 # may hold one this build lacks.
 VERDICTS = frozenset(
@@ -25,6 +23,9 @@ VERDICTS = frozenset(
     }
 )
 SCOPES = frozenset({"module", "member", "nested"})
+# The verdicts whose reply carries the plan's diff, and a patch_command when it edits a
+# file; any other abstains.
+DIFF_VERDICTS = frozenset({"complete", "review_unresolved"})
 # Why one site is in `unresolved` rather than in the diff.
 SITE_CAUSES = frozenset(
     {
@@ -60,7 +61,9 @@ CAPPED = frozenset(
     {"files_capped", "edits_capped", "candidates_capped", "bytes_capped", "unresolved_capped"}
 )
 # The plan keeps its diff, but evidence was cut short, so it is never `complete`.
-BLOCKING = frozenset({"candidates_from_index", "edges_capped", "name_too_common"})
+BLOCKING = frozenset(
+    {"candidates_from_index", "edges_capped", "name_too_common", "new_name_too_common"}
+)
 # Stored with the plan: true of every page.
 PLAN_CAUSES = CAPPED | BLOCKING | {"mentions_capped"}
 # Set per reply, never stored: they depend on the page or on include_mentions.
@@ -149,8 +152,10 @@ NEXT_STEP: dict[str, str] = {
     " which can miss some; call again, or grep for the old name after applying.",
     "edges_capped": "The index holds more call edges than one plan reads;"
     " review the diff before applying it.",
-    "name_too_common": f"More than {MAX_SAME_NAME_DEFS} definitions share this name, so only"
+    "name_too_common": "Too many definitions share this name for one edge read, so only"
     " the target's own edges were read; review the diff before applying it.",
+    "new_name_too_common": "Too many definitions share <new> to check each for a collision;"
+    " check the owner's classes and fixtures for <new> before applying.",
     "mentions_capped": "More mentions exist than the reply lists; after applying,"
     " run local_check or grep for the old name.",
     "mentions_unlisted": "Comments, strings or docs still name it;"

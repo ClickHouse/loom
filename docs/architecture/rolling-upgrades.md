@@ -5248,13 +5248,18 @@ full stop covers it.
      check and an N-1 replica took the call: the import names that call's queue id,
      whose facts carry its `import-batch:` tag, writes that window's turns, holds back
      the rest as on the refusal, and exits with code 4 even when no window was left to
-     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
-     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
-     and off before a rollback; a payload queued while it was on replays on N with its
-     class whatever the setting says. A rollback with such payloads still queued lets an
-     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
-     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
-     mixed-version gate does not check this rule.
+     hold back. While the namespace does not record conversations, N refuses a request
+     that declares `imported` with 422 `VALIDATION_FAILED` (`detail.reason`
+     `logging_disabled`), and the import stops before it writes that window's turns. N-1
+     queues the request, the import's next turn write is refused, and the run after
+     recording is back on extracts that window a second time. An import without
+     `--extract` sends no `memory.set_from_messages`, so it runs the same on N-1 and N.
+     Turn the setting on once no N-1 replica or worker runs, and off before a rollback;
+     a payload queued while it was on replays on N with its class whatever the setting
+     says. A rollback with such payloads still queued lets an N-1 worker store them
+     `extracted`. `tests/unit/test_observation_provenance.py` checks N's side, and
+     `tests/unit/test_cli_ingest_sessions.py` the import's; the mixed-version gate does
+     not check this rule.
 
 269. **Pages built from other documents** (`loom.document_links` and
      `loom.document_link_targets`, filled by `document_link_targets_mv`, migration

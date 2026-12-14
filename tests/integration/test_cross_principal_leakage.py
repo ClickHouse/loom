@@ -326,6 +326,9 @@ _CORE = {
     "consolidations.list",
     "code.search",
     "code.grep",
+    # names tenant A's definition by `name`; the live rename test sends another
+    # namespace's `symbol_id` and gets the 404 of a missing one
+    "code.rename_plan",
     "session.brief_get",
     "session.brief_list",
     "task.get",

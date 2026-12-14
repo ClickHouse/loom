@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -270,6 +271,10 @@ async def test_schema_mode_entry_carries_the_declared_source_class(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    monkeypatch.setattr(
+        "server.knowledge.app.conversations.namespace_recording_enabled",
+        AsyncMock(return_value=True),
+    )
     entries = _schema_mode_entries(monkeypatch)
     await mx.handle_memory_set_from_messages(
         MemorySetFromMessagesInput(

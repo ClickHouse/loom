@@ -13,6 +13,7 @@ from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.ledger_sql import (
+    LIVE_LEDGER_DAYS,
     LIVE_SESSION_ROWS,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
@@ -36,8 +37,7 @@ from server.erasure.store.rows import (
 # refuse source adds. Its session bound keeps the recovery worker from resuming a straggler
 # `in_progress` checkpoint of a completed session saga, which would purge turns written to
 # the session after the delete.
-LIVE_LEDGER_DAYS = 89  # not a setting: a day under the table's TTL
-LIVE_LEDGER = f"requested_at > now() - INTERVAL {LIVE_LEDGER_DAYS} DAY AND " + LIVE_SESSION_ROWS
+LIVE_LEDGER = f"requested_at > now() - INTERVAL {LIVE_LEDGER_DAYS} DAY AND {LIVE_SESSION_ROWS}"
 
 # A saga that will still run: queued, in progress, or failed and awaiting the recovery
 # worker (not abandoned, not waiting for a replay). Takes `abandoned` and `pending`.
