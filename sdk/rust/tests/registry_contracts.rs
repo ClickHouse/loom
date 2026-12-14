@@ -4418,6 +4418,11 @@ fn knowledge_update_metadata() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.update_metadata:note"
     );
+    assert_eq!(
+        encoded["hidden_visible"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.update_metadata:hidden_visible"
+    );
 }
 #[test]
 fn knowledge_list() {
@@ -4745,6 +4750,7 @@ fn knowledge_inspect() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:memory_findings"
     );
+    assert_eq!(encoded["hidden_text"], serde_json::from_str::<serde_json::Value>("{\"checkable\":null,\"holding\":null,\"not_checked\":null,\"not_checked_no_original\":null,\"new_since_review\":null,\"by_reason\":[],\"not_checked_listed\":[],\"no_original_listed\":[],\"extractors_without\":[]}").unwrap(), "knowledge.inspect:hidden_text");
     assert_eq!(encoded["anchors"], serde_json::from_str::<serde_json::Value>("{\"anchored_documents\":null,\"anchors\":[],\"open_marks\":null,\"open_marks_by_state\":{}}").unwrap(), "knowledge.inspect:anchors");
     assert_eq!(
         encoded["repositories"],
@@ -4902,7 +4908,10 @@ fn knowledge_dedup_resolve() {
 }
 #[test]
 fn knowledge_ingest() {
-    let value: clickhouse_loom::KnowledgeIngestInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"upload_id\":\"sample\",\"source_uri\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::KnowledgeIngestInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\"}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeIngestOutput = serde_json::from_str(

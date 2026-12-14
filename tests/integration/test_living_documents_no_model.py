@@ -2,8 +2,8 @@
 counters on each call's `loom.agent_events` row (`llm_calls`, `model`, the token counts)
 at zero; a document write that anchors its sections, the `code_doc_anchors` follow pass
 that marks one, and the reads of the document ask the model provider for nothing
-(`anchored_repo` records and refuses every completion). Hidden text is detected, carried
-and served with no model either.
+(`anchored_repo` records and refuses every completion). Hidden text is detected, carried,
+served, reviewed and rechecked with no model either.
 
 The anchoring case runs its handlers in-process; it skips without LOOM_CH_HOST (house
 rule).
@@ -223,6 +223,59 @@ async def test_hidden_text_ingest_and_reads_call_no_model(
             answers.append(r)
     # The person's two reads serve the run, so the reads ran over the hidden passages.
     assert all(RUN in a.text for a in answers[-2:]), [a.text[:300] for a in answers[-2:]]
+    spent = _spent(ch_client, org, ns, answers)
+    assert spent == [("", 0, 0, 0, 0)] * len(answers), spent
+
+
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_review_and_recheck_call_no_model(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's read of the hidden passages, their choice of one for agents, the filter
+    by hidden text and a recheck's request each record a row with no model and no token,
+    and the recheck job reaches no embedder: it copies the chunks with new flags. Fails
+    when one of them reaches an LLM or an embedder."""
+    from server import embedding
+    from tests.integration._hidden_docx import WHITE, ingest, run_job
+    from tests.integration.test_hidden_text_live import _passage
+
+    org, ns = unique_org("hidden-no-model"), f"kb-{uuid.uuid4().hex[:8]}"
+    person = mint_test_token(
+        org=org, namespaces=[ns], roles=["writer"], subject="ana", is_service_account=False
+    )
+    uri = "policies/refunds.docx"
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns, uri, person)
+        white = await _passage(c, org, ns, uri, person, WHITE)
+        calls = {
+            "knowledge.get": {"source_uri": uri, "include_hidden": True},
+            "knowledge.update_metadata": {"source_uri": uri, "hidden_visible": [white]},
+            "knowledge.list": {"holds_hidden_text": True},
+            "knowledge.ingest": {"source_uri": uri, "recheck_hidden": True},
+        }
+        answers = {}
+        for op, body in calls.items():
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns, **body},
+                headers={"Authorization": f"Bearer {person}"},
+            )
+            assert r.status_code == 200, f"{op}: {r.text[:400]}"
+            answers[op] = r
+    assert answers["knowledge.update_metadata"].json()["hidden_visible"] == [white]
+
+    def no_embedder() -> Any:
+        raise AssertionError("the recheck reached the embedder")
+
+    monkeypatch.setattr(embedding, "get_embedder", no_embedder)
+    job = str(answers["knowledge.ingest"].json()["ingestion_id"])
+    assert await run_job(org, ns, job) == "ready"
+    spent = _spent(ch_client, org, ns, list(answers.values()))
+    assert spent == [("", 0, 0, 0, 0)] * len(answers), spent
+
+
+def _spent(ch_client: Any, org: str, ns: str, answers: list[httpx.Response]) -> list[tuple]:
+    """The model and provider counters of each answer's request row, once every row is in."""
     rids = [a.headers["X-Request-Id"] for a in answers]
 
     def recorded() -> list[tuple] | None:
@@ -234,5 +287,4 @@ async def test_hidden_text_ingest_and_reads_call_no_model(
         ).result_rows
         return [tuple(row) for row in rows] if len(rows) == len(rids) else None
 
-    spent = wait_until(recorded, description="the event rows of the hidden-text reads")
-    assert spent == [("", 0, 0, 0, 0)] * len(rids), spent
+    return wait_until(recorded, description="the event rows of the hidden-text calls")

@@ -10907,3 +10907,53 @@ def test_a_token_scoped_to_namespaces_lists_no_user_erasure_and_no_other_request
         r = listed(token)
         assert ids(r) == {own}, r.text[:300]
         assert nonce not in r.text, f"a token scoped to a namespace lists another's: {r.text[:300]}"
+
+
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_filters_and_counts(control_plane_url, mint_test_token) -> None:
+    """Neither the hidden-text filters of `knowledge.list` nor the samples of
+    `knowledge.inspect` name another namespace's document. Fails when any of Bob's
+    answers names Ann's document."""
+    from tests.integration._hidden_docx import ingest
+
+    org, nonce, tag = unique_org("hidden-text-leak"), _canary(), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"ann-{tag}", f"bob-{tag}"
+    uri = f"policies/{nonce}.docx"  # a refusal may name the namespace asked, never this
+    ann = mint_test_token(
+        org=org, namespaces=[ns_a], subject=f"ann-{tag}", is_service_account=False
+    )
+    bob = mint_test_token(
+        org=org,
+        namespaces=[ns_b],
+        roles=["viewer"],
+        subject=f"bob-{tag}",
+        is_service_account=False,
+    )
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns_a, uri, ann)
+    filters = ({"holds_hidden_text": True}, {"hidden_not_checked": True})
+
+    # The control: Ann's own reads find her document.
+    mine = {"org": org, "namespace": ns_a}
+    held = _past_own_pace(control_plane_url, ann, "knowledge.list", {**mine, **filters[0]})
+    assert [r["source_uri"] for r in held.json()["rows"]] == [uri], held.text[:300]
+    seen = _past_own_pace(control_plane_url, ann, "knowledge.inspect", mine)
+    assert uri in json.dumps(seen.json()["hidden_text"]), seen.text[:300]
+
+    theirs = {"org": org, "namespace": ns_b}
+    for body in filters:
+        r = _past_own_pace(control_plane_url, bob, "knowledge.list", {**theirs, **body})
+        assert r.status_code == 200 and r.json()["rows"] == [], r.text[:300]
+        named = _past_own_pace(
+            control_plane_url, bob, "knowledge.list", {**theirs, **body, "namespaces": [ns_a]}
+        )
+        assert named.status_code in (403, 404) and nonce not in named.text, named.text[:300]
+        r = _past_own_pace(control_plane_url, bob, "knowledge.list", {**mine, **body})
+        assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]
+    inspected = _past_own_pace(control_plane_url, bob, "knowledge.inspect", theirs)
+    assert inspected.status_code == 200, inspected.text[:300]
+    assert nonce not in inspected.text
+    hidden = inspected.json()["hidden_text"]
+    assert (hidden["holding"], hidden["by_reason"]) == (0, []), hidden
+    r = _past_own_pace(control_plane_url, bob, "knowledge.inspect", mine)
+    assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]

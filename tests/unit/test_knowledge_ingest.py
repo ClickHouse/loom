@@ -176,8 +176,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return len(rows)
 
     async def insert_one(
-        row: dict[str, Any], *, retire_older: bool = False, chunked: bool = False, **_: Any
+        row: dict[str, Any],
+        *,
+        admission: Any,
+        retire_older: bool = False,
+        chunked: bool = False,
+        **_: Any,
     ) -> None:
+        if row["superseded_at"] is None and not admission.admits(row):  # as the store refuses
+            raise BackendUnavailableError(
+                "the document was not checked against the regression suites"
+            )
         w.chunked.append(chunked)
         await _insert_row(row)
         if retire_older:  # as the funnel does once the row is in

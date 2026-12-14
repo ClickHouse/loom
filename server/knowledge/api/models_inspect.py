@@ -544,6 +544,46 @@ class ExtractionTotals(BaseModel):
     lost: list[DocumentCount] = Field(default_factory=list)
 
 
+class HiddenReasonCount(BaseModel):
+    """The live documents holding a passage their original hid for one reason."""
+
+    reason: str
+    # What a read prints beside such a passage.
+    label: str
+    # Whether default reads leave such a passage out: false for a hidden slide or sheet,
+    # which is served, labelled.
+    excluded: bool
+    documents: int
+    # The source_uri of documents holding one, at most `sample_limit`.
+    samples: list[str] = Field(default_factory=list)
+
+
+class HiddenTextTotals(BaseModel):
+    """Hidden text in the namespace's live documents. Only DOCX, HTML and PDF files Loom
+    extracted are checked; text written to Loom and mirrored Markdown are not. Each count
+    is null when its read failed."""
+
+    # Live documents of a checked format.
+    checkable: int | None = None
+    # Live documents holding a passage their original hid (a detected reason).
+    holding: int | None = None
+    # Of a checked format, and their latest extraction did not check:
+    # `loom docs recheck-hidden` checks them.
+    not_checked: int | None = None
+    # Of those, the ones without a stored original, which a recheck cannot help.
+    not_checked_no_original: int | None = None
+    # Holding a hidden passage that arrived since a person chose which ones agents read.
+    new_since_review: int | None = None
+    by_reason: list[HiddenReasonCount] = Field(default_factory=list)
+    # The source_uri of not-checked documents, and of those without an original, at most
+    # `sample_limit` each.
+    not_checked_listed: list[str] = Field(default_factory=list)
+    no_original_listed: list[str] = Field(default_factory=list)
+    # The configured extractor routes that do not detect hidden text, as
+    # "<setting> (<formats>)"; empty when every route does or none was read yet.
+    extractors_without: list[str] = Field(default_factory=list)
+
+
 class MemoryFindingRef(BaseModel):
     """A namespace.audit finding on memory rows shaped like documents.
 
@@ -690,6 +730,8 @@ class KnowledgeInspectOutput(BaseModel):
     # may belong in documents; mentor.brief reports the same shape per agent as
     # `documents_as_memories`.
     memory_findings: list[MemoryFindingRef] = Field(default_factory=list)
+    # Text the originals hid (white text, hidden runs, invisible PDF text).
+    hidden_text: HiddenTextTotals = Field(default_factory=HiddenTextTotals)
 
     # Living documents
 

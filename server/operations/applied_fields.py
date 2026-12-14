@@ -41,11 +41,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.inspect": {"finding": "", "sample_cursor": ""},
     "knowledge.list": {
         "delimiter": "",
+        "hidden_not_checked": "",
+        "holds_hidden_text": "",
         "mine": "",
         "property_equals": "",
         "repo": "",
         "stale": "",
     },
+    # A recheck answers a job like an upload's ingest.
+    "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {"include_hidden": ""},
     "knowledge.synthesize": {"include_hidden": ""},
@@ -54,6 +58,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "auto_anchors": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
+        "hidden_visible": "hidden_visible",
     },
     "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.

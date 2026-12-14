@@ -135,7 +135,9 @@ class CheckedDownload(StreamingResponse):
         if not doc.blob_path:
             text, omitted = doc.content, 0
             if not self.person:
-                served = hidden_reads.served(doc.content, doc.hidden_json, op="knowledge.download")
+                served = hidden_reads.served(
+                    doc.content, doc.hidden_json, doc.hidden_visible, op="knowledge.download"
+                )
                 text, omitted = served.text, served.omitted
             data = text.encode("utf-8")
             return _Opened(
@@ -147,7 +149,7 @@ class CheckedDownload(StreamingResponse):
                 _prefixed(data),
                 omitted,
             )
-        if not self.person and hidden_text.holds_hidden_text(doc.hidden_json):
+        if not self.person and hidden_text.holds_hidden_text(doc.hidden_json, doc.hidden_visible):
             raise _HiddenOriginal
         stored = await blobs.locate(self.plan.org, doc.namespace, doc.blob_path)
         await self._require_current()
