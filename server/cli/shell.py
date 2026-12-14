@@ -41,16 +41,19 @@ from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import CLIENT_IDS
 from server.cli._transcripts.model import turn_msg_ids
 
+# Skipped namespaces named one to a line; the rest are counted.
+_SKIPPED_NAMED = 20
+
 
 def _cmd_memory_search(args: argparse.Namespace) -> int:
     """Run memory.search from the shell.
 
-    Default: human-readable list. With --json-agent: a self-describing
+    Default: human-readable list, then what the answer left out. With --json: the op's
+    answer. With --json-agent: a self-describing
     {"command": "search", "query": ..., "results": [...]} envelope for
     line-oriented-JSON pipelines.
     """
     import asyncio
-    import json as _json
     import sys
 
     import httpx
@@ -62,22 +65,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     # The token's org: authz checks the body's org against it.
-    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
-    body = {
-        "org": org,
-        "namespace": args.namespace,
-        "agent": args.agent,
-        "user_id": args.user_id,
-        "query": args.query,
-        "top_k": int(args.top_k),
-        "search_mode": args.search_mode,
-    }
-    if args.namespace_scope:
-        body["namespace_scope"] = args.namespace_scope
-    if args.reviewed_only:
-        # A namespace's default body tier may be one the filter refuses; the command
-        # prints memory rows.
-        body |= {"reviewed_only": True, "bodies": "full"}
+    body = _search_body(args, args.org or str(jwt_claims(token).get("org") or "") or "dev")
 
     async def _go() -> int:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -107,28 +95,144 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 return 1
             if _filter_not_applied(args, data):
                 return 1
-            results = [h for h in data.get("results") or [] if isinstance(h, dict)]
-            taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
-            if args.json_agent:
-                envelope = {
-                    "command": "search",
-                    "query": args.query,
-                    "namespace": args.namespace,
-                    "results": [_agent_hit(h) for h in results],
-                    "taken_up_results": [
-                        {**_agent_hit(h), "author": h.get("author", "")} for h in taken_up
-                    ],
-                }
-                print(_json.dumps(envelope, indent=2))
-                return 0
-            if not results and not taken_up:
-                print("  (no hits)")
-                return 0
-            _print_home(results, args)
-            _print_taken_up(taken_up)
+            _print_answer(data, args)
             return 0
 
     return asyncio.run(_go())
+
+
+def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
+    """The memory.search request: a filter, a scope or `explain` only with its flag."""
+    body: dict[str, Any] = {
+        "org": org,
+        "namespace": args.namespace,
+        "agent": args.agent,
+        "user_id": args.user_id,
+        "query": args.query,
+        "top_k": int(args.top_k),
+        "search_mode": args.search_mode,
+    }
+    if args.namespace_scope:
+        body["namespace_scope"] = args.namespace_scope
+    if args.reviewed_only:
+        # A namespace's default body tier may be one the filter refuses; the command
+        # prints memory rows.
+        body |= {"reviewed_only": True, "bodies": "full"}
+    if args.tags:
+        body["tags"] = list(args.tags)
+    if args.memory_type:
+        body["memory_type"] = args.memory_type
+    if args.explain:
+        body["explain"] = True
+    return body
+
+
+def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
+    """The answer in the form the flags chose: the op's answer as served (`--json`), the
+    agent envelope (`--json-agent`), or the text with its notes on standard error. The
+    two JSON forms hold the notes, so they print nothing on standard error."""
+    import json
+
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return
+    results = [h for h in data.get("results") or [] if isinstance(h, dict)]
+    taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
+    if args.json_agent:
+        envelope = {
+            "command": "search",
+            "query": args.query,
+            "namespace": args.namespace,
+            "results": [_agent_hit(h, args.explain) for h in results],
+            "taken_up_results": [
+                {**_agent_hit(h, args.explain), "author": h.get("author", "")} for h in taken_up
+            ],
+            **_left_out(data),
+        }
+        print(json.dumps(envelope, indent=2))
+        return
+    _print_text(data, results, taken_up, args)
+
+
+def _print_text(
+    data: dict[str, Any],
+    results: list[dict[str, Any]],
+    taken_up: list[dict[str, Any]],
+    args: argparse.Namespace,
+) -> None:
+    """The text form. Standard output: the line of an abstaining answer, the hits, then
+    the namespaces the search did not read. Standard error: the notes."""
+    if data.get("abstain") is True:
+        reason = _one_line(data.get("abstain_reason"))[:200]
+        nearest = ": the hits below are the nearest memories, not matches." if results else "."
+        print(f"  No confident match{f' ({reason})' if reason else ''}{nearest}")
+    if not results and not taken_up:
+        print("  (no hits)")
+    else:
+        _print_home(results, args)
+        _print_taken_up(taken_up, args.explain)
+    skipped = _strings(data, "namespaces_skipped")
+    for namespace in skipped[:_SKIPPED_NAMED]:
+        print(f"  Not searched: {_one_line(namespace)}")
+    if len(skipped) > _SKIPPED_NAMED:
+        print(f"  and {len(skipped) - _SKIPPED_NAMED} more")
+    if skipped:
+        print("  Pass a namespace above as --namespace to search it.")
+    for note in _notes(data):
+        print(note, file=sys.stderr)
+
+
+def _strings(data: dict[str, Any], name: str) -> list[str]:
+    """The answer's list `name`, in its order: an entry that is not a string is skipped,
+    and a value that is not a list reads as empty."""
+    value = data.get(name)
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _notes(data: dict[str, Any]) -> list[str]:
+    """The lines about an answer that go to standard error: the fields the server did
+    not apply, each with the field it guessed, then one line for each `degraded` entry.
+    The wording is `loom.cli_output.notes`, written here because this package runs
+    without the SDK."""
+    lines = []
+    if ignored := _strings(data, "ignored_args"):
+        guesses = data.get("did_you_mean")
+        guesses = guesses if isinstance(guesses, dict) else {}
+        shown = [
+            _one_line(name)
+            + (f" (did you mean {_one_line(guesses[name])}?)" if guesses.get(name) else "")
+            for name in ignored
+        ]
+        lines.append(f"not applied by the server: {', '.join(shown)}")
+    return [*lines, *(f"degraded: {_one_line(entry)}" for entry in _strings(data, "degraded"))]
+
+
+def _left_out(data: dict[str, Any]) -> dict[str, Any]:
+    """The `--json-agent` envelope's keys for what the answer skipped, could not match
+    with confidence, fell back on or did not apply, each only when the answer has it."""
+    out: dict[str, Any] = {}
+    if skipped := _strings(data, "namespaces_skipped"):
+        out["namespaces_skipped"] = skipped
+    if data.get("abstain") is True:
+        out["abstain"] = True
+        out["abstain_code"] = data.get("abstain_code") or ""
+        out["abstain_reason"] = data.get("abstain_reason") or ""
+    if degraded := _strings(data, "degraded"):
+        out["degraded"] = degraded
+    if ignored := _strings(data, "ignored_args"):
+        out["ignored_args"] = ignored
+    return out
+
+
+def _why(hit: dict[str, Any], explain: bool) -> str:
+    """Why a hit ranked where it did, as `loom_search` words it (`why_note`); "" without
+    `--explain` or with nothing to explain. The import loads the operation registry, so
+    it happens only with the flag."""
+    if not explain:
+        return ""
+    from server.transport.mcp_tools import why_note
+
+    return why_note(hit)
 
 
 async def _search_post(
@@ -177,7 +281,8 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     claim that is itself a hit is printed once: its excerpt starts with the lead. A
     disputed definition whose dispute object is incomplete says so: once for the
     definitions that share a key with it, after the last of them printed, and after the
-    read that lists every claim when no line named it yet."""
+    read that lists every claim when no line named it yet. Under `--explain` a hit's
+    last line says why it ranked there."""
     from server.memory.domain import served_label
     from server.memory.domain.context_layout import (
         dispute_item_line,
@@ -206,20 +311,22 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     read_named = False
     rows = zip(results, labels, leads, under, unshown_notes(disputes), strict=True)
     for i, (h, label, lead, claims, noted) in enumerate(rows, 1):
-        src = h.get("source", "fact")
+        src = _one_line(h.get("source", "fact"))
         src_tag = "" if src == "fact" else f"[{src}] "
-        key = h.get("memory_key", "")
-        excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
+        key = _one_line(h.get("memory_key"))
+        excerpt = _one_line(h.get("content_excerpt"))[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
         # The label opens the excerpt's line, so the cut at 160 characters never drops it.
-        lines = [f"{served_label.lead(label)}{lead + ' ' if lead else ''}{excerpt}"]
+        lines = [f"{served_label.lead(label)}{_one_line(lead) + ' ' if lead else ''}{excerpt}"]
         for claim in claims:
             lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
             read_named = True
         if noted:
             lines[-1] += unshown_note(read=not read_named)
             read_named = True
+        if why := _one_line(_why(h, args.explain)):
+            lines.append(f"why: {why}")
         for line in lines:
             print(f"      {line}")
 
@@ -240,10 +347,12 @@ def _hit_label(h: dict[str, Any]) -> str:
     return _one_line(label)
 
 
-def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
+def _agent_hit(h: dict[str, Any], explain: bool) -> dict[str, Any]:
     """One hit of the `--json-agent` envelope, with its use guidance as served. An
     undecided hit keeps its `stage` and `said_by`, as an MCP result does, and an out-of-date
-    one its `event`: the PR or issue, the day and, on a server with sign-in, the writer."""
+    one its `event`: the PR or issue, the day and, on a server with sign-in, the writer.
+    Under `--explain` a hit with a reason for its rank carries it as `why`, the key an MCP
+    result uses."""
     hit = {
         "memory_key": h.get("memory_key"),
         "content": h.get("content_excerpt"),
@@ -259,6 +368,8 @@ def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
         hit["said_by"] = h.get("said_by") or ""
     if h.get("event"):
         hit["event"] = h["event"]
+    if why := _why(h, explain):
+        hit["why"] = why
     return hit
 
 
@@ -268,10 +379,11 @@ def _one_line(text: object) -> str:
     return "".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text or ""))
 
 
-def _print_taken_up(hits: list[dict[str, Any]]) -> None:
+def _print_taken_up(hits: list[dict[str, Any]], explain: bool) -> None:
     """The taken-up hits of a search, in the order answered, each namespace's under one
     heading line, each excerpt opening with the hit's label (`_hit_label`), under one
-    legend line naming the labels printed."""
+    legend line naming the labels printed. With `explain` a hit's last line says why it
+    ranked there."""
     from server.memory.domain import served_label
 
     labels = [_hit_label(h) for h in hits]
@@ -291,6 +403,8 @@ def _print_taken_up(hits: list[dict[str, Any]]) -> None:
             print(f"  {i:2d}. {_one_line(h.get('memory_key'))}  (sim={sim:.3f}){by}")
             excerpt = _one_line(h.get("content_excerpt"))[:160]
             print(f"      {served_label.lead(label)}{excerpt}")
+            if why := _one_line(_why(h, explain)):
+                print(f"      why: {why}")
 
 
 def _default_thread_id(src: Path) -> str:
@@ -747,10 +861,35 @@ def _add_memory_search_parser(sub: Any) -> None:
         help="only rows a person other than the writer verified at their current text",
     )
     p_msearch.add_argument(
+        "--tag",
+        action="append",
+        dest="tags",
+        default=None,
+        metavar="TAG",
+        help="Only memories that carry this tag; repeat the flag to match any of several.",
+    )
+    p_msearch.add_argument(
+        "--type",
+        dest="memory_type",
+        default=None,
+        metavar="TYPE",
+        help="Only memories of this type: semantic, procedural, preference, reflection or "
+        "decision (default: every type but reflection).",
+    )
+    p_msearch.add_argument(
+        "--explain",
+        action="store_true",
+        help="Print under each hit why it ranked there, as the server reports it, at any --top-k.",
+    )
+    form = p_msearch.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
+    form.add_argument(
         "--json-agent",
         action="store_true",
-        help="Emit `{command, query, results, taken_up_results}` JSON envelope on stdout "
-        "for agent pipelines (Aider, Continue, OpenCode, etc.).",
+        help="Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope "
+        "on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries "
+        "`namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has "
+        "them.",
     )
     p_msearch.set_defaults(func=_cmd_memory_search)
 

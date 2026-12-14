@@ -149,14 +149,14 @@ async def test_under_postgres_an_ingest_of_a_new_source_at_the_limit_ends_before
 
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     counted(monkeypatch, 1)
-    job = {"org": "o", "namespace": "n", "source_uri": "b"}
-    await ingest_run._refuse_past_quota(job)  # no hint: nothing read, the commit checks
-    assert reads == []
+    job = {"org": "o", "namespace": "n", "source_uri": "b", "actor": "user:ada", "tags": []}
+    await ingest_run._refuse_early(job)  # no hint: the commit checks
+    assert reads == ["b"]  # the review's prior read, made for every job
     org_quota.hold("o", org_quota.DOCUMENTS)
     with pytest.raises(ingest_run.JobFailed) as e:
-        await ingest_run._refuse_past_quota(job)
+        await ingest_run._refuse_early(job)
     assert e.value.code == "quota_exceeded"
-    await ingest_run._refuse_past_quota({**job, "source_uri": "a"})  # a new version fits
+    await ingest_run._refuse_early({**job, "source_uri": "a"})  # a new version fits
 
 
 @pytest.mark.asyncio

@@ -680,6 +680,7 @@ def test_every_client_command_declares_the_three_flags() -> None:
 _CLIENT_COMMAND_MODULES = (
     "knowledge_source.py",
     "knowledge_source_inspect.py",
+    "knowledge_source_push.py",
     "knowledge_schema_checks.py",
     "knowledge_query_history.py",
     "knowledge_vector_search.py",

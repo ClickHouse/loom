@@ -49,7 +49,10 @@ COMPUTED_TARGETS = {
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
     ("server/core/write_stamps.py", "<module>"): "the Postgres write stamps",
-    ("server/erasure/store/steps_principals.py", "_rewrite"): "principal and directory rows",
+    ("server/erasure/store/steps_principals.py", "rewrite_live_rows"): (
+        "group, collection tree, directory, document rules and index state rows, "
+        "each rewritten in place"
+    ),
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): "provider tables",
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
@@ -58,6 +61,7 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
     ),

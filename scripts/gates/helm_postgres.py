@@ -160,47 +160,47 @@ def budgeted(budget: int, *args: str) -> tuple[str, ...]:
 
 def check_budget() -> None:
     """The figures the chart records and the totals it refuses, at the chart's sizes:
-    a web process opens 4 pooled + 3 + 1 sessions + 1 proof = 9, a workers process
-    8 + 2 + 2 + 1 = 13, and each pod runs webWorkers processes (the image's most when
-    unset, server/core/web_workers.py)."""
+    a web process opens 4 pooled + 2 reserved + 3 + 1 sessions + 1 proof = 11, a Job pod
+    the same without the reserved 2 = 9, a workers process 8 + 2 + 2 + 1 = 13, and each pod
+    runs webWorkers processes (the image's most when unset, server/core/web_workers.py)."""
     # Under the ClickHouse authority no pod connects to Postgres, and none records a figure.
     for doc in deployments(*sets("workers.enabled=true")).values():
         assert not figures(doc), (doc["metadata"]["name"], figures(doc))
     # webWorkers unset: 3 pods of MAX_WORKERS processes.
     unset = deployments(*CLOUD, *sets("webWorkers="))["loom"]
-    assert annotation(unset) == (3 * MAX_WORKERS * 9, MAX_WORKERS * 9), annotation(unset)
+    assert annotation(unset) == (3 * MAX_WORKERS * 11, MAX_WORKERS * 11), annotation(unset)
     # The cloud overlay over the EKS one: 3 pods of 2 processes and the EKS overlay's two
-    # workers pods, 80 in all. A rollout adds the old web pods' 54 and no workers pod (the
+    # workers pods, 92 in all. A rollout adds the old web pods' 66 and no workers pod (the
     # StatefulSet stops each before starting its replacement), a hook Job 9 and the operator
     # reserve 16.
     cloud = deployments(*CLOUD, *sets("networkPolicy.enabled=false"))
-    assert annotation(cloud["loom"]) == (54, 18), annotation(cloud["loom"])
+    assert annotation(cloud["loom"]) == (66, 22), annotation(cloud["loom"])
     assert annotation(cloud["loom-workers"]) == (26, 13), annotation(cloud["loom-workers"])
-    render(*budgeted(159))
+    render(*budgeted(183))
     refused(
-        "postgres.connectionBudget 158 is below 159: "
-        "2 x web 54 + workers 26 + jobs 9 + operator 16",
-        *budgeted(158),
+        "postgres.connectionBudget 182 is below 183: "
+        "2 x web 66 + workers 26 + jobs 9 + operator 16",
+        *budgeted(182),
     )
     # The analytics export is a second Job pod at the web values.
-    refused("is below 168", *budgeted(167, *EXPORT))
-    render(*budgeted(168, *EXPORT))
+    refused("is below 192", *budgeted(191, *EXPORT))
+    render(*budgeted(192, *EXPORT))
     # Autoscaling counts the most pods it may run; the surge never changes the count.
-    refused("2 x web 108 + workers 26", *budgeted(159, "autoscaling.enabled=true"))
-    render(*budgeted(159, "strategy.rollingUpdate.maxSurge=3"))
+    refused("2 x web 132 + workers 26", *budgeted(183, "autoscaling.enabled=true"))
+    render(*budgeted(183, "strategy.rollingUpdate.maxSurge=3"))
     # A render without the cluster counts the old pods at postgres.previousConnections.
     refused(
-        "during this rollout: the running pods' 120 + (web 54 + workers 26) + jobs 9",
-        *budgeted(159, "postgres.previousConnections=120"),
+        "during this rollout: the running pods' 120 + (web 66 + workers 26) + jobs 9",
+        *budgeted(183, "postgres.previousConnections=120"),
     )
-    render(*budgeted(159, "postgres.previousConnections=54"))
+    render(*budgeted(183, "postgres.previousConnections=66"))
     # The upgrade that replaces a workers Deployment also counts that Deployment's 13.
-    refused("is below 172 during this rollout", *budgeted(171, "postgres.previousConnections=67"))
-    render(*budgeted(172, "postgres.previousConnections=67"))
+    refused("is below 196 during this rollout", *budgeted(195, "postgres.previousConnections=79"))
+    render(*budgeted(196, "postgres.previousConnections=79"))
     # Without the workers StatefulSet, one web pod runs the child at the workers sizes:
     # the Deployment counts it once, and no pod's own figure does.
     off = deployments(*CLOUD, *sets("workers.enabled=false"))
-    assert annotation(off["loom"]) == (54 + 13, 18) and "loom-workers" not in off
+    assert annotation(off["loom"]) == (66 + 13, 22) and "loom-workers" not in off
     # Sizes below the floors boot refuses fail the render, rather than a pod at start.
     for value, want in (
         ("postgres.poolMaxSize=1", "postgres.poolMaxSize must be at least 2"),
@@ -220,7 +220,7 @@ def check_budget() -> None:
         "workers.pgDedicatedMax=null",
         "workers.pgDedicatedLongMax=null",
     )
-    assert render(*budgeted(159, *unset)) == render(*budgeted(159)), "sizes unset"
+    assert render(*budgeted(183, *unset)) == render(*budgeted(183)), "sizes unset"
     # The budget's preconditions, and the names that would change what it counts.
     refused(
         "postgres.connectionBudget needs postgres.host",

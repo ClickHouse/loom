@@ -19,7 +19,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
     _SyncedFrom,
 )
-from server.knowledge.app import hit_documents, synced_from
+from server.knowledge.app import hit_documents, hit_marks, synced_from
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import ReadPlan
@@ -141,6 +141,8 @@ async def _search(
     monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
     monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
     monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
+    no_marks = hit_marks.ServedPage({}, {})  # no document is marked
+    monkeypatch.setattr(hit_marks, "read", AsyncMock(return_value=no_marks))
     degradations.begin()
     request = app.SearchRequest(
         KnowledgeSearchInput(org=ORG, namespace="team", query="lamp", top_k=20, **fields),

@@ -1662,6 +1662,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.corrections.open", body, **options),
         )
 
+    async def covering(
+        self, body: _ops.KnowledgeCoveringBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCoveringOutput:
+        """`knowledge.covering`."""
+        return cast(
+            "_ops.KnowledgeCoveringOutput",
+            await self._agent.call("knowledge.covering", body, **options),
+        )
+
     async def dataset_approve(
         self, body: _ops.KnowledgeDatasetApproveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeDatasetApproveOutput:

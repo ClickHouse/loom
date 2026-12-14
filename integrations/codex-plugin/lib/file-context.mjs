@@ -27,19 +27,26 @@ export const FILE_CONTEXT_STATE = "file-context";
 
 export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 
-/** Target file of a file-editing tool call, or "" when the call has none. */
-export function targetPath(toolName, toolInput) {
-  if (!FILE_TOOLS.has(String(toolName || ""))) return "";
+/** The text of an apply_patch call: Codex sends it as `input`, some clients as `patch`. */
+export function patchText(toolInput) {
   const ti = toolInput || {};
-  if (String(toolName) === "apply_patch") {
-    // Codex edits through one patch tool; the first file the patch names
-    // is the one to ask about (a multi-file patch asks once, like MultiEdit).
-    const text = typeof ti.input === "string" ? ti.input : typeof ti.patch === "string" ? ti.patch : "";
-    return patchFiles(text)[0] || "";
-  }
-  const p = ti.file_path || ti.notebook_path || ti.path || "";
-  return typeof p === "string" ? p.trim() : "";
+  return typeof ti.input === "string" ? ti.input : typeof ti.patch === "string" ? ti.patch : "";
 }
+
+/** The paths a file-editing tool call names its target files by, each once,
+ *  or [] when the call has none: Codex edits through one patch tool, which may
+ *  name several files, and one file in two spellings (the caller resolves
+ *  them). */
+export function targetPaths(toolName, toolInput) {
+  if (!FILE_TOOLS.has(String(toolName || ""))) return [];
+  if (String(toolName) === "apply_patch") return [...new Set(patchFiles(patchText(toolInput)))];
+  const ti = toolInput || {};
+  const p = ti.file_path || ti.notebook_path || ti.path || "";
+  return typeof p === "string" && p.trim() ? [p.trim()] : [];
+}
+
+/** The first target file of a file-editing tool call, or "" when it has none. */
+export const targetPath = (toolName, toolInput) => targetPaths(toolName, toolInput)[0] || "";
 
 /**
  * Repo-relative form of `filePath` when it lies under `root`; otherwise the
@@ -156,20 +163,30 @@ export const recordId = (namespace, memoryKey) => `${namespace}/${memoryKey}`;
  *  its recordId) and a digest of the line, so the state keeps no memory text. */
 export const heldLine = (key, line) => `${key}\n${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
 
+/** Whether `marks` ({[key]: ts}) marks `key` within `ttlMs` of `now`. */
+export function markedWithin(marks, key, now, ttlMs) {
+  const last = Number(marks?.[key] || 0);
+  return Boolean(last) && now - last < ttlMs;
+}
+
+/** `marks` ({[key]: ts}) with `keys` marked at `now`, cut to its 500 newest. */
+export function withMarks(marks, keys, now) {
+  const out = marks && typeof marks === "object" ? { ...marks } : {};
+  for (const key of keys) out[key] = now;
+  return newest(out);
+}
+
 /** Whether the session was handed what is under `key` (seenKey of a recordId,
  *  or heldLine) within `ttlMs`: a read passes Infinity, an edit its window, as
  *  decideInject is asked about a file. */
 export function holdsRecord(state, key, now, ttlMs) {
-  const last = Number(state?.held?.[key] || 0);
-  return Boolean(last) && now - last < ttlMs;
+  return markedWithin(state?.held, key, now, ttlMs);
 }
 
 /** `state` with what is under `keys` held from `now`. */
 export function withHeld(state, keys, now) {
   const base = state && typeof state === "object" ? state : {};
-  const held = base.held && typeof base.held === "object" ? { ...base.held } : {};
-  for (const key of keys) held[key] = now;
-  return { ...base, held: newest(held) };
+  return { ...base, held: withMarks(base.held, keys, now) };
 }
 
 const MEMORY_CITE = "memory:";
@@ -347,37 +364,37 @@ export function withoutHeld(answer, held) {
   return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
 }
 
-/** One file's context: the server's text inside the recalled-data block, and
- *  what to do about a row in the plugin's own words. The server's first line
- *  names the file and is the block's only heading. Team rules come from a
- *  namespace every member writes: the server's text ends with the removal
- *  footer when it holds one, and only then does the note name shared namespaces. */
-function fileBlock(rendered, { rel = "", teamNamespace = "" } = {}) {
+/** One file's context: the server's text, the memory part and then the
+ *  documents part, inside one recalled-data block, and what to do about a
+ *  memory row in the plugin's own words. The server's first line names the
+ *  file and is the block's only heading. Team rules and documents come from
+ *  namespaces and repositories others write: the note names shared namespaces
+ *  only when the memory part ends with the removal footer (it holds a team
+ *  row) or the block holds documents. */
+function fileBlock({ rendered = "", documents = "", rel = "", teamNamespace = "" }) {
   const has = footerLines(rendered);
   const guidance = fileRulesGuidance(has, { rel, teamNamespace });
-  const block = recalledDataBlock(rendered, { shared: Boolean(has.removal) });
+  const text = [rendered, documents].filter(Boolean).join("\n\n");
+  const block = recalledDataBlock(text, { shared: Boolean(has.removal || documents) });
   return guidance ? `${block}\n${guidance}` : block;
 }
 
-/** The hook's stdout payload before an edit: additional context only — never
- *  a permission decision. */
-export function contextPayload(rendered, opts = {}) {
+/** The hook's stdout payload for `event` (PostToolUse on a read's result,
+ *  PreToolUse before an edit): one block per file, `files` being [{rendered,
+ *  documents, rel, teamNamespace}]; the edit lines (`edits`) in a block of
+ *  their own, whose note names shared namespaces, since their locations are
+ *  the titles and headings of documents others write; then `notice`,
+ *  lines for the agent to relay, outside every block; and `systemMessage`,
+ *  which the host shows the person. Additional context only — never a
+ *  permission decision. */
+export function contextPayload(event, files, { edits = "", notice = [], systemMessage = "" } = {}) {
+  const parts = files.map(fileBlock);
+  if (edits) parts.push(recalledDataBlock(edits));
+  parts.push(...notice);
+  const context = parts.join("\n");
   return {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      additionalContext: fileBlock(rendered, opts),
-    },
-  };
-}
-
-/** The hook's stdout payload after a read: one block per file with memory,
- *  `files` being [{rendered, rel, teamNamespace}], on the tool result. */
-export function readContextPayload(files) {
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PostToolUse",
-      additionalContext: files.map((f) => fileBlock(f.rendered, f)).join("\n"),
-    },
+    ...(systemMessage ? { systemMessage } : {}),
+    ...(context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : {}),
   };
 }
 
@@ -443,8 +460,9 @@ export function repoLookupUnanswered(root) {
  *  remote, and a folder outside git, has no repository identity and asks by
  *  the scope's own tags (the folder's). The scope's id goes first: with no
  *  team namespace in the request, the server reads a row's code links from the
- *  repository the first `repo:` tag names. */
-export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
+ *  repository the first `repo:` tag names. `documents` are the document fields
+ *  (lib/doc-context.mjs documentsRequest), {} when documents are off. */
+export function forFileBody(scope, rel, tokenBudget, entry, repoIds, documents = {}) {
   const tags = repoIds.length ? repoIds.map((id) => `repo:${id}`) : scope.tags;
   const body = {
     org: scope.org,
@@ -453,26 +471,43 @@ export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
     tags,
     token_budget: tokenBudget,
     include_taken_up: true,
+    ...documents,
   };
   const team = teamRulesNamespace(entry, scope);
   if (team) body.extra_namespaces = [team];
   return body;
 }
 
+const textOf = (value) => (typeof value === "string" ? value : "");
+const rowsOf = (value) => (Array.isArray(value) ? value.filter((row) => row && typeof row === "object") : []);
+const objectOf = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
+
+/** The memory part of an answer: its text without the documents part the
+ *  server ends it with after a blank line. */
+function memoryPart(res) {
+  if (!(res.total > 0) || typeof res.rendered !== "string") return "";
+  const documents = textOf(res.documents_rendered);
+  const text = documents && res.rendered.endsWith(documents) ? res.rendered.slice(0, -documents.length) : res.rendered;
+  return text.trimEnd();
+}
+
 /**
- * One bounded lookup: {rendered, rows}, the block to inject ("" when Loom
- * knows nothing about the file) and the rows it prints, each {id, line,
- * binding} (recordId, the row's line in `rendered`, and whether the server
- * marks it a team row, a decision or a constraint; none from a server that
- * does not list them). null when the server did not answer — this hook never
- * errors. `post` is injectable for tests.
+ * One bounded lookup: {rendered, rows, …documents}, the memory block to
+ * inject ("" when Loom knows nothing about the file) and the rows it prints,
+ * each {id, line, binding} (recordId, the row's line in `rendered`, and
+ * whether the server marks it a team row, a decision or a constraint; none
+ * from a server that does not list them), then the documents fields as the
+ * server names them (lib/doc-context.mjs prints them): empty from a server
+ * without them. null when the server did not answer — this hook never errors.
+ * `post` is injectable for tests.
  */
-export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, post, bound = {} }) {
-  // The server leaves out what the checkout's instruction file already says.
+export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, documents, post, bound = {} }) {
+  // The server leaves out what the checkout's instruction file already says,
+  // and offers no section of a file the client named here loads by itself.
   const opts = { ...bound, headers: { ...bound.headers, ...repoHeader(scope) } };
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), opts);
+  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds, documents), opts);
   if (!res) return null;
-  const rendered = res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
+  const rendered = memoryPart(res);
   const printed = rendered && Array.isArray(res.printed) ? res.printed : [];
   const rows = printed
     .filter((row) => row && typeof row.line === "string" && row.line && row.memory_key)
@@ -481,7 +516,20 @@ export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoId
       line: row.line,
       binding: row.binding === true,
     }));
-  return { rendered, rows };
+  return {
+    rendered,
+    rows,
+    documents: rowsOf(res.documents),
+    documentsHeader: textOf(res.documents_header),
+    documentsMore: textOf(res.documents_more),
+    documentsRendered: textOf(res.documents_rendered),
+    documentMarks: rowsOf(res.document_marks),
+    documentMarksHeader: textOf(res.document_marks_header),
+    documentMarksMore: textOf(res.document_marks_more),
+    anchored: rowsOf(res.anchored_symbols),
+    anchoredMore: objectOf(res.anchored_more),
+    repositoryDocuments: objectOf(res.repository_documents),
+  };
 }
 
 /** The header that files a `memory.for_file` read's receipts under the

@@ -659,7 +659,7 @@ async def test_a_detached_erasure_is_recorded_and_waits_as_background_work(
     await asyncio.sleep(0.1)  # past the request's wait
     assert busy_long == ["begin"]
     if frees:
-        long.leave()
+        long.give()
     (outcome,) = await asyncio.gather(*saga._DETACHED)
     if frees:
         assert busy_long == ["begin", "run"] and long.in_use == 0
@@ -704,7 +704,7 @@ async def test_recovery_leaves_its_sagas_for_the_next_pass_while_the_long_sessio
     # One wait for the place, not one per row: the second row would find it busy too.
     assert resumed == [] and result.resumed == 0 and rows[0]["attempts"] == 2
     assert pg.pool_reading()["overloaded_total"]["long"] == 1
-    long.leave()
+    long.give()
     await recovery.run_pass()
     assert resumed == rows
 

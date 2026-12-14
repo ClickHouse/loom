@@ -9,11 +9,13 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import request_work as rw
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
     IDENTITY_KEYS,
     TEXT_KEYS,
     project_args,
+    request_work_columns,
 )
 
 
@@ -526,3 +528,41 @@ def test_write_guard_is_projected() -> None:
         "false",
         "true",
     )
+
+
+def _lowered(uri: str, section_key: str | None, chunk: int = 0) -> tuple[str, str, int]:
+    """Note a render's hit of `uri` in `docs`, lowered for a mark on `section_key`."""
+    served = ("docs", uri, chunk)
+    rw.note_lowered_hit(served, ("docs", uri), section_key)
+    return served
+
+
+def test_marked_sections_reach_the_ledger() -> None:
+    """The knowledge hits a reply served lower for an open mark are named on its row,
+    each once and at most ten; a comma in an address splits no entry and a long address
+    keeps its section key."""
+    bag = rw.begin()
+    served = [_lowered("doc://a,b.md", "k"), _lowered("doc://" + "x" * 300, "kx")]
+    served += [_lowered(f"doc://guide-{i}.md", f"k{i}") for i in range(12)]
+    rw.note_served_hits([*served, _lowered("doc://guide-0.md", "k0", chunk=1)])
+    marked = json.loads(request_work_columns(bag)["out_marked_sections"])
+    assert marked == [
+        "docs|doc://a,b.md#k",
+        "docs|doc://" + "x" * 154 + "#kx",
+        *(f"docs|doc://guide-{i}.md#k{i}" for i in range(8)),
+    ]
+
+
+def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
+    """Fails when a render's lowered hit is named though the reply dropped it, or though
+    the render that served it ranked it as fresh."""
+    bag = rw.begin()
+    kept = _lowered("doc://kept.md", "k")
+    _lowered("doc://dropped.md", "k")  # trimmed from the reply
+    renewed = _lowered("doc://renewed.md", "k")
+    _lowered("doc://renewed.md", None)  # the render the reply serves found no open mark
+    rw.note_served_hits([kept, renewed])
+    assert json.loads(request_work_columns(bag)["out_marked_sections"]) == ["docs|doc://kept.md#k"]
+    bag = rw.begin()
+    _lowered("doc://unserved.md", "k")
+    assert "out_marked_sections" not in request_work_columns(bag)

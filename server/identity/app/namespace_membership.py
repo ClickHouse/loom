@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Collection, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
-from server.auth.sharing import collection_kind, is_collection
+from server.auth.sharing import collection_kind, is_collection, owns_personal
 from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.api.models import (
@@ -881,15 +883,25 @@ async def handle_namespace_list_mine(
 
 
 async def _say_in_sessions(ch: Any, org: str, rows: list[_MineEntry]) -> None:
-    """Sets `in_sessions` on each memory row held by an active grant, from one `taken_up`
-    read over all of them: the read the context pack makes, so the label and the pack
-    agree. Every other row keeps None, as each row does when the read fails, noted: a
-    state that was not read is never answered as taken up."""
-    judged = [r for r in rows if r.kind == "memory" and r.status == "active"]
+    """Sets `in_sessions` on each row held by an active grant whose take-up something
+    reads, from one `taken_up` read over all of them: a memory row by the read the
+    context pack makes, so the label and the pack agree; a collection or personal row,
+    where the knowledge fan-out reads its kind, by the read of the file hook's documents
+    (visits counted). Every other row keeps None, as each row does when the read fails,
+    noted: a state that was not read is never answered as taken up."""
+    documents = [r for r in rows if r.status == "active" and hook_reads_kind(r.kind)]
+    judged = [r for r in rows if r.status == "active" and r.kind == "memory"] + documents
     if not judged:
         return
     try:
-        taken = set(await taken_up(org, [r.namespace for r in judged], ch=ch))
+        taken = set(
+            await taken_up(
+                org,
+                [r.namespace for r in judged],
+                ch=ch,
+                visited=[r.namespace for r in documents],
+            )
+        )
     except Exception as e:  # noqa: BLE001 — the list answers without the label
         logging.getLogger(__name__).warning(
             "namespace.list_mine: take-up state unread (%s); no in_sessions", e
@@ -900,15 +912,38 @@ async def _say_in_sessions(ch: Any, org: str, rows: list[_MineEntry]) -> None:
         r.in_sessions = r.namespace in taken
 
 
-async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
-    """The namespaces `subject` holds a live grant on, under any spelling, that
-    `namespace.list_mine` does not flag new: a grant its subject made, or one opened
+def hook_reads_kind(kind: str) -> bool:
+    """Whether the take-up of a namespace of `kind` decides which documents the file hook
+    offers: a collection or personal kind the knowledge fan-out reads
+    (`knowledge_search_fanout_kinds`, empty for every kind)."""
+    from server.settings import settings
+
+    if kind not in ("collection", "personal"):
+        return False
+    kinds = namespace_kinds.fanout_kinds(str(settings.knowledge_search_fanout_kinds))
+    return not kinds or kind in kinds
+
+
+@dataclass(frozen=True)
+class _Grants:
+    """What `taken_up` reads of one subject's grants."""
+
+    subjects: tuple[str, ...]  # the subject's spellings (`subject_aliases`)
+    live: frozenset[str]  # namespaces with a live grant under any spelling
+    acknowledged: frozenset[str]  # of those, the ones `namespace.list_mine` does not flag new
+
+
+async def _grant_state(ch: Any, org: str, subject: str) -> _Grants:
+    """The namespaces `subject` holds a live grant on, under any spelling, and those of
+    them `namespace.list_mine` does not flag new: a grant its subject made, or one opened
     since. A pending request is no live grant."""
     from server.auth.aliases import subject_aliases
 
-    rows = await _membership_rows(ch, org, await subject_aliases(org, subject, ch=ch))
-    live = {r["namespace"] for r in rows if (r.get("status") or "active") == "active"}
-    return {r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new")} & live
+    subjects = tuple(await subject_aliases(org, subject, ch=ch))
+    rows = await _membership_rows(ch, org, list(subjects))
+    live = frozenset(r["namespace"] for r in rows if (r.get("status") or "active") == "active")
+    seen = frozenset(r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new"))
+    return _Grants(subjects, live, seen & live)
 
 
 def _taker() -> str:
@@ -926,31 +961,42 @@ async def taken_up(
     namespaces: Sequence[str],
     *,
     ch: Any | None = None,
-    own: Awaitable[set[str]] | None = None,
+    own: Awaitable[_Grants] | None = None,
+    visited: Collection[str] = (),
 ) -> list[str]:
     """The namespaces of `namespaces`, in order, that the caller took up. A grant is its
-    sender's act, so a namespace counts only after an act of the caller: the token names
-    it (a `*` does not), a live grant of the caller is not flagged new, or a client token
-    inherits one its creator took up that is not restricted. With sign-in off the caller
-    is the single user. A failed grant or classification read raises; a failed alias or
-    creator lookup takes up less, never more. `own` is the read of the caller's
-    acknowledged grants (`_acknowledged`) when the caller of this function sent it."""
+    sender's act, so a namespace counts only when it is the caller's own personal
+    collection (which takes no grant) or after an act of the caller: the token names it
+    (a `*` does not), a live grant of the caller is not flagged new, a client token
+    inherits one its creator took up that is not restricted, or, for a namespace of
+    `visited` the caller holds no live grant on, the caller visited it
+    (`namespace.mark_seen`): the act that takes up a collection reached through an
+    ancestor's, a group's or the org's grant. With sign-in off the caller is the single
+    user. A failed grant, visit or classification read raises; a failed alias or creator
+    lookup takes up less, never more. `own` is the read of the caller's grants
+    (`_grant_state`) when the caller of this function sent it."""
     from server.auth.authz import names_namespace
     from server.auth.context import current_auth
     from server.auth.service_accounts import inheriting_creator
     from server.identity.app.namespace_classification import restricted_set
+    from server.identity.store import namespace_visits
 
     auth = current_auth()
-    taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}
+    taken = {
+        ns
+        for ns in namespaces
+        if auth is not None and (names_namespace(auth, org, ns) or owns_personal(auth, org, ns))
+    }
     subject = _taker()
     unnamed = set(namespaces) - taken
     if not unnamed or not subject:
         return [ns for ns in namespaces if ns in taken]
     ch = ch or get_client()
-    taken |= await (own if own is not None else _acknowledged(ch, org, subject))
+    grants = await (own if own is not None else _grant_state(ch, org, subject))
+    taken |= grants.acknowledged
     creator = await inheriting_creator(org, subject, ch=ch)
     if creator is not None:
-        inherited = (unnamed - taken) & await _acknowledged(ch, org, creator)
+        inherited = (unnamed - taken) & (await _grant_state(ch, org, creator)).acknowledged
         # Inheritance never reads a restricted namespace: the directory's, or a repository entry's.
         restricted = await restricted_set(org) if inherited else frozenset()
         taken |= {
@@ -958,6 +1004,9 @@ async def taken_up(
             for ns in inherited
             if ns not in restricted and config_classification(org, ns) != RESTRICTED
         }
+    left = unnamed.intersection(visited) - taken - grants.live
+    if left:
+        taken |= await namespace_visits.visited(org, grants.subjects, left, ch=ch)
     return [ns for ns in namespaces if ns in taken]
 
 
@@ -969,13 +1018,36 @@ async def taken_up_memory_namespaces(org: str, home: str) -> list[str]:
     from server.auth.fanout import namespaces_to_search
 
     subject = _taker()
-    own = asyncio.ensure_future(_acknowledged(get_client(), org, subject)) if subject else None
+    own = asyncio.ensure_future(_grant_state(get_client(), org, subject)) if subject else None
     try:
         split = await namespaces_to_search(org, home, "all_mine", kinds="memory")
         others = [ns for ns in split.read if ns != home]
         return await taken_up(org, others, own=own) if others else []
     finally:
         # A fan-out that failed or named no other namespace leaves the read unused.
+        if own is not None:
+            own.cancel()
+            await asyncio.gather(own, return_exceptions=True)
+
+
+async def taken_up_document_namespaces(org: str, home: str) -> list[str]:
+    """The namespaces and collections besides `home` whose documents the caller's coding
+    sessions are offered: the readable ones of the knowledge fan-out's kinds
+    (`knowledge_search_fanout_kinds`), in fan-out order, that the caller took up, visits
+    counted. The caller's grants are read beside the fan-out, as
+    `taken_up_memory_namespaces` reads them."""
+    from server.auth.fanout import resolve_fanout
+    from server.settings import settings
+
+    subject = _taker()
+    own = asyncio.ensure_future(_grant_state(get_client(), org, subject)) if subject else None
+    try:
+        kinds = str(settings.knowledge_search_fanout_kinds)
+        # every namespace of the fan-out, in its order: no cut, so no visibility read
+        fan = await resolve_fanout(org, sys.maxsize, kinds)
+        others = [ns for ns in fan.namespaces if ns != home]
+        return await taken_up(org, others, own=own, visited=others) if others else []
+    finally:
         if own is not None:
             own.cancel()
             await asyncio.gather(own, return_exceptions=True)

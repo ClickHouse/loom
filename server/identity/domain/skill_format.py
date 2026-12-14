@@ -39,6 +39,8 @@ from typing import Any, Literal
 
 import yaml
 
+from server.core.invisible_chars import FORMAT as _FORMAT
+from server.core.invisible_chars import HIDDEN as _HIDDEN
 from server.core.yaml_shape import (
     FRONTMATTER_BYTES_MAX,
     FRONTMATTER_DEPTH_MAX,
@@ -112,23 +114,6 @@ _PRINTABLE_KEY = re.compile(r"[\x21-\x7e]{1,64}")
 # Category Cc other than tab and line feed, a lone surrogate, and a carriage return that
 # no line feed follows.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]|\r(?!\n)")
-_IDEOGRAPH = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003fffd"
-# Characters that hide or reorder text: the tag block, the explicit bidirectional
-# controls, and a supplementary variation selector that follows no CJK ideograph (after
-# one it selects a glyph variant; anywhere else it carries bytes no reader sees).
-_HIDDEN = re.compile(
-    f"[\U000e0000-\U000e007f\u202a-\u202e\u2066-\u2069]|(?<![{_IDEOGRAPH}])[\U000e0100-\U000e01ef]"
-)
-# Every other character of category Cf (the three implicit directional marks among
-# them), and the variation selectors `_HIDDEN` does not refuse: the Mongolian and the
-# basic ones, and a supplementary one after an ideograph.
-# tests/unit/test_skill_format_rules.py holds the two patterns to `unicodedata`.
-_FORMAT = re.compile(
-    "[\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180b-\u180f\u200b-\u200f"
-    "\u2060-\u2064\u206a-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb\U000110bd\U000110cd"
-    "\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a]"
-    f"|(?<=[{_IDEOGRAPH}])[\U000e0100-\U000e01ef]"
-)
 # The two forms a host runs as a shell command while it loads the text: `!` before a
 # backtick at a line start or after whitespace, and a fence opened as ```!
 _SHELL = re.compile(r"(?:^|(?<=\s))!`|^[ \t]*```!", re.MULTILINE)

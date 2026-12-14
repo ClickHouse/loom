@@ -3112,6 +3112,26 @@ The dose is five cases of one repository. The number is how often the excerpt is
 page the bench would hand to a session. It is not a rate at which an agent avoids acting
 on a stale note.
 
+### Living documents
+
+The [release replay](../../bench/living_docs/README.md) of living documents walks 90 days
+of trunk history of at least three repositories through the real ingest and anchor worker
+on a private ClickHouse. It measures:
+
+- flag precision on a labelled sample of the marks it opened, overall and per channel and
+  change kind, with the decision it makes on body marks and on the marginals to fix;
+- marks per merged pull request by channel, and the changes the quiet rules let through
+  that were real drift;
+- stale sections among the top 3 knowledge hits, with marks served against marks ignored;
+- hidden-text marks a reader of the original can see, on a 1,000-document public corpus.
+
+`make bench-living-docs` runs the replay and the top-3 replay. The labelling, the
+hidden-text corpus and the ledger joins (`bench/living_docs_joins.py`) are run by hand.
+A run commits `score.json`, `search.json` and `hidden_score.json` as
+`bench/results/living_docs_score.json`, `living_docs_search.json` and
+`living_docs_hidden.json`, and adds a subsection here for the embedder and server LLM it
+ran under. This page records no run of it.
+
 ## Reference computations
 
 Deterministic outputs of the scoring code on fixed input, pinned by unit tests. The
@@ -3168,6 +3188,7 @@ printed scores are the ceiling of a perfect synthetic retrieval, not Loom's.
 | `.venv/bin/python bench/acceptance/code_agent.py --dry`       | The acceptance report passes on synthetic retrievals                                                      |
 | `.venv/bin/python -m pytest bench -q`                         | Every harness's scoring core and dataset reader (also run by `make test-unit` and CI)                     |
 | `.venv/bin/python -m pytest tests/unit/test_skill_eval.py -q` | The bad replay fails with the expected finding codes, the good one passes ([skill eval](./skill-eval.md)) |
+| `.venv/bin/python -m pytest tests/unit/test_living_docs_*.py` | The release replay's decision rule in order, its top-ups, a seed's draw and the ledger joins              |
 
 ## What is not committed
 

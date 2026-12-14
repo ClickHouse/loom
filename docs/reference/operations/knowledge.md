@@ -36,12 +36,14 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `conflict` | `bool` | True when the outcome is `conflict`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
-| `note` | `str` | One sentence for the agent when the call stored nothing because of a conflict: why, and what to do; '' otherwise. |
+| `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
+| `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
+| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; '' otherwise. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the content was split into and embedded. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
@@ -251,6 +253,30 @@ Open a correction: the record of one investigation of doubtful shared knowledge,
 | `correction` | `Correction` |  |
 | `resumed` | `bool` | True when this answer is the correction an earlier open stored. |
 
+## `knowledge.covering`
+
+The sections that describe one file or one symbol of a repository.
+
+`POST /v1/knowledge.covering` · MCP `loom_knowledge_covering` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The session namespace; the transport checks it as a read. |
+| `path` | `str` | `''` | The file's path from the repository root, as the code index names it. |
+| `symbol` | `str` | `''` | A qualified name (`Invoice.total`, `auth::verify`) or `path#Name`. |
+| `repo` | `str` | required | The repository: its id (`repo:<10 hex>` or the 10 hex), any of its code namespaces, or its owner/name or remote URL. |
+| `namespaces` | `list[str]` | *(computed)* | Other readable namespaces or collections to read beside the default scope; each is checked as a read (403 for the first the caller cannot read). |
+| `limit` | `int` | `10` | At most this many rows, nearest first (1-50, default 10). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `str` | The repository's id (10 hex); the request's `repo` as sent when it is unknown. |
+| `code_namespace` | `str` | Its trunk code namespace; '' when unknown or unreadable. |
+| `rows` | `list[CoveringRow]` | Nearest first: symbol anchors, file anchors, then globs (longest literal prefix first); inside each, marked sections first. |
+| `total` | `int` | Readable covering sections before `limit`. |
+| `checked` | `CheckStateOut` | The repository's check state: whether the marks follow its code. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.
@@ -347,11 +373,13 @@ Soft-delete a document by source_uri: writes its tombstone.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `conflict` | `bool` | True when the outcome is `conflict`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
+| `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
+| `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
 
@@ -445,6 +473,9 @@ Fetch a single document by source_uri.
 | `source_link` | `str \| None` | The https link to where the document came from, as its `metadata` holds it under `source_link`; None when it holds none, or one that is not such a link. |
 | `source_modified_at` | `str \| None` | When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds it under `source_modified_at`; None when it holds none, or no such time. |
 | `properties` | `dict[str, str] \| None` | The scalar values of the document's YAML frontmatter, as text, by key: up to 32 keys of 64 characters, values of up to 256. |
+| `text_owner` | `TextOwner \| None` | Where the document's text is changed. |
+| `write_note` | `str \| None` | One line on how to change this document: the revision to send as expected_revision, or where its text is owned. |
+| `stale_sections` | `list[MarkOut] \| None` | Every open mark of the document, the document level first, then by section order: empty when it has none, null when its marks could not be read (`degraded` names `marks_unread`). |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
@@ -671,6 +702,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `section_content` | `str \| None` | When `section_path` was given: the section's text (its chunks in order) and the chunk indices it came from. |
 | `section_chunk_idxs` | `list[int]` | Chunk indices `section_content` was assembled from; empty when none matched. |
 | `document_anchors` | `list[AnchorOut]` | The anchors of the whole document, of its preamble and of sections no entry of `sections` lists, each naming its `section`. |
+| `document_marks` | `list[MarkOut]` | The open marks of the whole document, of its preamble and of sections no entry of `sections` lists, each naming its `section`. |
 | `anchor_warnings` | `list[AnchorWarningOut]` | What is wrong with the anchors the document's last write declared. |
 | `scope_via` | `Literal['none', 'trunk', 'tag', 'frontmatter', 'default']` | Where the document's repository scope comes from: its namespace's repository (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its namespace's default repository (`default`), or none (`none`). |
 | `repositories` | `list[str]` | The names of the scope's repositories the caller reads. |
@@ -1068,6 +1100,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 | `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |
+| `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 
 ## `knowledge.source.add`
 
@@ -2034,7 +2067,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 
 ## `knowledge.update_metadata`
 
-Edit doc-level metadata (title, description, tags, automatic anchors).
+Edit doc-level metadata (title, description, tags, automatic anchors), or confirm that a stale section still holds after its code changed (`confirm`).
 
 `POST /v1/knowledge.update_metadata` · MCP `loom_knowledge_update_metadata` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -2049,20 +2082,27 @@ Edit doc-level metadata (title, description, tags, automatic anchors).
 | `auto_anchors` | `bool \| None` | `None` | Whether names this document writes as code become anchors where its repository and namespace allow them; false turns them off for this document until set true again, through every later write and sync. |
 | `reindex` | `bool` | `False` | When True, rewrite every chunk with the new title + description in its context (re-embedded, re-scored by the lexical leg), routed through the upsert flow for identical supersession semantics (same content, fresh chunks). |
 | `expected_revision` | `int \| None` | `None` | Edit only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is left as it is. |
+| `confirm` | `list[ConfirmIn] \| None` | `None` | Close the stale mark of each listed section after you read its change; each entry names the commit you read. |
+| `note` | `str` | `''` | Why the sections still hold; required from an agent when `confirm` is sent. |
+| `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` | The client the person confirms through; over MCP the channel recorded is `mcp`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `conflict` | `bool` | True when the outcome is `conflict`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
+| `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
+| `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
 | `updated` | `bool` | True when the title, description, tags or automatic-anchor switch changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
 | `tags` | `list[str]` | The document's tags after the call. |
 | `auto_anchors` | `bool` | The document's automatic-anchor switch after the call. |
 | `chunks_reindexed` | `int` | Count of chunks re-embedded when reindex=True; 0 otherwise. |
+| `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
+| `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |
 
 ## `knowledge.upsert`
 
@@ -2092,12 +2132,14 @@ Same fields as knowledge.add.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `conflict` | `bool` | True when the outcome is `conflict`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
-| `note` | `str` | One sentence for the agent when the call stored nothing because of a conflict: why, and what to do; '' otherwise. |
+| `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
+| `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
+| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; '' otherwise. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

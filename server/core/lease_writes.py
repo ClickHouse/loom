@@ -85,8 +85,8 @@ _LEFT_TO_EXPIRE = (
 _PAUSE_FIRST_S = 0.05  # not a setting: pacing of a wait bounded by `wait_s`
 _PAUSE_MAX_S = 1.0  # not a setting: pacing of a wait bounded by `wait_s`
 
-# A deletion's take ends its own wait (`leases.take_ordered`), naming the fence it waited
-# for; this much later, a timeout ends only a lease statement that hangs past the wait.
+# A deletion's take ends its own wait (`leases.take_ordered`), naming the fence it waited for.
+# not a setting: this much later, a timeout ends only a lease statement that hangs past that wait
 _ORDERED_BACKSTOP_S = 5.0
 
 

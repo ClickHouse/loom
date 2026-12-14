@@ -156,6 +156,7 @@ async def test_a_failed_plan_defers_only_its_document_and_each_is_counted_by_out
     ctxs = [_ctx(0), _ctx(1), _ctx(2, deleted=True), _ctx(3)]
     outcomes = await document_effects.after_publish_many(ctxs)
     assert [len(o.warnings) for o in outcomes] == [1, 0, 1, 1]
+    assert [o.deferred for o in outcomes] == [False, True, False, False]
     assert _inserts(ch) == [("loom.document_anchors", 2), ("loom.document_parses", 2)]
     assert counted == [("parsed", 2), ("deferred", 0), ("deleted", 2), ("restamped", 0)]
     # every document of a wave waited for the wave's plans and inserts
@@ -175,7 +176,7 @@ async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
     monkeypatch.setattr(anchoring, "write_plans", refused)
     with caplog.at_level(logging.WARNING, logger=document_effects.log.name):
         outcomes = await document_effects.after_publish_many([_ctx(i) for i in range(5)])
-    assert outcomes == [AnchorOutcome()] * 5
+    assert outcomes == [AnchorOutcome(deferred=True)] * 5
     named = ", ".join(f"acme/docs/doc://d{i}.md" for i in range(3))
     assert [r.getMessage() for r in caplog.records] == [
         f"anchoring deferred for 5 documents ({named}): ConnectionError"
@@ -213,7 +214,7 @@ async def test_a_failed_record_read_defers_the_wave(monkeypatch: pytest.MonkeyPa
     ch = RecordingCH().install(monkeypatch)  # the record read is unrouted: it fails
     planner = _Planner().install(monkeypatch)
     outcomes = await document_effects.after_publish_many([_ctx(i) for i in range(3)])
-    assert outcomes == [AnchorOutcome()] * 3
+    assert outcomes == [AnchorOutcome(deferred=True)] * 3
     assert planner.most == 0 and _inserts(ch) == []
 
 
