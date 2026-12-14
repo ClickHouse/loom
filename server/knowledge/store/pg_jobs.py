@@ -89,11 +89,10 @@ _OFFERED = (
     " LIMIT 1) IS NULL"
     f" AND {org_registry.pg_refused_sql('j.org', 3)}"
 )
-# One org a statement: the first org past $4 with a job to offer, wrapping to the first,
-# each read in org order, so the read stops at the first job it offers, after the open jobs
-# of the orgs before it (`due`). Its namespaces take turns, the one served longest ago
-# first, each offering one job, a stale run before a pending one (`ingestions.due` describes
-# the rules).
+# One org a statement: the first org past $4 with a job to offer, wrapping to the first. The
+# orgs are read in order from $4, so the read ends at the first job it offers (`due` gives
+# the cost). Its namespaces take turns, the one served longest ago first, each offering one
+# job, a stale run before a pending one (`ingestions.due` describes the rules).
 _DUE = f"""
 WITH pick AS (
     SELECT coalesce(

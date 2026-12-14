@@ -125,16 +125,13 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
 
 
 async def due(limit: int, *, stale_after_s: float, refused: Sequence[str]) -> list[dict[str, Any]]:
-    """The worker's queue (`ingestions.due`). Under Postgres its own queue, one org a
-    pass with the orgs in turn (`pg_jobs.due`), and ClickHouse's due jobs Postgres does
-    not hold open (one only ClickHouse holds, or a projection behind its ended job, which
-    `ingest_run._take` projects again), up to `limit` from each and each one per
-    namespace, interleaved; the two lead in turn from one pass to the next, so neither
-    waits out the other's backlog. ClickHouse's due jobs that Postgres holds open and
-    did not offer this pass come last, so a process that loses a take to another still
-    has other orgs' jobs to try. A ClickHouse job whose source holds a later job Postgres
-    offers is offered too, and that later job waits for it (`ingest_run._take`). Neither
-    offers a job of the `refused` orgs (`org_registry.work_refused`)."""
+    """The worker's queue (`ingestions.due`). Under Postgres: Postgres's queue for the org
+    in turn (`pg_jobs.due`) and ClickHouse's due jobs Postgres does not hold open,
+    interleaved, each leading every other pass; then ClickHouse's other due jobs, so a
+    process that loses a take still has jobs to try. A ClickHouse job whose source holds a
+    later job Postgres offers is offered too, and that later job waits for it
+    (`ingest_run._take`). Neither offers a job of the `refused` orgs
+    (`org_registry.work_refused`)."""
     global _last_org
     projected = await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused)
     if not pg.enabled():
