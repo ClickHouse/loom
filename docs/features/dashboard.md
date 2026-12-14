@@ -2058,10 +2058,10 @@ The Review queue's tabs, in tab-bar order:
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
 
 The Learnings, Auto-resolved and Exceptions checks read only what the caller may read.
-For a token pinned to one user (`read_user_id`), the Auto-resolved check sees only that
-user's retirements among the namespace's 50 newest retirement records, so an older one
-leaves the tab hidden; a token narrowed to one session, or to its own user without a
-pin, is refused the check, which hides the tab. The three checks run each time the page
+A token narrowed to one session, or to its own user without a pin, is refused the
+Auto-resolved check, which hides the tab; any other token pinned to one user
+(`read_user_id`) sees only that user's retirements among the namespace's 50 newest
+retirement records, so an older one leaves the tab hidden. The three checks run each time the page
 loads a namespace (Auto-resolved reuses an answer under 25 seconds old), and the
 Exceptions check runs again after an allow decision (**Allow both**, or **Both still
 hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
