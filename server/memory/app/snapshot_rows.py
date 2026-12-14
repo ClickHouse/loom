@@ -212,9 +212,9 @@ async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
 async def refuse_recheck_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """Under Postgres, refuse a restore whose rows hold a recheck time with the rollout's
     503 before it creates, reactivates or grants anything
-    (`pg_publish.refuse_recheck_before_rollout`), a redacted row's included."""
+    (`pg_publish.refuse_recheck_before_rollout`)."""
     if pg.enabled():
-        await pg_publish.refuse_recheck_before_rollout(rows, carried=True)
+        await pg_publish.refuse_recheck_before_rollout(rows)
 
 
 async def insert_version_rows(
@@ -239,7 +239,9 @@ async def insert_version_rows(
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
             await queue_written(rows[start : start + step], ch=ch)
         return False
-    await pg_publish.refuse_recheck_before_rollout(rows, carried=True)
+    # The whole payload before its first batch: each batch's commit checks only its own
+    # rows, after the batches before it are in.
+    await pg_publish.refuse_recheck_before_rollout(rows)
     publish_now = True
     step = settings.pg_restore_batch_rows
     for start in range(0, len(rows), step):

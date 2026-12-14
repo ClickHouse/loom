@@ -1058,10 +1058,12 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
     from server.memory.store import pg_publish
 
     untimed = _timed(recheck_at=None, recheck_after_seconds=0)
-    # Content no build serves on: a delete and a redaction never wait.
-    removed = [_timed(tombstoned_at=_NOW), _timed(redacted_at=_NOW)]
+    # A delete never waits.
+    removed = [_timed(tombstoned_at=_NOW)]
     timed = [
         _timed(),
+        # an expiry's anonymized version, a version over a redacted head, a restored one
+        _timed(redacted_at=_NOW),
         _timed(recheck_after_seconds=0),
         # rows an older build could make current again
         _timed(status="proposed"),
@@ -1168,32 +1170,6 @@ async def test_a_restore_the_rollout_refuses_commits_none_of_its_batches(
     with pytest.raises(OverloadedError):
         await snapshot_rows.insert_version_rows([untimed, _timed()], ch=None)
     assert committed == []
-
-
-@pytest.mark.asyncio
-async def test_a_restored_redacted_row_with_a_recheck_time_waits_for_the_rollout(
-    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
-) -> None:
-    """Fails when a restore or an import commits a redacted row that keeps its recheck
-    time while an older build serves: the restore writes the row as its payload holds it,
-    so the head holds the columns, which that build's delivery worker cannot publish. A
-    redaction this deployment writes holds no time then, and does not wait."""
-    from server.core import pg
-    from server.core.errors import OverloadedError
-    from server.memory.app import blacklist_guard, snapshot_rows
-    from server.memory.store import pg_publish
-
-    async def _no_policy(rows: Any) -> dict[Any, int]:
-        return {}
-
-    redacted = _timed(redacted_at=_NOW)
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(blacklist_guard, "enforce_rows", _no_policy)
-    with pytest.raises(OverloadedError):
-        await snapshot_rows.refuse_recheck_rollout([redacted])
-    with pytest.raises(OverloadedError):
-        await snapshot_rows.insert_version_rows([redacted], ch=None)
-    await pg_publish.refuse_recheck_before_rollout([redacted])
 
 
 @pytest.mark.asyncio

@@ -112,21 +112,17 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 _recheck_kept_everywhere = False
 
 
-def _holds_recheck_time(row: Mapping[str, Any], *, carried: bool) -> bool:
+def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
     """Whether a row holds a recheck time an older build would drop or fail to publish. A
-    delete never waits, and nor does a redaction this deployment writes, since on a
-    rollout its heads hold no time. A `carried` redacted row (a restore's or an
-    import's) may hold one, so it waits."""
+    delete never waits. A redacted row with a time waits like any other: `memory.redact`
+    rewrites a head in place and is never checked here, so what is checked is an
+    expiry's anonymized version, a later version over a redacted head, or a restore's or
+    an import's row, and each would leave a head that holds the time."""
     timed = row.get("recheck_at") is not None or bool(row.get("recheck_after_seconds"))
-    removed = row.get("tombstoned_at") is not None or (
-        row.get("redacted_at") is not None and not carried
-    )
-    return timed and not removed
+    return timed and row.get("tombstoned_at") is None
 
 
-async def refuse_recheck_before_rollout(
-    rows: Sequence[Mapping[str, Any]], *, carried: bool = False
-) -> None:
+async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """A build without the recheck columns stores a head as it builds it, so its next
     version of a row drops the row's recheck time, and its delivery worker cannot publish
     a head that holds one. While a live process of any deployment sharing this ClickHouse
@@ -139,10 +135,9 @@ async def refuse_recheck_before_rollout(
     still commit while its beats fail or in its shutdown drain, after its stop beat, so
     the refusal holds until its newest beat is older (`instances.read_below`). Once a
     process has seen every live process keep the columns, and no older build beat within
-    that margin, it checks no more. `carried`: the rows come from a restore's or an
-    import's payload, so a redacted one with a time waits too (`_holds_recheck_time`)."""
+    that margin, it checks no more."""
     global _recheck_kept_everywhere
-    if _recheck_kept_everywhere or not any(_holds_recheck_time(r, carried=carried) for r in rows):
+    if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
         return
     ch = _default_client()
     try:
