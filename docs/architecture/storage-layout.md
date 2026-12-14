@@ -8,10 +8,10 @@ seo:
 Each Loom table belongs in Postgres or ClickHouse by how it is read and written; this
 page places every table, with the wave that moves it. Postgres holds state read by key,
 changed in place or locked, and ClickHouse what is appended and scanned. Only a
-Postgres-mode deployment, which is opt-in for scale, runs the waves; the default mode,
-ClickHouse-only on a ClickHouse server or on embedded chDB ([Loom Lite](loom-lite.md)),
-keeps every table where it is ([storage authority](storage-authority.md)). The page sets
-out:
+Postgres-mode deployment, which is opt-in for scale, moves tables to Postgres; the
+default mode, ClickHouse-only on a ClickHouse server or on embedded chDB ([Loom
+Lite](loom-lite.md)), keeps every table in ClickHouse ([storage
+authority](storage-authority.md)). The page sets out:
 
 - the rule that places a table by its access pattern, and the schema rules of each
   store;
@@ -23,8 +23,8 @@ out:
 - the [waves](#waves), how a table moves, and what a restore keeps.
 
 A table's Today column is where it is now: a Postgres-mode deployment moves it when its
-wave ships, and a ClickHouse-only deployment keeps it there. A table added later follows
-the same rule, and the change that adds it adds its row here.
+wave ships, and a ClickHouse-only deployment keeps it in ClickHouse. A table added later
+follows the same rule, and the change that adds it adds its row here.
 
 ## The placement rule
 
@@ -983,20 +983,20 @@ leaves out of it, as it leaves out every `_` name. **Today** is the engine (`RMT
 `ReplacingMergeTree`, `MT` `MergeTree`, `AMT` `AggregatingMergeTree`, `SMT`
 `SummingMergeTree`), the sort key, the partition key and whether a TTL applies.
 **Target** is where a Postgres-mode deployment puts it: "stays", a Postgres table, a
-merge, or a deletion; a ClickHouse-only deployment keeps every table as Today says.
-**Kind**, from [each fact has one owner](#each-fact-has-one-owner), is the table's kind
-in a Postgres-mode deployment's target layout; under the ClickHouse authority, a table
-that holds a head's current row in Postgres mode (`memory` among them) is the system of
-record. **Erasure** is its entry in `server/erasure/store/census.py`: a census row and
-its namespace step, a saga step without a census row, or no memory content; the `_`
-tables are outside the census. **Wave** is the wave that moves the table, or the part of
-it its Target names, or `before wave 1` for a table moved ahead of the waves
-([waves](#waves)); a table whose Target is "stays" has none
-(`tests/unit/test_storage_layout_rows.py`), and its last column names each wave that
-changes it in place. The last column names why, and after "named in" up to two modules
-where a statement, a table-name literal or a module-level `…TABLE` constant names the
-table, docstrings and logger names aside; for a table in both stores, only a module with
-no `pg` part in its file name. `_names_table` in
+merge, or a deletion; a ClickHouse-only deployment keeps every table in ClickHouse, with
+no merge or deletion. **Kind**, from [each fact has one
+owner](#each-fact-has-one-owner), is the table's kind in a Postgres-mode deployment's
+target layout; under the ClickHouse authority, a table that holds a head's current row
+in Postgres mode (`memory` among them) is the system of record. **Erasure** is its entry
+in `server/erasure/store/census.py`: a census row and its namespace step, a saga step
+without a census row, or no memory content; the `_` tables are outside the census.
+**Wave** is the wave that moves the table, or the part of it its Target names, or
+`before wave 1` for a table moved ahead of the waves ([waves](#waves)); a table whose
+Target is "stays" has none (`tests/unit/test_storage_layout_rows.py`), and its last
+column names each wave that changes it in place. The last column names why, and after
+"named in" up to two modules where a statement, a table-name literal or a module-level
+`…TABLE` constant names the table, docstrings and logger names aside; for a table in
+both stores, only a module with no `pg` part in its file name. `_names_table` in
 `tests/unit/test_storage_layout_rows.py` holds the exact forms and checks every
 citation. A citation names a module, not a symbol, so the test can check it, and
 `grep -rnw` finds the other code that names the table ([statements that cross the
@@ -1098,7 +1098,7 @@ copies of tables listed here, owned and removed by that run, and erasure reaches
 | `memory_extraction_queue`      | RMT(version) `(org, namespace, agent, user_id, session_id, queue_id)`, by `toYYYYMM(enqueued_at)`, TTL                                        | merge into Postgres `jobs` (kind `extraction`)                         | SoR                                                         | census, `raw_evidence.delete`, user and session scopes too                                 | 2    | a queue with leases and statuses on an engine without row locks; retention: the `jobs` sweep for its kind ([jobs](#jobs)); named in `server/memory/app/extraction_queue.py`, `server/erasure/store/steps_memory.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `learnings_queue`              | RMT(version) `(org, namespace, candidate_id)`, by `toYYYYMM(proposed_at)`                                                                     | Postgres `learning_candidates`                                         | SoR                                                         | census, `learnings_queue.delete`, user scope too                                           | 3    | candidates a human promotes or rejects: a status a decision changes once; named in `server/memory/store/learnings.py`, `server/erasure/store/steps_ledgers.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `learnings_supporters`         | MT `(org, namespace, candidate_id, user_id, session_id)`                                                                                      | Postgres `learning_supporters`                                         | SoR                                                         | census, `learnings_queue.delete`, user scope too                                           | 3    | each supporter's bounded quotes, deleted with the user; foreign key to its candidate; named in `server/memory/store/learnings.py`, `server/erasure/store/predicates.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `memory_code_link_queue`       | MT `queued_at`, by `toDate(queued_at)`, TTL                                                                                                   | stays                                                                  | Derived                                                     | census, `code_links.delete`, user scope too                                                | —    | the memory writes the link worker reads, which `memory_code_link_queue_mv` fills; in Postgres mode, where the journal already orders every write, wave 2 has the link worker read `memory_revisions` from its cursor in `code_index_state`, and the view fills the queue until N+1 drops it; ClickHouse-only keeps the queue and its view; named in `server/memory/store/code_links.py`, `server/erasure/store/steps_memory.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `memory_code_link_queue`       | MT `queued_at`, by `toDate(queued_at)`, TTL                                                                                                   | stays                                                                  | Derived                                                     | census, `code_links.delete`, user scope too                                                | —    | the memory writes the link worker reads, which `memory_code_link_queue_mv` fills; in Postgres mode, where the journal already orders every write, wave 2 has the link worker read `memory_revisions` from its cursor in `code_index_state`, and the view fills the queue until N+1 drops it, after which the queue empties by its TTL and stays; ClickHouse-only keeps the queue and its view; named in `server/memory/store/code_links.py`, `server/erasure/store/steps_memory.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `memory_code_links`            | RMT(version) `(org, code_namespace, path, qualified_name, namespace, memory_id)`                                                              | stays                                                                  | Derived (SoR for anchors)                                   | census, `code_links.delete`, user scope too; step `consolidated.tombstone`                 | —    | memory-to-code links built by the link worker; a rebuild anchors each link at the current head, so the anchor, baseline and former identities that say what changed since a link was made are held only here; their `suggestion` comes from a model (`server/memory/app/code_link_judge.py`); named in `server/memory/store/code_links.py`, `server/memory/store/redaction.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `memory_event_refs`            | RMT(version) `(org, namespace, memory_id, code_namespace, ref)`                                                                               | stays                                                                  | Derived                                                     | census, `code_links.delete`, user scope too; step `consolidated.tombstone`                 | —    | the PRs and issues a memory's text names, with the cue around each and when the text was first written; no item state, which a read joins from `code_gh_items` and `code_pr_history`; written by the link worker's refs leg; named in `server/memory/store/event_refs.py`, `server/erasure/store/steps_memory.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `memory_instruction_refs`      | RMT(version) `(org, repo_id, namespace, memory_id)`                                                                                           | stays                                                                  | Derived                                                     | census, `code_links.delete`, user scope too                                                | —    | which memories a repository's instruction files carry, and the lines a reviewer declined or kept, written by `memory.instructions_sync`, one watermark row per namespace and repository; named in `server/memory/store/instructions.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -1311,7 +1311,7 @@ What that costs this family:
 | `retention_restamps`  | RMT(updated_at) `(org, namespace, table_name)`   | stays  | Coord   | no content                                   | —    | per namespace or org default and table, the change the table's last restamp applied, the lowering its last TTL recalculation covered, and the one of each in flight; it tracks ClickHouse mutations and patch parts, so it stays beside the tables they run on; named in `server/erasure/store/retention_recalc.py`, `server/erasure/store/retention_restamp.py`                                                                                       |
 | `retention_backfills` | RMT(updated_at) `(table_name, stamp)`            | stays  | Coord   | no content                                   | —    | per managed table and stamp, how far the backfill of the stamps got and when it finished, which switches the table's TTL to the stamps; it tracks ClickHouse mutations, so it stays beside the tables they run on; named in `server/erasure/store/retention_backfill.py`                                                                                                                                                                               |
 | `retention_tables`    | RMT(updated_at) `table_name`                     | stays  | Coord   | no content                                   | —    | per managed table, the default its TTL carries and when its restamp runs, recalculation and patch fold started; it follows ClickHouse's own TTLs, so it stays beside them; named in `server/storage/retention_state.py`                                                                                                                                                                                                                                |
-| `idempotency`         | RMT(created_at) `idempotency_key`, TTL           | stays  | SoR     | census, `idempotency.delete`, user scope too | —    | the `Idempotency-Key` records of the ClickHouse authority; under Postgres every idempotent write op records in Postgres `idempotency` (`server/transport/gates.py`); named in `server/core/idempotency.py`, `server/erasure/store/steps_ledgers.py`                                                                                                                                                                                                    |
+| `idempotency`         | RMT(created_at) `idempotency_key`, TTL           | stays  | SoR     | census, `idempotency.delete`, user scope too | —    | the `Idempotency-Key` records of the ClickHouse authority; under Postgres every idempotent write op records in Postgres `idempotency` (`server/transport/gates.py`), and the table stays in that mode too, since the records a deployment wrote before it moved leave by their TTL; named in `server/core/idempotency.py`, `server/erasure/store/steps_ledgers.py`                                                                                     |
 | `usage_acted_credits` | RMT(credited_at) `pair_sha256`, TTL              | stays  | Derived | no content                                   | —    | which `acted` usage events the fold has emitted into `memory_usage_events`, so no pair is credited twice; wave 4 rebuilds it with an `org` column and puts the pair digest on each `acted` event, so it is rebuilt from `memory_usage_events` inside its retention window; named in `server/memory/workers/usage_fold.py`                                                                                                                              |
 
 ### Telemetry, audit and usage
@@ -1490,10 +1490,10 @@ that cross the stores](#statements-that-cross-the-stores)):
 Tables move only in a Postgres-mode deployment. A deployment whose ClickHouse records
 the `clickhouse` authority moves to Postgres with the [authority
 migration](authority-migration.md) command, which a process configured for Postgres
-names on that record. The layout depends on it: `memory` is derived from
-`memory_current`, `shared` and records join the journal, and the code-link worker reads
-`memory_revisions`. A ClickHouse-only deployment moves no table, and every build keeps
-the ClickHouse-only path.
+names on that record. The layout depends on the Postgres authority: `memory` is derived
+from `memory_current`, `shared` and records join the journal, and the code-link worker
+reads `memory_revisions`. A ClickHouse-only deployment moves no table, and every build
+keeps the ClickHouse-only path.
 
 A move is one table, or a group that flips together: the tables one statement reads in
 one store, and the tables a cache reads with the counter that invalidates it
@@ -1501,10 +1501,10 @@ one store, and the tables a cache reads with the counter that invalidates it
 `acl_versions`; `blacklist` with `blacklist_version`; `revoked_tokens` with
 `oauth_state`, whose `revocation_owed` rows the revocation cache also reads). No table's
 rows are split across the stores, the exceptions being the tables that split by role
-(requirement 4) and `_migration_lock` (below). Build N carries both paths for each table
-it moves and picks one by the move's recorded authority in `table_moves`; N-1 knows only
-ClickHouse. One mover, shared with the authority migration command, runs every move, and
-the first wave's pull request designs it.
+(requirement 4) and `_migration_lock` ([leases](#leases)). Build N carries both paths
+for each table it moves and picks one by the move's recorded authority in `table_moves`;
+N-1 knows only ClickHouse. One mover, shared with the authority migration command, runs
+every move, and the first wave's pull request designs it.
 
 A wave that ships in the first release after 1.4 moves its tables in that release's
 [full stop](../operations/upgrades.md#the-full-stop-from-14): the new build's migration
@@ -1513,8 +1513,10 @@ requirement 2's window, requirement 3's acknowledgements, and requirement 7's
 availability budget, pre-copy and cache bound do not apply to it, and the rest do. A
 deployment that moves to Postgres after a wave has shipped moves that wave's tables with
 the same mover inside the authority migration's freeze, with the source's writes stopped
-and before its first Postgres-mode boot, so requirement 2's window and requirement 3's
-acknowledgements do not apply to it either. A move made in a later release rolls, with
+and before its first Postgres-mode boot, so requirement 2's window, requirement 3's
+acknowledgements and requirement 7's cache bound do not apply to it either, and its
+availability budget is the authority migration's
+[window](authority-migration.md#the-window). A move made in a later release rolls, with
 N-1 serving beside N, and meets all of them:
 
 1. **One authority at a time.** Until a table's flip, every build reads, decides, claims
@@ -1615,9 +1617,10 @@ Postgres-mode deployment deletes rather than moves while a build still reads or 
 retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
 N-1 may read it, and a later release drops it in that mode alone.
 `memory_code_link_queue` is not deleted: in Postgres mode N stops reading it and N+1
-drops the view that fills it there, and ClickHouse-only keeps both. A wave-4 merge
-inside ClickHouse is a backfill of the merged table, then the same retirement of the old
-ones; ClickHouse-only keeps the unmerged tables.
+drops the view that fills it there, so the queue empties by its TTL and stays;
+ClickHouse-only keeps both. A wave-4 merge inside ClickHouse is a backfill of the merged
+table, then the same retirement of the old ones; ClickHouse-only keeps the unmerged
+tables.
 
 ### Restores
 
