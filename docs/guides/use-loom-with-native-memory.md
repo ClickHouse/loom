@@ -65,8 +65,8 @@ $ uv tool install clickhouse-loom-server
 or `pipx install clickhouse-loom-server`, from a release that has
 `import-native-memory`. From a clone of the repository, `pip install -e .` installs the
 same command. Loom Lite's `clickhouse-loom-lite` puts no `loom` on `PATH`. The command
-reads the server URL and token as the plugin does
-([client commands](../reference/cli.md)).
+reads the server URL and token in the plugin hooks' order, with the session `loom login`
+stored put in ([client commands](../reference/cli.md)).
 
 ## Import the notes
 
