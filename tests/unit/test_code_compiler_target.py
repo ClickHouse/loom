@@ -181,22 +181,28 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("ahead", "written"), [(0, True), (1, False)], ids=["settled", "in-flight"]
-)
+@pytest.mark.parametrize(("ahead", "written"), [(0, True), (1, False)], ids=["landed", "in-flight"])
 async def test_a_restamp_writes_only_a_version_no_write_can_still_take(
     monkeypatch: pytest.MonkeyPatch, ahead: int, written: bool
 ) -> None:
-    """A write that read the watermark row can still land one version past it until a
-    read and a write have run to their deadlines on a clock up to the margin behind
-    (`settled_at`), as the previous build's move does when ClickHouse's clock is not past
-    the row: the restamp, which writes that version, writes only once it is settled when
-    its read starts, and leaves the stamp as it is until then."""
+    """A write that read the watermark row can still land one version past it, as the
+    previous build's move does when ClickHouse's clock is not past the row, until its read
+    has run to its deadline (30 s), its insert has made every attempt (three of 60 s, each
+    after a pool wait of 0.5 s) and the servers' clock margin (60 s) has passed: the
+    restamp, which writes that version, writes only once that much time lies between it
+    and the restamp's read, and leaves the stamp as it is until then."""
     from server.code.app.index import compiler_tier
-    from server.core.past_time import record_bound_ns, settle_seconds
+    from server.core.past_time import record_bound_ns
 
+    for name, value in (
+        ("ch_timeout_read_s", 30.0),
+        ("ch_timeout_write_s", 60.0),
+        ("ch_replica_bound_retries", 2),
+        ("ch_pool_wait_ms", 500),
+    ):
+        monkeypatch.setattr(compiler_tier.settings, name, value)
     now = datetime(2026, 12, 1, 12, 0, 0)
-    version = record_bound_ns(now - timedelta(seconds=settle_seconds())) - 1 + ahead
+    version = record_bound_ns(now - timedelta(seconds=271.5)) - 1 + ahead
     target, key = "t" * 40, "scip_commit_ts"
     repo = _repo(target)
     old = _STAMP - timedelta(minutes=10)

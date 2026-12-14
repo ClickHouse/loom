@@ -1808,11 +1808,10 @@ the previous build publishes during a rolling upgrade can take a native pass's v
 when ClickHouse's clock is not past the row the pass read
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 288). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
-version, and a later pass moves it. The
-Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp the watermark
-two seconds before their last read of the files to mark (below), so on those tiers a file
-the fast tier writes while a build runs can read current against that build when its row
-was indexed at a commit the build contains.
+version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
+an uploaded batch, stamp the watermark two seconds before their last read of the files to
+mark (below), so on those tiers a file the fast tier writes while a build runs can read
+current against that build when its row was indexed at a commit the build contains.
 
 A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
 commit can publish after the fast tier indexed a later one, and a native build on a mirror

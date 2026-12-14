@@ -18,7 +18,7 @@ import math
 import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
@@ -39,6 +39,7 @@ from server.code.store.index.base import FileRowsHeld
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import caller_text
+from server.core.past_time import CLOCK_MARGIN_S, record_bound_ns
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.workers import pass_context
@@ -655,6 +656,18 @@ def target_stamp() -> datetime:
     return naive_utc_now_seconds() - CLOCK_MARGIN
 
 
+def _landed_by(version: int, read_at: datetime) -> bool:
+    """Whether every write that took `version` from ClickHouse's clock or past a row
+    (`next_version`) has landed by `read_at`: the read that took it runs on to its deadline,
+    and the insert after it makes every attempt the client allows (`ch_replica_bound_retries`
+    more after the first), each after its pool wait and to its deadline, on a clock up to
+    the servers' margin behind (`past_time.CLOCK_MARGIN_S`)."""
+    attempts = 1 + settings.ch_replica_bound_retries
+    insert_s = settings.ch_timeout_write_s + settings.ch_pool_wait_ms / 1000
+    window_s = settings.ch_timeout_read_s + attempts * insert_s + CLOCK_MARGIN_S
+    return version <= record_bound_ns(read_at - timedelta(seconds=window_s))
+
+
 async def restamp_current(
     repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
 ) -> None:
@@ -673,13 +686,12 @@ async def restamp_current(
     them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
     writes one version past the entry it read (`set_state`'s `past`): a batch that
     publishes after the read writes past that and keeps its commit and its batch id. It
-    writes only once that version is settled when the read starts (`settled_at`), as a
-    write that read the row could otherwise still land at it: the previous build's apply
-    worker records its batch applied before it moves the watermark, so the batch holds no
-    restamp, and its move takes that version when ClickHouse's clock is not past the row
-    (rolling-upgrades rule 288)."""
+    writes only once every write that took that version has landed when the read starts
+    (`_landed_by`), and leaves the stamp to a later pass until then: the previous build's
+    apply worker records its batch applied before it moves the watermark, so the batch
+    holds no restamp, and its move takes that version when ClickHouse's clock is not past
+    the row (rolling-upgrades rule 288)."""
     from server.core.ch import own_write_reads
-    from server.core.past_time import settled_at
 
     org, ns = cfg.org, cfg.namespace
     key = (org, ns, watermark, SUFFIXES[producer])
@@ -689,7 +701,7 @@ async def restamp_current(
         if not entry or entry.get("value") != target:
             return
         past = int(entry.get("version") or 0)
-        if not settled_at(past + 1, read_at):
+        if not _landed_by(past + 1, read_at):
             return
         stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
         if stamped is None or stamped >= stamp or (producer == "go" and detail):

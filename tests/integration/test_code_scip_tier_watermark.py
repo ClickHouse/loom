@@ -758,8 +758,9 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     id with it: a Go watermark a batch wrote vouches only for the modules it holds, so the
     next native pass runs every module, and the TypeScript batch's edges are those of `3`.
     On a row ahead of ClickHouse's clock the previous build's batch would take the version
-    the restamp writes, so the restamp writes nothing, whichever build publishes, and the
-    batch publishes after it."""
+    the restamp writes, and the restamp's insert could land last in either ordering, so
+    the restamp leaves the stamp as it is, whichever build publishes, and the batch
+    publishes after it."""
     from server.code.app.index.compiler_tier import restamp_current
     from server.code.workers import scip_ts_delta as ts_worker
 
