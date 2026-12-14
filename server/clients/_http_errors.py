@@ -69,29 +69,37 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
+def _google_error(resp: httpx.Response) -> Any:
+    """The `error` of a Google-shaped body. Gemini's OpenAI-compatible chat route wraps it
+    in a one-element list; its embeddings route and its own API do not."""
+    body = resp.json()
+    return (body[0] if isinstance(body, list) and len(body) == 1 else body)["error"]
+
+
 def _google_reason(resp: httpx.Response) -> str:
     """The `ErrorInfo` reason of a Google-shaped error body (`error.details[]`); ''."""
     try:
-        details = resp.json()["error"]["details"]
+        details = _google_error(resp)["details"]
         return next(str(d["reason"]) for d in details if isinstance(d, dict) and d.get("reason"))
     except Exception:  # noqa: BLE001 — any other body has no reason
         return ""
 
 
-_KEY_MESSAGES = ("API key", "Please pass a valid API key")
+_KEY_MESSAGES = ("api key", "please pass a valid api key")
 
 
 def _google_refused_key(resp: httpx.Response) -> bool:
     """Gemini's 400 for a key it does not accept. Its own API names `API_KEY_INVALID` in the
     body's ErrorInfo; its OpenAI-compatible endpoint sends no ErrorInfo, only the status
     `INVALID_ARGUMENT` and a message about the key: "Please pass a valid API key", or as
-    the native API words it, "API key not valid…" or "API key expired…". Anchored at the
-    start, so a message that quotes an input naming a key is not read as one."""
+    the native API words it, "API key not valid…", "API Key not found…" or "API key
+    expired…". Anchored at the start and in any case, so a message that quotes an input
+    naming a key is not read as one."""
     if _google_reason(resp) == "API_KEY_INVALID":
         return True
     try:
-        err = resp.json()["error"]
-        message = str(err["message"])
+        err = _google_error(resp)
+        message = str(err["message"]).lower()
         return err["status"] == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
     except Exception:  # noqa: BLE001 — any other body names no key
         return False
