@@ -1491,10 +1491,12 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     # Only the POST that created the org shows the claim: a log reader's replay gets none.
     assert second.status_code == 200 and claim not in second.text
     assert counted.rows == counts and created == [1]
-    # No directory column holds the email or a hash of it.
+    # No directory column holds the email or an unkeyed hash of it, and every request names
+    # the sign-up as its actor, which the router audits, never the person.
     row = directory.rows["acme"]
     assert all("ann" not in value.lower() for value in row.values() if isinstance(value, str))
     assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
+    assert {b["actor"] for b in directory.bodies if "actor" in b} == {org_signup._ACTOR}
     found = asyncio.run(directory.claimable("acme"))
     assert found is not None and found.admits(claim, "ann@x.com")
     # A platform admin's reissue survives a replay of the link.
