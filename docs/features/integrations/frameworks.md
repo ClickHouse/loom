@@ -90,10 +90,12 @@ families.
 
 The stale signal is the hit's `code_state`, `stale_note` and `use_guidance`, each only
 when the hit carries it: whether the code a section describes changed since it was
-written, what changed and where to fix the text, and what to check before relying on the
-chunk ([living documents](../living-documents.md#what-a-search-hit-says)). The
-LangChain.js, LlamaIndex and DSPy retrievers and the Google ADK memory service carry it
-too.
+written, what changed and where to fix the text
+([living documents](../living-documents.md#what-a-search-hit-says)), and what to check
+before relying on the chunk
+([using retrieved guidance](../memory/history-and-provenance.md#using-retrieved-guidance)).
+The LangChain.js, LlamaIndex and DSPy retrievers and the Python Google ADK memory service
+carry it too.
 
 | Field                                         | Retriever | Default                                   | Effect                                                                               |
 | --------------------------------------------- | --------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |

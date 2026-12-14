@@ -72,7 +72,7 @@ in `stale_anchors_more`: the note already names what changed.
 The [framework retrievers](./integrations/frameworks.md#langchain) put a hit's
 `code_state`, `stale_note` and `use_guidance` into the metadata of the document they
 return for it, each only when the hit carries it, so a program built on LangChain,
-LlamaIndex, DSPy or Google ADK sees the stale signal too.
+LlamaIndex, DSPy or the Python Google ADK service sees the stale signal too.
 
 ## Where the text is fixed
 

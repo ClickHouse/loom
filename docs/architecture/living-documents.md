@@ -775,11 +775,11 @@ what to check. Where to fix it comes from the document's text owner
 the file and commit), `source` (fix it at the source; an edit here lasts until the next
 sync) or `file` (upload a new revision). `stale_note` and `code_note` are fields, not
 only text, because a client that reads only an MCP tool's structured content never sees
-the rendered text. For the same reason the SDKs' framework retrievers copy a hit's
-`code_state`, `stale_note` and `use_guidance` into the metadata of the document they
-return, each only when the hit carries it. The LlamaIndex node sends the state and the
-note to the model with the chunk, keeps the structured guidance for the program, and
-embeds none of the three.
+the rendered text. For the same reason the Python SDK's framework retrievers and the
+TypeScript LangChain retriever copy a hit's `code_state`, `stale_note` and
+`use_guidance` into the metadata of the document they return, each only when the hit
+carries it. The LlamaIndex node sends the state and the note to the model with the
+chunk, keeps the structured guidance for the program, and embeds none of the three.
 
 **Ranking.** In relevance order, `hit_marks.apply` moves each hit whose applying marks
 demote it below the next `LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` fresh hits, by the
