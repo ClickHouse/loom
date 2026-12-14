@@ -5407,7 +5407,19 @@ full stop covers it.
      to parse a hit that carries it. A rollback leaves the edges, which N-1 reads as
      inert rows.
 
-277. **A recheck time on a memory** (migration `232_memory_recheck.sql`: `recheck_at` and
+277. **The Library shows built-from pages, replacements and properties** (no migration):
+     N's dashboard sends `property_equals` and `exclude_replaced` on `knowledge.list`
+     when a property filter or Hide replaced is on, and `replaces` on
+     `knowledge.update_metadata` from Replaces…. An N-1 replica names them in
+     `ignored_args`, and the dashboard shows that the server does not support the field
+     in place of the rows (on a later page too: N-1 takes N's list cursor) or the saved
+     list. N-1 serves no `derived_from`, `replaces`, `properties` or `replaced_by` on
+     `knowledge.get`, no `derived_into` on `knowledge.inspect` and no source marks, so
+     the document view shows no Built from, Built into or Properties panel, no Replaces…
+     action and no built-from callout for its answers. A rollback serves N-1's
+     dashboard, which sends none of them.
+
+278. **A recheck time on a memory** (migration `232_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5482,7 +5494,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 277);
+  recheck columns (rule 278);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

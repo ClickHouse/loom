@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple, cast
@@ -66,9 +66,10 @@ from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
-# not a setting: the most a read waits for its notes. A row whose upstream changed takes
-# three statements one after another (edges, versions, the values whose hashes differ),
-# about 18 ms on a local ClickHouse; a page with no watched edge pays one, about 3 ms.
+# A row whose upstream changed takes three statements one after another (edges, versions,
+# the values whose hashes differ), about 18 ms on a local ClickHouse; a page with no
+# watched edge pays one, about 3 ms.
+# not a setting: the most a read waits for its notes
 SLICE_S: Final = 0.05
 # not a setting: the changes memory.get lists, newest first
 GET_CHANGES: Final = 10
@@ -142,23 +143,30 @@ async def notes_for_rows(
         )
         out.update(found)
 
-    reasons = set()
     try:
         with plain_reads(), statement_timeout(slice_s):
             async with asyncio.timeout(slice_s):
                 await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
     except Exception as e:  # noqa: BLE001 — an unread upstream answers unknown, never fails the read
         log.debug("upstream notes unavailable: %s", type(e).__name__)
-        reasons.add(type(e).__name__)
         for ns, refs in by_ns.items():
             keys = progress[ns].edge_keys
             for ref in refs:
                 if ref not in out and (keys is None or ref.memory_key in keys):
                     out[ref] = _UNKNOWN
-    reasons |= {p.unknown_reason for p in progress.values() if p.unknown_reason}
+        _note_unknown(op, progress.values(), type(e).__name__)
+        return out
+    _note_unknown(op, progress.values())
+    return out
+
+
+def _note_unknown(op: str, progress: Iterable[Progress], failure: str = "") -> None:
+    """A read's one `upstream_unavailable` note: the kind of the failure that ended it
+    (`failure`) and each namespace's own reason a row answered unknown, joined. A read
+    with neither notes nothing."""
+    reasons = {failure, *(p.unknown_reason for p in progress)} - {""}
     if reasons:
         degradations.partial(op, "upstream_unavailable", ", ".join(sorted(reasons)))
-    return out
 
 
 @dataclass(frozen=True, slots=True)

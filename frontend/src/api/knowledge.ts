@@ -54,6 +54,10 @@ export interface KnowledgeEntry {
   holds_hidden_text?: boolean;
   hidden_reviewed_by?: string;
   hidden_new_since_review?: boolean;
+  /** The live document that replaces this one, as the caller may know of it. */
+  replaced_by?: ReplacedByOut | null;
+  /** The frontmatter properties; null while this revision is not parsed yet. */
+  properties?: Record<string, string> | null;
 }
 
 export interface KnowledgeListResponse {
@@ -83,6 +87,64 @@ export interface TextOwner {
   link?: string;
   source_name?: string;
   source_link?: string;
+}
+
+/** One document a page was built from. An unreadable one names nothing: no namespace,
+ *  address, title or revision. */
+export interface DerivedFromOut {
+  readable: boolean;
+  state: "live" | "revised" | "deleted" | "gone" | "returned";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  /** The revision the page was built from. */
+  revision?: number;
+  /** The source's revision now (revised, returned), or its last one (deleted). */
+  revision_now?: number;
+}
+
+/** One live document built from this one, which the caller reads. */
+export interface DerivedIntoOut {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  /** The revision of this document it was built from. */
+  revision: number;
+  state: "live" | "revised" | "deleted";
+}
+
+/** The live document that replaces this one; an unreadable one names nothing. */
+export interface ReplacedByOut {
+  readable: boolean;
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+}
+
+/** One document this one replaces, declared by a write's `replaces` field or the
+ *  frontmatter; an unreadable one names nothing. */
+export interface ReplacesOut {
+  readable: boolean;
+  declared_by: "field" | "frontmatter";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  /** False once the replaced document was deleted (a rename). */
+  live?: boolean;
+}
+
+/** Opens a linked document (a source, a page built from this one, a replacement) in the
+ *  Library, by its address and namespace. */
+export type OpenDocument = (sourceUri: string, namespace: string) => void;
+
+/** A frontmatter `replaces` or `supersedes` entry stored but not linked. */
+export interface LinkWarningOut {
+  code: "replaces_unknown" | "bad_syntax" | "limit_exceeded";
+  key: "replaces" | "supersedes";
+  declared: string;
+  detail?: string;
+  /** The sentence to show, worded by the server. */
+  message: string;
 }
 
 /** Where the code is, or was. */
@@ -126,6 +188,8 @@ export interface PartOut {
   opened_at: string;
   returned_at?: string | null;
   closed?: CloseOut | null;
+  /** A built-from part's source; null for a code part. */
+  source?: DerivedFromOut | null;
 }
 
 /** One stale episode of one section for one cause. */
@@ -181,10 +245,14 @@ export interface ConfirmResultOut {
   latest_commit?: string;
 }
 
-/** One section confirmed: its address and the commit read. */
+/** One confirm entry: a section at the commit read, or a built-from page's changed source at
+ *  the revision read, or the mark whose sources are no longer available (after its
+ *  `seen_source` entries). */
 export interface ConfirmIn {
   section: string;
-  seen_commit: string;
+  seen_commit?: string;
+  seen_source?: { namespace: string; source_uri: string; revision: number; deleted: boolean };
+  mark_id?: string;
 }
 
 /** What `knowledge.update_metadata` answers the living-documents views. */
@@ -291,6 +359,10 @@ export async function listKnowledge(
     mine?: boolean;
     /** Only the documents holding a passage their original hid. */
     holdsHiddenText?: boolean;
+    /** Only documents whose frontmatter property equals the value, for every pair. */
+    propertyEquals?: Record<string, string>;
+    /** Leave out the documents a live document replaces. */
+    excludeReplaced?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -318,6 +390,8 @@ export async function listKnowledge(
     ...(opts.mine ? { mine: true } : {}),
     // A build that predates it lists every document and names it in `ignored_args`.
     ...(opts.holdsHiddenText ? { holds_hidden_text: true } : {}),
+    ...(opts.propertyEquals && Object.keys(opts.propertyEquals).length ? { property_equals: opts.propertyEquals } : {}),
+    ...(opts.excludeReplaced ? { exclude_replaced: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
@@ -404,6 +478,9 @@ export async function updateKnowledgeMetadata(
     /** The hidden passages agents read, by hash; `"all_current"` for every one the
      *  document holds now, `[]` for none. A person's call only. */
     hidden_visible?: string[] | "all_current";
+    /** The documents this one replaces (its field-declared list), each an address in its
+     *  namespace or `knowledge:<namespace>/<address>`. */
+    replaces?: string[];
   } & RevisionGuard,
 ): Promise<
   {
@@ -426,6 +503,7 @@ export async function updateKnowledgeMetadata(
     ...(patch.description !== undefined ? { description: patch.description } : {}),
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.reindex ? { reindex: true } : {}),
+    ...(patch.replaces !== undefined ? { replaces: patch.replaces } : {}),
     ...guardOf(patch),
     ...(patch.hidden_visible !== undefined ? { hidden_visible: patch.hidden_visible } : {}),
   });
@@ -574,6 +652,15 @@ export interface KnowledgeDocument {
   write_note?: string | null;
   /** Every open mark, the document level first, then by section order. */
   stale_sections?: MarkOut[] | null;
+  /** The documents it was built from, each with its state now; null when not read. */
+  derived_from?: DerivedFromOut[] | null;
+  /** The live document that replaces it; also on `found: false` for a renamed address. */
+  replaced_by?: ReplacedByOut | null;
+  /** The documents it replaces; null when not read. */
+  replaces?: ReplacesOut[] | null;
+  /** The frontmatter properties of the revision read; null for a copy of a source and on
+   *  a read of the past that returns no text. */
+  properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
 }
@@ -736,6 +823,12 @@ export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   chunks_superseded?: number;
   /** What is wrong with the anchors of the text stored; the document is stored either way. */
   anchor_warnings?: AnchorWarningOut[];
+  /** The fields of the request a server a release behind did not read. */
+  ignored_args?: string[];
+  /** Frontmatter `replaces` entries stored but not linked. */
+  link_warnings?: LinkWarningOut[];
+  /** Frontmatter values not served as properties, each `key: why`. */
+  properties_skipped?: string[];
 }
 
 export async function addKnowledge(
@@ -1117,6 +1210,8 @@ export interface KnowledgeIngestJob {
   ingestion_id: string;
   state: string;
   source_uri: string;
+  /** The fields of the request a server a release behind did not read. */
+  ignored_args?: string[];
 }
 
 /** What `knowledge.ingest` publishes an upload as. A job whose guard does not hold when it

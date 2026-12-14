@@ -111,7 +111,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 277 says loses the times.
+# afterwards is a rollback, which rule 278 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -129,7 +129,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment sharing this ClickHouse
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 277). The live processes
+    worker's version (docs/architecture/rolling-upgrades.md, rule 278). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
     refuses too. A process of such a build that beat within `older_build_margin_s` may

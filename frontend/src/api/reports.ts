@@ -285,6 +285,8 @@ export interface NewReport {
   run_id?: string;
   /** For a report with no target: the search that found nothing usable. */
   search?: NewReportSearch;
+  /** References the report cites, each `<kind>:<id>`. */
+  evidence?: string[];
 }
 
 /** POST /v1/knowledge.reports.submit (writer): file a report. A target that holds another

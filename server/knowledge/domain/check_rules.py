@@ -31,10 +31,11 @@ INVALID_WARNINGS = frozenset(
 LINKS_SINCE_PARSE_VERSION = 4
 ROWS_MAX = 10_000  # not a setting: problem rows one rule reads per call
 CROSS_LINKS_MAX = 5_000  # not a setting: knowledge: links to other namespaces read per call
-# not a setting: the wire's bound on `sample_cursor`. A key's address may take about 3,000
-# UTF-8 bytes of it; the rest of a key is a number, an anchor key or an edge id.
+# A key's address may take about 3,000 UTF-8 bytes of a cursor; the rest of a key is a
+# number, an anchor key or an edge id.
+# not a setting: the wire's bound on `sample_cursor`
 CURSOR_CHARS_MAX = 4_096
-PRECISION_WINDOW_DAYS = 30
+PRECISION_WINDOW_DAYS = 30  # not a setting: the 30 days anchor_precision_low's wording states
 # not a setting: below this many closes by a text change or a confirm, a kind is not judged
 PRECISION_MIN_CLOSED = 10
 PRECISION_LOW = 0.5
@@ -68,7 +69,7 @@ class CursorError(ValueError):
     """A sample cursor this finding did not answer."""
 
 
-# An integer key is an ordinal or an index, bound as a UInt32 where SQL reads it.
+# not a setting: an integer key is an ordinal or an index, bound as a UInt32 where SQL reads it
 _KEY_INT_MAX = 2**32 - 1
 
 

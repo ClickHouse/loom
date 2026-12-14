@@ -1,7 +1,7 @@
 /**
  * The Library's living-documents pieces: the Possibly stale and Mine to act on filters, what
  * was checked above the stale list with the group confirm of the sections whose code came
- * back, the two filters' empty views, and each listed document's stewardship state.
+ * back, the filters' empty views, and each listed document's stewardship state.
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -18,27 +18,33 @@ import { PLACES_AT_ONCE } from "../lib/libraryAcross";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notSupportedLine } from "../lib/notApplied";
 import { trustOf } from "../lib/trust";
+import { type PropertyFilter, propertyOptions, propertySent } from "./LibraryPropertyFilters";
 
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
 
-/** The filters in force. */
-export interface LivingFilter {
+/** The filters in force, with the property filters and Hide replaced. */
+export interface LivingFilter extends PropertyFilter {
   stale: boolean;
   mine: boolean;
 }
 
-export const NO_FILTER: LivingFilter = { stale: false, mine: false };
+export const NO_FILTER: LivingFilter = { stale: false, mine: false, properties: {}, hideReplaced: false };
 
 /** What `knowledge.list` is sent for the filters: the stale list in its own order. */
 export const livingOptions = (f: LivingFilter) => ({
   ...(f.stale ? { stale: true, order: "stale_since" as const } : {}),
   ...(f.mine ? { mine: true } : {}),
+  ...propertyOptions(f),
 });
 
 /** The fields the filters send that this release adds, which an older server ignores. */
-export const livingSent = (f: LivingFilter): string[] => [...(f.stale ? ["stale"] : []), ...(f.mine ? ["mine"] : [])];
+export const livingSent = (f: LivingFilter): string[] => [
+  ...(f.stale ? ["stale"] : []),
+  ...(f.mine ? ["mine"] : []),
+  ...propertySent(f),
+];
 
 export function LivingFilters({ filter, onChange }: { filter: LivingFilter; onChange: (f: LivingFilter) => void }) {
   return (
@@ -142,7 +148,10 @@ export function LivingEmpty({
 }) {
   const [stewardship, setStewardship] = useState(false);
   if (notSupported) return <p className="m-0 py-4 text-sm text-text-muted">{notSupportedLine(notSupported)}</p>;
-  if (!filter.mine) return <p className="m-0 py-4 text-sm text-text-muted">{docsText("ui.stale.none")}</p>;
+  if (!filter.mine) {
+    const none = filter.stale ? "ui.stale.none" : "ui.links.none";
+    return <p className="m-0 py-4 text-sm text-text-muted">{docsText(none)}</p>;
+  }
   // The empty Mine view names the Stewardship dialog, which its last words open.
   const words = docsText("ui.mine.empty");
   const link = docsText("ui.mine.stewardship");
