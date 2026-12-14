@@ -4129,6 +4129,7 @@ export interface DecisionChainInput {
 
 export interface DecisionRow {
   memory_key: string;
+  namespace?: string;
   category?: string;
   scenario?: string;
   reasoning?: string;
@@ -4142,6 +4143,10 @@ export interface DecisionRow {
   made_at?: string;
   stage?: "decided" | "proposed";
   similarity?: number;
+  answered_via?: string;
+  addressed_to?: string;
+  question_id?: string;
+  record_id?: string;
 }
 
 export interface ChainNodeRow {
@@ -4182,6 +4187,7 @@ export interface DecisionPrecedentsInput {
   category?: string;
   top_k?: number;
   with_outcome_only?: boolean;
+  namespaces?: string[];
 }
 
 export interface DecisionPrecedentsOutput {
@@ -4212,6 +4218,7 @@ export interface DecisionRecordInput {
   files?: string[] | null;
   source_class?: "derived" | "external" | "imported" | null;
   source_resource_id?: string;
+  answered_via?: string;
 }
 
 export interface NotLive {
@@ -4244,6 +4251,9 @@ export interface DecisionRecordOutput {
   upstream_not_live?: NotLive[];
   watches_upstream?: boolean;
   notes_settled?: SettledNote[];
+  answered_via?: string;
+  addressed_to?: string;
+  ignored_args?: string[];
   next?: string;
 }
 
@@ -18739,7 +18749,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
-  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
+  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"namespaces": ""} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": ""} },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },

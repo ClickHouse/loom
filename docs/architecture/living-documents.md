@@ -510,8 +510,9 @@ No step of either leg calls a model.
 ### The claim
 
 The claim on a source is one key, `knowledge-source:{org}:{namespace}:{source_uri}`, of the
-KeeperMap table `loom._migration_lock` (`server/core/leases.py`): of two inserts of a key
-one lands, so one Loom process holds it at a time. `server/knowledge/app/source_claims.py`
+KeeperMap table `loom._migration_lock`, or a row of `loom.leases` under the Postgres
+authority (`server/core/leases.py`): of two takes of a name one lands, so one Loom process
+holds it at a time. `server/knowledge/app/source_claims.py`
 takes it for every route that writes the source's document rows: `knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
 `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.dedup_resolve`, an ingest's

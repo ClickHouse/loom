@@ -1241,7 +1241,7 @@ async def _take(job: dict[str, Any]) -> tuple[leases.Lease, dict[str, Any] | Non
     if held is None:
         if projected is None:
             return None
-        lease = await leases.take(name, ttl_s=JOB_LEASE_S, row=True)
+        lease = await leases.take(name, ttl_s=JOB_LEASE_S)
         return None if lease is None else (lease, None)
     if projected is not None and int(projected["version"]) > int(held["version"]):
         await pg_jobs.adopt(projected)

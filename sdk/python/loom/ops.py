@@ -7223,6 +7223,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
@@ -13190,6 +13191,7 @@ class DecisionChainOutput(TypedDict, total=False):
 
 class DecisionRow(TypedDict, total=False):
     memory_key: Required[str]
+    namespace: NotRequired[str]
     category: NotRequired[str]
     scenario: NotRequired[str]
     reasoning: NotRequired[str]
@@ -13203,6 +13205,10 @@ class DecisionRow(TypedDict, total=False):
     made_at: NotRequired[str]
     stage: NotRequired[Literal["decided", "proposed"]]
     similarity: NotRequired[float]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    question_id: NotRequired[str]
+    record_id: NotRequired[str]
 
 
 class ChainNodeRow(TypedDict, total=False):
@@ -13246,6 +13252,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
     category: NotRequired[str]
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
+    namespaces: NotRequired[list[str]]
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
@@ -13256,6 +13263,7 @@ class DecisionPrecedentsBody(TypedDict, total=False):
     category: NotRequired[str]
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
+    namespaces: NotRequired[list[str]]
 
 
 class DecisionPrecedentsOutput(TypedDict, total=False):
@@ -13286,6 +13294,7 @@ class DecisionRecordInput(TypedDict, total=False):
     files: NotRequired[Optional[list[str]]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     source_resource_id: NotRequired[str]
+    answered_via: NotRequired[str]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -13311,6 +13320,7 @@ class DecisionRecordBody(TypedDict, total=False):
     files: NotRequired[Optional[list[str]]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     source_resource_id: NotRequired[str]
+    answered_via: NotRequired[str]
 
 
 class DecisionRecordOutput(TypedDict, total=False):
@@ -13323,6 +13333,9 @@ class DecisionRecordOutput(TypedDict, total=False):
     upstream_not_live: NotRequired[list["NotLive"]]
     watches_upstream: NotRequired[bool]
     notes_settled: NotRequired[list["SettledNote"]]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    ignored_args: NotRequired[list[str]]
     next: NotRequired[str]
 
 

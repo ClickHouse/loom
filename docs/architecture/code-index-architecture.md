@@ -716,7 +716,16 @@ The stamp is split two ways so a change re-derives as little as possible:
 Each pass compares the running stamps with those in `code_index_state`. A moved stage is
 re-derived for every file of that family in every indexed namespace, in paced batches
 (`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`).
-An empty recorded stamp is recorded, never acted on. So:
+The walk goes in path order, and each file's edges resolve against the name table as its
+batch finds it, so when the `symbol` stage moved, a caller that sorts before a definition
+the walk adds or removes resolves against the table from before that change. A walk that
+re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
+stages over the same files, which re-resolves their call sites and declined sites,
+writing no chunks and embedding nothing. The stamp and every stage key move only when the
+second walk completes, so a stamp that moves again re-plans from the stamps the namespace
+last converged on; during the second walk `code.impact` reads the symbols as current,
+because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,
+never acted on. So:
 
 - a code change to a module in `EXTRACTOR_MODULES` re-indexes every repository in the
   affected families, which takes hours on a large deployment; comments and docstrings
@@ -1179,12 +1188,15 @@ nothing but its cache rows; the agent applies the diff.
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
   in up to four rounds. For a module-level target, the rounds also read each file whose
-  include edges reach a file of the set and whose text at `as_of` holds a star import
-  (`git grep -E` over those files), whether or not it names the old name: the star import
-  would hand it the new name, so it is parsed for that name. One the plan cannot read, a
-  notebook included, is a `star_import` site, a grep that fails or runs out of time
-  answers the retryable 503, and an include-edge read cut at its bound makes the plan
-  `edges_capped`. An import whose module cannot be traced is unresolved, never guessed.
+  include edges reach a file of the set and whose text at `as_of` holds a star import,
+  whether or not it names the old name: the star import would hand it the new name, so it
+  is parsed for that name. One `git grep -E` of the Python files at `as_of` finds the
+  files with a star import line, and every plan at that commit shares its answer. A star
+  importer the plan cannot read, a notebook included, is a `star_import` site. When the
+  grep fails or does not finish in the build's deadline, every file whose include edges
+  reach the set counts as a star importer and the plan is not kept; an include-edge read
+  cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
+  is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse

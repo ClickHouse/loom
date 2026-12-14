@@ -743,8 +743,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
-  side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
-  in `loom._migration_lock`), so
+  side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
+  of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
   passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
   running on the host's file alone. A holder counts its key lost after 60 s without a
@@ -1539,8 +1539,10 @@ index's version stamp. The stamp hashes code tokens only; comment and docstring 
 not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
 every namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. `code.index_status` shows progress in its
-`extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
+over the same files for the edge and guard stages, which re-resolves their calls without
+writing chunks or embedding, before the stamp completes. `code.index_status` shows progress
+in its `extractor_stamp*` state keys. On a large index this takes hours.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -1802,7 +1804,7 @@ past that row: a batch that publishes meanwhile holds a later version and keeps 
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take the pass's version when
 ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 287). The Python and C++
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 288). The Python and C++
 workers, and `code_scip_apply` for an uploaded batch, stamp the watermark two seconds
 before their last read of the files to mark (below), so on those tiers a file the fast
 tier writes while a build runs can read current against that build when its row was

@@ -66,7 +66,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource, TurnHolder
+from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
 from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -201,12 +201,12 @@ class _World:
         self.state_writes += 1
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
-    async def turn_holder(self, lease_name: str) -> TurnHolder | None:
+    async def turn_holder(self, lease_name: str) -> leases.HolderRow | None:
         held = self.leases.get(lease_name)
         if held is None:
             return None
         holder, taken, ttl = held
-        return TurnHolder(holder, taken, taken + timedelta(seconds=ttl) < self.now)
+        return leases.HolderRow(holder, taken, taken + timedelta(seconds=ttl) < self.now)
 
     async def release_turn(self, lease_name: str, holder: str) -> None:
         if self.leases.get(lease_name, ("",))[0] == holder:

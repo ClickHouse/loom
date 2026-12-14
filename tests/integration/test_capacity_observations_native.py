@@ -48,6 +48,7 @@ async def test_capacity_statements_run_on_migrated_stores(
             await pg.close_pool()
             pg.expect_deployment(None)
             await ch.connect()
+            await boot.start_postgres(ch)
             await boot.require_storage_authority(ch)
 
             # The window is the five whole minutes ending a minute before the watermark's

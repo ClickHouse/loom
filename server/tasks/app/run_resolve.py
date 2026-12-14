@@ -11,6 +11,7 @@ from server.core.ch import get_client, sequential_reads
 from server.core.errors import NotFoundError
 from server.tasks.app.run import _run_in_scope
 from server.tasks.domain.session_runs import is_reserved_run_id
+from server.tasks.store import run_state as state_store
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -37,3 +38,15 @@ async def resolve_run(org: str, namespace: str, run_id: str) -> RunLedgerRow:
     if row is None or not _run_in_scope(row):
         raise NotFoundError(NO_RUN, run_id=run_id)
     return row
+
+
+async def run_person(org: str, namespace: str, run_id: str) -> str:
+    """The principal of the run `run_id` names in `namespace`: the `actor` its live-state
+    row holds (folded, as `label_actor` stamps it), '' for a run with no such row, which
+    vouches for no one. Read with sequential consistency, so a run begun a moment ago on
+    another replica is found."""
+    if is_reserved_run_id(run_id):
+        return ""
+    with sequential_reads():
+        row = await state_store.fetch_state(get_client(), org, namespace, run_id)
+    return str(row.get("actor") or "") if row else ""

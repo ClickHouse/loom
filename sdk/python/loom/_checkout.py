@@ -1,5 +1,6 @@
-"""Facts of the git checkout a `loom docs` command runs in, read with `git` itself, and
-the comparison of a marked repository section with the checkout's copy.
+"""Facts of the git checkout a `loom docs` or `loom rename-plan` command runs in, read
+with `git` itself, and the comparison of a marked repository section with the checkout's
+copy.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
@@ -26,7 +27,7 @@ COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
 
 
-def _run(
+def run_git(
     args: Sequence[str], cwd: str | None, timeout: float = GIT_TIMEOUT_S
 ) -> tuple[int, bytes] | None:
     """`git <args>`'s exit code and standard output; None when git is missing or does not
@@ -48,7 +49,7 @@ def git(args: Sequence[str], cwd: str | None = None, timeout: float = GIT_TIMEOU
     """`git <args>`'s standard output without its line end; None when git is missing, does
     not finish within `timeout` seconds, exits non-zero or prints what does not decode (a
     path or remote URL that is not UTF-8)."""
-    done = _run(args, cwd, timeout)
+    done = run_git(args, cwd, timeout)
     if done is None or done[0] != 0:
         return None
     try:
@@ -60,7 +61,7 @@ def git(args: Sequence[str], cwd: str | None = None, timeout: float = GIT_TIMEOU
 def toplevel(cwd: str | None = None) -> str | None:
     """The root of the checkout holding `cwd`, a name that is not UTF-8 decoded as the
     file system's (`os.fsdecode`); None outside one."""
-    done = _run(["rev-parse", "--show-toplevel"], cwd)
+    done = run_git(["rev-parse", "--show-toplevel"], cwd)
     if done is None or done[0] != 0:
         return None
     return os.fsdecode(done[1].rstrip(b"\n")) or None
@@ -183,7 +184,7 @@ def checkout_verdict(
 def is_ancestor(commit: str, root: str | None = None) -> bool | None:
     """Whether the checkout's HEAD holds `commit`; None when the checkout does not know the
     commit or git does not answer."""
-    done = _run(["merge-base", "--is-ancestor", commit, "HEAD"], root)
+    done = run_git(["merge-base", "--is-ancestor", commit, "HEAD"], root)
     return {0: True, 1: False}.get(done[0]) if done is not None else None
 
 
@@ -198,7 +199,7 @@ def show(base: str, path: str, root: str | None = None) -> str | None:
     """The file at `path` (from the checkout's root) in commit `base`; '' when the commit
     has no such file, None when git does not answer or the file is over
     LOCAL_FILE_MAX_BYTES, which the file hook's git read does not hold either."""
-    done = _run(["show", f"{base}:{path}"], root)
+    done = run_git(["show", f"{base}:{path}"], root)
     if done is None or len(done[1]) > LOCAL_FILE_MAX_BYTES:
         return None
     return done[1].decode("utf-8", errors="replace") if done[0] == 0 else ""

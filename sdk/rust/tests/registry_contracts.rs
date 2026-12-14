@@ -8393,6 +8393,21 @@ fn decision_record() {
         "decision.record:notes_settled"
     );
     assert_eq!(
+        encoded["answered_via"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.record:answered_via"
+    );
+    assert_eq!(
+        encoded["addressed_to"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.record:addressed_to"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:ignored_args"
+    );
+    assert_eq!(
         encoded["next"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "decision.record:next"

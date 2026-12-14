@@ -375,8 +375,8 @@ them:
   through the index, cancels it (`fence_ids`), waits out its run's lease, deletes the parts
   and then the job (`delete_ids`). A job is kept 30 days past its `expires_at`
   (`sweep_expired`), as the ledger's TTL keeps a row, a day less than the index row that
-  finds it. A transfer a build before this one queued stays in the ledger under its
-  KeeperMap lease.
+  finds it. A transfer a build before this one queued stays in the ledger, run under a
+  `leases` row.
 
 `memory_code_link_queue` is not merged: the journal already orders every write, so the
 code-link worker reads `memory_revisions` from its [cursor](#cursors).
@@ -603,13 +603,15 @@ read-your-writes alike.
 
 ### Leases
 
-`leases (name)` takes the lease keys of `loom._migration_lock` (every lease caller
-of `server/core/leases.py`, and its direct writers,
-`server/insights/store/provider_lock.py` and `server/core/schema/migrate_lease.py`); the
-table's claim keys follow the claims below, its probe and nonce keys stay ([how a table
-moves](#how-a-table-moves)), and the KeeperMap `task_leases` and `agent_run_claims`
-become columns and keys of the rows they guard ([merges and
-deletions](#merges-and-deletions)). Requirements:
+`leases (name)` takes the lease and claim keys of `loom._migration_lock`: in Postgres
+mode every caller of `server/core/leases.py` holds a row, the provider configuration lock
+(`server/insights/store/provider_lock.py`) among them. Keys that no request path takes
+stay in the KeeperMap in both modes: the boot migrator's and the workers supervisor's
+(`server/core/schema/migrate_lease.py`), the storage authority's first-boot claim, which a
+replica configured for either authority contends for (`leases.keeper_holding`), and the
+probe and nonce keys ([how a table moves](#how-a-table-moves)). The KeeperMap
+`task_leases` and `agent_run_claims` become columns and keys of the rows they guard
+([merges and deletions](#merges-and-deletions)). Requirements:
 
 - a take is one upsert on the database clock that writes nothing while the row is live;
   otherwise it draws its token from a sequence (so no holder reuses one and a later holder's
@@ -619,7 +621,8 @@ deletions](#merges-and-deletions)). Requirements:
   too; a sweep deletes rows an hour past their expiry;
 - a lease bounds its holder by time, as today; work that must be fenced against a later
   holder runs as a job and names the job's token;
-- a claim that guards one row's change becomes a row lock, a claim that guards a set
+- a claim that guards rows ClickHouse holds is a `leases` row; once its table moves, a
+  claim that guards one row's change becomes a row lock, a claim that guards a set
   (the admins of a namespace, a collection tree) locks a named parent row, and a claim
   over a key that may not exist yet (a create: `group_change`, `service_account_change`,
   `bot_change`, the sign-up name and email claims, `personal-ns:`) becomes the insert's
@@ -632,11 +635,15 @@ deletions](#merges-and-deletions)). Requirements:
   or lost, while takes draw fewer than one token a microsecond.
 
 The table, its sequence and these statements are `schemas/pg_migrations/045_leases.sql` and
-`RowLease` in `server/core/leases.py`. A caller that passes `row=True` to `take`,
-`cluster_lease`, `cluster_leases` or `holding` holds a row in Postgres mode and reads its
-token from `Lease.token`, and one that passes it to `held_by` or `has_live_holder` reads the
-row; the other callers use their KeeperMap keys until they move, and ClickHouse-only uses
-the keys whatever a caller asks for.
+`RowLease` in `server/core/leases.py`. A holder reads its token from `Lease.token`. A wave
+of names (`holding_all`, the refusal fences) is one transaction that inserts every name or
+none. A process that holds no lease of a name reads its holder with `holder_row` and deletes
+it with `release_as`, matched by the holder name its take used, which no other take uses
+(`loom provider-lock clear`, a source worker's turn). A name Postgres cannot store (a NUL
+character, a lone surrogate) is refused before any statement. Postgres's migrations apply
+after ClickHouse's preflight and before its files, at boot and in `loom migrate`, once the
+deployment ClickHouse records is checked: the provider configuration lock fences
+ClickHouse's files. ClickHouse-only sends the KeeperMap statements it always sent.
 
 ### Cursors
 
@@ -1337,11 +1344,11 @@ again ([billing](../operations/billing.md#what-can-be-lost)).
 
 ### Tables outside `schemas/schema.sql` (names that start with `_`)
 
-| Table                    | Today                         | Target                                                                                                                                                        | Kind  | Erasure                                                      | Wave    | Why, and code that names it                                                                                                                                                                                                                                                                                       |
-| ------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_migrations`            | RMT(applied_at) `filename`    | stays                                                                                                                                                         | SoR   | outside the census (not in `schemas/schema.sql`); no content | —       | the ClickHouse migration ledger; named in `server/core/schema/migrate.py`, `server/core/rmt_carry.py`                                                                                                                                                                                                             |
-| `_migration_lock`        | KeeperMap `name`              | Postgres `leases` (its lease keys) and its claim keys where [leases](#leases) places claims, with their callers' waves; ClickHouse (the probe and nonce keys) | Coord | outside the census (not in `schemas/schema.sql`); no content | 1, 2, 3 | KeeperMap keys that leases and claims write in the table the migrator creates, with no fencing token; the probe and nonce keys the `loom cell` commands write stay ([how a table moves](#how-a-table-moves)); named in `server/core/leases.py`, `server/insights/store/provider_lock.py`                          |
-| `_provider_participants` | RMT(version) `participant_id` | merge into Postgres `instances`                                                                                                                               | Coord | outside the census (not in `schemas/schema.sql`); no content | 1       | a second process registry with heartbeats, host proofs and transition acknowledgements that provider rebuilds drain on (`server/insights/store/provider_participants.py`, `server/insights/app/provider_barrier.py`); one registry holds every process; named in `server/insights/store/provider_participants.py` |
+| Table                    | Today                         | Target                                                                                    | Kind  | Erasure                                                      | Wave    | Why, and code that names it                                                                                                                                                                                                                                                                                       |
+| ------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_migrations`            | RMT(applied_at) `filename`    | stays                                                                                     | SoR   | outside the census (not in `schemas/schema.sql`); no content | —       | the ClickHouse migration ledger; named in `server/core/schema/migrate.py`, `server/core/rmt_carry.py`                                                                                                                                                                                                             |
+| `_migration_lock`        | KeeperMap `name`              | Postgres `leases` (its lease and claim keys); ClickHouse (the keys no request path takes) | Coord | outside the census (not in `schemas/schema.sql`); no content | 1, 2, 3 | KeeperMap keys that leases and claims write in the table the migrator creates, with no fencing token; the boot migrator's, the workers supervisor's, the storage authority's, the probe and nonce keys stay ([leases](#leases)); named in `server/core/leases.py`, `server/knowledge/store/mirror_latch.py`       |
+| `_provider_participants` | RMT(version) `participant_id` | merge into Postgres `instances`                                                           | Coord | outside the census (not in `schemas/schema.sql`); no content | 1       | a second process registry with heartbeats, host proofs and transition acknowledgements that provider rebuilds drain on (`server/insights/store/provider_participants.py`, `server/insights/app/provider_barrier.py`); one registry holds every process; named in `server/insights/store/provider_participants.py` |
 
 ## The Postgres tables
 

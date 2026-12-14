@@ -27352,6 +27352,8 @@ pub enum DecisionRowStage {
 #[non_exhaustive]
 pub struct DecisionRow {
     pub memory_key: String,
+    #[serde(default = "default_decision_row_namespace")]
+    pub namespace: String,
     #[serde(default = "default_decision_row_category")]
     pub category: String,
     #[serde(default = "default_decision_row_scenario")]
@@ -27378,6 +27380,14 @@ pub struct DecisionRow {
     pub stage: DecisionRowStage,
     #[serde(default = "default_decision_row_similarity")]
     pub similarity: f64,
+    #[serde(default = "default_decision_row_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_decision_row_addressed_to")]
+    pub addressed_to: String,
+    #[serde(default = "default_decision_row_question_id")]
+    pub question_id: String,
+    #[serde(default = "default_decision_row_record_id")]
+    pub record_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27603,6 +27613,12 @@ pub struct DecisionPrecedentsInput {
         deserialize_with = "present_value"
     )]
     pub with_outcome_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
 }
 impl DecisionPrecedentsInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -27614,6 +27630,7 @@ impl DecisionPrecedentsInput {
             category: None,
             top_k: None,
             with_outcome_only: None,
+            namespaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -27638,6 +27655,10 @@ impl DecisionPrecedentsInput {
     }
     pub fn with_outcome_only(mut self, with_outcome_only: bool) -> Self {
         self.with_outcome_only = Some(with_outcome_only);
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -27717,6 +27738,12 @@ pub struct DecisionRecordOutput {
     pub watches_upstream: bool,
     #[serde(default = "default_decision_record_output_notes_settled")]
     pub notes_settled: Vec<SettledNote>,
+    #[serde(default = "default_decision_record_output_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_decision_record_output_addressed_to")]
+    pub addressed_to: String,
+    #[serde(default = "default_decision_record_output_ignored_args")]
+    pub ignored_args: Vec<String>,
     #[serde(default = "default_decision_record_output_next")]
     pub next: String,
 }
@@ -27856,6 +27883,12 @@ pub struct DecisionRecordInput {
         deserialize_with = "present_value"
     )]
     pub source_resource_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub answered_via: Option<String>,
 }
 impl DecisionRecordInput {
     pub fn new(
@@ -27887,6 +27920,7 @@ impl DecisionRecordInput {
             files: None,
             source_class: None,
             source_resource_id: None,
+            answered_via: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -27977,6 +28011,10 @@ impl DecisionRecordInput {
     }
     pub fn source_resource_id(mut self, source_resource_id: impl Into<String>) -> Self {
         self.source_resource_id = Some(source_resource_id.into());
+        self
+    }
+    pub fn answered_via(mut self, answered_via: impl Into<String>) -> Self {
+        self.answered_via = Some(answered_via.into());
         self
     }
     pub async fn send(
@@ -93101,6 +93139,9 @@ fn default_curator_drafts_rewritten_30d() -> Integer {
 fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_row_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_row_category() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -93140,6 +93181,18 @@ fn default_decision_row_stage() -> DecisionRowStage {
 fn default_decision_row_similarity() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
+fn default_decision_row_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_question_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_record_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_chain_output_seed_decision() -> Option<DecisionRow> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -93174,6 +93227,15 @@ fn default_decision_record_output_watches_upstream() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_decision_record_output_notes_settled() -> Vec<SettledNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_record_output_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_record_output_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_record_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_record_output_next() -> String {

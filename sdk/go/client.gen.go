@@ -12782,6 +12782,7 @@ var sessionContentOperations = map[string]bool{
 	"conversation.save_message": true,
 	"conversation.update":       true,
 	"cost.record_turns":         true,
+	"decision.record":           true,
 	"knowledge.search":          true,
 	"memory.append_batch":       true,
 	"memory.bulk_set":           true,

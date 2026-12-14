@@ -20,6 +20,7 @@ def _record(key: str, run_id: str, minute: int) -> dict[str, Any]:
     payload = {"category": "deploy", "scenario": key, "outcome": f"o-{key}", "run_id": run_id}
     return {
         "memory_key": key,
+        "rid": f"rec-{key}",
         "record_json": json.dumps(payload),
         "created_at": datetime(2026, 9, 11, 12, minute),
         "proposed": False,
