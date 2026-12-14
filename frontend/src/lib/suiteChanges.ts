@@ -242,8 +242,14 @@ export type CaseErrors = Partial<Record<"case_id" | "prompt" | "expectation" | "
  *  `others` (the suite's other cases) has, the field its kind needs, a text over its
  *  length and an origin entry whose id the server would not take (`origin` is the first
  *  such entry's sentence). Each is a check the server makes too; every other refusal is
- *  the server's. */
-export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors {
+ *  the server's. `originTyped` is false for a case whose origin the form lists as served
+ *  and cannot change (a published case, a draft): the server keeps that origin, and a
+ *  refusal of it would have no row to show under. */
+export function caseErrors(
+  c: SuiteCase,
+  others: readonly string[],
+  { originTyped = true }: { originTyped?: boolean } = {},
+): CaseErrors {
   const errors: CaseErrors = {};
   if (!CASE_ID.test(c.case_id)) errors.case_id = "Use letters, digits, _ . : and -, at most 128 characters.";
   else if (others.includes(c.case_id)) errors.case_id = "Another case of this suite has this id.";
@@ -260,7 +266,7 @@ export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors 
   if (prompt) errors.prompt = prompt;
   if (expectation) errors.expectation = expectation;
   if (withdrawn) errors.withdrawn = withdrawn;
-  const origin = c.origin
+  const origin = (originTyped ? c.origin : [])
     .map((o) => (o.report_id ? originIdError("report", o.report_id) : originIdError("run", o.run_id)))
     .find((error) => error !== undefined);
   if (origin) errors.origin = origin;

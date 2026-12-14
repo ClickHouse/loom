@@ -371,7 +371,10 @@ export function SuiteCaseForm({
   // Errors show from the first Save on, not while the first value is being typed.
   const [checked, setChecked] = useState(false);
   const next = finished(draft);
-  const errors = caseErrors(next, others);
+  const idFixed = published ? "published" : drafted && "draft";
+  // The origin is checked where the form has rows for it: a case whose id is fixed lists
+  // the origin it was served, which the server keeps and the form cannot change.
+  const errors = caseErrors(next, others, { originTyped: idFixed === false });
   // An entry is typed text too: a form that holds only one asks before it is closed.
   const typed =
     draft.case_id !== opened.case_id || !sameCase(draft, opened) || !sameOrigin(draft.origin, opened.origin);
@@ -399,12 +402,7 @@ export function SuiteCaseForm({
           if (Object.keys(errors).length === 0) onSave(next);
         }}
       >
-        <CaseFields
-          value={draft}
-          onChange={setDraft}
-          errors={checked ? errors : {}}
-          idFixed={published ? "published" : drafted && "draft"}
-        />
+        <CaseFields value={draft} onChange={setDraft} errors={checked ? errors : {}} idFixed={idFixed} />
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={onClose}>
             Cancel

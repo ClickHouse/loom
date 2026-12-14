@@ -189,6 +189,23 @@ describe("suiteChanges", () => {
     expect(origin()).toEqual({});
   });
 
+  // Fails if the page refuses an origin its form lists as served and cannot change (a
+  // published case's, a draft's): the refusal has no row to show under, so Save would do
+  // nothing and say nothing. A server a release behind serves such a run id.
+  it("checks an origin only where it is typed", () => {
+    const served = make("x", { origin: [{ namespace: "team", run_id: `report:${REPORT}` }] });
+    const refused = { origin: "A run id cannot start with report:. Choose Report for a report." };
+    expect(caseErrors(served, [], { originTyped: false })).toEqual({});
+    expect(caseErrors(served, [], { originTyped: true })).toEqual(refused);
+    // A caller that says nothing holds a typed origin.
+    expect(caseErrors(served, [])).toEqual(refused);
+    // Every other check is made whoever set the origin.
+    expect(caseErrors({ ...served, prompt: "" }, ["x"], { originTyped: false })).toEqual({
+      case_id: "Another case of this suite has this id.",
+      prompt: "Enter the prompt.",
+    });
+  });
+
   // Fails if a form is said to hold typed text because its entries are listed in another
   // order than it opened with, or to hold none when an entry was added, removed or changed.
   it("two origins are the same whatever their order", () => {

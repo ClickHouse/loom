@@ -9,6 +9,7 @@ import {
   listSuites,
   publishSuite,
   retireSuite,
+  type SuiteCase,
   type SuiteDetail,
   type SuiteDraft,
   type SuiteHead,
@@ -1647,6 +1648,46 @@ describe("Suites", () => {
       "href",
       "/runs?namespace=team&run=run-77",
     );
+  });
+
+  // An entry as a server a release behind serves it: a run id that starts as a stored
+  // report does, which the form refuses in a row where it is typed.
+  const REPORT_NAMED_RUN = { namespace: "team", run_id: `report:${REPORT}` };
+  const servedCase = (held: SuiteCase): SuiteCase => ({ ...held, origin: [REPORT_NAMED_RUN] });
+
+  // Fails if the form checks an origin it lists as served and cannot change: the refusal
+  // has no row to show under, so Save case does nothing and says nothing.
+  it.each([
+    {
+      which: "a published case",
+      detail: { ...DETAIL, cases: [DETAIL.cases[0], DETAIL.cases[1], servedCase(DETAIL.cases[2])] },
+      held: servedCase(DETAIL.cases[2]),
+      drafted: false,
+    },
+    {
+      which: "a draft added to the suite",
+      detail: { ...DETAIL, drafts: [{ ...DRAFT, case: servedCase(DRAFT.case) }] },
+      held: servedCase(DRAFT.case),
+      drafted: true,
+    },
+  ])("$which is saved whatever origin it was served", async ({ detail, held, drafted }) => {
+    vi.mocked(getSuite).mockResolvedValue(detail);
+    const user = userEvent.setup();
+    await openSuite(user);
+    if (drafted) await user.click(await screen.findByRole("button", { name: `Add to suite: ${held.case_id}` }));
+    await user.click(screen.getByRole("button", { name: held.case_id }));
+    const form = await screen.findByRole("dialog", { name: `Edit case ${held.case_id}` });
+    // The entry is listed as it was served, with no row to change it in.
+    expect(within(form).getByRole("link", { name: REPORT_NAMED_RUN.run_id })).toBeInTheDocument();
+    expect(within(form).queryByRole("group", { name: "Came from (optional)" })).toBeNull();
+    await fill(user, within(form).getByLabelText("Prompt"), REWORDED);
+    await user.click(within(form).getByRole("button", { name: "Save case" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    const sent = vi.mocked(publishSuite).mock.calls[0][3];
+    expect(sent.cases.find((c) => c.case_id === held.case_id)).toEqual({ ...held, prompt: REWORDED });
   });
 
   // Fails if the form takes the id of a published case removed on the page: the case is
