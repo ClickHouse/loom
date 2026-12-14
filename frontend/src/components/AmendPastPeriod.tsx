@@ -92,9 +92,9 @@ export function AmendPastPeriod({
       setReason("");
       onAmended();
     } catch (err) {
-      const refused = refusal(err);
-      setRefused(refused);
-      if (refused.stale) onStale();
+      const why = refusal(err);
+      setRefused(why);
+      if (why.stale) onStale();
     } finally {
       setBusy(false);
     }
