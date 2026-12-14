@@ -373,6 +373,7 @@ def full_run(tmp_path, monkeypatch):
 
     return SimpleNamespace(
         run=run,
+        repo=repo,
         state=state,
         checkout=checkout,
         scratch=scratch,
@@ -517,6 +518,32 @@ async def test_sufficient_space_publishes_and_keeps_existing_success(full_run):
     full_index_app.mark_done.assert_awaited_once()
     assert full_run.published.read_text() == "candidate generation"
     assert list(full_run.scratch.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_the_full_run_moves_one_version_past_the_watermark_it_read_first(full_run):
+    """The run reads `scip_commit` with its version before it indexes (`read_watermark`),
+    and its move lands past that version, so a batch that publishes while it runs keeps
+    the watermark."""
+    full_run.repo.get_state_entry.return_value = {"value": "w" * 40, "version": 41}
+    assert await full_run.run() == ("applied", "complete")
+    full_index_app.mark_done.assert_awaited_once_with(
+        full_run.repo, "example", "source", "head", past=41
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_full_runs_move_is_written_past_the_version_it_is_given(monkeypatch) -> None:
+    from server.code.app.index import scip_delta
+
+    moves: list[dict[str, Any]] = []
+
+    async def move(repo: Any, org: str, ns: str, tier: str, commit: str, **kw: Any) -> None:
+        moves.append({"tier": tier, "commit": commit, **kw})
+
+    monkeypatch.setattr(scip_delta, "move_watermark", move)
+    await full_index_app.mark_done(AsyncMock(), "o", "n", "c" * 40, past=41)
+    assert moves == [{"tier": "clang", "commit": "c" * 40, "past": 41}]
 
 
 @pytest.mark.asyncio

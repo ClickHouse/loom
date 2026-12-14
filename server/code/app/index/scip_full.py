@@ -156,7 +156,7 @@ async def full_index(
     from server.code.app.index.compiler_tier import read_watermark
 
     check_held()
-    _, past = await read_watermark(repo, cfg, WATERMARK)
+    past = (await read_watermark(repo, cfg, WATERMARK)).version
     await repo.set_state(cfg.org, cfg.namespace, FULL_AT, str(int(time.time())))
     try:
         return await _index_and_apply(

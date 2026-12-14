@@ -66,6 +66,7 @@ from typing import TYPE_CHECKING
 from server.code.app.index.compiler_tier import (
     BaseUnknown,
     TierDegraded,
+    Watermark,
     checkout_fetch_args,
     compiler_target,
     fetch_timeout_s,
@@ -358,15 +359,14 @@ async def _known_retry(
     return kept
 
 
-async def _uploaded(repo: CodeRepo, cfg: RepoConfig, scip_commit: str) -> tuple[bool, bool]:
-    """Whether an upload's batch wrote the watermark `_run_repo` read as `scip_commit` (its
+async def _uploaded(repo: CodeRepo, cfg: RepoConfig, read: Watermark) -> tuple[bool, bool]:
+    """Whether an upload's batch wrote the watermark `_run_repo` read (`read_watermark`: its
     detail names the batch, which no native write of a commit gives it), and whether a Go
     file's fast-tier row is newer than that batch's. A Go upload sends a batch per module
     it builds, and a batch marks only the files whose rows it read (`code_scip_apply`), so
     a file of a module it did not build, written after it, can hold a change no build
-    compiled, which no window from `scip_commit` lists."""
-    entry = await repo.get_state_entry(cfg.org, cfg.namespace, WATERMARK)
-    if not (scip_commit and entry and entry.get("value") == scip_commit and entry.get("detail")):
+    compiled, which no window from the watermark's commit lists."""
+    if not (read.commit and read.detail):
         return False, False
     key = (cfg.org, cfg.namespace, WATERMARK, SUFFIXES[PRODUCER])
     return True, bool(await repo.paths_written_after(*key, limit=1))
@@ -553,9 +553,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     stamp = target_stamp()  # before the target: a file row written while it builds is stale
     if not (target := await _target(repo, cfg, result)):
         return False
-    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
+    read = await read_watermark(repo, cfg, WATERMARK)
+    scip_commit, past = read.commit, read.version
     retry = await _retry(repo, cfg)
-    uploaded, written = await _uploaded(repo, cfg, scip_commit)
+    uploaded, written = await _uploaded(repo, cfg, read)
     # A full run lists no deletion: one from an upload's watermark still retires its
     # window's, and so does one from a watermark a module failure cleared (`_retire_owed`).
     batch_commit = scip_commit if uploaded else ""

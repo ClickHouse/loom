@@ -153,6 +153,46 @@ async def test_fetch_does_not_recurse_submodules(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_the_c_tier_pass_moves_one_version_past_the_watermark_it_read(monkeypatch, tmp_path):
+    """The pass reads `scip_commit` with its version before it builds (`read_watermark`)
+    and moves past that version, so a C++ batch that publishes while it builds keeps the
+    watermark (`set_state`'s `past`)."""
+    from server.code.app.index import compiler_tier, scip_delta
+    from server.code.app.index.sandbox import JobResult
+    from server.settings import settings
+
+    for name, path in (("code_scip_checkout_dir", "checkout"), ("code_git_dir", "bare.git")):
+        (tmp_path / path).mkdir()
+        monkeypatch.setattr(settings, name, str(tmp_path / path))
+    (tmp_path / "scip-clang").touch()
+    monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
+    monkeypatch.setattr(compiler_tier, "git", AsyncMock())
+    moves: list[dict[str, Any]] = []
+
+    async def move(repo, org, ns, tier, commit, **kw):
+        moves.append({"tier": tier, "commit": commit, **kw})
+
+    monkeypatch.setattr(scip_delta, "move_watermark", move)
+    repo = _repo("a" * 40, "b" * 40)
+    entries = repo.get_state_entry.side_effect
+
+    async def entry(org, ns, key):
+        got = await entries(org, ns, key)
+        return {**got, "version": 41} if got and key == "scip_commit" else got
+
+    repo.get_state_entry.side_effect = entry
+    harness = AsyncMock(return_value=JobResult(0, b"", b""))  # no delta: no C++ change
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
+        patch("server.code.app.index.compiler_tier.run_job", harness),
+    ):
+        res = await run_pass()
+    assert not res.errors, res.errors
+    assert moves == [{"tier": "clang", "commit": "a" * 40, "past": 41}]
+
+
+@pytest.mark.asyncio
 async def test_a_hold_records_the_translation_unit_cap_its_harness_ran_under(monkeypatch, tmp_path):
     """A delta refused from a harness run at `MAX_TUS` 200, while the setting changes to
     100 during the run: the hold records 200, so the next pass, at 100, runs again."""

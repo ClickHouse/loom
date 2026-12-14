@@ -94,7 +94,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return
-    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
+    scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
     if target == scip_commit or await refusal_held(
         repo, cfg, WATERMARK, scip_commit, target, result, {}
     ):

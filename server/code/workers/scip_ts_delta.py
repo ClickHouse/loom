@@ -120,7 +120,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return
-    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
+    scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
     shape = _delta_shape(cfg)  # one read for the harness and its hold
     paths = bool(shape["paths"])
     if target == scip_commit:

@@ -5141,32 +5141,32 @@ full stop covers it.
      batch on a host that cannot read its commit in the entry's mirror marks, at its
      apply and its move, each such row indexed at another commit, where N-1 reads the
      rows by their age. An apply that finds the row covered ends the mark, and so does a
-     later N move that finds the row holding the bytes of the mark's commit. N's fast tier stamps every live file row,
-     and inserts it, inside the namespace's file-rows fence
-     (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
-     move takes and gives up that fence after it chose its stamp and before it reads the
-     rows. N-1's fast tier takes no fence and stamps a row when it builds it, and N-1's
-     moves take none, so a row N-1 built before a move's stamp and inserted after the
-     move's read reads by its age without being tied, until the next N apply of the file.
-     N-1 reads the mark as in force, as it reads any non-empty one, and empties it when
-     it applies the file without checking the row, so on N-1 the file then reads by its
-     age. N-1 writes no such mark: while N-1 applies the batches or runs the native
-     passes, a late batch of an older commit, or a build on a mirror behind another
-     host's fast tier, can leave a later row reading current, as it did before. N stamps
-     a batch of another tier than Go, and a Python or C++ native move, two seconds before
-     its read of the rows, where N-1 stamps it when it writes it. An N TypeScript or Go
-     pass that finds its tier current moves the watermark's stamp forward when every row
-     newer than it was indexed at its target, keeping the entry's detail; N-1 has no such
-     pass. That write, and every N native pass's move after its build, lands one version
-     past the watermark row the pass read (`set_state`'s `past`), and a batch that either
-     build publishes after that read, N-1's included, takes a later version on
-     ClickHouse's clock and keeps the watermark, its batch id with it, so the next pass
-     builds from it. N-1's native passes write their moves at the key's next version, as
-     before: while N-1 runs them, a batch N publishes during an N-1 build can be written
-     over, a batch at a later commit going back to the build's commit until the next move
-     and a Go batch at the target losing its batch id, so the next N pass reads it as a
-     native one and does not run every module. A rollback leaves the marks, which read
-     stale as above until an apply of the file.
+     later N move that finds the row holding the bytes of the mark's commit. N's fast
+     tier stamps every live file row, and inserts it, inside the namespace's file-rows
+     fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and
+     each N move takes and gives up that fence after it chose its stamp and before it
+     reads the rows. N-1's fast tier takes no fence and stamps a row when it builds it,
+     and N-1's moves take none, so a row N-1 built before a move's stamp and inserted
+     after the move's read reads by its age without being tied, until the next N apply
+     of the file. N-1 reads the mark as in force, as it reads any non-empty one, and
+     empties it when it applies the file without checking the row, so on N-1 the file
+     then reads by its age. N-1 writes no such mark: while N-1 applies the batches or
+     runs the native passes, a late batch of an older commit, or a build on a mirror
+     behind another host's fast tier, can leave a later row reading current, as it did
+     before. N stamps a batch of another tier than Go, and a Python or C++ native move,
+     two seconds before its read of the rows, where N-1 stamps it when it writes it. An
+     N TypeScript or Go pass that finds its tier current moves the watermark's stamp
+     forward when every row newer than it was indexed at its target, keeping the entry's
+     detail; N-1 has no such pass. That write, and every N native pass's move after its
+     build, lands one version past the watermark row the pass read (`set_state`'s
+     `past`), and a batch that either build publishes after that read, N-1's included,
+     takes a later version on ClickHouse's clock and keeps the watermark, its batch id
+     with it, so the next pass builds from it. N-1's native passes write their moves at
+     the key's next version, as before: while N-1 runs them, a batch N publishes during
+     an N-1 build can be written over, a batch at a later commit going back to the
+     build's commit until the next move and a Go batch at the target losing its batch
+     id, so the next N pass reads it as a native one and does not run every module. A
+     rollback leaves the marks, which read stale as above until an apply of the file.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks and the fence,
      and `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version
      gate does not check this rule.

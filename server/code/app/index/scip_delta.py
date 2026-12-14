@@ -388,20 +388,20 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
 async def _mirror_for(org: str, ns: str, commit: str) -> str | None:
     """The entry's mirror on this host when it holds `commit`; '' (logged) when the
     deployment mirrors the entry and this host cannot read `commit` in it: no mirror
-    here, one without the commit, or one git cannot read; None when no entry, or one
-    with no mirror (an entry indexed from outside), holds the namespace, so no host can
-    read it."""
+    here, one without the commit, or one git cannot read; None when no configured entry
+    holds the namespace, or one another Loom instance indexes (`externally_indexed`),
+    so no host here mirrors it."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 
     try:
         cfg = repo_for_namespace(org, ns)
-        if cfg is None or not cfg.git_dir:
+        if cfg is None or externally_indexed(cfg) or not cfg.git_dir:
             return None
         held = await asyncio.to_thread(Path(cfg.git_dir).is_dir)
         if held and await gitrepo.has_commit(cfg.git_dir, commit):
             return cfg.git_dir
-    except Exception as e:  # noqa: BLE001 — the rows read by their age, as before
+    except Exception as e:  # noqa: BLE001 — a native check reads by age, a batch marks
         logger.warning("compiler tier: %s: no mirror read for %s: %s", ns, commit[:12], e)
         return ""
     logger.info("compiler tier: %s: no mirror here holds %s", ns, commit[:12])
@@ -429,7 +429,7 @@ async def _untied(
         if not asked:
             return set()
         (blobs,) = (await gitrepo.blob_ids_at(git_dir, (commit,), set(asked))).values()
-    except Exception as e:  # noqa: BLE001 — the rows read by their age, as before
+    except Exception as e:  # noqa: BLE001 — a native check reads by age, a batch marks
         logger.warning("compiler tier: rows not tied to %s: %s", commit[:12], e)
         return None
     return {p for p, (_, blob) in asked.items() if not blob or blob != blobs.get(p)}

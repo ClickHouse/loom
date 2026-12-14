@@ -1616,30 +1616,32 @@ _B, _T = "b" * 40, "t" * 40
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("entry", "read", "rows", "facts"),
+    ("commit", "detail", "rows", "facts"),
     [
-        ({"value": _B, "detail": "batch-1"}, _B, ["a/x.go"], (True, True)),
-        ({"value": _B, "detail": "batch-1"}, _B, [], (True, False)),
-        ({"value": _B, "detail": ""}, _B, ["a/x.go"], (False, False)),  # a native write
-        ({"value": _T, "detail": "batch-1"}, _B, ["a/x.go"], (False, False)),  # it moved
-        ({"value": "", "detail": "base unknown"}, "", ["a/x.go"], (False, False)),  # cleared
-        (None, _B, ["a/x.go"], (False, False)),
+        (_B, "batch-1", ["a/x.go"], (True, True)),
+        (_B, "batch-1", [], (True, False)),
+        (_B, "", ["a/x.go"], (False, False)),  # a native write
+        ("", "base unknown", ["a/x.go"], (False, False)),  # cleared
+        ("", "", ["a/x.go"], (False, False)),  # no row
     ],
-    ids=["upload-written-after", "upload", "native", "moved", "cleared", "none"],
+    ids=["upload-written-after", "upload", "native", "cleared", "none"],
 )
 async def test_only_a_batch_s_watermark_reads_as_an_upload_s(
-    entry: dict[str, str] | None, read: str, rows: list[str], facts: tuple[bool, bool]
+    commit: str, detail: str, rows: list[str], facts: tuple[bool, bool]
 ) -> None:
+    """The pass judges the watermark row it read before it built (`read_watermark`) and
+    reads it no second time, which another replica could answer from before the batch."""
+    from server.code.app.index.compiler_tier import Watermark
+
     repo = AsyncMock()
-    repo.get_state_entry.return_value = entry
 
     async def written_after(org, ns, key, suffixes, *, limit: int) -> list[str]:
         assert (org, ns, key, suffixes, limit) == ("org", "code-go", w.WATERMARK, (".go",), 1)
         return rows
 
     repo.paths_written_after.side_effect = written_after
-    assert await w._uploaded(repo, _Cfg(), read) == facts
-    repo.get_state_entry.assert_awaited_once_with("org", "code-go", w.WATERMARK)
+    assert await w._uploaded(repo, _Cfg(), Watermark(commit, 7, detail)) == facts
+    repo.get_state_entry.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -622,10 +622,11 @@ async def open_tier_delta(
 
 class Watermark(NamedTuple):
     """A tier's watermark as a pass read it before it built: its commit ('' while unset or
-    cleared) and the version of its row (0 for none)."""
+    cleared), the version of its row (0 for none) and its detail (an upload's batch id)."""
 
     commit: str
     version: int
+    detail: str = ""
 
 
 async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Watermark:
@@ -639,7 +640,8 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
         entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
     if entry is None:
         return Watermark("", 0)
-    return Watermark(str(entry.get("value") or ""), int(entry.get("version") or 0))
+    value, detail = str(entry.get("value") or ""), str(entry.get("detail") or "")
+    return Watermark(value, int(entry.get("version") or 0), detail)
 
 
 def target_stamp() -> datetime:

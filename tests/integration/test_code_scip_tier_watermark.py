@@ -928,14 +928,18 @@ async def test_a_late_batch_where_no_mirror_holds_its_commit_leaves_a_tied_row_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["none", "external"])
 @pytest.mark.parametrize("tier", ["go", "typescript"])
 async def test_a_batch_on_an_entry_no_host_mirrors_reads_its_rows_by_their_age(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tier: str
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, entry: str
 ) -> None:
-    """No entry holds the namespace (it is indexed from outside), so no host can tie a
-    row to a commit: the rows read by their age, and the batch marks none of them."""
+    """No configured entry holds the namespace, or another Loom instance indexes it, so no
+    host here mirrors it and nothing can tie a row to a commit: the rows read by their
+    age, and the batch marks none of them."""
     path = GO_A if tier == "go" else TS
     org, ns = unique_org(f"scip-{tier}-unmirrored"), f"code-{tier}-unmirrored"
+    if entry == "external":
+        _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"), indexer="external")
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [path], _ago(180), C1)
     await _upload(repo, org, ns, C2, path, producer=tier)

@@ -327,7 +327,8 @@ def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
 
 def _targets(entry: object) -> list[str]:
     """The relative paths of JSON files an `exports` entry holds, through its conditions
-    and lists: a config lookup takes no other kind of file, and goes on to the next."""
+    and lists. A config lookup also reads the `.json` file beside a target of another
+    kind, which this does not follow."""
     if isinstance(entry, str):
         return [entry] if entry.startswith("./") and entry.lower().endswith(".json") else []
     if isinstance(entry, list):

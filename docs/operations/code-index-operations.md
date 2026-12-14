@@ -1688,27 +1688,26 @@ retires it. So does the window of a native watermark whose base the clone lacks:
 pass keeps the commit in the key before it clears the watermark for a full run. Clear
 the key (`state_key = 'scip_commit_go_deleted_since'`, the delete below) to give up a
 window no clone can read; its deleted files then keep their compiler rows, which no Go
-run retires and which read stale, as the fast tier's rows of them are gone. A delta refused from a retried module's base holds that module's run
-only: the window's modules still run and the watermark moves on. Each
-refused run is held at its target; a pass with several holds runs the rest. A held
-module is still owed, and the unreachable modules of its pass stay owed with it, running
-again on every pass until it builds. The watermark moves past the changes of a module
-the pass did not build (failed, unreachable or held), so each changed Go file of that
-module that holds compiler rows (in a full run, or when the window changed the module's
-own `go.mod` or `go.sum`, each file of the module that does) is marked stale, as a
-skipped document is, and answers name it in `scip_stale_files`. The mark ends when a
-delta of the module applies the file, or when a later run from the same base builds the
-module (a retry, including one whose window reverted the change). A window that changes
+run retires and which read stale, as the fast tier's rows of them are gone. A delta refused
+from a retried module's base holds that module's run only: the window's modules still run
+and the watermark moves on. Each refused run is held at its target; a pass with several
+holds runs the rest. A held module is still owed, and the unreachable modules of its pass
+stay owed with it, running again on every pass until it builds. The watermark moves past
+the changes of a module the pass did not build (failed, unreachable or held), so each
+changed Go file of that module that holds compiler rows (in a full run, or when the window
+changed the module's own `go.mod` or `go.sum`, each file of the module that does) is marked
+stale, as a skipped document is, and answers name it in `scip_stale_files`. The mark ends
+when a delta of the module applies the file, or when a later run from the same base builds
+the module (a retry, including one whose window reverted the change). A window that changes
 a module's own `go.mod` or `go.sum` builds the module and applies every file of it, even
 with no Go file changed, since a dependency's version can move any of its edges. An
 unreachable module that no failed or held module keeps owed is not retried, so once its
-dependency can be fetched, the files it left marked stay so until each changes again or
-a full run of the tier applies it.
-The next pass runs in full once the watermark is gone:
-`DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
-Deleting the marks instead would let the module's old edges read as current. The delete
-keeps no commit, so the full run it starts does not retire the compiler rows of the Go
-files the branch deleted since that watermark.
+dependency can be fetched, the files it left marked stay so until each changes again or a
+full run of the tier applies it. The next pass runs in full once the watermark is gone:
+`DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND
+state_key = 'scip_commit_go'`. Deleting the marks instead would let the module's old edges
+read as current. The delete keeps no commit, so the full run it starts does not retire the
+compiler rows of the Go files the branch deleted since that watermark.
 
 The TypeScript and Go workers stamp their watermark with the time two seconds before the
 second they read the branch head they build, not with the time they write it. A file the
@@ -1753,9 +1752,12 @@ moved, or every row while it is unset. That covers files whose bytes the batch's
 holds unchanged, such as those indexed at an ancestor, so after a batch that applied
 before the mirror fetched its commit most of its files can read stale. Such a file reads
 stale until a later move on a host whose mirror holds the commit finds its row holding
-the commit's bytes, or a later apply there finds it covered. A native pass builds from
-the entry's mirror, so its checks find it. On an entry no mirror holds, one indexed from
-outside, nothing can tie a row and the rows read by their age alone.
+the commit's bytes, or a later apply there finds it covered, so run `code_scip_apply`
+on the hosts that hold the mirrors of the entries uploads feed: on a tier only uploads
+feed, whose batches all apply where no mirror holds their commits, the marks never end.
+A native pass builds from the entry's mirror, so its checks find it. On an entry another
+Loom instance indexes, or a namespace no configured entry holds, no host here mirrors it,
+nothing can tie a row, and the rows read by their age alone.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

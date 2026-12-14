@@ -106,7 +106,7 @@ def _delta_shape() -> dict[str, object]:
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult) -> None:
     target = await compiler_target(repo, cfg)
-    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
+    scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
     if not target or not scip_commit:
         # code_scip_full seeds scip_commit with the entry's first full index
         result.skipped.append(f"{cfg.namespace}: watermarks not seeded")
