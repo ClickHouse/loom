@@ -25,7 +25,7 @@ CLASSES = [
     ("lookups.py", "Lower", "Transform"),  # a subclass in the rewritten class's own file
     ("functions/upper.py", "Upper", "Lower"),  # below it, in another file
     ("functions/math.py", "Round", "Transform"),
-    ("functions/math.py", "Half", "Round"),  # beside its base, whose base changes elsewhere
+    ("functions/math.py", "Half", "Round"),  # beside its base, whose base is the rewritten class
     ("functions/sub.py", "Floor", "Round"),
     ("functions/sub.py", "Window", "Frame"),
     ("functions/stub.pyi", "Trunc", "Floor"),  # a stub parses as Python; three levels down
