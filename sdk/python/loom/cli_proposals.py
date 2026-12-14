@@ -790,7 +790,9 @@ async def _show(args: argparse.Namespace, base_url: str | None) -> int:
     async with _session(args, base_url) as agent:
         listed = await agent.call(LIST_OP, body)
         rows = [r for r in listed.get("proposals") or [] if r.get("memory_key") == args.key]
-        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id")}) for r in rows]
+        # Each row is read in the org the listing named.
+        org = {"org": body["org"]} if "org" in body else {}
+        reads = [await agent.call(GET_OP, {"memory_id": r.get("memory_id"), **org}) for r in rows]
     found = [(row, read) for row, read in zip(rows, reads, strict=True) if read.get("found")]
     if found and args.json:
         both = [{"proposal": row, "read": read} for row, read in found]

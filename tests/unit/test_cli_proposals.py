@@ -1737,6 +1737,11 @@ def test_show_prints_that_a_session_memory_is_about_to_be_dropped(
         refused = "loom proposals show: " + _SET_TWICE.format(field)
         assert _run(capsys, "show", "k", token) == (2, "", refused)
     assert server.calls == []
+    # Without --org a token names the org, for the listing and for the read.
+    assert cli.main(["proposals", "show", "k", "org=other", "--namespace", "team"]) == 0
+    capsys.readouterr()
+    assert [body["org"] for _, body in server.calls] == ["other", "other"]
+    server.calls.clear()
     none = "loom proposals show: no pending proposal holds this key"
     assert _run(capsys, "show", "absent", "mine=true") == (
         1,
