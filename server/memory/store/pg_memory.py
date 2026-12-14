@@ -805,12 +805,34 @@ CROSS JOIN LATERAL (
 """
 
 
+async def _with_keys(conn: Any, heads: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Locked heads (`_HEAD`), with the key of each sealed one that came back without it.
+
+    A row lock that waited on a commit returns the row that commit wrote, but the key
+    subquery still reads the statement's snapshot, taken before the commit inserted the
+    key. A new statement, under the lock, sees it."""
+    out = list(heads)
+    missing = [i for i, h in enumerate(out) if SEALED in h["row"] and h["content_key"] is None]
+    if not missing:
+        return out
+    found = await conn.fetch(
+        f"SELECT {key_sql('m')} AS content_key FROM unnest($1::text[], $2::text[], $3::uuid[]) "
+        "WITH ORDINALITY AS m(org, namespace, memory_id, n) ORDER BY n",
+        [out[i]["org"] for i in missing],
+        [out[i]["namespace"] for i in missing],
+        [out[i]["memory_id"] for i in missing],
+    )
+    for i, f in zip(missing, found, strict=True):
+        out[i] = {**dict(out[i]), "content_key": f["content_key"]}
+    return out
+
+
 async def _locked_heads(
     conn: Any, keys: Sequence[IdentityKey]
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`commit_versions`' locked read: the head of each of `keys` that has one, decoded,
     locked in key order by the commit's transaction `conn`."""
-    locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(keys))
+    locked = await _with_keys(conn, await conn.fetch(_LOCK_HEADS, *_key_arrays(keys)))
     return {identity_key(h): decode_head(h) for h in locked}
 
 
@@ -2281,6 +2303,8 @@ async def heads_on_connection(
     if lock:
         sql += " " + _KEY_ORDER + " FOR UPDATE OF c"
     rows = await conn.fetch(sql, *args)
+    if lock:
+        rows = await _with_keys(conn, rows)
     return {identity_key(r): _counted(r) for r in rows}
 
 
@@ -3352,7 +3376,7 @@ async def redact(
         # memory (`profile_keys_built_from`, the handler's check), locked: a write or a
         # lock since that check refuses the redact here, under the row lock.
         key_args = (org, namespace, user_id, mid, agent, session_id, memory_key)
-        heads = await conn.fetch(
+        locked = await conn.fetch(
             f"SELECT {_HEAD} FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
             "AND ((c.agent, c.user_id, c.session_id, c.memory_key) = ($5, $3, $6, $7) "
             "OR (c.agent = '-' AND c.user_id = $3 AND (c.session_id, c.memory_key) "
@@ -3360,6 +3384,7 @@ async def redact(
             f"{_KEY_ORDER} FOR UPDATE OF c",
             *key_args,
         )
+        heads = await _with_keys(conn, locked)
         live = None
         for stored in heads:
             row = decode_head(stored)

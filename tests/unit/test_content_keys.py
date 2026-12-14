@@ -53,7 +53,9 @@ def _head(row: dict[str, Any], key: bytes | None = None) -> dict[str, Any]:
 def test_a_sealed_row_keeps_its_metadata_and_hides_its_content() -> None:
     sealed = seal_row(ROW, KEY)
     assert set(sealed) == {"memory_type", "tags", "updated_at", SEALED, VALUE_LEN}
-    assert "tea" not in str(sealed) and "Alice" not in str(sealed)
+    # The ciphertext is random bytes, which may spell anything: only the plain fields.
+    plain = str({k: v for k, v in sealed.items() if k != SEALED})
+    assert "tea" not in plain and "Alice" not in plain
     assert sealed[VALUE_LEN] == len("Alice prefers tea")
     # A fresh nonce each time.
     assert seal_row(ROW, KEY)[SEALED] != sealed[SEALED]
@@ -89,6 +91,25 @@ def test_value_len_is_the_longer_of_the_value_and_its_json() -> None:
     assert content_keys.value_len({}) == 2  # value_json's default, '{}'
 
 
+async def test_a_locked_read_selects_a_missing_key_again() -> None:
+    """A sealed head a row lock returned without its key gets it from a second statement;
+    a plain or keyed head sends none."""
+    sent: list[tuple[Any, ...]] = []
+
+    class _Fetch:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append(args)
+            return [{"content_key": KEY}]
+
+    plain, keyed = _head(ROW), _head(seal_row(ROW, KEY), KEY)
+    assert await pg_memory._with_keys(_Fetch(), [plain, keyed]) == [plain, keyed]
+    assert sent == []
+    unkeyed = _head(seal_row(ROW, KEY))
+    heads = await pg_memory._with_keys(_Fetch(), [plain, unkeyed])
+    assert sent == [(["o"], ["n"], [MEMORY_ID])]
+    assert [pg_memory.decode_head(h) for h in heads] == [pg_memory.decode_head(plain)] * 2
+
+
 class _Conn:
     """Records the page's statements and its transaction's begin and commit."""
 
@@ -119,7 +140,10 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _Policy:
-        async def lock_postgres(self, *_a: Any, **_k: Any) -> None:
+        async def lock_erasure(self, *_a: Any) -> None:
+            return None
+
+        async def lock_namespaces(self, *_a: Any) -> None:
             return None
 
     async def candidates(*_a: Any) -> tuple[list[Any], bool]:

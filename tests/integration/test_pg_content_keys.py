@@ -5,6 +5,7 @@ memory it leaves no row of, in its transaction."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import uuid
@@ -21,6 +22,7 @@ from server.memory.app.use_guidance import procedure_status_for_row
 from server.memory.domain.content_keys import SEALED, seal_row
 from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
+from tests.integration._eventually import eventually
 from tests.integration._pg_database import own_database
 from tests.integration.test_pg_head_readers import _READERS
 
@@ -39,38 +41,43 @@ SHA = "c" * 64
 
 
 @pytest.fixture
-async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+async def dsn() -> AsyncIterator[str]:
+    async with own_database() as d:
+        yield d
+
+
+@pytest.fixture
+async def conn(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     import asyncpg
 
-    async with own_database() as dsn:
-        c = await asyncpg.connect(dsn)
+    c = await asyncpg.connect(dsn)
 
-        @contextlib.asynccontextmanager
-        async def transaction() -> AsyncIterator[Any]:
-            async with c.transaction():
-                yield c
-
-        try:
-            await pg.init_connection(c)
-            monkeypatch.setattr(pg, "enabled", lambda: True)
-            monkeypatch.setattr(pg, "fetch", c.fetch)
-            monkeypatch.setattr(pg, "fetchrow", c.fetchrow)
-            monkeypatch.setattr(pg, "transaction", transaction)
-            monkeypatch.setattr(pg, "durable_transaction", transaction)
-            await _memory(c, KEY, MEMORY_ID, seq=1, evidence="seen in the logs")
-            await _memory(c, OTHER, OTHER_ID, seq=2, value="x" * 50, concepts=["c"])
-            await _memory(c, HIGH, HIGH_ID, seq=3, sensitivity="high", entities=["Alice"])
-            await _memory(
-                c,
-                PROCEDURE,
-                PROCEDURE_ID,
-                seq=4,
-                memory_type="procedural",
-                value_json='{"run_stats": {"total": 3}, "template": false}',
-            )
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[Any]:
+        async with c.transaction():
             yield c
-        finally:
-            await c.close()
+
+    try:
+        await pg.init_connection(c)
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", c.fetch)
+        monkeypatch.setattr(pg, "fetchrow", c.fetchrow)
+        monkeypatch.setattr(pg, "transaction", transaction)
+        monkeypatch.setattr(pg, "durable_transaction", transaction)
+        await _memory(c, KEY, MEMORY_ID, seq=1, evidence="seen in the logs")
+        await _memory(c, OTHER, OTHER_ID, seq=2, value="x" * 50, concepts=["c"])
+        await _memory(c, HIGH, HIGH_ID, seq=3, sensitivity="high", entities=["Alice"])
+        await _memory(
+            c,
+            PROCEDURE,
+            PROCEDURE_ID,
+            seq=4,
+            memory_type="procedural",
+            value_json='{"run_stats": {"total": 3}, "template": false}',
+        )
+        yield c
+    finally:
+        await c.close()
 
 
 async def _memory(
@@ -135,7 +142,8 @@ async def _memory(
 
 
 async def _seal(conn: Any) -> None:
-    """Every head's and revision's row sealed under a new key of its memory."""
+    """Every head's and revision's row sealed under a new key of its memory; a cleared
+    revision holds none."""
     memories = await conn.fetch(
         "SELECT org, namespace, memory_id FROM loom.memory_current "
         "UNION SELECT org, namespace, memory_id FROM loom.memory_revisions"
@@ -152,7 +160,7 @@ async def _seal(conn: Any) -> None:
         for table, pk in (("memory_current", "memory_key"), ("memory_revisions", "seq")):
             for r in await conn.fetch(
                 f"SELECT {pk} AS pk, row FROM loom.{table} "
-                "WHERE org = $1 AND namespace = $2 AND memory_id = $3",
+                "WHERE org = $1 AND namespace = $2 AND memory_id = $3 AND row IS NOT NULL",
                 m["org"],
                 m["namespace"],
                 m["memory_id"],
@@ -187,6 +195,22 @@ async def _claimed(conn: Any) -> list[dict[str, Any]]:
         "WHERE lease_until <> 'infinity'"
     )
     return sorted((c.row for c in claimed), key=lambda r: r["memory_key"])
+
+
+async def _claimed_from_head(conn: Any) -> list[dict[str, Any]]:
+    """The claim of a delivery whose revision's payload was cleared: it sends the head's
+    row, opened with the key it reads through the revision."""
+    await conn.execute("UPDATE loom.memory_revisions SET row = NULL WHERE seq = 1")
+    await conn.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' WHERE seq = 1"
+    )
+    claimed = await pg_memory.claim_due(10, refused=[], scope=("o", "n"), seqs=[1])
+    return [c.row for c in claimed]
+
+
+async def _locked(conn: Any) -> dict[Any, dict[str, Any]]:
+    async with conn.transaction():
+        return await pg_memory._locked_heads(conn, [KEY, OTHER])
 
 
 async def _captured(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -228,6 +252,8 @@ _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]]
     ),
     "revisions_since": lambda c, _m: pg_memory.revisions_since("o", "n", 0, 10),
     "claim_due": lambda c, _m: _claimed(c),
+    "claim_due of a cleared revision": lambda c, _m: _claimed_from_head(c),
+    "the commit's locked heads": lambda c, _m: _locked(c),
     "export_memory_heads": lambda c, _m: exports.export_memory_heads(
         "o", "namespace", "n", include_tombstoned=False, limit=10
     ),
@@ -290,6 +316,57 @@ async def test_a_sealed_row_read_without_its_key_fails(conn: Any) -> None:
     await conn.execute("DELETE FROM loom.content_keys WHERE key_id = $1", MEMORY_ID)
     with pytest.raises(RuntimeError, match="without its content key"):
         await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
+
+
+@pytest.mark.parametrize("reader", ["heads_on_connection", "_locked_heads"])
+async def test_a_locked_read_that_waited_on_a_sealing_commit_opens_its_row(
+    conn: Any, dsn: str, reader: str
+) -> None:
+    """A row lock that waits on the commit that seals a head and inserts its key returns
+    the sealed row, whose key the statement's snapshot, taken before that commit, lacks."""
+    import asyncpg
+
+    async def read() -> dict[Any, dict[str, Any]]:
+        if reader == "heads_on_connection":
+            return await pg_memory.heads_on_connection(conn, [KEY], lock=True)
+        return await pg_memory._locked_heads(conn, [KEY])
+
+    plain = await read()
+    writer = await asyncpg.connect(dsn)
+    try:
+        await pg.init_connection(writer)
+        key = os.urandom(32)
+        sealing = writer.transaction()
+        await sealing.start()
+        row = await writer.fetchval(
+            "SELECT row FROM loom.memory_current WHERE org = 'o' AND memory_id = $1", MEMORY_ID
+        )
+        await writer.execute(
+            "UPDATE loom.memory_current SET row = $2 WHERE org = 'o' AND memory_id = $1",
+            MEMORY_ID,
+            seal_row(row, key),
+        )
+        await writer.execute(
+            "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', 'n', $1, $2)",
+            MEMORY_ID,
+            key,
+        )
+        async with conn.transaction():
+            reading = asyncio.create_task(read())
+            await eventually(
+                lambda: writer.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)",
+                    conn.get_server_pid(),
+                ),
+                max_wait=10,
+                interval=0.01,
+                description="the read waits for the sealing commit's row lock",
+            )
+            await sealing.commit()
+            heads = await asyncio.wait_for(reading, 10)
+    finally:
+        await writer.close()
+    assert heads == plain
 
 
 async def _keys(conn: Any) -> set[tuple[str, uuid.UUID]]:

@@ -68,7 +68,8 @@ def open_row(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     if sealed is None:
         return out
     if key is None:
-        # A live row always has its key: the statement did not select it.
+        # A key goes only with its memory's last row: the statement did not select it, or
+        # read it on a snapshot older than the row (a row lock that waited on a commit).
         raise RuntimeError("a sealed memory row was read without its content key")
     out.pop(VALUE_LEN, None)
     blob = base64.b64decode(sealed)

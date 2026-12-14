@@ -448,22 +448,28 @@ namespace restored from another's snapshot keeps the memory ids, and its rows ar
 under its own keys. The table is hash-partitioned by `org` into 64, so an org's keys
 share one partition.
 
-Every reader of a stored row selects the row's key beside it, in the same statement and
-snapshot, and opens the row in Python (`server/memory/domain/content_keys.py`); a sealed
-row read without its key fails the read. A statement that reads content in SQL reads it
-from a plain row only and takes a sealed row whole to open it: the length filter reads
-`value_len`, a guidance read takes a sealed procedure's whole body, and a redaction
-removes the ciphertext as it clears the fields. The delivery claim opens a row before
-its ClickHouse insert, so ClickHouse rows stay plain.
+Every reader of a stored row selects the row's key beside it, in the same statement, and
+opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
+without its key fails the read. A row lock that waited on a commit returns the row that
+commit wrote, while the key subquery still reads the statement's snapshot, taken before
+the commit inserted the key: a read that locks heads selects the key of a sealed one that
+came back without it again, under the lock (`pg_memory._with_keys`). A statement that
+reads content in SQL reads it from a plain row only and takes a sealed row whole to open
+it: the length filter reads `value_len`, a guidance read takes a sealed procedure's whole
+body, and a redaction removes the ciphertext as it clears the fields. The delivery claim
+opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
-memories that no head or revision still holds ([erasure](#erasure)): a user's page
-leaves the rows of a memory's other identities, and their key with them. Deleting the
-key leaves the ciphertext still in freed pages, the WAL and base backups unreadable. An
-org's deletion deletes its keys after every table a sealed row lives in.
+memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
+the rows of a memory's other identities, and their key with them. The deleted key stays
+in its partition's dead row until the partition is rewritten, and in the WAL and the base
+backups taken before the erasure: the ciphertext left in freed pages, the WAL and base
+backups is unreadable once the key's partition is rewritten and the backups and WAL
+archived before the erasure have expired. An org's deletion deletes its keys after every
+table a sealed row lives in.
 
-No build writes a key or a sealed row yet: the readers and the erasure come first.
-Knowledge payloads and replay answers are not sealed yet.
+No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
+the erasure come first. Knowledge payloads and replay answers are not sealed yet.
 
 ### Rejected layouts
 
