@@ -45,9 +45,9 @@ def _type(value: str | Sequence[Any]) -> str:
 
 
 async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
-    """Every node of the plan Postgres runs a sent `statement` with (its arguments text, or
-    arrays of text or of bigint) under `plan` (a `plan_cache_mode`), with its actual rows
-    and loops."""
+    """Every node of the plan Postgres runs a sent `statement` with under `plan` (a
+    `plan_cache_mode`), with its actual rows and loops. Its arguments may be text, or arrays
+    of text or of bigint."""
     sql, args = statement
     await conn.execute(f"SET plan_cache_mode = {plan}")
     await conn.execute(f"PREPARE q({', '.join(_type(a) for a in args)}) AS {sql}")

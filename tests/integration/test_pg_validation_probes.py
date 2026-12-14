@@ -196,7 +196,7 @@ async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -
     ]
 
 
-async def _head_reads(conn: Any, statement: Statement, plan: str) -> list[Any]:
+async def _head_reads(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
     """The plan nodes that read `memory_current` when a sent `statement` runs again under
     `plan`, checked to be index scans, in a plan with a nested loop and no hash or merge
     join."""
