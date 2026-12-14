@@ -21,8 +21,9 @@ _Rows = list[dict[str, Any]]
 
 
 class _Conn:
-    """Answers each statement of the batch from the rows given for it and records what
-    each sent, checking that every `$n` it names is bound."""
+    """Answers each statement of the batch, and of a write's check, from the rows given
+    for it and records what each sent, checking that every `$n` it names is bound. A
+    write's policy read finds the scopes `sizes` names, and its probe finds nothing."""
 
     def __init__(
         self,
@@ -34,6 +35,8 @@ class _Conn:
             refusals._PG_SIZES: lambda _args: sizes,
             refusals._PG_CANDIDATES: candidates,
             refusals._PG_ANCHORS: anchors,
+            refusals._PG_POLICY: lambda _args: sizes,
+            refusals._PG_PROBE: lambda _args: [],
         }
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
 
@@ -321,6 +324,48 @@ def test_a_writes_probe_holds_both_statements_with_their_parameters_apart() -> N
     assert anchors.count("r.units <= $15") == 3
     assert {int(n) for n in re.findall(r"\$(\d+)", anchors)} == {1, 2, *range(15, 22)}
     assert {int(n) for n in re.findall(r"\$(\d+)", probe)} == set(range(1, 22))
+
+
+@pytest.mark.parametrize(
+    ("scopes", "erasure_only"),
+    [([], False), ([_holds("identity", "u1"), _holds("identity", "u1", "literal", 3)], True)],
+    ids=["nothing held", "only a point deletion, erasure-only"],
+)
+async def test_a_write_whose_checked_scopes_hold_nothing_sends_only_the_policy_read(
+    scopes: _Rows, erasure_only: bool
+) -> None:
+    """Inside the commit's locks a write's check first reads which of its scopes hold a
+    row, as the batch does: when none it checks holds one, that read is its only
+    statement. An erasure-only check does not check the point deletions' scope."""
+    note = _note("u1", erasure_only)
+    conn = _Conn(scopes)
+    key = ("o", "ns", "u1")
+    assert not await refusals._matches_postgres(
+        conn, key, [inspect(note)], erasure_only=erasure_only
+    )
+    args = ("o", "ns", ["u1"], 11, ANCHOR, refusals._ERASURE_ROWS)
+    assert conn.sent == [(refusals._PG_POLICY, args)]
+    assert refusals._PG_SIZES in refusals._PG_POLICY
+
+
+@pytest.mark.parametrize("erasure_only", [False, True])
+async def test_a_writes_probe_binds_only_the_scopes_that_hold_a_row(erasure_only: bool) -> None:
+    """A write's probe looks its fingerprints up only in the scopes the policy read found
+    holding a row, so a scope that holds nothing costs no lookup and no bound array:
+    here the user's point deletions, which an erasure-only check skips, and the
+    namespace's scope, which holds only whole values, so no anchor is looked up."""
+    note = _note("u1", erasure_only)
+    conn = _Conn([_holds("identity", "u1"), _holds("namespace", "")])
+    key = ("o", "ns", "u1")
+    assert not await refusals._matches_postgres(
+        conn, key, [inspect(note)], erasure_only=erasure_only
+    )
+    assert [sql for sql, _ in conn.sent] == [refusals._PG_POLICY, refusals._PG_PROBE]
+    (probe,) = conn.of(refusals._PG_PROBE)
+    own = set() if erasure_only else {("identity", "u1", *_value(note))}
+    assert _identity_leg(probe) == own
+    assert _user_leg(probe) == [] and _namespace_leg(probe) == [_value(note)]
+    assert probe[15:] == ([],) * 6
 
 
 def _cte(sql: str, name: str) -> str:

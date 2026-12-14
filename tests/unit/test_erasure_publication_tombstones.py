@@ -128,11 +128,14 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
             return None
 
         async def fetch(self, sql, *args):
-            if "AS found" not in sql:
-                return [{"units": 3}]
-            # The user's own scopes the probe reads: an erasure-only probe skips `identity`.
-            erasure_only = "identity" not in args[2]
-            return [{"found": True}] if scope and (not erasure_only or scope != "identity") else []
+            if "AS found" in sql:
+                # A match wherever the probe binds a fingerprint ($3-$14).
+                return [{"found": True}] if any(args[2:14]) else []
+            # The policy read: `scope` holds a deleted value of the row's user ($3).
+            if not scope:
+                return []
+            holder = "" if scope == "namespace" else args[2][0]
+            return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
 
         async def fetchval(self, sql, *args):
             return "pg_try_advisory" in sql
@@ -421,11 +424,14 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
 
             async def fetch(self, sql, *args):
                 assert borrowed
-                if "AS found" not in sql:
-                    return [{"units": 3}] if args[2] == (user or "-") else []
-                # The probe's leg of the deletions everywhere names its user.
-                held = scope in {"namespace", "user_id", "erased_identity"}
-                return [{"found": True}] if held and (user or "-") in args[7] else []
+                if "AS found" in sql:
+                    # A match wherever the probe binds a fingerprint ($3-$14).
+                    return [{"found": True}] if any(args[2:14]) else []
+                # The policy read: `scope` holds a deleted value of the row's user ($3).
+                if not scope or args[2] != [user or "-"]:
+                    return []
+                holder = "" if scope == "namespace" else user or "-"
+                return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
 
             async def fetchval(self, sql, *args):
                 assert borrowed

@@ -121,8 +121,13 @@ class _Conn:
         if "AS found" in sql:
             return [{"found": True}] if self.refused else []
         if "loom.memory_refusals" in sql:
-            unfinished = {"units": -1, "erasure_type": "namespace", "erasure_value": "ns"}
-            return [unfinished] if self.erasure else []
+            rows = []
+            if self.refused:
+                # The namespace's own scope holds a deleted value.
+                rows.append({"held_kind": "namespace", "holder": "", "kind": "value", "units": 0})
+            if self.erasure:
+                rows.append({"units": -1, "erasure_type": "namespace", "erasure_value": "ns"})
+            return rows
         if "loom.memory_current c" in sql:
             return [{**self.head, "row": self.head}]
         return [{"org": "o", "scope": "ns", "generation": 5}]

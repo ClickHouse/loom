@@ -1038,6 +1038,16 @@ class _Policy:
             sizes.add(0)
         return [{"units": u} for u in sorted(sizes)]
 
+    def _scope(self, longest: int) -> list[dict]:
+        """What the Postgres policy read finds: these refusals lie in the namespace's
+        own scope, which holds a row, its literal lengths and an anchor (size 0)."""
+        scope = {"held_kind": "namespace", "holder": ""}
+        rows = [{**scope, "kind": "value", "units": 0}] if self.rows else []
+        for r in self._lengths(longest):
+            kind = "anchor" if r["units"] == 0 else "literal"
+            rows.append({**scope, "kind": kind, "units": r["units"]})
+        return rows
+
     def _hits(self, anchors: list[str], longest: int) -> list[dict]:
         return [
             {"units": u, "anchor": d}
@@ -1054,8 +1064,8 @@ class _Policy:
 
     async def fetch(self, sql, *args):
         self.sent.append(sql)
-        if "units::bigint" in sql:
-            return self._lengths(args[3])
+        if "loom.erasure_ledger" in sql:
+            return self._scope(args[3])
         if "AS found" not in sql:
             return []
         # The namespace's legs of `_PG_PROBE` bind every fingerprint and every anchor.
