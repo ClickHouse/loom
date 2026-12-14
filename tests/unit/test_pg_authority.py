@@ -8459,16 +8459,17 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
 async def test_a_batch_keeps_the_ids_of_every_row_its_verdicts_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The verdict phase gathers each check's `read_ids` for the commit's gap rule."""
+    """The verdict phase gathers each check's `read_ids` for the commit's gap rule, not
+    only the last one's: a change to a row only the first entry read refuses the commit."""
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
     from server.memory.app.search.clock import StageClock
     from server.memory.domain.conflicts import ConflictResult
 
-    async def _verdicts(*_a: Any, **_k: Any) -> dict[int, Any]:
+    async def _verdicts(*_a: Any, **_k: Any) -> dict[int, ConflictResult]:
         return {
             0: ConflictResult(verdict="clear", peers=[], read_ids=frozenset({"p1"})),
-            1: ConflictResult(verdict="clear", peers=[], read_ids=frozenset({"p1", "p2"})),
+            1: ConflictResult(verdict="clear", peers=[], read_ids=frozenset({"p2"})),
         }
 
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", _verdicts)

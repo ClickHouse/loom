@@ -493,7 +493,7 @@ async def _bulk_verdicts(
 
 
 def _apply_verdicts(
-    state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, Any]
+    state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, ConflictResult]
 ) -> BulkVerdictPlan:
     """Replay the batch now that the verdicts are known (a row an earlier entry's landed
     pin or a lock refuses, or one its key already holds, is dropped), fold the verdicts into the
@@ -1973,7 +1973,7 @@ async def _bulk_conflict_verdicts(
     floors: dict[str, tuple[float, float]],
     cap: int | None = None,
     ns_row: Mapping[str, Any] | None,
-) -> dict[int, Any]:
+) -> dict[int, ConflictResult]:
     """check_on_commit for every searchable entry but a definition, which is clear without
     a check, concurrency-bounded. Keys are indexes into memory_rows; values are
     ConflictResults. A bulk past the cap (`cap`, else bulk_conflict_check_max_entries)
@@ -1994,7 +1994,7 @@ async def _bulk_conflict_verdicts(
     if not cap:
         return {}  # nothing checked: `unchecked` stays 0 (`apply_bulk_verdicts`)
     sem = asyncio.Semaphore(int(_settings.bulk_conflict_check_concurrency))
-    out: dict[int, Any] = {}
+    out: dict[int, ConflictResult] = {}
     # A definition is clear without a check (`check_on_commit`), so it takes no place
     # under the cap.
     pairs = []
