@@ -988,9 +988,9 @@ async def acted_pass(
         pending.setdefault(org_agent, []).append((pair, mark))
     new_pairs = [pair for bucket in pending.values() for pair, _mark in bucket]
     ids_by_org = await _lookup_org_ids(ch, new_pairs, pass_budget_s)
-    # An org's pairs without ids stay unmarked for the next pass, which re-reads only
-    # past the new watermark (ACTED_WRITE_LAG_SECONDS back, or a full page's last second):
-    # its older pairs are lost.
+    # An org's pairs without ids stay unmarked for the next pass, which re-reads only past
+    # the new watermark: ACTED_WRITE_LAG_SECONDS back, or a full page's last second if that
+    # is earlier, or nothing of a page that one second fills. Its older pairs are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
     # A leader stopped during the lookups writes no mark and no event.
     pass_context.check_stop()
@@ -1012,6 +1012,13 @@ async def acted_pass(
         last_write = max(_utc(r.get("first_write")) for r in rows)
         cut = last_write - timedelta(seconds=1)
         lagged = min(lagged, cut if cut > since else last_write)
+        if lagged == last_write:
+            log.warning(
+                "usage fold: more acted pairs in the second at %s than one page of %d; the rest "
+                "go uncredited (raise LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS)",
+                last_write.isoformat(),
+                settings.memory_usage_fold_acted_max_rows_per_pass,
+            )
     _acted_watermark = max(since, lagged)
     _acted_recent = seen_now
     result.acted_ms = int((time.monotonic() - started) * 1000)
