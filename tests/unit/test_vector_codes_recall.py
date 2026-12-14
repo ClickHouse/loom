@@ -1020,6 +1020,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
+        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
         "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
