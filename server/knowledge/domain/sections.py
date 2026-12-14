@@ -230,13 +230,19 @@ def _by_similar_body(c: _Carry, text: str, previous_text: str) -> None:
 
 
 def keyed(
-    source_uri: str, text: str, previous: Sequence[DocSection], *, previous_text: str = ""
+    source_uri: str,
+    text: str,
+    previous: Sequence[DocSection],
+    *,
+    previous_text: str = "",
+    shape: str | None = None,
 ) -> list[DocSection]:
     """The sections of `text` with keys carried from `previous` (the last parse record's
     sections). `previous_text` is passed only when it is the exact text `previous` was
     parsed from; it lets a renamed heading with an edited body keep its key. A section
-    nothing carries to gets `first_key`, with `~2`, `~3` when that key is taken."""
-    new = hashed_sections(text)
+    nothing carries to gets `first_key`, with `~2`, `~3` when that key is taken. `shape`
+    is `text` with its hidden passages blanked (`hashed_sections`)."""
+    new = hashed_sections(text, shape=shape)
     c = _Carry(new, previous)
     _by_explicit_id(c)
     _by_place(c)

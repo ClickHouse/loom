@@ -428,6 +428,14 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         reason="ranks only the chunks whose lexical score is the page cut's (`{bits:UInt64}`)",
     ),
     Unprobed(
+        name="knowledge_keys_tie_group",
+        file="server/knowledge/store/lexical.py",
+        function="keys_tie_group",
+        table="loom.chunks",
+        reason="ranks only the chunks that hold the page cut's count of the query's keys "
+        "(`{matched_n:UInt32}`)",
+    ),
+    Unprobed(
         name="knowledge_postings_tie_group",
         file="server/knowledge/store/chunk_terms.py",
         function="group_nearest",

@@ -78,6 +78,10 @@ class DocumentRow(BaseModel):
     # op returns it.
     access_json: str = ""
     auto_anchors_off: int = 0  # 1: automatic anchors are off for this document
+    # Hidden text: 1 when this revision's extraction checked for it; the spans of the
+    # passages the original hid, over `content` (`hidden_text.spans_json`: '' not checked).
+    hidden_checked: int = 0
+    hidden_json: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -113,6 +117,8 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         ingestion_id=row.get("ingestion_id") or "",
         access_json=row.get("access_json") or "",
         auto_anchors_off=int(row.get("auto_anchors_off") or 0),
+        hidden_checked=int(row.get("hidden_checked") or 0),
+        hidden_json=row.get("hidden_json") or "",
     )
 
 
@@ -425,7 +431,7 @@ async def _read(
                original_filename, content_sha256, blob_erased_at,
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
-               ingestion_id, access_json, auto_anchors_off"""
+               ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json"""
     )
     return await ch.query_all(
         f"""
@@ -520,28 +526,37 @@ async def page_documents(
     ]
 
 
+class SectionSlice(NamedTuple):
+    """A section's stored text, and its document's hidden spans (`hidden_json`, offsets
+    into the whole text)."""
+
+    body: str
+    hidden_json: str
+
+
 async def section_slice(
     org: str, namespace: str, source_uri: str, start: int, end: int, *, ch: _CHClient | None = None
-) -> str | None:
+) -> SectionSlice | None:
     """The live document's text from code point `start` to `end` (a section's parse
-    offsets), without the rest of its text; None when no document is live. Under the
-    Postgres authority the head's text is sliced, and a source with no head reads as not
-    live."""
+    offsets), without the rest of its text, and its hidden spans; None when no document
+    is live. Under the Postgres authority the head's text is sliced, and a source with no
+    head reads as not live."""
     from server.core import pg
 
     if pg.enabled():
         from server.knowledge.store import pg_documents
 
         heads = await pg_documents.heads(
-            org, namespace, [source_uri], columns=("content", "superseded_at")
+            org, namespace, [source_uri], columns=("content", "superseded_at", "hidden_json")
         )
         head = heads.get(source_uri)
         if head is None or head.row.get("superseded_at") is not None:
             return None
-        return str(head.row.get("content") or "")[start:end]
+        body = str(head.row.get("content") or "")[start:end]
+        return SectionSlice(body, str(head.row.get("hidden_json") or ""))
     # No LIMIT: the key bounds the answer at one live row, as in `page_documents`.
     rows = await (ch or _default_client()).query_all(
-        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body "
+        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body, hidden_json "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL",
@@ -553,7 +568,7 @@ async def section_slice(
             "n": max(end - start, 0),
         },
     )
-    return str(rows[0]["body"]) if rows else None
+    return SectionSlice(str(rows[0]["body"]), str(rows[0]["hidden_json"])) if rows else None
 
 
 class StoredCopy(NamedTuple):
@@ -875,6 +890,7 @@ class DocumentListRow(DocumentOwnerRow):
     blob_content_type: str
     original_filename: str
     content_preview: str
+    hidden_json: str  # the text's hidden spans: a reader cuts the preview at the first one
     chunk_count: int
     # Internal, never served: what the row's parse record must match to be current.
     version: int
@@ -894,7 +910,7 @@ _OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
 _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                title, description, ingested_at, dated_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type, original_filename,
-               content_preview, version, content_sha256"""
+               content_preview, hidden_json, version, content_sha256"""
 
 
 def list_filters_sql(
@@ -1291,6 +1307,8 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "ingestion_id",
     "access_json",
     "auto_anchors_off",
+    "hidden_checked",
+    "hidden_json",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1341,6 +1359,8 @@ class DocumentInsertRow(TypedDict):
     ingestion_id: str
     access_json: str
     auto_anchors_off: int
+    hidden_checked: int
+    hidden_json: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1394,7 +1414,9 @@ def build_document_row(
     column resets it for every FINAL reader. The row starts from the schema
     defaults, then takes the columns of `existing` in `_CARRIED` (carry-forward),
     then `fields`. A row built without `existing` is a text write over `prior`, the
-    row it replaces (None for a new address), whose sticky columns it keeps.
+    row it replaces (None for a new address), whose sticky columns it keeps. A row
+    built from `existing` with other text and no spans of its own stores none
+    (`hidden_json`, `hidden_checked`): they describe `existing`'s text.
     `content_sha256` is not settable: it is recomputed from the row's final title +
     content, the hash knowledge.add / upsert dedup on. A tombstone takes no permission
     list: one passed `access_json` is refused.
@@ -1428,6 +1450,8 @@ def build_document_row(
         "ingestion_id": "",
         "access_json": "",
         "auto_anchors_off": 0,
+        "hidden_checked": 0,
+        "hidden_json": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})
@@ -1436,6 +1460,9 @@ def build_document_row(
     else:
         carry_sticky(prior, row)
     row.update(fields)
+    # Hidden-text spans belong to the text they were cut over: other text drops them.
+    if existing is not None and row["content"] != existing.content and "hidden_json" not in fields:
+        row["hidden_json"], row["hidden_checked"] = "", 0
     if row["superseded_at"] is not None and row["access_json"]:
         raise ValueError("build_document_row: a tombstone carries no permission list")
     missing = [c for c in _REQUIRED_DOCUMENT_COLUMNS if c not in row]
@@ -1742,12 +1769,13 @@ class ReconcileRow(TypedDict):
     actor: str
     superseded_at: datetime | None
     auto_anchors_off: int
+    hidden_json: str  # a parse input (`anchor_grammar.row_inputs`)
     content_bytes: int
 
 
 _RECONCILE_COLUMNS = (
     "namespace, source_uri, version, revision, content_sha256, tags, actor, superseded_at,"
-    " auto_anchors_off, content.size AS content_bytes"
+    " auto_anchors_off, hidden_json, content.size AS content_bytes"
 )
 
 

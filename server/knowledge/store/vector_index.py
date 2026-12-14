@@ -52,10 +52,11 @@ INDEX_INSERT_SETTINGS: dict[str, Any] = {
 _INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
 # Rows of another model, or of another width than the index's, get no index row: a
 # partition holds one model, and a part that holds a vector of another width cannot be
-# merged into a part with a graph.
+# merged into a part with a graph. A hidden chunk gets none either: the candidate read
+# filters nothing after the graph, so it would take a slot a default search then drops.
 _INDEXABLE = (
     "embedding_model = {model:String} AND embedding_dim = {dim:UInt16} "
-    "AND length(embedding) = {dim:UInt16}"
+    "AND length(embedding) = {dim:UInt16} AND hidden = 0"
 )
 
 # The index rows of the chunks `chunks.copy_revision` copies, under the key the copy
@@ -163,8 +164,9 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)}"
 )
-# The namespace's live chunk rows of the serving model: what an index of it would hold.
-LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE}"
+# The namespace's live visible chunk rows of the serving model: what an index of it
+# would hold.
+LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND hidden = 0"
 _SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
 # The key of one stored vector, and of a spread of them.
 SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"

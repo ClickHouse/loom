@@ -80,6 +80,7 @@ VIEW_FILTER_SQL = (
 # `doc_version` and `user_id` would otherwise replace them inside the id. The pair
 # ('', 0) is last, so a chunk row is written after its term rows. A chunk with no text,
 # with no vector, that an erasure stamped, or of an access-list namespace writes nothing.
+# Each row carries the chunk's `shared` and `hidden`, which a ranking filters on.
 #
 # A word's count is its ordinal at its last occurrence, the one no later occurrence
 # follows, so every array is as long as the chunk's words. A lambda that counted each
@@ -98,6 +99,7 @@ def view_select_sql(rows: str = "") -> str:
     posting.2 AS term_count,
     doc_len,
     shared,
+    hidden,
     if(term = '', of_source_uri, '') AS source_uri,
     if(term = '', of_doc_version, 0) AS doc_version,
     if(term = '', of_user_id, '') AS user_id
@@ -113,6 +115,7 @@ FROM
         user_id AS of_user_id,
         toUInt32(length(words)) AS doc_len,
         toUInt8(user_id = '-') AS shared,
+        hidden,
         arrayPushBack(
             arrayMap(
                 w -> (w.1, toUInt32(w.2)),

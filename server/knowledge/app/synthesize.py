@@ -4,6 +4,7 @@ documents, and a calculation over the named datasets."""
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import replace
@@ -25,9 +26,15 @@ from server.knowledge.api.models_knowledge import (
     _CitedChunk,
 )
 from server.knowledge.api.models_query import KnowledgeQueryInput
-from server.knowledge.app import hit_documents, marks_read, source_access, source_corpus
+from server.knowledge.app import (
+    document_rules,
+    hit_documents,
+    marks_read,
+    source_access,
+    source_corpus,
+)
 from server.knowledge.app.datasets import handle_knowledge_dataset_get
-from server.knowledge.app.document_reads import document_chunks
+from server.knowledge.app.document_reads import served_chunks
 from server.knowledge.app.query import handle_knowledge_query
 from server.knowledge.domain import answer_plan as ap
 from server.knowledge.domain import datasets as ds
@@ -53,6 +60,8 @@ async def handle_knowledge_synthesize(
     dataset's schema needs an answer, the model would need to ask first or proposes no
     plan that holds, or the answer is empty as written or once citations of what it did
     not read are removed."""
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else nullcontext():
         try:
@@ -101,12 +110,14 @@ async def _synthesize(
             plan,
             input.namespace,
             input.source_uris,
-            ordinary_chunks=document_chunks,
+            ordinary_chunks=functools.partial(served_chunks, include_hidden=input.include_hidden),
             model=get_embedder().model_name,
+            include_hidden=input.include_hidden,
         )
         chunks, docs, proofs = corpus.chunks, corpus.documents, corpus.proofs
+        hidden_omitted = corpus.hidden_omitted
     else:
-        chunks, docs = await _corpus_chunks(input)
+        chunks, docs, hidden_omitted = await _corpus_chunks(input)
     generation_llm = (
         source_corpus.CheckedLLM(llm, proofs) if proofs is not None and proofs.mirrored else llm
     )
@@ -153,6 +164,7 @@ async def _synthesize(
         abstain_reason="" if answer else "empty_answer",
         calculations=[calculation] if calculation is not None else [],
         model=model,
+        hidden_omitted=hidden_omitted,
     )
 
 
@@ -435,14 +447,19 @@ async def _marked(
     return out, states
 
 
-async def _corpus_chunks(input: KnowledgeSynthesizeInput) -> tuple[list[CorpusChunk], int]:
-    """Every served chunk of the named documents, in document order, and how
-    many of the documents had any."""
+async def _corpus_chunks(
+    input: KnowledgeSynthesizeInput,
+) -> tuple[list[CorpusChunk], int, int]:
+    """Every served chunk of the named documents, in document order, how many of the
+    documents had any, and how many chunks the original hid were left out."""
     chunks: list[CorpusChunk] = []
-    docs = 0
+    docs = omitted = 0
     for uri in input.source_uris:
-        doc_chunks = await document_chunks(input.org, input.namespace, uri)
+        doc_chunks, left_out = await served_chunks(
+            input.org, input.namespace, uri, include_hidden=input.include_hidden
+        )
+        omitted += left_out
         if doc_chunks:
             docs += 1
         chunks.extend(doc_chunks)
-    return chunks, docs
+    return chunks, docs, omitted

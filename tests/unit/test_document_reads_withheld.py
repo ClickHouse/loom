@@ -262,7 +262,7 @@ async def test_synthesis_over_named_documents_sends_a_withheld_copy_to_the_mirro
     monkeypatch.setattr(source_documents, "get", mirrored)
     plan = SimpleNamespace(org=ORG, failed=False, unread=False)
     corpus = await source_corpus.load(
-        plan, NS, [uri], ordinary_chunks=document_reads.document_chunks, model="fixture"
+        plan, NS, [uri], ordinary_chunks=document_reads.served_chunks, model="fixture"
     )
     assert (corpus.chunks, corpus.documents, store.asked) == ([], 0, [])
     mirrored.assert_awaited_once_with(plan, NS, uri)

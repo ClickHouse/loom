@@ -131,7 +131,8 @@ def _request_refusal(q: search.HybridSearchQuery) -> str:
     """Why this request reads no index, whatever its namespaces' state; '' when it may."""
     if q.brute_force:
         return vi.SKIP_REQUESTED
-    if search.filtered(q):
+    # The index holds no hidden chunk (`vector_index._INDEXABLE`): a read of them scans.
+    if search.filtered(q) or q.include_hidden:
         return vi.SKIP_FILTERED
     if vi.candidate_count(int(q.top_k)) > vi.CANDIDATE_CEILING:
         return vi.SKIP_PAGE_SIZE

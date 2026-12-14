@@ -299,7 +299,8 @@ async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
         or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))
     ):
         return plan
-    set_query_tag("knowledge.mirror.prepare")
+    # The request's query tag stays: a tag set here would outlive this step and take the
+    # request id off every later read of the request.
     try:
         with sequential_reads():
             for namespace in sorted(set(namespaces)):
