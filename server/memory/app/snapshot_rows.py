@@ -24,7 +24,7 @@ from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, pg_publish
 from server.memory.store.rows import identity_key
 from server.settings import settings
 
@@ -209,6 +209,15 @@ async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
         raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_value_carried()
 
 
+async def refuse_recheck_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under Postgres, refuse with the 503 of a commit a restore of a row with a recheck
+    time while a live process may drop the time (`pg_publish.refuse_recheck_before_rollout`),
+    before the restore changes anything: each batch's commit checks it too, so the
+    batches before that row would be in."""
+    if pg.enabled():
+        await pg_publish.refuse_recheck_before_rollout(rows)
+
+
 async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -231,6 +240,7 @@ async def insert_version_rows(
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
             await queue_written(rows[start : start + step], ch=ch)
         return False
+    await refuse_recheck_rollout(rows)
     publish_now = True
     step = settings.pg_restore_batch_rows
     for start in range(0, len(rows), step):

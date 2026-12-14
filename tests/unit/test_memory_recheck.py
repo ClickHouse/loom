@@ -1138,6 +1138,39 @@ async def test_every_postgres_commit_a_restore_included_waits_for_the_rollout(
 
 
 @pytest.mark.asyncio
+async def test_a_restore_the_rollout_refuses_commits_none_of_its_batches(
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
+) -> None:
+    """Fails when a restore's insert commits the batches before its first row with a
+    recheck time and then answers the 503: an import that writes in batches, one row
+    each here, would leave part of the payload in the target."""
+    from server.core import pg
+    from server.core.errors import OverloadedError
+    from server.memory.app import blacklist_guard, snapshot_rows
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    committed: list[list[str]] = []
+
+    async def _no_policy(rows: Any) -> dict[Any, int]:
+        return {}
+
+    async def _commit(rows: Any, **_k: Any) -> None:
+        # Where a Postgres commit checks the rollout, before it writes anything.
+        await pg_publish.refuse_recheck_before_rollout(rows)
+        committed.append([r["memory_key"] for r in rows])
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "pg_restore_batch_rows", 1)
+    monkeypatch.setattr(blacklist_guard, "enforce_rows", _no_policy)
+    monkeypatch.setattr(snapshot_rows.store, "insert_memory_versions", _commit)
+    untimed = _timed(memory_key="untimed", recheck_at=None, recheck_after_seconds=0)
+    with pytest.raises(OverloadedError):
+        await snapshot_rows.insert_version_rows([untimed, _timed()], ch=None)
+    assert committed == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("first_write", [True, False])
 async def test_memory_update_answers_its_own_rollout_refusal_as_a_retryable_503(
     monkeypatch: pytest.MonkeyPatch, first_write: bool
