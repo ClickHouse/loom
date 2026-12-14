@@ -297,7 +297,8 @@ threads, a load that holds the whole pool:
   the `balanced` recipe, identifier-like queries, `namespace_scope: "all_mine"` over four or
   more namespaces and questions a search splits into sub-queries, over namespaces of about
   100,000 rows written as conversation windows, with `knowledge.search` beside. Give each
-  shape a token of its own, so the check reports it apart;
+  shape a token of its own, so the check reports it apart, and point it at namespaces
+  without mirrored sources, so (e) records it;
 - an org within its own slots sends `memory.search` and `memory.set`.
 
 The load driver measures what the check cannot see: that the quiet org is never refused and
@@ -316,9 +317,10 @@ window has ended inside its hold and been logged, then reads `system.query_log` 
 window. It reads each system table on every replica of `LOOM_CH_CLUSTER`, and every replica
 must answer. A counted statement is one whose `log_comment` ends with `scan_slot`. Private
 work, such as a search over mirrored sources, logs the mark alone and, like work outside a
-request, no request id: its statements count in (b) and in the pin of (d), while the permits
-of (d) and the shapes of (e), which group statements by request, leave them out; (d) says
-how many.
+request, no request id. Its statements count in (b) and in the pin of (d). (d) reads the
+permits by request, so it leaves them out there and says how many. (e) records no shape of a
+caller with such statements, since that caller's requests' figures would miss them, and
+gives the caller's statements and their CPU instead.
 
 | Check                                    | What it reads                                                                                                                                                                    | Pass line                                                                                                                                              |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

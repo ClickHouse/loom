@@ -59,7 +59,10 @@ _sleep = asyncio.sleep  # the waits of the run; a test replaces it without patch
 # A statement of an org carries the quota key `<org>:<subject>`, or `<org>:` for a read the
 # org's callers share (server/auth/context.py); the tool's own statements carry none.
 _ORG = "splitByChar(':', quota_key)[1]"
+_SUBJECT = "substring(quota_key, position(quota_key, ':') + 1)"
 _OF_AN_ORG = "position(quota_key, ':') > 1"
+# A statement of an org `--org` names, or of any org when it names none.
+_OF_THE_ORGS = f"(empty({{orgs:Array(String)}}) OR has({{orgs:Array(String)}}, {_ORG}))"
 # A statement of a request has an initial query id `<request>:<n>:<nonce>`
 # (server/core/ch_request_cost.py). Private work and work outside a request name none.
 _NAMED = "position(initial_query_id, ':') > 0"
@@ -109,11 +112,11 @@ ORG_CPU_SQL = (
     "WHERE at >= {start_s:UInt32} AND at + {bucket:UInt32} <= {end_s:UInt32} "
     "GROUP BY org, at"
 )
-# The counted statements that ended in the window, by the max_threads each carried, and the
-# initial ones of them that name no request.
+# The counted statements that ended in the window on every replica, by the max_threads each
+# carried, and those of them that name no request.
 PINS_SQL = (
     "SELECT toUInt64OrZero(Settings['max_threads']) AS threads, count() AS statements, "
-    f"countIf(is_initial_query = 1 AND NOT {_NAMED}) AS unnamed "
+    f"countIf(NOT {_NAMED}) AS unnamed "
     f"FROM system.query_log WHERE {_ENDED_IN} AND {_COUNTED} GROUP BY threads"
 )
 # Each request's counted statements of the window, by operation and caller: their CPU on
@@ -123,14 +126,21 @@ SHAPES_SQL = (
     "SELECT op, subject, count() AS requests, sum(held_s) AS held_s, sum(cpu_s) AS cpu_s "
     "FROM (SELECT splitByChar(':', initial_query_id)[1] AS request, "
     "anyIf(splitByChar(' ', log_comment)[1], is_initial_query = 1) AS op, "
-    "any(substring(quota_key, position(quota_key, ':') + 1)) AS subject, "
-    f"sum({_CPU_S}) AS cpu_s, "
+    f"any({_SUBJECT}) AS subject, sum({_CPU_S}) AS cpu_s, "
     f"intervalLengthSumIf({_STARTED}, {_ENDED} + {{linger_s:Float64}}, is_initial_query = 1) "
     f"AS held_s FROM system.query_log WHERE {_ENDED_IN} AND {_COUNTED} AND {_OF_AN_ORG} "
-    f"AND {_NAMED} AND (empty({{orgs:Array(String)}}) OR has({{orgs:Array(String)}}, {_ORG})) "
+    f"AND {_NAMED} AND {_OF_THE_ORGS} "
     "GROUP BY request) GROUP BY op, subject ORDER BY held_s DESC LIMIT {shown:UInt32}"
 )
-STATEMENTS = (CLOCK_SQL, RUNNING_SQL, ORG_CPU_SQL, PINS_SQL, SHAPES_SQL)
+# Each caller's counted statements of the window that name no request, and their CPU on
+# every replica: private work, such as a search over mirrored sources, or work outside a
+# request. The shapes above leave them out.
+UNNAMED_SQL = (
+    f"SELECT {_SUBJECT} AS subject, countIf(is_initial_query = 1) AS statements, "
+    f"sum({_CPU_S}) AS cpu_s FROM system.query_log WHERE {_ENDED_IN} AND {_COUNTED} "
+    f"AND {_OF_AN_ORG} AND NOT {_NAMED} AND {_OF_THE_ORGS} GROUP BY subject"
+)
+STATEMENTS = (CLOCK_SQL, RUNNING_SQL, ORG_CPU_SQL, PINS_SQL, SHAPES_SQL, UNNAMED_SQL)
 # The pool rows held now in Postgres, by the org holding each.
 POOL_HELD_SQL = (
     "SELECT holder_org, count(*) AS held FROM loom.org_scan_slots "
@@ -212,9 +222,9 @@ class Watched(NamedTuple):
 class Ended(NamedTuple):
     """The counted statements that ended in the window."""
 
-    # by the max_threads each carried
+    # on every replica, by the max_threads each carried
     threads: dict[int, int]
-    # the initial ones that name no request
+    # those that name no request
     unnamed: int = 0
 
 
@@ -231,6 +241,13 @@ class Shape(NamedTuple):
     subject: str
     requests: int
     held_s: float
+    cpu_s: float
+
+
+class Unnamed(NamedTuple):
+    """A caller's counted statements that name no request."""
+
+    statements: int
     cpu_s: float
 
 
@@ -406,15 +423,26 @@ def check_pin(ended: Ended, watched: Watched, bounds: Bounds) -> Check:
 # (e)
 
 
-def record_shapes(shapes: Sequence[Shape]) -> Check:
-    """The CPU a held slot-second of each shape, recorded."""
-    lines = [
-        f"{s.op} as {s.subject or '(the org)'}: {s.requests:,} requests held "
-        f"{s.held_s:,.1f} slot-s and took {s.cpu_s:,.1f} CPU-s, "
-        f"{s.cpu_s / s.held_s:.2f} CPU a held slot-second"
-        for s in shapes
-        if s.held_s > 0
-    ]
+def record_shapes(shapes: Sequence[Shape], unnamed: Mapping[str, Unnamed]) -> Check:
+    """The CPU a held slot-second of each shape, recorded. A shape of a caller with counted
+    statements that name no request is not: its requests' figures miss them."""
+    lines = []
+    for s in shapes:
+        if s.held_s <= 0:
+            continue
+        caller = f"{s.op} as {s.subject or '(the org)'}"
+        if u := unnamed.get(s.subject):
+            lines.append(
+                f"{caller}: not recorded, {u.statements:,} counted statements of the caller "
+                f"took {u.cpu_s:,.1f} CPU-s and name no request (private work, such as a "
+                "search over mirrored sources, or work outside a request), so its requests' "
+                "figures miss them"
+            )
+            continue
+        lines.append(
+            f"{caller}: {s.requests:,} requests held {s.held_s:,.1f} slot-s and took "
+            f"{s.cpu_s:,.1f} CPU-s, {s.cpu_s / s.held_s:.2f} CPU a held slot-second"
+        )
     return Check(CHECK_SHAPES, RECORDED, lines or ["no counted request in the window"])
 
 
@@ -495,6 +523,13 @@ class Cell(ClusterReads):
             for r in self.rows(SHAPES_SQL, params)
         ]
 
+    def unnamed(self, start_s: float, end_s: float, *, orgs: Collection[str]) -> dict[str, Unnamed]:
+        params = {**window_params(start_s, end_s), "orgs": sorted(orgs)}
+        return {
+            str(r["subject"]): Unnamed(int(r["statements"]), float(r["cpu_s"]))
+            for r in self.rows(UNNAMED_SQL, params)
+        }
+
 
 async def pool_held(conn: Any) -> dict[str, int]:
     rows = await conn.fetch(POOL_HELD_SQL, scan_slots.POOL)
@@ -543,7 +578,10 @@ async def run(cell: Cell, *, minutes: int, orgs: Collection[str]) -> int:
         (CHECK_PIN, lambda: check_pin(cell.ended(start_s, end_s), watched, bounds)),
         (
             CHECK_SHAPES,
-            lambda: record_shapes(cell.shapes(start_s, end_s, linger_s=bounds.linger_s, orgs=orgs)),
+            lambda: record_shapes(
+                cell.shapes(start_s, end_s, linger_s=bounds.linger_s, orgs=orgs),
+                cell.unnamed(start_s, end_s, orgs=orgs),
+            ),
         ),
     ]
     verdicts = []

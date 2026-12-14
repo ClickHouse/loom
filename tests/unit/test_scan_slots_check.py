@@ -263,13 +263,31 @@ def test_shapes_are_recorded() -> None:
         ssc.Shape("memory.search", "noisy-default", 120, 60.0, 72.0),
         ssc.Shape("knowledge.search", "", 3, 0.0, 1.0),
     ]
-    check = ssc.record_shapes(shapes)
+    check = ssc.record_shapes(shapes, {})
     assert check.verdict == ssc.RECORDED
     assert check.lines == [
         "memory.search as noisy-default: 120 requests held 60.0 slot-s and took 72.0 CPU-s, "
         "1.20 CPU a held slot-second"
     ]
-    assert ssc.record_shapes([]).lines == ["no counted request in the window"]
+    assert ssc.record_shapes([], {}).lines == ["no counted request in the window"]
+
+
+def test_a_shape_of_a_caller_with_private_work_is_not_recorded() -> None:
+    # A search over mirrored sources runs as private work, which names no request: its
+    # requests keep only the reads before it, so their figure would be far too low.
+    shapes = [
+        ssc.Shape("knowledge.search", "alice", 1, 0.01, 0.0006),
+        ssc.Shape("memory.search", "bob", 4, 2.0, 3.0),
+    ]
+    check = ssc.record_shapes(shapes, {"alice": ssc.Unnamed(2, 12.0)})
+    assert check.verdict == ssc.RECORDED
+    assert check.lines == [
+        "knowledge.search as alice: not recorded, 2 counted statements of the caller took "
+        "12.0 CPU-s and name no request (private work, such as a search over mirrored "
+        "sources, or work outside a request), so its requests' figures miss them",
+        "memory.search as bob: 4 requests held 2.0 slot-s and took 3.0 CPU-s, 1.50 CPU a "
+        "held slot-second",
+    ]
 
 
 # The statements, on clickhouse-local over recorded rows
@@ -344,13 +362,18 @@ def test_the_pins_and_the_shapes_read_only_counted_statements() -> None:
         # a statement digest that quotes the mark is not the mark
         _logged(T0 + 3, T0 + 4, 7.0, comment="memory.search r1 x scan_slot y", query_id="r1:4:n"),
         _logged(T0 + 3, T0 + 4, 7.0, key="beta:bob", query_id="r9:1:n", threads="8"),
-        # private work: the mark alone and no request id
+        # private work: the mark alone and no request id, and its secondary query
         _logged(T0 + 5, T0 + 6, 4.0, comment="scan_slot", query_id="uuid-1", threads="1"),
+        _logged(
+            T0 + 5, T0 + 6, 1.5, comment="scan_slot", query_id="uuid-1", initial=0, threads="1"
+        ),
+        _logged(T0 + 5, T0 + 6, 9.0, key="beta:bob", comment="scan_slot", query_id="uuid-2"),
     ]
     window = ssc.window_params(T0, T0 + 60)
     pins = clickhouse_local.run(setup, _on_stub(ssc.PINS_SQL), window)
     got = sorted((int(r["threads"]), int(r["statements"]), int(r["unnamed"])) for r in pins)
-    assert got == [(1, 1, 1), (2, 4, 0), (8, 1, 0)]
+    # every replica's statements, the unnamed ones too
+    assert got == [(1, 2, 2), (2, 5, 1), (8, 1, 0)]
     params = {**window, "linger_s": 0.025, "orgs": ["acme"], "shown": ssc.SHOWN}
     shapes = clickhouse_local.run(setup, _on_stub(ssc.SHAPES_SQL), params)
     assert len(shapes) == 1
@@ -359,6 +382,11 @@ def test_the_pins_and_the_shapes_read_only_counted_statements() -> None:
     # r1 held [0, 1.525] and r2 [10, 10.225]
     assert round(float(shape["held_s"]), 3) == 1.75
     assert round(float(shape["cpu_s"]), 3) == 3.8
+    # the statements the shapes leave out, by caller: one statement on two replicas
+    unnamed = clickhouse_local.run(setup, _on_stub(ssc.UNNAMED_SQL), {**window, "orgs": ["acme"]})
+    assert [(r["subject"], int(r["statements"]), float(r["cpu_s"])) for r in unnamed] == [
+        ("alice", 1, 5.5)
+    ]
 
 
 @needs_clickhouse
@@ -466,6 +494,8 @@ class FakeCH:
                     }
                 ]
             )
+        if "GROUP BY subject" in sql:
+            return _Result([])
         raise AssertionError(f"unexpected statement: {sql}")
 
 
