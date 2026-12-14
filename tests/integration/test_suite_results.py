@@ -237,6 +237,8 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
         "config": CONFIG,
         "runner": "process:runner",
         "target_kind": "memory",
+        # the Postgres row's id, which a ClickHouse-authority write leaves empty
+        "id": "",
     }
 
     read = _results(url, admin, base, sha)
@@ -549,6 +551,8 @@ def test_results_for_a_document_revision_read_satisfied(
         "config": CONFIG,
         "runner": "process:runner",
         "target_kind": "document",
+        # the Postgres row's id, which a ClickHouse-authority write leaves empty
+        "id": "",
     }
 
     read = _document_results(url, admin, base, sha)

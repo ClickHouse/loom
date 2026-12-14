@@ -928,7 +928,7 @@
         "code_calibration_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass."
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp); a row from before the record is kept. One namespace a pass."
         },
         "code_calibration_interval_seconds": {
           "default": 3600,
@@ -1848,7 +1848,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run."
+          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths one ingest pass retires, with reconciliation on or off."
         },
         "code_reconcile_heal_reserve_share": {
           "default": 0.5,
@@ -1860,7 +1860,7 @@
         "code_reconcile_interval_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between reconciliation runs per namespace."
+          "description": "Seconds between reconciliation runs per namespace, and between the retirement scans of the paths an entry's rules refuse, which run with reconciliation on or off."
         },
         "code_reconcile_max_commits": {
           "default": 1000,
@@ -3405,6 +3405,13 @@
           "type": "number",
           "description": "Seconds the shared outbound HTTP clients (server/clients/_http.py: model and embedding APIs, GitHub, issuer discovery, provider checks) wait on a call that sets no timeout of its own. Read when a process builds the clients."
         },
+        "identity_index_reconcile_behind_interval_seconds": {
+          "default": 60,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the identity_index_reconcile worker waits, instead of its day, after a pass that stopped at its budget with orgs of the round left (1 to 3600)."
+        },
         "identity_provider": {
           "default": "",
           "enum": [
@@ -4305,7 +4312,7 @@
         "latency_budget_multiplier": {
           "default": 1.0,
           "type": "number",
-          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT and name-matching reads keep their clusters."
+          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable) and the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams."
         },
         "latency_budget_overrides": {
           "default": "",
@@ -6594,6 +6601,15 @@
           "default": "",
           "type": "string",
           "description": "Org that JIT-provisioned accounts are created in; required when `oidc_jit_provision` is on."
+        },
+        "oidc_jit_org_mode": {
+          "default": "fixed",
+          "enum": [
+            "fixed",
+            "personal"
+          ],
+          "type": "string",
+          "description": "Where a first platform sign-in lands: `fixed` in oidc_jit_org (with oidc_jit_provision on); `personal` in the org of the email's account, else in a new org of the person's own, found through the router's email-to-org index (docs/architecture/cells.md, \"Platform sign-in\"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL, LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc."
         },
         "oidc_jit_provision": {
           "default": false,

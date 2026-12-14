@@ -85,6 +85,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { codexRunLine } from "../lib/run-progress.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
@@ -104,7 +105,6 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
-  overBundleLine,
   ownsMcpEntry,
   primerBundleBudget,
   recallFollows,
@@ -113,6 +113,7 @@ import {
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
+  unfitBundleLine,
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
 import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
@@ -401,6 +402,11 @@ async function main() {
   }
   // A capture-review gap line is told once per token: marked once printed.
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
+  // Codex's MCP connection names no session: the agent is told its run's id.
+  const runLine =
+    client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
+      ? codexRunLine(sessionRunId(payload.session_id))
+      : "";
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -410,7 +416,7 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : ""],
+    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
@@ -775,12 +781,16 @@ async function localState(root, entry, forBundle) {
   }
 }
 
+// Below this, the bundle's read is not asked: it could not answer in time.
+const BUNDLE_READ_MIN_MS = 200;
+
 /** The primer bundle: once the files the checkout changed are told (`local`,
  *  the promise of localState), one `code.read` count of the repository's
  *  indexed files within `budget` tokens and, when they fit, one bundle of
- *  them, less those files. The sentence that says so when they do not fit;
- *  "" with no request where the changed files cannot be told, and for a
- *  request that fails or times out. */
+ *  them, less those files. The sentence that says why when they do not fit;
+ *  "" with no request where the changed files cannot be told, for a request
+ *  that fails or times out, and with no read when the count left under
+ *  BUNDLE_READ_MIN_MS of the one request bound both share. */
 async function primerBundle(token, entry, budget, local) {
   const { changed } = await local;
   if (!changed) return "";
@@ -791,10 +801,18 @@ async function primerBundle(token, entry, budget, local) {
     token_budget: budget,
     consumer: "claude-code-session-start",
   };
-  const count = await postBounded("code.read", { ...body, count_only: true }, { token, serverUrl });
+  // One bound for the count and the read: a slow server costs the bundle one.
+  const end = Date.now() + requestTimeoutMs();
+  const count = await postBounded(
+    "code.read",
+    { ...body, count_only: true },
+    { token, serverUrl, timeoutMs: end - Date.now() },
+  );
   if (!count?.counts) return "";
-  if (count.counts.fits !== true) return overBundleLine(count.counts.total_tokens);
-  const read = await postBounded("code.read", body, { token, serverUrl });
+  if (count.counts.fits !== true) return unfitBundleLine(count.counts);
+  const left = end - Date.now();
+  if (left < BUNDLE_READ_MIN_MS) return "";
+  const read = await postBounded("code.read", body, { token, serverUrl, timeoutMs: left });
   return bundleBlock(read?.bundle, changed);
 }
 

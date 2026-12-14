@@ -9,6 +9,7 @@ into the source map under the operator's JSON."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -889,16 +890,28 @@ async def test_rotate_changes_only_the_credential_and_keeps_the_mapping(_cfg, mo
 
 
 @pytest.mark.asyncio
-async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch) -> None:
+@pytest.mark.parametrize("state_down", [False, True], ids=["report-cleared", "state-down"])
+async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, state_down) -> None:
+    """A retired source's feed report is emptied, so a later source of the same name
+    starts without it; a state write that fails leaves the retirement whole."""
     ch = _cfg
     await handle_tracker_source_add(_add_input())
     deleted: list[str] = []
+    cleared: list[tuple[str, ...]] = []
 
     async def _delete(inp: Any) -> Any:
         deleted.append(inp.namespace)
         return type("O", (), {"deleted": True})()
 
+    async def _set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        if state_down:
+            raise RuntimeError("store down")
+        cleared.append((org, ns, key, value))
+
     monkeypatch.setattr("server.identity.app.namespace.handle_namespace_delete", _delete)
+    monkeypatch.setattr(
+        "server.code.app.reads.code_index", lambda: SimpleNamespace(set_state=_set_state)
+    )
     with pytest.raises(ValidationError) as ei:
         await handle_tracker_source_remove(
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="no")
@@ -919,6 +932,8 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch) -> N
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
         )
     assert ei.value.to_detail()["code"] == "NOT_A_SOURCE"
+    # One empty row, written by the remove that retired the source and by no other call.
+    assert cleared == ([] if state_down else [(ORG, "tracker-source:clickstack", "feed", "")])
     assert tracker_source_remove.audit and tracker_source_remove.idempotent
 
 

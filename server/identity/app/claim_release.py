@@ -19,7 +19,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import agents, aliases, machines, revocation, sso_links
+from server.auth import agents, aliases, identity_index, machines, revocation, sso_links
 from server.auth.sharing import is_collection
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
@@ -142,7 +142,9 @@ async def release_claim(
         raise
     if released is None:
         return None
-    out, cutoff = released
+    out, cutoff, email = released
+    # Outside the claim: the router call is no part of the account's change.
+    await identity_index.account_gone(email, org)
     if cutoff is not None:
         # Waited out like a bot replace or disable, so an exchange right after
         # is not refused as revoked; outside the claim, which is not held for it.
@@ -152,7 +154,9 @@ async def release_claim(
 
 async def _release(
     org: str, namespace: str, reason: str, actor_subject: str, ch: CHClient, rewritten: list[bool]
-) -> tuple[ClaimReleaseOutput, datetime | None] | None:
+) -> tuple[ClaimReleaseOutput, datetime | None, str] | None:
+    """The release under the account's claim: its answer, its bots' cutoff and the contact
+    email it cleared."""
     # SELECT * so the release row mirrors EVERY column forward: loom.namespaces is
     # ReplacingMergeTree(updated_at), and an omitted column would reset to its schema
     # default under FINAL (a restricted namespace would read back as standard).
@@ -253,7 +257,7 @@ async def _release(
         previous_owner=previous_owner,
         grants_revoked=grants_count,
     )
-    return out, cutoff
+    return out, cutoff, str(existing.get("contact_email") or "")
 
 
 def _agent_owner(row: dict[str, Any]) -> str:

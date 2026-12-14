@@ -96,6 +96,8 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
+_jit_orgs_created: Any = None
+_identity_index_skips: Any = None
 _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 
@@ -530,6 +532,7 @@ def _init_worker_instruments(meter: Any) -> None:
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
+    global _jit_orgs_created, _identity_index_skips
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -581,6 +584,20 @@ def _init_auth_instruments(meter: Any) -> None:
     _orgs_signed_up = meter.create_counter(
         name="loom.signup.orgs_created",
         description="Orgs a verified self-service sign-up created",
+        unit="1",
+    )
+    # The same view of platform sign-ins under oidc_jit_org_mode=personal.
+    _jit_orgs_created = meter.create_counter(
+        name="loom.signin.jit_orgs_created",
+        description="Personal orgs a first platform sign-in created",
+        unit="1",
+    )
+    _identity_index_skips = meter.create_counter(
+        name="loom.identity_index.posts_skipped",
+        description=(
+            "Posts to the router's email-to-org index that failed and were left to the"
+            " daily reconcile"
+        ),
         unit="1",
     )
 
@@ -656,6 +673,28 @@ def record_agent_provisioned(*, outcome: str) -> None:
         return
     try:
         _agents_provisioned.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_jit_org_created() -> None:
+    """One tick of `loom.signin.jit_orgs_created`. Never raises."""
+    if _jit_orgs_created is None:
+        return
+    try:
+        _jit_orgs_created.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_identity_index_skip() -> None:
+    """One tick of `loom.identity_index.posts_skipped`. Never raises."""
+    if _identity_index_skips is None:
+        return
+    try:
+        _identity_index_skips.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

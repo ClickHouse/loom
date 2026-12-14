@@ -193,9 +193,9 @@ leaves the run. A `namespace` erasure deletes both
 
 ## Before you start
 
-| Capability          | Needs                                               | Without it                                                                  |
-| ------------------- | --------------------------------------------------- | --------------------------------------------------------------------------- |
-| Live state of a run | A Loom token and a client that calls `run.progress` | A run that reports none reads `unknown` (`no_live_signal`) whatever its age |
+| Capability          | Needs                                                                                                                                   | Without it                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Live state of a run | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls | A run that reports none reads `unknown` (`no_live_signal`) whatever its age |
 
 ## Live state
 
@@ -283,8 +283,17 @@ the idle rule off. Loom reports a state; it never stops, reassigns or messages a
 
 ### Client coverage
 
-- A client that sends no `run.progress` reads `unknown`. The coding plugins begin and
-  complete their session's run and send no live state.
+- A client that sends no `run.progress` reads `unknown`.
+- The Claude Code plugin begins the session's run (`cc-<session_id>`) with the checkout's
+  repository, branch, `HEAD` and merge base, and reports its turn, its waits
+  (`permission`, `asked_in_session`), its last action and, at the turn's end, its branch,
+  `HEAD` and merge base; `doing`, the first sentence of the reply that ended the turn,
+  only where the namespace records conversations. A session off the record reports only
+  its turn and wait.
+- The Codex plugin does the same for its `cx-<session_id>` run, but reports no wait on a
+  question asked in the session: Codex has no event for it. An interrupted turn needs
+  Codex 0.150 or later.
+- Cline's hooks begin no run.
 - The Python SDK's `run.scope` reports an open turn as it enters, so its run reads
   `working` until it goes idle; `RunScope.progress(...)` reports more, and blocks in a
   `SyncAgent` scope.
@@ -1590,11 +1599,11 @@ names with `run.get` or [a link to a run](#a-link-to-a-run).
 
 One row an action, one column a surface. A cell that names no way to take the action says why.
 
-| Action                                                       | Op and fields                                                                                                                            | MCP                                                                                                | Python SDK                                          | TypeScript SDK             | CLI                      | Dashboard                                                    | Claude Code plugin                                                      | Codex plugin                                                            |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------- | -------------------------- | ------------------------ | ------------------------------------------------------------ | ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Begin a run with repository, branch, head, task and presence | `run.begin` with `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `presence`                                                      | `loom_run_begin` on the `atomic` toolset; `loom_op` with `op="run.begin"`; accepted but not listed | `RunClient.begin(...)`                              | `client.run.begin(...)`    | `loom call run.begin`    | None: a client opens its own run.                            | Begins the session's run at its first prompt, with none of these fields | Begins the session's run at its first prompt, with none of these fields |
-| Report live state and waits                                  | `run.progress` with `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id` | `loom_op` with `op="run.progress"`                                                                 | `RunClient.progress(...)`, `RunScope.progress(...)` | `client.run.progress(...)` | `loom call run.progress` | None: a client reports its own run.                          | None: the plugin sends no live state.                                   | None: the plugin sends no live state.                                   |
-| Read one run                                                 | `run.get` (`state`, `own`)                                                                                                               | `loom_run_get` on the `all` toolset; `loom_op` with `op="run.get"`                                 | `RunClient.get(...)`                                | `client.run.get(...)`      | `loom call run.get`      | The run's replay on the Runs page, which shows no live state | None: the plugin reads no run.                                          | None: the plugin reads no run.                                          |
+| Action                                                       | Op and fields                                                                                                                            | MCP                                                                                                | Python SDK                                          | TypeScript SDK             | CLI                      | Dashboard                                                    | Claude Code plugin                                                                                                                                                                                            | Codex plugin                                                                                                                    |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------- | -------------------------- | ------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Begin a run with repository, branch, head, task and presence | `run.begin` with `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `presence`                                                      | `loom_run_begin` on the `atomic` toolset; `loom_op` with `op="run.begin"`; accepted but not listed | `RunClient.begin(...)`                              | `client.run.begin(...)`    | `loom call run.begin`    | None: a client opens its own run.                            | Begins the session's run at its first prompt with `repo`, `branch`, `head_sha`, `base_commit` and `presence: off`; no `task_id`                                                                               | Begins the session's run at its first prompt with `repo`, `branch`, `head_sha`, `base_commit` and `presence: off`; no `task_id` |
+| Report live state and waits                                  | `run.progress` with `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id` | `loom_op` with `op="run.progress"`                                                                 | `RunClient.progress(...)`, `RunScope.progress(...)` | `client.run.progress(...)` | `loom call run.progress` | None: a client reports its own run.                          | Reports the turn at each prompt and Stop, `waiting` at a permission prompt or a question the agent asks, `last_action` after tool calls, `doing` where the namespace records conversations, with `signal_seq` | As Claude Code, with no wait on a question asked in the session                                                                 |
+| Read one run                                                 | `run.get` (`state`, `own`)                                                                                                               | `loom_run_get` on the `all` toolset; `loom_op` with `op="run.get"`                                 | `RunClient.get(...)`                                | `client.run.get(...)`      | `loom call run.get`      | The run's replay on the Runs page, which shows no live state | None: the plugin reads no run.                                                                                                                                                                                | None: the plugin reads no run.                                                                                                  |
 
 ## Operations
 

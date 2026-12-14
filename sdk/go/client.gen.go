@@ -650,11 +650,20 @@ type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 // CodeRepoRemoteBranchesOutput is the response from code.repo.remote_branches.
 type CodeRepoRemoteBranchesOutput = wire.CodeRepoRemoteBranchesOutput
 
+// CodeRepoRemoveAllInput is the request to code.repo.remove_all.
+type CodeRepoRemoveAllInput = wire.CodeRepoRemoveAllInput
+
+// CodeRepoRemoveAllOutput is the response from code.repo.remove_all.
+type CodeRepoRemoveAllOutput = wire.CodeRepoRemoveAllOutput
+
 // CodeRepoRemoveInput is the request to code.repo.remove.
 type CodeRepoRemoveInput = wire.CodeRepoRemoveInput
 
 // CodeRepoRemoveOutput is the response from code.repo.remove.
 type CodeRepoRemoveOutput = wire.CodeRepoRemoveOutput
+
+// CodeRepoRemoveRefused is a model used by Loom operations.
+type CodeRepoRemoveRefused = wire.CodeRepoRemoveRefused
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
 type CodeRepoSetAccessInput = wire.CodeRepoSetAccessInput
@@ -2201,6 +2210,9 @@ type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 // KnowledgeSourceAssignment is a model used by Loom operations.
 type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
 
+// KnowledgeSourceChannel is a model used by Loom operations.
+type KnowledgeSourceChannel = wire.KnowledgeSourceChannel
+
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
 type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
@@ -3305,6 +3317,9 @@ type Message = wire.Message
 // MineEntry is a model used by Loom operations.
 type MineEntry = wire.MineEntry
 
+// ModelCodeRepoRemoveOutput is a model used by Loom operations.
+type ModelCodeRepoRemoveOutput = wire.ModelCodeRepoRemoveOutput
+
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput = wire.ModelMemoryGetOutput
 
@@ -3967,6 +3982,9 @@ type ProposalPolicy = wire.ProposalPolicy
 
 // ProposalSource is a model used by Loom operations.
 type ProposalSource = wire.ProposalSource
+
+// ProtectedPrefixOut is a model used by Loom operations.
+type ProtectedPrefixOut = wire.ProtectedPrefixOut
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
@@ -6213,6 +6231,17 @@ func (s CodeService) RepoRemove(ctx context.Context, opts ...Option[CodeRepoRemo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoRemoveOutput](s.client, ctx, "code.repo.remove", in)
+}
+
+// RepoRemoveAll calls code.repo.remove_all.
+func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInput) (*CodeRepoRemoveAllOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoRemoveAllOutput](s.client, ctx, "code.repo.remove_all", in)
 }
 
 // RepoSetAccess calls code.repo.set_access.
@@ -12336,6 +12365,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.add_branch":                   {idempotent: false, readOnly: false},
 	"code.repo.remote_branches":              {idempotent: true, readOnly: true},
 	"code.repo.remove":                       {idempotent: true, readOnly: false},
+	"code.repo.remove_all":                   {idempotent: true, readOnly: false},
 	"code.repo.set_access":                   {idempotent: true, readOnly: false},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false},
@@ -12477,7 +12507,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reads":                        {idempotent: true, readOnly: true},
 	"knowledge.reports.evidence":             {idempotent: false, readOnly: false},
 	"knowledge.reports.get":                  {idempotent: true, readOnly: true},
-	"knowledge.reports.list":                 {idempotent: false, readOnly: false},
+	"knowledge.reports.list":                 {idempotent: true, readOnly: true},
 	"knowledge.reports.submit":               {idempotent: true, readOnly: false},
 	"knowledge.reports.update":               {idempotent: false, readOnly: false},
 	"knowledge.restore":                      {idempotent: true, readOnly: false},
@@ -12812,6 +12842,7 @@ var sessionContentOperations = map[string]bool{
 	"conversation.save_message": true,
 	"conversation.update":       true,
 	"cost.record_turns":         true,
+	"decision.record":           true,
 	"knowledge.search":          true,
 	"memory.append_batch":       true,
 	"memory.bulk_set":           true,

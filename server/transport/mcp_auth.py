@@ -33,6 +33,7 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
+from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
 from server.transport.mcp_config import (
     _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -360,11 +361,11 @@ def _oauth_challenge_header(request: Request) -> str:
     """`WWW-Authenticate` value pointing a native MCP connector at the
     protected-resource metadata, so it can discover the authorization server and
     start the browser OAuth sign-in. Same base as the discovery route
-    (`server.auth.oauth.resource_base`) so the advertised URL can't drift: on an org
-    host its own metadata, whichever host signs in for it."""
-    from server.auth.oauth import resource_base
+    (`server.auth.oauth.issuer`) so the advertised URL can't drift: on an org host its
+    own metadata."""
+    from server.auth.oauth import issuer
 
-    prm = f"{resource_base(request)}/.well-known/oauth-protected-resource"
+    prm = f"{issuer(request)}/.well-known/oauth-protected-resource"
     return f'Bearer resource_metadata="{prm}"'
 
 
@@ -528,9 +529,10 @@ async def _screen_tool_call(
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
 
-    # The resolution note is this call's: a batch runs its entries in one
-    # task, so the previous entry's would otherwise reach this result.
+    # The resolution note and the dropped namespace are this call's: a batch runs its
+    # entries in one task, so the previous entry's would otherwise reach this result.
     nr.RESOLVED.set(None)
+    SEARCH_NAMESPACE_DROPPED.set(False)
     params = req.get("params")
     args = params.get("arguments") if isinstance(params, dict) else None
     if not isinstance(params, dict) or not isinstance(args, dict):
@@ -540,11 +542,13 @@ async def _screen_tool_call(
     req_ns = present(args.get("namespace"))
     # loom_search addresses the caller's home and reads its own memory
     # namespaces (`server.auth.fanout`), so strip any namespace arg rather
-    # than reject the call, and let the handler run with defaults.
+    # than reject the call, and let the handler run with defaults. The answer
+    # names it in `ignored_args`, so the caller knows it searched elsewhere.
     tool_name = params.get("name")
     if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
         args.pop("namespace", None)
         req_ns = None
+        SEARCH_NAMESPACE_DROPPED.set(True)
 
     # The one cross-org rule (a token that wields platform_admin acts in any org).
     if req_org and not may_act_in_org(auth, req_org):

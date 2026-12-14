@@ -9,6 +9,7 @@ import { DECLARATION, observe } from "./lib/sessionProtection";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
+import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
 const KEY_TOKEN = "loom_token_v1";
@@ -776,6 +777,12 @@ export interface MemoryDetail extends FactScopeFields {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** The upstreams this memory rests on that changed after it was written or last
+   *  confirmed, newest first (at most 10); absent when none changed. */
+  upstream_changes?: UpstreamChange[];
+  upstream_changes_more?: number;
+  /** What the read fell back on or left out, each `source: effect (kind)`. */
+  degraded?: string[];
   /** The PRs and issues the memory's current text names, in repositories the caller may
    *  read; absent when there is none. */
   events?: EventRef[];
@@ -1466,8 +1473,14 @@ const CODE_REPOS_FIELDS = [
   "docs_namespace",
   "bound_trackers",
 ];
-export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
-  const r = await post<{ repos: CodeRepoSummary[] }>(
+/** `code.repos` as the Repositories page reads it: the rows, and whether the page adds and
+ *  retires repositories on this deployment (`self_service`; a server before the field
+ *  sends none, read as on). */
+export async function codeRepos(
+  org: string,
+  opts: RequestOpts = {},
+): Promise<{ repos: CodeRepoSummary[]; self_service?: boolean }> {
+  return post<{ repos: CodeRepoSummary[]; self_service?: boolean }>(
     "/v1/code.repos",
     {
       org,
@@ -1475,7 +1488,10 @@ export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promis
     },
     opts.signal,
   );
-  return r.repos;
+}
+
+export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
+  return (await codeRepos(org, opts)).repos;
 }
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {

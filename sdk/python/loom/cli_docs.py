@@ -4,6 +4,7 @@
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
   loom docs grep -i 'token validation' docs/
+  loom docs search 'token validation' --since 2026-12-01
   loom docs stale --repo widgets
   loom docs covering src/auth/token.ts
   loom docs covering --changed
@@ -21,10 +22,10 @@ repository; with neither `--namespace` nor `--repo`, a file of the current check
 that repository's document when the checkout's origin is a repository this server
 indexes.
 
-Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, a
-declined prompt, a section not confirmed), 2 when it could not run: a usage error, no
-terminal for what a person must do, a refusal of the server, a server out of reach, an
-unknown target, or a field or an operation the server does not support.
+Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, no
+passage, a declined prompt, a section not confirmed), 2 when it could not run: a usage
+error, no terminal for what a person must do, a refusal of the server, a server out of
+reach, an unknown target, or a field or an operation the server does not support.
 """
 
 from __future__ import annotations
@@ -49,13 +50,16 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
-# Every string a `loom docs` command prints of its own, by key.
+# Every string a `loom docs` command prints of its own, by key; `loom call` prints
+# `cli.no_terminal` and `cli.declined` too.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
+    # One line a field of a refused request, under the refusal.
+    "cli.refused_field": "  {where}: {message}",
+    # What a command refuses before it sends a request.
+    "cli.usage": "loom docs {cmd}: {message}",
     "cli.not_supported": "this server does not support {field}; nothing was {what}",
-    "cli.no_terminal": (
-        "loom docs {cmd}: a person must run this in their own terminal; agents: tell the user"
-    ),
+    "cli.no_terminal": "{cmd}: a person must run this in their own terminal; agents: tell the user",
     "cli.declined": "nothing was changed",
     "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
     "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
@@ -182,6 +186,51 @@ CLI_TEXT: Mapping[str, str] = {
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
     ),
+    "cli.search.live_sources": (
+        "live_sources is not read here: loom call knowledge.search prints the live section"
+    ),
+    "cli.search.where_revision": "revision {n}",
+    "cli.search.where_from": "from {name}",
+    "cli.search.where_recorded": "recorded {at}",
+    "cli.search.where_key": "key {path}",
+    "cli.search.where_page": "page {n}",
+    "cli.search.where_pages": "pages {a}-{b}",
+    "cli.search.where_slide": "slide {n}",
+    "cli.search.where_slides": "slides {a}-{b}",
+    "cli.search.where_row": "row {n}",
+    "cli.search.where_rows": "rows {a}-{b}",
+    "cli.search.where_line": "line {n}",
+    "cli.search.where_lines": "lines {a}-{b}",
+    "cli.search.and": " and ",
+    "cli.search.scores": "score {score}  similarity {similarity}",
+    "cli.search.score_lexical": "lexical {score}",
+    "cli.search.score_keys": "keys {keys}",
+    "cli.search.score_folded": "folded {n}",
+    "cli.search.score_noise": "noise",
+    "cli.search.not_scored": "not scored: ordered by date",
+    "cli.search.ranked": "ranked by: {parts}",
+    "cli.search.ranked_recent": "ranked by: date, newest first",
+    "cli.search.vector": "vector search {methods}",
+    "cli.search.vector_scanned": "vector search {methods} ({reasons})",
+    "cli.search.method.hnsw": "hnsw index",
+    "cli.search.method.brute_force": "brute force",
+    # Why a search ranked an indexed namespace by the exact scan, by the server's word.
+    "cli.search.skip.building": "index building",
+    "cli.search.skip.merging": "index merging",
+    "cli.search.skip.filtered": "filtered search",
+    "cli.search.skip.page_size": "large page",
+    "cli.search.skip.requested": "brute force requested",
+    "cli.search.skip.unverified": "index not verified",
+    "cli.search.skip.failed": "index failed",
+    "cli.search.lexical": "lexical search {methods}",
+    "cli.search.reranked": "reranked by {name}",
+    "cli.search.tie": (
+        "more passages matched the words equally than the page holds, so the closest in "
+        "meaning are shown"
+    ),
+    "cli.search.not_searched": "not searched: {names}; name one with --namespace to search it",
+    "cli.search.not_searched_more": " and {n} more",
+    "cli.search.more": "more: --cursor {cursor}",
     "cli.hidden.counts": "{namespace}: {n} not checked ({m} with a stored original, {k} without)",
     "cli.hidden.effect": (
         "With --apply each document with a stored original is re-extracted from it. One "
@@ -309,11 +358,12 @@ def add_parser(sub: Any) -> None:
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
+        cli_docs_search,
     )
 
     p = sub.add_parser(
         "docs",
-        help="Loom's documents from a terminal with the stored session "
+        help="read and search Loom's documents with the stored session "
         "(`loom knowledge` runs on the server host)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -335,6 +385,7 @@ def add_parser(sub: Any) -> None:
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
     cli_docs_files.add_grep_parser(actions, common)
+    cli_docs_search.add_search_parser(actions, common)
     cli_docs_marks.add_stale_parser(actions, common)
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
@@ -381,6 +432,55 @@ def _add_enable_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     )
 
 
+def add_filter_options(p: argparse.ArgumentParser, what: str) -> None:
+    """The tag and date filters `search` and `ls` share; `what` is what a tag keeps. Each
+    flag takes one value, so a word after it is never read as a second one."""
+    tags = p.add_mutually_exclusive_group()
+    tags.add_argument(
+        "--tag",
+        action="append",
+        metavar="T",
+        help=f"only {what} that carry this tag (repeatable: any of them)",
+    )
+    tags.add_argument(
+        "--all-tags",
+        action="append",
+        metavar="T",
+        help=f"only {what} that carry this tag (repeatable: every one of them)",
+    )
+    p.add_argument(
+        "--since",
+        metavar="DATE",
+        help="only documents dated at or after DATE: a day (YYYY-MM-DD, in UTC) or ISO 8601 "
+        "with an offset",
+    )
+    p.add_argument("--until", metavar="DATE", help="only documents dated at or before DATE")
+
+
+def filter_fields(args: argparse.Namespace) -> dict[str, Any]:
+    """The operation's fields for the flags of `add_filter_options` that were given."""
+    fields: dict[str, Any] = {}
+    if args.tag:
+        fields["tags"] = list(args.tag)
+    if args.all_tags:
+        fields["tags"] = list(args.all_tags)
+        fields["tags_every"] = True
+    if args.since is not None:
+        fields["since"] = day_bound(args.since)
+    if args.until is not None:
+        fields["until"] = day_bound(args.until, end=True)
+    return fields
+
+
+def day_bound(text: str, *, end: bool = False) -> str:
+    """A day (`YYYY-MM-DD`) as its first second in UTC, or its last with `end`, which is
+    the instant a date filter compares to; any other text as typed, for the server to
+    judge."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return text
+    return f"{text}T23:59:59Z" if end else f"{text}T00:00:00Z"
+
+
 def positive(text: str) -> int:
     """An argument that counts something: 1 or more."""
     value = int(text)
@@ -397,12 +497,14 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
+        cli_docs_search,
     )
 
     commands: dict[str, tuple[Runner, Done]] = {
         "ls": (cli_docs_files.run_ls, "listed"),
         "cat": (cli_docs_files.run_cat, "printed"),
         "grep": (cli_docs_files.run_grep, "searched"),
+        "search": (cli_docs_search.run_search, "printed"),
         "stale": (cli_docs_marks.run_stale, "listed"),
         "confirm": (cli_docs_marks.run_confirm, "changed"),
         "covering": (cli_docs_covering.run_covering, "listed"),
@@ -474,10 +576,15 @@ def say_text(args: argparse.Namespace, key: str, /, **fields: object) -> None:
 
 def fail(cmd: str, err: LoomError) -> int:
     """Print a refusal of the server, or why it could not be reached, with its reason (the
-    error code when it names none); exit 2."""
+    error code when it names none), then each field a refused request names with what
+    is wrong with it; exit 2."""
     message = err.detail.get("message") or str(err)
     reason = err.detail.get("reason") or err.code
     warn("cli.refused", cmd=cmd, message=message, reason=reason)
+    for named in err.detail.get("errors") or []:
+        if isinstance(named, Mapping):
+            where = ".".join(str(part) for part in named.get("loc") or [])
+            warn("cli.refused_field", where=where, message=named.get("msg") or "")
     return EXIT_FAILED
 
 
@@ -511,7 +618,7 @@ def confirm_on_terminal(prompt: str) -> bool:
 
 def need_terminal(cmd: str) -> int:
     """Refuse what only a person at a terminal may do; exit 2."""
-    warn("cli.no_terminal", cmd=cmd)
+    warn("cli.no_terminal", cmd=f"loom docs {cmd}")
     return EXIT_FAILED
 
 

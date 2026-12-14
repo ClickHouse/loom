@@ -176,4 +176,5 @@ SCENARIO = Scenario(
     write=_write,
     checks={"exact": _exact, "search": _search, "ask": _ask},
     commands=frozenset({"search"}),
+    erases_a_user=True,
 )

@@ -1593,7 +1593,7 @@ What a Git remote shows before anything is written — every branch with its hea
 
 ## `code.repo.remove`
 
-Retire a repository index a person added.
+Retire a repository index.
 
 `POST /v1/code.repo.remove` · MCP `loom_code_repo_remove` · role `admin` · idempotent · audited
 
@@ -1609,12 +1609,32 @@ Retire a repository index a person added.
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `repo` | `str` | The retired index's GitHub owner/name. |
 | `branch` | `str` | The branch the retired index followed. |
-| `registry_deactivated` | `bool` | True when the registry row went inactive by this call. |
+| `registry_deactivated` | `bool` | True when the registry row went inactive by this call, or an operator entry's retirement was recorded. |
 | `directory_deactivated` | `bool` | True when the namespace's directory row was deleted. |
 | `purged_tables` | `int` | How many code tables keyed by the namespace the erasure saga purges. |
 | `erasure_id` | `str` | The erasure saga that purges them — follow it with erasure.status; erasure_recovery resumes it. |
 | `mirror_removed` | `bool` | True when the bare mirror was deleted because no other branch of the repository uses it. |
 | `sources_deactivated` | `list[str]` | The document sources registered on the namespace (knowledge.source.add), now inactive with their credentials cleared. |
+
+## `code.repo.remove_all`
+
+Retire the listed `namespaces`, branches of one repository, in one call.
+
+`POST /v1/code.repo.remove_all` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | Any branch of the repository: the ADMIN check runs on it first, and when it is listed it is retired last, so a retry still has its anchor. |
+| `confirm` | `str` | `''` | Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED. |
+| `namespaces` | `list[str]` | required | The branch indexes to retire, as the confirmation named them; nothing else is retired. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `repo` | `str` | The retired repository's owner/name. |
+| `removed` | `list[CodeRepoRemoveOutput]` | One entry per retired branch, as `code.repo.remove` answers it. |
+| `refused` | `list[CodeRepoRemoveRefused]` | The listed namespaces that were not retired, or retired and not erased (`retired`), with why. |
 
 ## `code.repo.set_access`
 
@@ -1771,6 +1791,7 @@ List readable repositories and permitted request-only or adoption metadata.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `repos` | `list[CodeRepoSummary]` | Readable entries and permitted request-only or adoption metadata, narrowed to the `repo` / `repos` match when either was given; [] when none. |
+| `self_service` | `bool` | Whether this deployment adds and retires repositories from the page (LOOM_CODE_SELF_SERVICE_ENABLED). |
 
 ## `code.review_brief`
 

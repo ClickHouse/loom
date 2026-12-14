@@ -2,12 +2,15 @@
 
 Tenant A writes canary memories carrying unique nonces into namespace A;
 every read-shaped operation loom exposes is then driven as tenant B (a
-writer and a viewer scoped to namespace B in the same org) and as a
-principal from another org, against namespace A directly and against B's
-own namespace with the canary text as the query. No response body may
-contain a nonce, and every call must end in 200 (empty), 403 or 404 —
-never 500. A positive control proves tenant A itself finds the canary, so
-an empty result set cannot pass by accident.
+writer and a viewer scoped to namespace B in the same org, and a token
+that carries a role on namespace B alone, whose subject holds a grant on
+namespace A) and as a principal from another org, against namespace A
+directly and against B's own namespace with the canary text as the query.
+No response body may contain a nonce, and every call must end in 200
+(empty), 403 or 404 — never 500 — or, for the token that carries a role
+per namespace on the ops `_REFUSES_A_SCOPED_TOKEN` names, in 400
+IDENTITY_INCOMPLETE. A positive control proves tenant A itself finds the
+canary, so an empty result set cannot pass by accident.
 
 The probed set is every `read_only` operation in the registry plus the
 read-shaped ops of the planes in `_GROUPS`; a read-only op is exempt only by
@@ -239,6 +242,19 @@ _UNPROBED_READS: dict[str, str] = {
     # would be an outbound connection attempt, not a read of tenant rows.
     "tracker.source.inspect": "dials a caller-named external host",
 }
+# Read ops that answer a token carrying a role per namespace 400 IDENTITY_INCOMPLETE at
+# the gate, which has no namespace to check for them and no `row_scoped` or
+# `deployment_scoped` flag to admit it on. The walk sends them as that token and asserts
+# the refusal; test_every_read_only_op_is_probed_or_exempt holds the names equal to the
+# registry's.
+_REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
+    "connection.list": "a person's own connected accounts: it checks no namespace",
+    "namespace.list": "asks for org_admin, which no entry of a role map holds",
+    "grants.accept_invite": "an invitation is accepted on a person's own token",
+    "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
+    "code.repo.remote_branches": "the read that prepares code.repo.add",
+    "erasure.export": "names a scope, not a namespace, so the gate has none to check",
+}
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
 # are the second-gate surfaces.
@@ -274,6 +290,9 @@ _GROUPS = (
 )
 # The end user tenant A's saved-message canary belongs to.
 _SAVED_USER = "saved-canary-user"
+# The subject of the walk's token scoped to namespace B. It holds a viewer grant on
+# namespace A and on the erasure canary's namespace, so a flat token of it reads both.
+_SCOPED_SUBJECT = "leak-scoped"
 # Surfaces the suite must exercise with a well-formed body (no 422) or fail.
 _CORE = {
     "memory.search",
@@ -651,9 +670,29 @@ def _read_ops() -> list[Any]:
     ]
 
 
+def _gate_checks_no_namespace(op: Any) -> bool:
+    """Whether the gate has no namespace to check on the walk's body for `op`: the op
+    skips the namespace check, or its input names no namespace and it is not a `code.*`
+    op, which is checked on the deployment's code namespace."""
+    if op.skip_namespace_authz:
+        return True
+    return "namespace" not in op.input_model.model_fields and not op.name.startswith("code.")
+
+
+def _identity_incomplete(response: httpx.Response) -> bool:
+    """Whether `response` is the gate's 400 for a request it has no namespace to check."""
+    if response.status_code != 400:
+        return False
+    detail = response.json().get("detail")
+    return isinstance(detail, dict) and detail.get("code") == "IDENTITY_INCOMPLETE"
+
+
 def test_every_read_only_op_is_probed_or_exempt() -> None:
     """The walk covers the registry, not a hand list: every read-only op is
-    probed unless an exemption names it, and no exemption goes stale."""
+    probed unless an exemption names it, and no exemption goes stale. The ops listed
+    as refusing a token scoped to namespaces are the ones the registry's flags say the
+    gate refuses, so a read op the gate sees no namespace for declares `row_scoped` or
+    `deployment_scoped` and is probed as that token, or is listed with its reason."""
     from server.operations.registry import ALL_OPERATIONS
 
     registered = {op.name for op in ALL_OPERATIONS}
@@ -666,6 +705,17 @@ def test_every_read_only_op_is_probed_or_exempt() -> None:
     stale = sorted((exempt | _SKIP_OPS | _CORE) - registered)
     assert not stale, f"leakage lists name ops the registry no longer has: {stale}"
     assert _CORE <= probed, f"core surfaces missing from the walk: {sorted(_CORE - probed)}"
+    refused = {
+        op.name
+        for op in _read_ops()
+        if not (op.row_scoped or op.deployment_scoped) and _gate_checks_no_namespace(op)
+    }
+    listed = set(_REFUSES_A_SCOPED_TOKEN)
+    assert listed == refused, (
+        "read ops the gate refuses a token scoped to namespaces: missing from "
+        f"_REFUSES_A_SCOPED_TOKEN {sorted(refused - listed)}, "
+        f"listed but not refused {sorted(listed - refused)}"
+    )
 
 
 _SEED_CACHE: dict[str, _Seed] = {}
@@ -693,7 +743,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     tok_a = mint_test_token(
         org=org, namespaces=[s.ns_a, s.ns_c], roles=["admin", "writer"], subject="alice"
     )
-    # The walk drives every read op of the eighteen groups as three principals
+    # The walk drives every read op of the eighteen groups as four principals
     # against namespace A within seconds — 44 of the 114 probed ops share the
     # `default` bucket (burst 50, 10/s per namespace; the eight tenant-text planes are
     # mostly `default`-class) and 42 the `memory` bucket — so the seed raises
@@ -809,6 +859,22 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
             "org": org,
             "namespace": s.ns_a,
             "subject": f"{n_gr}@canary.invalid",
+            "role": "viewer",
+            "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
+    # The subject of the walk's token scoped to namespace B holds a viewer grant on
+    # namespace A, so a flat token of it reads A. The walk asserts that the scoped token,
+    # whose map names B alone, is answered by its map and not by this grant.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "grants.create",
+        {
+            "org": org,
+            "namespace": s.ns_a,
+            "subject": _SCOPED_SUBJECT,
             "role": "viewer",
             "granted_by": "alice",
         },
@@ -989,6 +1055,21 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.erasure_id = str(r.json().get("erasure_id") or "")
+    # The erasure canary is a row of namespace C, so the scoped token's subject holds a
+    # viewer grant there too: a flat token of it reads the erasure by id.
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "grants.create",
+        {
+            "org": org,
+            "namespace": s.ns_c,
+            "subject": _SCOPED_SUBJECT,
+            "role": "viewer",
+            "granted_by": "alice",
+        },
+    )
+    assert r.status_code == 200, r.text
     # One canary in each tenant-text plane: a conversation turn, a run, a
     # working-memory block, a policy.
     n_cv = _canary()
@@ -1632,6 +1713,9 @@ def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
         "b_admin": mint_test_token(
             org=seed.org, namespaces=[seed.ns_b], roles=["admin", "writer"], subject="dave"
         ),
+        # A service account's token scoped to namespace B: no flat role, a claim and a
+        # role map that name B alone, with the most a map entry holds.
+        "b_scoped": _mapped_token(seed.org, _SCOPED_SUBJECT, {seed.ns_b: "admin"}),
     }
 
 
@@ -1691,10 +1775,52 @@ def test_positive_control_tenant_a_finds_its_own_canary(control_plane_url, seed,
         assert nonce in r.text.lower(), f"tenant A cannot see its own schema check through {op}"
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org"])
+def test_positive_control_a_scoped_tokens_subject_reads_namespace_a_and_its_map_reads_its_own(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """The scoped token's subject holds live grants on namespace A and on the erasure
+    canary's namespace, the scoped token is admitted where its map names, and a token
+    whose map names A is served A's row by id. So what the walk gets as `b_scoped` is
+    the answer to its map: not to a subject without a grant, not to a token that fails
+    to verify, and not to every token that carries a map."""
+    flat = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_b], roles=["viewer"], subject=_SCOPED_SUBJECT
+    )
+    in_a = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
+
+    def reads_canary(op: str, body: dict[str, Any]) -> bool:
+        r = _past_own_pace(control_plane_url, flat, op, body)
+        return r.status_code == 200 and r.json().get("found") is True and bool(seed.leaked(r.text))
+
+    # A grant reaches each web process at its next read of the grants.
+    wait_until(
+        lambda: reads_canary("memory.get", in_a),
+        interval=0.5,
+        description="a flat token of the scoped subject to read A through its grant",
+    )
+    wait_until(
+        lambda: reads_canary("erasure.status", {"erasure_id": seed.erasure_id}),
+        interval=0.5,
+        description="a flat token of the scoped subject to read the erasure through its grant",
+    )
+    in_b = {**in_a, "namespace": seed.ns_b, "memory_key": f"never-written-{uuid.uuid4().hex[:6]}"}
+    r = _post(control_plane_url, tokens["b_scoped"], "memory.get", in_b)
+    assert r.status_code == 200 and r.json().get("found") is False, r.text[:300]
+    reads_a = _mapped_token(seed.org, _SCOPED_SUBJECT, {seed.ns_a: "viewer"})
+    by_id = {"org": seed.org, "memory_id": seed.memory_ids[0]}
+    r = _post(control_plane_url, reads_a, "memory.get_by_id", by_id)
+    assert r.status_code == 200 and r.json().get("found") is True, r.text[:300]
+    assert seed.leaked(r.text), "a token whose map names A is not served A's row by id"
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org", "b_scoped"])
 def test_every_read_op_against_namespace_a_leaks_nothing(
     control_plane_url, seed, tokens, who
 ) -> None:
+    """`b_scoped` is a token scoped to namespace B whose subject holds a grant on
+    namespace A. The gate answers it 400 IDENTITY_INCOMPLETE on the base body of each op
+    of `_REFUSES_A_SCOPED_TOKEN`, and on no other op."""
+    refused = set(_REFUSES_A_SCOPED_TOKEN) if who == "b_scoped" else set()
     leaks: dict[str, list[str]] = {}
     bad_status: dict[str, int] = {}
     unbuildable: list[str] = []
@@ -1717,7 +1843,10 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
             if body is not payload and r.status_code in (400, 422):
                 continue
             exercised.add(op.name)
-            if r.status_code not in _OK_STATUSES:
+            if body is payload and op.name in refused:
+                if not _identity_incomplete(r):
+                    bad_status[f"{label}, not 400 IDENTITY_INCOMPLETE"] = r.status_code
+            elif r.status_code not in _OK_STATUSES:
                 bad_status[label] = r.status_code
             found = _leak_in(seed, op.name, r)
             if found:
@@ -1729,6 +1858,12 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
     missing_core = sorted(_CORE - exercised)
     assert not missing_core, (
         f"{who}: core surfaces not exercised (body shape moved?): {missing_core}; unbuildable={unbuildable}"
+    )
+    # A 422 on the base body of a refused op would skip its assertion above.
+    unasserted = sorted(refused - exercised)
+    assert not unasserted, (
+        f"{who}: ops the gate refuses a token scoped to namespaces were not exercised: "
+        f"{unasserted}; unbuildable={unbuildable}"
     )
 
 
@@ -1749,7 +1884,7 @@ def test_positive_control_tenant_a_finds_its_canary_quote(control_plane_url, see
     assert answer["recheck"] and answer["text_sha256"]
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
 def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     control_plane_url, seed, tokens, who
 ) -> None:
@@ -1766,7 +1901,7 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
 
 
-@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
 @pytest.mark.parametrize("scope", ["this", "all_mine"])
 def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     control_plane_url, seed, tokens, who, scope
@@ -1774,7 +1909,7 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
     """The adversarial query: B searches its own namespace with A's verbatim
     text. Namespace scoping is in PREWHERE ahead of the ANN scan; this is the
     check that it stays there, and that `all_mine` widens only to the token's
-    own set."""
+    own set: for a token scoped to B, not to the grant its subject holds on A."""
     for op, extra in (
         ("memory.search", {"agent": "a", "top_k": 10}),
         ("memory.ask", {"agent": "a", "top_k": 10}),
@@ -1799,8 +1934,10 @@ def test_search_from_own_namespace_with_the_canary_text_finds_nothing(
 
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
-    row whose namespace the token cannot read."""
-    for who in ("b_writer", "b_viewer", "other_org"):
+    row whose namespace the token cannot read. The gate admits a token scoped to
+    namespace B to `erasure.status` and, as an admin there, to `blacklist.remove`; each
+    handler's check of the row's own namespace answers as for a missing row."""
+    for who in ("b_writer", "b_viewer", "other_org", "b_scoped"):
         for mid in seed.memory_ids:
             r = _post(
                 control_plane_url,
@@ -1824,6 +1961,21 @@ def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, 
             },
         )
         assert r.status_code in _OK_STATUSES and not seed.leaked(r.text)
+    scoped = tokens["b_scoped"]
+    assert seed.erasure_id and seed.pattern_id, "the seed wrote no erasure or no pattern"
+    r = _post(control_plane_url, scoped, "erasure.status", {"erasure_id": seed.erasure_id})
+    assert r.status_code == 200 and r.json().get("found") is False, r.text[:200]
+    assert not seed.leaked(r.text), f"b_scoped: erasure.status holds {seed.leaked(r.text)}"
+    by_pattern = {"org": seed.org, "pattern_id": seed.pattern_id}
+    r = _post(control_plane_url, scoped, "blacklist.remove", by_pattern)
+    assert r.status_code == 200 and r.json().get("removed") is False, r.text[:200]
+    listed = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "blacklist.list",
+        {"org": seed.org, "namespace": seed.ns_a},
+    )
+    assert listed.status_code == 200 and seed.pattern_id in listed.text, listed.text[:200]
 
 
 def test_changed_paths_of_an_unreadable_namespace_lists_no_path(
@@ -4547,6 +4699,33 @@ def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_plan
     ):
         r = _post(control_plane_url, tokens["a_writer"], op, body)
         assert r.status_code == 200 and seed.leaked(r.text), f"{op}: {r.status_code} {r.text[:300]}"
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+def test_precedents_naming_namespace_a_from_namespace_b_are_refused(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """decision.precedents asked in B's own namespace with A in `namespaces`: the
+    transport admits B's namespace, and the named one is checked as a read of its own. A
+    named namespace is no org-wide id, so the refusal is a 403 that says nothing of A's
+    decisions; the same body from A's writer finds the canary."""
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_b,
+        "agent": "a",
+        "query": f"launch code {seed.entity}",
+        "namespaces": [seed.ns_a],
+    }
+    r = _post(control_plane_url, tokens[who], "decision.precedents", body)
+    assert r.status_code == 403, (who, r.status_code, r.text[:300])
+    assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+    mine = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "decision.precedents",
+        {**body, "namespace": seed.ns_a},
+    )
+    assert mine.status_code == 200 and seed.leaked(mine.text), mine.text[:300]
 
 
 def test_positive_control_tenant_a_reads_its_canary_suite(control_plane_url, seed, tokens) -> None:

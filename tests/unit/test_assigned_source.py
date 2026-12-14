@@ -257,7 +257,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
             raise cleanup.leases.LeaseBusy(name)
         yield
 
-    async def bulk_delete(input: Any) -> None:
+    async def bulk_delete(input: Any, **_: Any) -> None:
         fake.pages.append(list(input.source_uris))
         for uri in input.source_uris:
             del fake.documents[uri]
@@ -942,7 +942,7 @@ def test_a_removal_whose_retirement_fails_answers_what_is_still_live(
         raise cleanup.leases.LeaseUnavailable("the lease store did not answer")
         yield
 
-    async def no_page(input: Any) -> None:
+    async def no_page(input: Any, **_: Any) -> None:
         raise RuntimeError("the statement failed")
 
     if failing == "lease":
@@ -1130,7 +1130,7 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     # The retirement tombstones exactly what that read answers.
     pages: list[list[str]] = []
 
-    async def bulk_delete(input: Any) -> None:
+    async def bulk_delete(input: Any, **_: Any) -> None:
         pages.append(list(input.source_uris))
 
     async def audit_emit(event: str, **row: Any) -> str:

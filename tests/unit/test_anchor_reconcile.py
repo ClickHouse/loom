@@ -1,23 +1,24 @@
 """The reconcile leg's paging: a pass pages each org until its cycle ends, an org's first
-cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests the org
-and starts its probe where the cycle started, focus items are split, served and deleted,
-and claim waves are bounded by count and by text and share their reads; a wave's
-re-parse links its documents' frontmatter replaces.
+cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests the
+org and starts its probe where the cycle started, focus items are split, served and
+deleted, and claim waves are bounded by count, by text and by plan concurrency and share
+their reads; a wave's re-parse links its documents' frontmatter replaces.
 
 A defect these fail on: a pass that reads one page of an org with pages left (a large
 org's backfill then takes days), a first cycle that reaches repository documents last
 (their baselines start hours late), a cursor left on the trunk phase after it ended, an
-org that pages again at once after a quiet cycle, a probe that walks the org's documents
-from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
-an erasure's focus that binds every address in one list, focus items served past the
-pass's budget, a setter's item served from rules a replica has not seen yet, a wave that
-reads more than 32 MiB of text, a wave whose plans each read their own parse record and
-targets, a document that fails to plan without the pass counting the failure, an org's
-failure that stops the other orgs or leaves its text out of the log, a document parsed
-before frontmatter links whose `replaces` never gets its edge, or whose key an older
-build's edit dropped keeping its edge, a replaced document whose marks stay open, a
-worker that links another namespace's document, a failed links plan that writes the
-records anyway, and a failed close of the replaced documents' marks that loses the
+org that pages again before its configured rest ends after a quiet cycle, a probe that
+walks the org's documents from the oldest, a focus item that names more than 1,000
+documents or outlives its pass, an erasure's focus that binds every address in one list,
+focus items served past the pass's budget, a setter's item served from rules a replica
+has not seen yet, a wave that reads more than 32 MiB of text, a wave that plans more
+documents at once than its concurrency setting, a wave whose plans each read their own
+parse record and targets, a document that fails to plan without the pass counting the
+failure, an org's failure that stops the other orgs or leaves its text out of the log, a
+document parsed before frontmatter links whose `replaces` never gets its edge, or whose
+key an older build's edit dropped keeping its edge, a replaced document whose marks stay
+open, a worker that links another namespace's document, a failed links plan that writes
+the records anyway, and a failed close of the replaced documents' marks that loses the
 wave's counts."""
 
 from __future__ import annotations
@@ -221,6 +222,9 @@ async def test_an_org_that_fails_joins_the_errors_by_kind_and_the_next_org_is_se
 async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = datetime(2026, 11, 2)
+    monkeypatch.setattr(settings, "code_doc_anchors_reconcile_cycle_seconds", 900)
+    monkeypatch.setattr(anchor_reconcile, "naive_utc_now", lambda: now)
     world["state"]["stale"] = False
     await anchor_reconcile.reconcile_cursor(ORG).write(
         {"after": None, "reconciled_at": "2026-11-01T00:00:00.000+00:00"}
@@ -238,8 +242,15 @@ async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     # the short one that ends it
     assert [p["namespaces"] for p in world["pages"]] == [None, None, None]
     cur = await anchor_reconcile.reconcile_cursor(ORG).read()
-    assert cur["rest_until"] and cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
+    assert cur["rest_until"] == "2026-11-02T00:15:00.000+00:00"
+    assert cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
     assert probes == [ORG]  # the fourth turn only probes
+    now = datetime(2026, 11, 2, 0, 14, 59, 999_999)
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is False
+    assert len(world["pages"]) == 3
+    now = datetime(2026, 11, 2, 0, 15)
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is True
+    assert world["pages"][-1]["after"] is None
 
 
 async def test_a_cycle_that_ends_starts_the_probe_where_the_cycle_started(
@@ -473,6 +484,30 @@ async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
     assert (len(written), result.reparsed) == (1, 1)
     assert result.errors == [f"reconcile {ORG}/docs/doc://bad.md: did not parse"]
     assert noted == [f"{ORG}:reconcile"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_a_reconcile_wave_limits_concurrent_plans(
+    limit: int, monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    monkeypatch.setattr(settings, "code_doc_anchors_reconcile_concurrency", limit)
+    rows = [_stored("docs", f"doc://{i}.md") for i in range(4)]
+    _stored_rows(monkeypatch, rows)
+    active = peak = 0
+
+    async def plan(row: Any, at: Any, wave: Any) -> Any:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return _PLANNED
+
+    monkeypatch.setattr(anchor_reconcile, "_plan", plan)
+    wave = [_row(row.namespace, row.source_uri) for row in rows]
+    assert await anchor_reconcile._wave(ORG, wave, AnchorPassResult()) == 4  # type: ignore[arg-type]
+    assert len(written) == 4
+    assert peak == limit
 
 
 async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_read(

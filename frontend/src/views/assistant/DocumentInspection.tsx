@@ -17,6 +17,7 @@ import { SectionHeading } from "../../components/ui";
 import { checkLabel } from "../../lib/documentChecks";
 import { ListTime } from "../../components/ui/ListTime";
 import { fmtInt } from "../../lib/format";
+import { lastCheckSentence } from "../../lib/indexStateWords";
 import { ExactNames } from "./ExactNames";
 import { useCardSection } from "./cards/section";
 
@@ -341,10 +342,16 @@ function AnchorLine({ anchors: a }: { anchors: AnchorTotals | undefined }) {
 
 /** How far the namespace's postings are, on one line: the state the worker that fills them
  *  recorded, with its last check or the share of the chunks search ranks that hold postings.
- *  Nothing for an answer without the block; a failed read (null) is said. */
+ *  It ends with the last check's two counts when either is above zero: the chunks whose
+ *  postings that check had to write, and the document versions it found with postings and
+ *  no chunk (at most 500). Nothing for an answer without the block; a failed read (null)
+ *  is said. */
 function LexicalIndexLine({ postings: p }: { postings: PostingsState | null | undefined }) {
   if (p === undefined) return null;
   const chunks = p ? plural(p.rankable_chunks, "chunk") : "";
+  // Not while a reset is pending: it deletes the postings these counts are of.
+  const lastCheck =
+    p && !p.reset_requested_at ? lastCheckSentence(p.filled_by_last_check, p.orphans_found_by_last_check) : "";
   return (
     <p className="text-text tabular" data-testid="docs-lexical-index">
       Lexical index:{" "}
@@ -374,6 +381,7 @@ function LexicalIndexLine({ postings: p }: { postings: PostingsState | null | un
       ) : (
         `not started, ${chunks}`
       )}
+      {lastCheck && `. ${lastCheck}`}
     </p>
   );
 }

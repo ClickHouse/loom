@@ -30,6 +30,9 @@ decision_record = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    # A coding plugin records a decision its person made in the session, as memory.set is
+    # dual-use: deployment session protection admits the call.
+    session_content=True,
 )
 
 decision_precedents = Operation(

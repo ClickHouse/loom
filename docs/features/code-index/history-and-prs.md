@@ -690,7 +690,9 @@ uncovered one answers `gaps`.
   heals, in sorted path order, the files of the language families whose extractor moved, and
   records the last path it healed, so a file up to that path, or of a family it does not
   heal, is placed as soon as the state says so, while the rest of the namespace is still
-  re-extracted. While any file the request reads is held, whether the diff changes it,
+  re-extracted. Once that walk reaches its last path, every file is placed while a second
+  walk re-resolves the files' calls, although the recorded stage stamps move only when that
+  walk completes. While any file the request reads is held, whether the diff changes it,
   deletes it (the file is at the index's head until the deletion merges) or the request only
   reads it, no prototype is placed: a held file may lack a row the running parser writes (a
   nested type's method of the prototype's name) or hold one that makes the name ambiguous. A

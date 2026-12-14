@@ -254,6 +254,7 @@
 "setting:recalibration_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:reflection_distill_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:retention_reconcile_enabled" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
+"setting:run_stuck_fail_streak" = { owner = "platform", reason = "run.get gives the state rule no check summaries yet, so the streak changes no answer; test_run_states.py covers the rule with explicit counts." }
 "setting:schema_status_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:sensitivity_sweep_enabled" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:task_lease_sweep_enabled" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }

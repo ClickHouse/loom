@@ -16,7 +16,7 @@ import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { useLoaderDelay } from "../components/ui/Loading";
 import { SectionHeading } from "../components/ui/SectionHeading";
-import { inTurn } from "../lib/batchIngest";
+import { inTurn } from "../lib/inTurn";
 import { displayLink } from "../lib/displayLink";
 import type { KnowledgeSource } from "../lib/knowledgeSources";
 

@@ -1656,13 +1656,11 @@ export function Documents() {
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
-  const hiddenToggle = (className: string) => (
-    <Checkbox
-      label="Holds hidden text"
-      checked={hiddenOnly}
-      onCheckedChange={(v) => setHiddenOnly(v === true)}
-      className={className}
-    />
+  // A filter the server applies to the whole library, so it is drawn whatever the rows loaded
+  // hold: once, in the line of figures under the title, or under a phone's toolbar. Neither
+  // toolbar has room for it beside the search.
+  const hiddenFilter = !emptyLibrary && !resolving && (
+    <Checkbox label="Holds hidden text" checked={hiddenOnly} onCheckedChange={(v) => setHiddenOnly(v === true)} />
   );
   const sortSelect = (className: string) => (
     <Select
@@ -2101,30 +2099,18 @@ export function Documents() {
                   Add a source
                 </Button>
               ))}
-            {/* A disclosure toggle; its icon alone on a phone, as Sources. */}
-            {seesChecks &&
-              !resolving &&
-              !all &&
-              (phone ? (
-                <IconButton
-                  icon="check-in-circle"
-                  label={docsText("ui.checks.button")}
-                  aria-expanded={checksOpen}
-                  aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
-                  onClick={toggleChecks}
-                />
-              ) : (
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  aria-expanded={checksOpen}
-                  aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
-                  iconRight={checksOpen ? "chevron-up" : "chevron-down"}
-                  onClick={toggleChecks}
-                >
-                  {docsText("ui.checks.button")}
-                </Button>
-              ))}
+            {/* A disclosure toggle: its icon alone in a phone's header, as Sources; wider, the
+                line of figures under the title holds it, since the title row has no room
+                for it beside the scope and the other actions. */}
+            {seesChecks && !resolving && !all && phone && (
+              <IconButton
+                icon="check-in-circle"
+                label={docsText("ui.checks.button")}
+                aria-expanded={checksOpen}
+                aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+                onClick={toggleChecks}
+              />
+            )}
             {seesGaps && !resolving && !all && (
               <QueryHistorySources
                 key={`${identity.org}/${identity.namespace}`}
@@ -2163,19 +2149,6 @@ export function Documents() {
       </PageHeader>
       {picker}
       {seesGaps && !resolving && !all && <KnowledgeGaps org={identity.org} namespace={identity.namespace} />}
-      {seesChecks && checksOpen && !resolving && !all && (
-        <div id={CHECKS_PANEL_ID}>
-          <Suspense fallback={<Loading label="Loading the document checks" />}>
-            <LibraryChecks
-              key={`${identity.org}/${identity.namespace}`}
-              org={identity.org}
-              namespace={identity.namespace}
-              onOpenDocument={openPassage}
-              writeReason={writeReason}
-            />
-          </Suspense>
-        </div>
-      )}
       {/* One line: who can see the collection shown, the library's figures once they are read,
           what the library is behind the tip. A phone, with the place picker above the list, has
           room for who can see it only: the bar's count says how many are shown. */}
@@ -2184,6 +2157,7 @@ export function Documents() {
       >
         {share.line}
         {sessions && <InYourSessions entry={sessions.entry} kind={sessions.kind} onTakeUp={sessions.takeUp} />}
+        {!phone && hiddenFilter}
         <span className={`min-w-0 items-center gap-1 ${headerCollection ? "hidden shrink-0 sm:flex" : "flex"}`}>
           <span className="min-w-0 truncate">
             {docCount && aggregateStats && rows && rows.length > 0
@@ -2202,7 +2176,34 @@ export function Documents() {
             tooltip="Reference docs your agents can read. Memories are what the agent remembered; the library is what you gave it to read."
           />
         </span>
+        {/* Its negative margin keeps the line the height of its text. */}
+        {seesChecks && !resolving && !all && !phone && (
+          <Button
+            type="empty"
+            htmlType="button"
+            className="-my-1 ml-auto"
+            aria-expanded={checksOpen}
+            aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+            iconRight={checksOpen ? "chevron-up" : "chevron-down"}
+            onClick={toggleChecks}
+          >
+            {docsText("ui.checks.button")}
+          </Button>
+        )}
       </div>
+      {seesChecks && checksOpen && !resolving && !all && (
+        <div id={CHECKS_PANEL_ID}>
+          <Suspense fallback={<Loading label="Loading the document checks" />}>
+            <LibraryChecks
+              key={`${identity.org}/${identity.namespace}`}
+              org={identity.org}
+              namespace={identity.namespace}
+              onOpenDocument={openPassage}
+              writeReason={writeReason}
+            />
+          </Suspense>
+        </div>
+      )}
 
       {/* The Sources button opens the place's sources here, so a closed list costs the rows
           no room. */}
@@ -2269,17 +2270,16 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
-        {hiddenToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
           the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
-        {hiddenToggle("inline-flex shrink-0")}
         {sortSelect("w-32 shrink sm:w-40")}
         {datesButton("inline-flex shrink-0")}
       </div>
+      {phone && hiddenFilter && <div className="-mt-1 mb-3">{hiddenFilter}</div>}
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
       {!emptyLibrary && !resolving && propertiesShown && (
         <LibraryPropertyFilters filter={living} values={values} onChange={(f) => setLiving({ ...living, ...f })} />
@@ -2522,6 +2522,7 @@ export function Documents() {
             }
             onClear={() => {
               setQuery("");
+              setHiddenOnly(false);
               if (ranged) setRange({ from: "", to: "" });
             }}
           />
@@ -2615,8 +2616,9 @@ export function Documents() {
             )}
           </div>
           {previewEntry && (
-            // On a phone the buttons wrap under the details; wider, they stay at the right.
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            // On a phone the buttons wrap under the details; wider, they stay at the right and
+            // wrap there once they outgrow the dialog's width.
+            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
               {previewEntry.has_blob && (
                 <Button type="secondary" htmlType="button" iconLeft="table" onClick={() => setTablesFor(previewEntry)}>
                   Tables

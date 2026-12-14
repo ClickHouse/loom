@@ -63,6 +63,10 @@ export interface SearchHit {
   /** The event that makes the served text out of date; absent when none does, and from a
    *  server a release behind. */
   event?: EventFlag | null;
+  /** A memory the hit rests on changed after it was written or last confirmed, and the
+   *  newest such change; absent otherwise. */
+  upstream_changed?: boolean | null;
+  upstream_change?: { key: string; change: string; changed_at: string; more?: number } | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;

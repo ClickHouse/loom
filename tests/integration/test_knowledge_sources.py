@@ -376,6 +376,86 @@ def test_add_reads_a_recording_config_before_its_probe(control_plane_url: str) -
     assert out.json()["detail"]["code"] == "CREDENTIAL_REFUSED"
 
 
+# A token of the bot-token form: every Slack case below is refused before Slack is asked.
+_SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
+
+
+def _slack_add(org: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": "notes",
+        "name": "eng-slack",
+        "kind": "slack",
+        "links": ["https://acme.slack.com/archives/C0123ABCD"],
+        "credential": _SLACK_TOKEN,
+        **kw,
+    }
+
+
+def _slack_token(org: str, roles: list[str]) -> dict[str, str]:
+    from server.auth.jwt import mint_token
+
+    token = mint_token(
+        subject=f"sa:kslack-{uuid.uuid4().hex[:6]}",
+        org=org,
+        namespaces=["notes"],
+        roles=roles,
+        ttl_seconds=600,
+        is_service_account=True,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_a_slack_add_without_the_attestation_answers_the_notice(control_plane_url: str) -> None:
+    org = unique_org("kslack")
+    out = _post(control_plane_url, "knowledge.source.add", _slack_add(org))
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "members_not_notified")
+    assert detail["notice"].startswith("Loom now reads the public messages of this channel")
+    configured = _slack_add(org, members_notified=True, config={"backfill_days": 30})
+    del configured["links"]
+    out = _post(control_plane_url, "knowledge.source.add", configured)
+    assert out.status_code == 422, out.text
+    assert out.json()["detail"]["code"] == "BAD_CONFIG"
+    assert "not config" in out.json()["detail"]["message"]
+
+
+def test_a_slack_add_needs_the_namespace_admin(control_plane_url: str) -> None:
+    org = unique_org("kslack")
+    out = httpx.post(
+        f"{control_plane_url}/v1/knowledge.source.add",
+        json=_slack_add(org, members_notified=True),
+        headers=_slack_token(org, ["writer"]),
+        timeout=30.0,
+    )
+    assert out.status_code == 403, out.text
+    assert out.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+
+
+def test_the_attestation_is_refused_on_mcp(control_plane_url: str) -> None:
+    org = unique_org("kslack")
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "loom_op",
+            "arguments": {
+                "op": "knowledge.source.add",
+                "arguments": _slack_add(org, members_notified=True),
+            },
+        },
+    }
+    headers = {**_slack_token(org, ["admin", "writer"]), "Accept": "application/json"}
+    out = httpx.post(f"{control_plane_url}/mcp", json=rpc, headers=headers, timeout=30.0)
+    assert out.status_code == 200, out.text
+    result = out.json()["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert result["structuredContent"]["fields"] == ["members_notified"]
+
+
 def _document(ch: Any, repo: Any, name: str, actor: str) -> str:
     """One live document tagged `source:<name>`, written as `actor`."""
     org, ns = repo.org, repo.ns

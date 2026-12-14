@@ -138,7 +138,7 @@ async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:
     (403 for the first refused, and for `include_hidden` from anyone but a person over
     HTTP) and its cursor (422 when not issued for this request)."""
     if input.include_hidden:  # before any read
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
     matcher = grep_match.build(input.pattern, input.mode, input.ignore_case)
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     prefixes = tuple(sorted({p for p in input.uri_prefix if p}))

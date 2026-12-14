@@ -389,7 +389,10 @@ def test_a_cut_rechunk_advances_its_cursor_by_the_rounds_it_started_and_the_next
     nxt = ingest_budget.CodeIngestResult()
     asyncio.run(w._maybe_rechunk(repo, _cfg(), "head", nxt, budget=budget))
     assert healed_batches[-1] == paths[2:6], "continues at the cursor: no path redone"
-    assert json.loads(state["extractor_stamp"]["detail"]).get("completed") is True
+    walk = json.loads(state["extractor_stamp"]["detail"])
+    assert (walk["stages"], walk["through"]) == (["edge", "guard"], ""), (
+        "the symbol walk reached the last path and the edge walk starts"
+    )
     assert nxt.partial is False
 
 

@@ -50,15 +50,15 @@ SCAN_ROWS: Final = 100_000
 SCAN_UPSTREAMS: Final = 2_000
 # not a setting: the upstream keys one evaluation round reads
 BATCH: Final = 200
-# not a setting: the lister's longest slice, inside namespace.worklist's 3 s budget, and
-# what it leaves of that budget for the kinds read after it
+# not a setting: the lister's longest slice, inside namespace.worklist's 3 s budget
 SLICE_S: Final = 2.5
+# not a setting: what the slice leaves of that budget for the kinds read after it
 MARGIN_S: Final = 0.3
 # not a setting: the notes a count stops at
 COUNT_STOP: Final = 1_000
-# not a setting: the longest memory.health's count runs, and what it leaves of the op's
-# budget
+# not a setting: the longest memory.health's count runs, a share of the op's budget
 HEALTH_SLICE_S: Final = 0.120
+# not a setting: what that count leaves of the op's budget
 HEALTH_MARGIN_S: Final = 0.020
 
 Mode = Literal["list", "count"]

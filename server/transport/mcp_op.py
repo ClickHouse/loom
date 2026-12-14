@@ -74,14 +74,16 @@ def _required(op: Any) -> list[str]:
 
 
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
-    """One catalog row: the op, its required AND optional args (a help call
-    names every arg, so the call after it needs no second help), and a line of
-    purpose."""
+    """One catalog row: the op, its required AND optional args, and a line of purpose.
+    The row names every arg the listed schema has, then the hidden ones
+    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
     from server.transport.arg_feedback import optional_args, shaped
+    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    optional = [shaped(model, n) for n in optional_args(op)]
+    named = (*optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
+    optional = [shaped(model, n) for n in named]
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
@@ -351,6 +353,27 @@ _READ_ONLY_CONNECTION = (
     "this connection is read-only: tell the user the change needs a connection that "
     f"can write. {_NO_WORKAROUND}"
 )
+
+
+# What to do instead of giving a field only a person may give (`Operation.person_fields`).
+_PERSON_FIELD_INSTEAD = {
+    "members_notified": (
+        "A person confirms that channel members were told, in the dashboard or with "
+        "`loom knowledge source add --members-notified`. Show the person the notice from a "
+        f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
+    ),
+}
+
+
+def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
+    """The refusal of a call to `name` that gives `fields`, which only a person may give:
+    the op stays on MCP without them."""
+    return {
+        "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
+        "code": "OP_NOT_ON_MCP",
+        "fields": list(fields),
+        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+    }
 
 
 def hidden_refusal(

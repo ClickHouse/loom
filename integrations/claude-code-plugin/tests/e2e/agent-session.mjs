@@ -61,6 +61,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { OFF_PROGRESS_KEYS } from "../../lib/off-record-gate.mjs";
 import { sessionView } from "../../lib/session-lineage.mjs";
 import { tmpStatePath } from "../../lib/tmp-state.mjs";
 
@@ -273,6 +274,8 @@ export async function startFake(port, { indexedRepos = [], prefix = "", signup =
         repos: body.repos,
         rpc: body.method,
         offRecord: body.metadata?.off_record === true,
+        // A run.progress body: what a report of the run's live state carried.
+        progress: url.startsWith("/v1/run.progress") ? body : null,
         phase: state.phase,
         body: mcp && /^\/v1\/(messages|responses)/.test(url) ? raw : "",
       });
@@ -679,11 +682,14 @@ function switchChecks({ fake, problems, transcript, isTurnRow, isOnRow, sid, env
     if (!told(phase, "Off the record: not sent to Loom"))
       problems.push(`the model never got the tool hold's deny for its Loom search (${phase})`);
   }
-  // While off, the hooks send the run ledger's mark alone.
+  // While off, the hooks send the run ledger's mark alone: its begin and
+  // close, and reports of its turn and wait.
+  const mark = (s) =>
+    (s.offRecord && ["/v1/run.begin", "/v1/run.complete"].includes(s.path)) ||
+    (s.progress && Object.keys(s.progress).every((k) => OFF_PROGRESS_KEYS.has(k)));
   for (const s of fake.seen) {
     const op = OFF_TURNS.includes(s.phase) && s.path.startsWith("/v1/") && !/^\/v1\/(messages|responses)/.test(s.path);
-    if (op && !(s.offRecord && ["/v1/run.begin", "/v1/run.complete"].includes(s.path)))
-      problems.push(`${s.path} reached Loom while off (${s.phase})`);
+    if (op && !mark(s)) problems.push(`${s.path} reached Loom while off (${s.phase})`);
   }
   if (!inTurn("on", (s) => s.rpc === "tools/call")) problems.push("the Loom search never reached Loom once on");
   if (!told("on", "back on the record")) problems.push("the model was never told the session is back on the record");
@@ -955,6 +961,8 @@ function expectedCalls(agent) {
     // Claude Code also appends the conversation at SessionEnd; its usage
     // hook runs at Stop alone.
     Stop: (s) => s.path === (agent === "claude" ? "/v1/cost.record_turns" : "/v1/conversation.append"),
+    // The run's report of the turn's end.
+    "Stop's run report": (s) => s.path === "/v1/run.progress" && s.progress?.turn_open === false,
     ...(agent === "claude" ? { SessionEnd: (s) => s.path === "/v1/run.complete" } : {}),
   };
 }

@@ -296,6 +296,21 @@ dialog with nothing picked, and **New collection** beside the Destination create
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
+For the kind **Slack channels** (a namespace admin's shared credential), the form takes
+the channels' links or ids, one per line, the bot token, how many days of earlier
+threads to read, and an optional contact for removal requests, which is added to the
+notice and never sent. A passed **Check** lists each channel by name and shows the
+notice to post in each one, with **Copy notice**; the box that says the members were
+told stays off until a check of the form as it stands passed, and is cleared by any
+change to the channels, the window or the contact. **Add** stays off until the box is
+ticked. A refused check lists one line per channel that cannot be read, with the
+`/invite` command for a channel the app is not in. **Edit items** on a Slack source lists
+its channels to remove, and channel links to add go through the same check, notice and
+box; a link to a channel the source already reads is named, to be removed, before the
+check. The source's details list its channels with the time each is read from, the
+earlier threads it reads, and its notice. See
+[read Slack channels into a namespace](../guides/slack-channels.md).
+
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
 row says how many copies, since when nobody verified its connection, and when they are
@@ -608,15 +623,15 @@ Library's for a role that writes or is the server's to decide, the others' for a
 writes. This holds on every page, with these exceptions, offered only where the dashboard
 can tell the token may use them: the Library's Sources section; on Repositories a
 repository's Docs and Sources facets and a tracker's record sources; a repository card's
-maintainer controls (its Settings, a branch's Re-index and Remove branch, and Add branch);
-and a tracker's Edit mapping, Rotate and Retire. The repository's Access tab shows a
-reader its access controls with their reasons. A restricted namespace's own gate (a token
-of its org that names it, and a direct grant) is checked by its settings, its budget cap,
-a repository's Access tab and Refresh now; its other controls follow the role, and the
-server refuses a token that gate does not admit. The header's New menu (below 768 px the
-**New** group at the top of the phone's **More** sheet, so the top bar stays one row)
-follows the role the dashboard knows, and the server decides the rest; with no namespace
-selected it is unavailable, with the reason. On a repository's
+maintainer controls (its Settings, a branch's Re-index and Remove branch, Add branch, and
+Remove repository…); and a tracker's Edit mapping, Rotate and Retire. The repository's
+Access tab shows a reader its access controls with their reasons. A restricted namespace's
+own gate (a token of its org that names it, and a direct grant) is checked by its
+settings, its budget cap, a repository's Access tab and Refresh now; its other controls
+follow the role, and the server refuses a token that gate does not admit. The header's New
+menu (below 768 px the **New** group at the top of the phone's **More** sheet, so the top
+bar stays one row) follows the role the dashboard knows, and the server decides the rest;
+with no namespace selected it is unavailable, with the reason. On a repository's
 namespace, a member's memory writes (add, and edit or delete a row) stay available
 whatever its role, and the server checks that the row is the member's. Only what is for
 the org or the platform rather than a namespace is left out: the platform pages, Health's
@@ -701,6 +716,86 @@ date.
 In the header search, the Recall tab and **Why this result**, an out-of-date hit's suggested
 use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
 merged {day}", in place of the bare reason "event recheck needed".
+
+### Upstream changes
+
+A memory that rests on another (a `depends_on` or `derived_from` link) has an upstream note
+once that upstream changes after the memory was written or last confirmed
+([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+The dashboard shows the notes in the Review queue's **Upstream changes** tab and in the
+memory's drawer, and warns before a change that would raise them. Reading the notes takes
+the viewer role; settling one takes the writer role (`memory.link`), and a viewer sees the
+actions unavailable.
+
+**The tab.** The Review queue shows **Upstream changes** when the namespace's
+`memory.health` read counts a flagged memory, when that count could not be read, and when
+the address names the tab (`/admin/review_queue?tab=upstream`). It reads
+`namespace.worklist` with the kind `upstream_changed`: up to 100 memories, one group per
+changed upstream, newest change first, with "3 of 12 changed upstreams" above them and
+"Older ones show here as these are settled." when the list is cut. A group's header names
+the upstream, what happened to it, who did it and when, how many memories rest on it and
+the row that replaced it. Inside a group the memories are split by the text of the upstream
+they last stood behind, and each step has **Compare** (that text beside the text now; an
+expiry has none), **Open upstream**, and, with two memories or more, its actions for all of
+them. Each memory's row has the settles its entry offers, **Edit** and **Open**:
+
+- **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
+- **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
+  the row that replaced it.
+- **Still holds; keep resting on {key}** re-affirms a replaced upstream where it is.
+- **No longer rests on {key}** removes the link.
+
+None of them marks the text verified. A settle over more than one memory, one that also
+settles rows of other writers at the key, and a removal ask first; the confirm says how many
+rows it settles and how many of them other writers wrote. A bulk settle shows its progress,
+then announces "12 re-affirmed, 1 refused" and lists each refusal: the link was removed, or
+what replaced the upstream changed since the page loaded. Settled memories leave the list at
+once, focus moves to the next row's **Open**, and the list is read again in the background.
+**Show only this upstream** lists one group's memories,
+`/admin/review_queue?tab=upstream&upstream=<key>`, with **Back to all upstreams**. A server
+a release behind lists nothing: "This list becomes available when every server runs this
+release."
+
+**The drawer.** A memory with upstream notes has an **Upstream changes** section that names
+each changed upstream, with **Open upstream**, **Compare** and the same settles. **Still
+true** and **Save** on an edit settle every note of the row without a question per
+upstream: Still true's confirm says which notes go, and a line above **Save** says what an
+edit settles (opened with **Edit** from a group of the tab, it names the other upstreams the
+memory rests on). For an upstream replaced at another key, a ticked **Rest on {key} instead
+of {upstream}** re-points the edge first, so its next change is watched. When a re-point
+leaves the edge on the old key because other rows replaced it too, the tab and the section
+offer **Rest on {key} too** for each of them. A row whose upstream notes could not be read
+says "Could not check what this rests on." A superseded memory's status names the row that
+superseded it.
+
+The **Links** section lists what the memory rests on, each link with the day it was last
+confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the
+namespace's memories and links the one picked with `depends_on`; a key the memory already
+rests on cannot be picked, and when that key changed, a link leads to its line in the
+Upstream changes section.
+
+**Elsewhere.** The rail's **Review queue** entry carries a dot while upstream notes wait,
+read with the rail's counts. In a search on the Memories page, a flagged hit carries the
+**Upstream changed** badge, and the assistant's worklist card links each group to its view of the tab.
+
+**Before a change.** Where a memory has others resting on it, the surfaces that change it say
+how many, from `memory.backlinks` (`dependents_total`, at most 20 keys counted for a change
+over many rows):
+
+| Surface                                       | What it says                                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| The drawer's edit form                        | "12 memories rest on this; saving new wording flags them."                                   |
+| Delete, in the drawer, Duplicates and Profile | "12 memories rest on this and will be flagged."                                              |
+| Restore a version                             | "12 memories rest on this key; restoring text other than what they stood behind flags them." |
+| Each side of a conflict                       | "12 memories rest on this"                                                                   |
+| **Accept selected** in Conflicts              | how many rest on the memories the decisions retire                                           |
+| A near-duplicate merge                        | how many rest on the memories it deletes                                                     |
+| **Forget memories**                           | how many rest on the rows it retires                                                         |
+| A Repairs rollback                            | how many rest on the rows it changes                                                         |
+
+A count that is not known when a confirm opens is left out rather than waited for, except
+in a Repairs rollback, which reads its count before its confirm opens. A namespace with no
+watched edge reads no count.
 
 ### Skills
 
@@ -1365,8 +1460,9 @@ dashboard](living-documents.md#library)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
-it **Not checked for hidden text**, and **Holds hidden text** beside the sort lists only
-those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
+it **Not checked for hidden text**, and **Holds hidden text**, in the figures line
+(under the search on a phone), lists only those holding it
+(`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the
 passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
 one with where it sits in the original, and, for someone who can write there, **Show to
@@ -2073,6 +2169,8 @@ The Review queue's tabs, in tab-bar order:
 - **Reports**: the problem reports filed about the namespace's knowledge.
 - **Curator**: what the namespace needs from a person.
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
+- **Upstream changes**: the memories that rest on a memory that changed, grouped by
+  upstream, with the actions that settle them ([upstream changes](#upstream-changes)).
 
 The Learnings, Auto-resolved and Exceptions checks read only what the caller may read.
 A token narrowed to one session, or to its own user without a pin, is refused the
