@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.storage import audit_retention, retention_overrides
-from server.storage.audit_retention import ISSUED, LANDED, Note
+from server.storage.audit_retention import ISSUED, LANDED, SEEN, Note
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -38,8 +38,12 @@ def test_the_installed_days_are_the_global_delete_alone() -> None:
         "toDateTime64(ts, 3) + toIntervalDay(7)",
         "ts + toIntervalDay(7), ts + toIntervalDay(9)",
         "multiIf(org = 'o', ts + toIntervalDay(3), ts + toIntervalDay(9))",
+        "ts + toIntervalDay(0)",
+        "ts + toIntervalDay(7), ts + toIntervalDay(1) TO VOLUME 'o\\', x', ts",
     ):
         assert audit_retention.delete_days(unknown) is None, unknown
+    escaped = "ts + toIntervalDay(9) TO VOLUME 'o\\', x', ts + toIntervalDay(7)"
+    assert audit_retention.delete_days(escaped) == 7
 
 
 def _issued(at: datetime, before: int | None, after: int) -> Note:
@@ -62,9 +66,6 @@ def test_a_longer_retention_keeps_from_its_landing_less_the_shorter_one() -> Non
     assert audit_retention.kept_from(raised, 30, at + 40 * DAY) == at + 10 * DAY
     # No landed row yet: it may land at any time up to the export.
     assert audit_retention.kept_from(raised[:1], 30, at) == at - 7 * DAY
-    # A landed row of other days does not confirm it.
-    other = [*raised[:1], _landed(at - DAY, 14)]
-    assert audit_retention.kept_from(other, 30, at) == at - 7 * DAY
     # Lowered to 14 after: the 30 days' landing still bounds it, then the 14 days' own.
     lowered = [*raised, _issued(at - DAY, 30, 14), _landed(at - DAY, 14)]
     assert audit_retention.kept_from(lowered, 14, at) == at - 9 * DAY
@@ -78,6 +79,33 @@ def test_a_longer_retention_keeps_from_its_landing_less_the_shorter_one() -> Non
     assert audit_retention.kept_from([], 0, at) == datetime(1970, 1, 1, tzinfo=UTC)
     lowering = [_issued(at - 2 * DAY, 0, 7), _landed(at - 2 * DAY, 7)]
     assert audit_retention.kept_from(lowering, 7, at) == at - 7 * DAY
+
+
+def test_a_change_holds_the_shortest_retention_any_row_names_since_the_last_proof() -> None:
+    """A change whose ALTER never landed, then another that did: the shortest retention
+    either row names bounds it, not the export's time. Two passes over each other: the
+    7 days the one sent stand behind the 60 the other landed after it, and the 60 no row
+    explains is from its own time. A TTL the record does not explain counts from the
+    export's time."""
+    at = NOW + 40 * DAY
+    t0 = NOW
+    superseded = [
+        _issued(t0, 7, 30),
+        _issued(t0 + timedelta(minutes=5), 7, 60),
+        _landed(t0 + timedelta(minutes=5), 60),
+    ]
+    assert audit_retention.kept_from(superseded, 60, at) == t0 + timedelta(minutes=5) - 7 * DAY
+    overlapped = [
+        _issued(t0, 30, 60),
+        _issued(t0 + timedelta(seconds=1), 30, 7),
+        _landed(t0 + timedelta(seconds=2), 7),
+        Note(t0 + timedelta(seconds=3), SEEN, None, 60),
+    ]
+    assert audit_retention.kept_from(overlapped, 60, t0 + DAY) == t0 + timedelta(seconds=3)
+    assert audit_retention.kept_from(overlapped[:3], 7, at) == at - 7 * DAY
+    # Found at 14 with 30 the last landed: from the export's time.
+    landed = [_issued(t0, 7, 30), _landed(t0, 30)]
+    assert audit_retention.kept_from(landed, 14, at) == at
 
 
 @dataclass
@@ -102,8 +130,9 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
 ) -> None:
     """On clickhouse-local, through the reconcile pass: an `issued` row before the ALTER
     that changes the audit log's delete retention, and a `landed` row after; none for an
-    unchanged one. A note that fails holds the ALTER; a landed row that fails is written
-    by the next pass. The export's read of the record gives the bound."""
+    unchanged one. A row that fails, or a TTL that cannot be read, holds the ALTER; a
+    landed row that fails is written by the next pass; a TTL set by hand gets a `seen`
+    row. The export's read of the record gives the bound."""
     from server.cli import restore_carry
     from server.observability import audit
 
@@ -141,6 +170,18 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
     monkeypatch.setattr(audit, "emit_strict", refused)
     assert len(await run(60)) == 4
     assert await audit_retention.installed_days(ch) == 30
+    monkeypatch.setattr(audit, "emit_strict", real)
+
+    # The TTL cannot be read: the ALTER waits too.
+    read = retention_overrides.current_ttl
+
+    async def unreadable(*_a: Any, **_k: Any) -> str:
+        raise RuntimeError("system.tables could not be read")
+
+    monkeypatch.setattr(retention_overrides, "current_ttl", unreadable)
+    assert len(await run(60)) == 4
+    monkeypatch.setattr(retention_overrides, "current_ttl", read)
+    assert await audit_retention.installed_days(ch) == 30
 
     # The landed row fails: the bound counts from the export's time until a later pass.
     calls: list[str] = []
@@ -166,6 +207,13 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
     rows = await run(0)
     assert [(n.step, n.before, n.after) for n in rows[-2:]] == [(ISSUED, 60, 0), (LANDED, None, 0)]
     assert await audit_retention.installed_days(ch) == 0
+
+    # A TTL set by hand, which the pass then keeps: a `seen` row, from its own time.
+    await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 3 DAY")
+    rows = await run(3)
+    assert (rows[-1].step, rows[-1].after) == (SEEN, 3)
+    assert audit_retention.kept_from(rows, 3, rows[-1].at + DAY) == rows[-1].at
+    assert len(await run(3)) == len(rows)
     subjects = await ch.query_all(
         "SELECT org, namespace, actor, subject FROM loom.audit_log "
         "WHERE event_type = 'retention.audit_log_ttl' ORDER BY ts"
@@ -179,6 +227,20 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
         "before_days": 0,
         "after_days": 7,
     }
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_clause_with_moves_reads_as_clickhouse_prints_it(tmp_path: Path) -> None:
+    """On clickhouse-local: the clause as `system.tables` prints a delete and a move."""
+    ch = KeptCH(tmp_path, ddl("audit_log"))
+    await ch.execute(
+        "ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 30 DAY DELETE, "
+        "multiIf(org = 'o', ts + INTERVAL 1 DAY, ts + INTERVAL 3 DAY) TO DISK 'default'"
+    )
+    clause = await retention_overrides.current_ttl(ch, "loom.audit_log")
+    assert "TO DISK 'default'" in clause and "DELETE" not in clause
+    assert await audit_retention.installed_days(ch) == 30
 
 
 @needs_clickhouse

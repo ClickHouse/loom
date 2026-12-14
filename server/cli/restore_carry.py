@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, reads, run_connected, writes
@@ -43,6 +43,9 @@ from server.core.datetimes import (
     to_naive_utc_second,
 )
 from server.memory.domain.provenance import cli_actor
+
+if TYPE_CHECKING:
+    from server.storage import audit_retention
 
 FORMAT = "loom-restore-carry"
 VERSION = 1
@@ -668,7 +671,7 @@ async def _open_sessions(
     ]
 
 
-async def _audit_record(ch: Any) -> tuple[int, list[Any]] | None:
+async def _audit_record(ch: Any) -> tuple[int, list[audit_retention.Note]] | None:
     """The days the audit log's installed TTL keeps a row (0 for good) and its record of
     its retention changes (`audit_retention`), or None when its TTL cannot be read or is
     not one the reconcile pass composes: its TTL, not a setting, decides what it holds."""

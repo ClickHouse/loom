@@ -593,7 +593,8 @@ cache cap, so the delay covers every stamp of the old value. `loom.retention_tab
 holds each table's recorded default, run times and fold. Before an ALTER that changes
 `loom.audit_log`'s delete retention, the reconcile pass writes an `issued`
 `retention.audit_log_ttl` audit row, and the ALTER waits for the next pass when the row
-fails; once a pass sees the TTL carry it, a `landed` row. The store keeps no other
+fails or the TTL cannot be read. Once a pass sees the TTL carry it, the pass writes a
+`landed` row, and a `seen` row for a TTL no row explains. The store keeps no other
 history of a TTL, and until a longer one lands the shorter one's merges may drop a row
 past it (`server/storage/audit_retention.py`).
 

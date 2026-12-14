@@ -883,7 +883,6 @@ async def test_a_removed_usage_ttl_comes_back_while_the_window_is_set() -> None:
     ]
 
 
-
 @pytest.mark.asyncio
 async def test_the_audit_logs_alter_waits_for_its_audit_row(
     monkeypatch: pytest.MonkeyPatch,

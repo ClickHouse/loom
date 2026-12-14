@@ -833,7 +833,7 @@ async def apply(
         unsent[(("table", target.table),)] = 1.0 if outcome == "unsent" else 0.0
         issued += outcome == "issued"
     try:
-        await audit_retention.note_landed(ch)
+        await audit_retention.note_seen(ch)
     except Exception:  # noted at the next pass; the export counts it from its own time
         log.exception("retention/tiering: the audit log's retention could not be noted")
     retention_state.publish("retention_reconcile", "ttl_unapplied", unsent)
@@ -845,7 +845,7 @@ async def _audit_noted(ch: Any, table: str, days: int) -> bool:
     """Whether an ALTER that gives `loom.audit_log` a delete retention of `days` (0 for
     none) may go: the audit log's record of its retention changes notes it first
     (`audit_retention.note_issued`), and a note that fails holds it to the next pass."""
-    if table != "loom.audit_log":
+    if table != audit_retention.TABLE:
         return True
     try:
         await audit_retention.note_issued(ch, days)
