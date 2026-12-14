@@ -119,20 +119,8 @@ EXEMPT: dict[str, str] = {
         "the last unattended run of a rule: times, counts and codes, read only beside a "
         "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
-    # the code index
-    **{
-        f"loom.{t}": _CODE
-        for t in (
-            "code_call_sites_unresolved code_caller_guards code_chunks_prefix "
-            "code_commit_cache code_context_packs code_contract_facets code_coverage_files "
-            "code_coverage_watches code_doc_stats code_edges code_files code_gh_items "
-            "code_index_state code_pr_history "
-            "code_pr_reviews code_review_briefs code_scip_batches code_scip_parts "
-            "code_search_memo code_symbol_ids code_symbol_names code_symbol_stats "
-            "code_symbols code_term_df code_term_freq code_test_facets code_test_map "
-            "code_unit_risk code_unit_signal"
-        ).split()
-    },
+    # the code index: every purged table is a census row but the one a view rebuilds
+    "loom.code_term_df": _CODE,
 }
 
 PG_EXEMPT: dict[str, str] = {
