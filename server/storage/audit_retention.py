@@ -166,15 +166,13 @@ async def note_seen(ch: Any) -> None:
     proved, held = _since_proof(rows)
     if proved is not None and not held and days == proved:
         due = timedelta(days=days) / 2
-        if not days or await _server_now(ch) - rows[-1].at < due:
+        if not days or await server_now(ch) - rows[-1].at < due:
             return
     named = _named(proved, held)
     # With no proof left, the days the rows since read are all the record knows.
     proofs = [proved] if proved is not None else _known(proved, held)
     if days in proofs or days in [n.after for n in held]:
         subject = {"step": LANDED, "after_days": days, "held_days": _shortest([days, *named])}
-    elif days in _known(proved, held):
-        return  # the TTL a row read before its ALTER, which has not landed: no change
     else:
         subject = {"step": SEEN, "after_days": days, "held_days": None}
     await _write(ch, subject)
@@ -220,9 +218,10 @@ def _since_proof(rows: list[Note]) -> tuple[int | None, list[Note]]:
 def _named(proved: int | None, held: list[Note]) -> list[int | None]:
     """The retentions the TTL may have carried in a stretch: the last proof's, and those
     its `issued` rows name. A row that read days nothing before it in the stretch names
-    saw a change no row records: not known."""
+    saw a change no row records: not known. With no proof before them, nor is what the
+    TTL carried before the first: the proofs that said so may have left."""
     known: list[int | None] = [] if proved is None else [proved]
-    out = list(known)
+    out: list[int | None] = [None] if proved is None and held else list(known)
     for n in held:
         explained = not known or n.before in known
         out += [n.before if explained else None, n.after]
@@ -252,8 +251,8 @@ def _less(at: datetime, days: int | None) -> datetime:
     return at - timedelta(days=days) if days else UNIX_EPOCH
 
 
-async def _server_now(ch: Any) -> datetime:
-    """The server's clock, which the TTL runs on."""
+async def server_now(ch: Any) -> datetime:
+    """The server's clock, which its TTLs and `now()` windows run on."""
     row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
     if row is None:
         raise ValueError("the server's clock returned no row")
@@ -263,7 +262,7 @@ async def _server_now(ch: Any) -> datetime:
 async def _write(ch: Any, subject: dict[str, Any]) -> None:
     from server.observability import audit
 
-    at = await _server_now(ch)
+    at = await server_now(ch)
     subject = {"table": TABLE, **subject}
     await audit.emit_strict(
         EVENT, org="-", namespace="-", actor=ACTOR, subject=subject, ts=at, ch=ch
@@ -284,4 +283,5 @@ __all__ = [
     "note_issued",
     "note_seen",
     "notes",
+    "server_now",
 ]

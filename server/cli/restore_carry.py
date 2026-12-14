@@ -728,14 +728,6 @@ async def _receipts_from(ch: Any) -> datetime:
     return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after) + runs_on
 
 
-async def _server_time(ch: Any) -> datetime:
-    """The server's clock, which its TTLs and `now()` windows run on."""
-    row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
-    if row is None:
-        raise ValueError("the server's clock returned no row")
-    return UNIX_EPOCH + timedelta(milliseconds=int(row["ms"]))
-
-
 def _start_line(r: dict[str, Any]) -> str:
     """The export's refusal's line for one open session start, its org's state with it,
     and from when a receipt of its session closes it."""
@@ -802,7 +794,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             return 2
         audited, changes = record
         # From where the audit log holds every row: an older one may be dropped at any merge.
-        since = audit_retention.kept_from(changes, audited, await _server_time(ch))
+        since = audit_retention.kept_from(changes, audited, await audit_retention.server_now(ch))
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
@@ -819,7 +811,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         erasures += await _session_erasures(ch, erasures, kept)
         # The ledger's window and the audit log's retention run on the server's clock: a
         # time read after every scan is no earlier than any scan's start.
-        read = await _server_time(ch)
+        read = await audit_retention.server_now(ch)
         bound = audit_retention.kept_from(changes, audited, read)
         # A saga whose start row the retention may have dropped, and whose receipt never
         # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
@@ -966,8 +958,9 @@ async def _apply_refusal(
         return (
             f"the point {point.isoformat()} is older than the session erasures the record "
             f"holds (from {sessions_from.isoformat()}): the audit log holds their rows from "
-            "its retention's bound, or a shorter retention's before it was lengthened, and a "
-            "session saga deletes for up to 7 days after its request. Pass "
+            "its retention's bound, a shorter retention's before it was lengthened, or the "
+            "first `retention.audit_log_ttl` row that proves its retention (none left: the "
+            "export), and a session saga deletes for up to 7 days after its request. Pass "
             "--past-erasure-window to carry every other "
             "kind, then send `erasure.request` again for each session erased since the point"
         )
@@ -1652,12 +1645,11 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
-    if out.redacted:
-        built = await memory_repo.profile_versions_built_from(
-            org, target.namespace, target.user_id, memory_id, ch=run.ch
-        )
-        versions = [(memory_id, v) for v in (version, *out._copies)] + built
-        run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
+    built = await memory_repo.profile_versions_built_from(
+        org, target.namespace, target.user_id, memory_id, ch=run.ch
+    )
+    versions = [(memory_id, v) for v in (version, *out._copies)] + built
+    run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
     await _redacted(e)
     return ISSUED
 

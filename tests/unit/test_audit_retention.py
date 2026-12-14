@@ -62,13 +62,14 @@ def test_a_longer_retention_keeps_the_rows_the_shorter_one_wrote_only_to_their_e
     keeps 14 days, then from its landing."""
     at = NOW
     landed = at - 2 * DAY
-    raised = [_issued(landed, 7, 30), _landed(landed, 30, 7)]
+    # The 7 days proved again before the raise.
+    raised = [_landed(landed - 3 * DAY, 7, 7), _issued(landed, 7, 30), _landed(landed, 30, 7)]
     assert audit_retention.kept_from(raised, 30, at) == at - 7 * DAY
     assert audit_retention.kept_from(raised, 30, at + 15 * DAY) == landed
     # Past 30 days of it, the retention's own bound.
     assert audit_retention.kept_from(raised, 30, at + 40 * DAY) == at + 10 * DAY
     # No landed row yet: it may land at any time up to the export.
-    assert audit_retention.kept_from(raised[:1], 30, at) == at - 7 * DAY
+    assert audit_retention.kept_from(raised[:2], 30, at) == at - 7 * DAY
     # Lowered to 14 after: the 7 days still bound it.
     lowered = [*raised, _issued(at - DAY, 30, 14), _landed(at - DAY, 14, 14)]
     assert audit_retention.kept_from(lowered, 14, at) == at - 7 * DAY
@@ -77,7 +78,7 @@ def test_a_longer_retention_keeps_the_rows_the_shorter_one_wrote_only_to_their_e
     unknown = [_issued(at - 2 * DAY, None, 30), _landed(at - DAY, 30, None)]
     assert audit_retention.kept_from(unknown, 30, at) == at - DAY
     # For good after 14 days.
-    forever = [_issued(landed, 14, 0), _landed(landed, 0, 14)]
+    forever = [_landed(landed - 3 * DAY, 14, 14), _issued(landed, 14, 0), _landed(landed, 0, 14)]
     assert audit_retention.kept_from(forever, 0, at) == at - 14 * DAY
     assert audit_retention.kept_from(forever, 0, at + 40 * DAY) == landed
     # For good from a first proof, and a lowering from it: no bound from them.
@@ -85,7 +86,7 @@ def test_a_longer_retention_keeps_the_rows_the_shorter_one_wrote_only_to_their_e
     assert audit_retention.kept_from([first], 0, at) == first.at
     proved = [_landed(at - 400 * DAY, 0, 0)]
     assert audit_retention.kept_from(proved, 0, at) == datetime(1970, 1, 1, tzinfo=UTC)
-    lowering = [_issued(landed, 0, 7), _landed(landed, 7, 7)]
+    lowering = [*proved, _issued(landed, 0, 7), _landed(landed, 7, 7)]
     assert audit_retention.kept_from(lowering, 7, at) == at - 7 * DAY
 
 
@@ -103,6 +104,14 @@ def test_a_record_with_no_proof_left_proves_nothing() -> None:
     assert audit_retention.kept_from(seen, 30, at + 40 * DAY) == at + 10 * DAY
     again = [*seen, _landed(at + 14 * DAY, 30, 30)]
     assert audit_retention.kept_from(again, 30, at + 20 * DAY) == at - DAY
+    # Only `issued` rows left, and a pass that changes the TTL again proves the new days
+    # knowing nothing before its row: what the first row read may have changed since a
+    # proof left. From that proof, not the export less 14 days.
+    issued = [_issued(at - 3 * DAY, 30, 14), _landed(at - 3 * DAY, 14, None)]
+    assert audit_retention.kept_from(issued, 14, at) == at - 3 * DAY
+    assert audit_retention.kept_from(issued[:1], 14, at) == at
+    # A proof again that the earlier one vouched for keeps the retention's bound.
+    assert audit_retention.kept_from([_landed(at - DAY, 30, 30)], 30, at) == at - 30 * DAY
 
 
 def test_a_change_holds_the_shortest_retention_any_row_names_since_the_last_proof() -> None:
@@ -118,13 +127,14 @@ def test_a_change_holds_the_shortest_retention_any_row_names_since_the_last_proo
     superseded = [_issued(t0, 7, 30), _issued(moved, 7, 60), _landed(moved, 60, 7)]
     assert audit_retention.kept_from(superseded, 60, at) == moved
     overlapped = [
+        _landed(t0 - 10 * DAY, 30, 30),
         _issued(t0, 30, 60),
         _issued(t0 + timedelta(seconds=1), 30, 7),
         _landed(t0 + timedelta(seconds=2), 7, 7),
         Note(t0 + timedelta(seconds=3), SEEN, None, 60),
     ]
     assert audit_retention.kept_from(overlapped, 60, t0 + DAY) == t0 + timedelta(seconds=3)
-    assert audit_retention.kept_from(overlapped[:3], 7, at) == at - 7 * DAY
+    assert audit_retention.kept_from(overlapped[:4], 7, at) == at - 7 * DAY
     # 30, then 7 and back to 30 between two proofs: from the second proof, then its 30.
     back = [
         _landed(t0, 30, 30),
@@ -135,7 +145,7 @@ def test_a_change_holds_the_shortest_retention_any_row_names_since_the_last_proo
     assert audit_retention.kept_from(back, 30, at) == at - 30 * DAY
     assert audit_retention.kept_from(back[:3], 30, at) == at - 7 * DAY
     # Found at 14 with 30 the last landed: from the export's time.
-    landed = [_issued(t0, 7, 30), _landed(t0, 30, 7)]
+    landed = [_landed(t0 - 3 * DAY, 7, 7), _issued(t0, 7, 30), _landed(t0, 30, 7)]
     assert audit_retention.kept_from(landed, 14, at) == at
     # A row that read 1 day where 7 was proved: a change no row records, from its proof.
     unexplained = [_landed(t0, 7, 7), _issued(t0 + DAY, 1, 30), _landed(t0 + DAY, 30, None)]
@@ -203,8 +213,10 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
     assert rows[-1].held == 7
     record = await restore_carry._audit_record(ch)
     assert record is not None and record[0] == 30
-    # A part written under 7 days keeps that expiry: 7 days, then from the landing.
-    assert audit_retention.kept_from(record[1], 30, landed + DAY) == landed - 6 * DAY
+    # The first pass found no proof: nothing before its rows is known. A part written
+    # under 7 days keeps that expiry: from the first proof, then from the landing.
+    assert rows[1].held is None
+    assert audit_retention.kept_from(record[1], 30, landed + DAY) == rows[1].at
     assert audit_retention.kept_from(record[1], 30, landed + 9 * DAY) == landed
 
     # The issued row fails: the ALTER waits, and the TTL keeps 30 days.
@@ -372,12 +384,12 @@ async def test_a_part_written_under_the_shorter_retention_drops_at_its_expiry(
 @needs_clickhouse
 @pytest.mark.stamp_clauses  # the real record of the table defaults and of the audit log
 @pytest.mark.asyncio
-async def test_an_alter_that_failed_leaves_its_stretch_open_not_unknown(
+async def test_an_alter_that_failed_with_no_proof_before_is_proved_from_its_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On clickhouse-local, with no row yet: 14 days, and an ALTER to 30 that fails. The
-    TTL still carries the 14 days its `issued` row read: the pass proves them, with no
-    proof before, and the bound is the export less 14 days, not the export."""
+    TTL still carries the 14 days its `issued` row read: the pass proves them, knowing
+    nothing before its rows, and the bound is that proof, not the export less 14 days."""
     _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
     await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 14 DAY")
@@ -394,9 +406,9 @@ async def test_an_alter_that_failed_leaves_its_stretch_open_not_unknown(
     )
     rows = await audit_retention.notes(ch)
     steps = [(n.step, n.before, n.after, n.held) for n in rows]
-    assert steps == [(ISSUED, 14, 30, None), (LANDED, None, 14, 14)]
+    assert steps == [(ISSUED, 14, 30, None), (LANDED, None, 14, None)]
     at = rows[0].at + DAY
-    assert audit_retention.kept_from(rows, 14, at) == at - 14 * DAY
+    assert audit_retention.kept_from(rows, 14, at) == rows[1].at
 
 
 @needs_clickhouse
@@ -441,13 +453,13 @@ async def test_a_pass_proves_the_ttl_again_and_after_its_rows_left(
 
     _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
-    clock = audit_retention._server_now
+    clock = audit_retention.server_now
 
     async def run(days: int, later: timedelta = timedelta(0)) -> list[Note]:
         async def now(c: Any) -> datetime:
             return await clock(c) + later
 
-        monkeypatch.setattr(audit_retention, "_server_now", now)
+        monkeypatch.setattr(audit_retention, "server_now", now)
         settings_obj = _Settings(retention_audit_log_days=days)
         await retention_overrides.apply(settings_obj, ch, namespace_overrides=[], leader=True)
         return await audit_retention.notes(ch)

@@ -112,8 +112,10 @@ class _Org:
 
 
 async def _proved(store: Any, at: datetime) -> None:
-    """A `seen` row of the audit log's record at `at`, as the reconcile pass's first one
-    is written: a proof of the TTL it installed, and nothing before."""
+    """The audit log's record as a deployment's first reconcile pass at `at` left it: a
+    `seen` row of the TTL it found, and nothing before. Another test's pass on the shared
+    store wrote its own first row later, which knows nothing before it: it goes, and a
+    pass after this one finds the TTL proved and writes none."""
     from server.observability import audit
     from server.storage import audit_retention
 
@@ -128,6 +130,11 @@ async def _proved(store: Any, at: datetime) -> None:
         subject={**subject, "held_days": None},
         ts=at,
         ch=store,
+    )
+    await store.execute(
+        "ALTER TABLE loom.audit_log DELETE WHERE org = '-' AND namespace = '-' "
+        "AND event_type = {e:String} AND ts > {at:DateTime64(3)} SETTINGS mutations_sync = 2",
+        params={"e": audit_retention.EVENT, "at": at.replace(tzinfo=None)},
     )
 
 

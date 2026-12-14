@@ -1936,8 +1936,9 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
 
     landed = NOW - timedelta(days=20)  # 30 days, in place of 7
 
-    def raised(at: datetime) -> list[dict[str, Any]]:
-        return [_change(at, ISSUED, 30, 7), _change(at, LANDED, 30, held=7)]
+    def raised(at: datetime) -> list[dict[str, Any]]:  # the 7 days proved again before
+        proved = _change(at - timedelta(days=3), LANDED, 7, held=7)
+        return [proved, _change(at, ISSUED, 30, 7), _change(at, LANDED, 30, held=7)]
 
     out = tmp_path / "carry.jsonl"
     store = _store(audit_days=30, changes=raised(landed))
@@ -1959,7 +1960,7 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     capsys.readouterr()
     for name, changes in (
         ("recent.jsonl", raised(NOW - timedelta(days=2))),
-        ("pending.jsonl", raised(landed)[:1]),
+        ("pending.jsonl", raised(landed)[:2]),
     ):
         path = tmp_path / name
         assert asyncio.run(restore_carry.export(_store(audit_days=30, changes=changes), path)) == 0
@@ -1975,7 +1976,11 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     assert "older than the session erasures the record holds" in capsys.readouterr().err
     # Kept for good after 14 days: from the landing.
     forever = tmp_path / "forever.jsonl"
-    removed = [_change(landed, ISSUED, 0, 14), _change(landed, LANDED, 0, held=14)]
+    removed = [
+        _change(landed - timedelta(days=3), LANDED, 14, held=14),
+        _change(landed, ISSUED, 0, 14),
+        _change(landed, LANDED, 0, held=14),
+    ]
     assert asyncio.run(restore_carry.export(_store(changes=removed), forever)) == 0
     header = json.loads(forever.read_text().splitlines()[0])
     assert datetime.fromisoformat(header["sessions_from"]) == landed + timedelta(days=7)
