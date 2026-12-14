@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, tier_lags
-from server.code.app.index.entry_lock import entry_fenced, fencing
+from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -167,14 +167,20 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
     repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
+    # Each phase starts at the entry the previous pass cut it
+    # at (the cursor that pass left), so the entries after the cut are served
+    # before the ones already served; the commit phase leaves the walk its
+    # share of the budget instead of every release tree's commits taking all
+    # of it, pass after pass.
+    starts = cut_points(pass_context.resume_cursor())
+    repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     if not pg.enabled() or (org and namespace):
-        await _serve(result, budget, repos, org, namespace)
+        await _serve(result, budget, repos, starts, {})
         return
     # In Postgres mode the leader's pass runs each entry under its refresh lease.
     async with _refresh_leases(repos, result) as leased:
-        with fencing(leased):
-            served = [c for c in repos if (c.org, c.namespace) in leased]
-            await _serve(result, budget, served, leased=leased)
+        served = [c for c in repos if (c.org, c.namespace) in leased]
+        await _serve(result, budget, served, starts, leased)
 
 
 @contextlib.asynccontextmanager
@@ -182,17 +188,21 @@ async def _refresh_leases(
     repos: list[Any], result: CodeIngestResult
 ) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
     """The refresh lease of each entry, taken without waiting and kept renewed until the
-    block ends: the lease `code.refresh` takes, so this pass and a refresh or another
-    process never index one entry at once. An entry another process holds waits for the
-    next pass; one whose lease cannot be taken fails this pass."""
-    from server.code.app.ingest import LEASE_TTL_S, refresh_lease_name
+    block ends or gives it up: the lease `code.refresh` takes, so this pass and a refresh
+    or another process never index one entry at once. An entry another process holds
+    waits for the next pass; one whose lease cannot be taken is an error of this pass and
+    waits too. An entry whose lease was lost records no ingest outcome: another process
+    holds it now."""
+    from server.code.app.ingest import refresh_lease_name
 
     leased: dict[tuple[str, str], leases.Lease] = {}
     try:
         for cfg in repos:
             try:
                 lease = await leases.take(
-                    refresh_lease_name(cfg.org, cfg.namespace), ttl_s=LEASE_TTL_S, renew=True
+                    refresh_lease_name(cfg.org, cfg.namespace),
+                    ttl_s=entry_lease_ttl_s(),
+                    renew=True,
                 )
             except leases.LeaseUnavailable as e:
                 result.errors.append(f"{cfg.label}: refresh lease: {e.__cause__ or e}")
@@ -204,97 +214,93 @@ async def _refresh_leases(
                 logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
                 continue
             leased[(cfg.org, cfg.namespace)] = lease
-        yield leased
+        yield dict(leased)  # the block may give some up early
     finally:
-        for lease in leased.values():
-            await leases.release_shielded(lease)
+        for (org, ns), lease in leased.items():
+            if lease.lost:
+                result.tier_outcomes.pop((org, ns, "ingest"), None)
+        # Every release starts before any is awaited, so a second cancellation cannot
+        # leave the later leases renewed.
+        await asyncio.shield(
+            asyncio.gather(*(leases.release_shielded(lease) for lease in leased.values()))
+        )
 
 
 async def _serve(
     result: CodeIngestResult,
     budget: PassBudget,
     repos: list[Any],
-    org: str = "",
-    namespace: str = "",
-    *,
-    leased: dict[tuple[str, str], leases.Lease] | None = None,
+    starts: Mapping[str, str],
+    leased: dict[tuple[str, str], leases.Lease],
 ) -> None:
-    """The phases of `_run` over the entries it selected. An entry whose refresh lease the
-    pass holds (`leased`) runs each of its units under it (`entry_fenced`): once the lease
-    is lost, the entry's writes fail and the pass goes on with the others. The lease of an
-    entry left with no unit after the commit phase is released then, so a `code.refresh`
-    of it runs without waiting for the rest of the pass."""
-    # Each phase starts at the entry the previous pass cut it
-    # at (the cursor that pass left), so the entries after the cut are served
-    # before the ones already served; the commit phase leaves the walk its
-    # share of the budget instead of every release tree's commits taking all
-    # of it, pass after pass.
-    starts = cut_points(pass_context.resume_cursor())
-    if not (org and namespace):
-        repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
-    commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
-    await prefetch_mirrors(repos, result)  # One fetch per mirror
-    plans: list[RepoPass] = []
-    for i, cfg in enumerate(repos):
-        if commit_budget.exhausted():
-            result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-            logger.warning(
-                "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d entr%s "
-                "fetched: %s — the next pass starts there",
-                commit_budget.seconds,
-                budget.seconds,
-                len(repos) - i,
-                "y" if len(repos) - i == 1 else "ies",
-                ",".join(c.namespace for c in repos[i:]),
-            )
-            break
-        pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
-        if await customer.switched_off(cfg.org):
-            # Its chunks are embedded and described: the repository waits,
-            # watermark unmoved, until the org's model calls are back on.
-            continue
-        try:
-            if await erasing.being_erased(cfg.org, cfg.namespace):
-                continue  # no work on it starts: its purge waits for the work already on it
-            # Its model calls are the namespace's, and when code.refresh runs the pass,
-            # the caller's (its token's subject), as for any request.
-            with (
-                entry_fenced(cfg.org, cfg.namespace),
-                customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
-            ):
-                plan = await _run_repo(cfg, result, commit_budget)
-        except customer.HOLDS:
-            continue  # a held call is no failure: the repository waits, watermark unmoved
-        except Exception as e:
-            result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
-            logger.exception("code_ingest: repo %s failed", cfg.label)
-            pass_context.note_failure(e, cfg.namespace)
-            result.tier_failed(cfg, "ingest", caller_text(e))
-            continue
-        if plan is not None:
-            plans.append(plan)
-    if leased:
+    """The phases of `_run` over the entries it serves, each starting at the entry `starts`
+    names. An entry whose refresh lease the pass holds (`leased`) runs each of its units
+    fenced by it (`entry_fenced`): once the lease is lost, the entry's writes fail and the
+    pass goes on with the others. The lease of an entry left with no unit after the commit
+    phase is given up then, so a `code.refresh` of it waits no longer."""
+    with fencing(leased):
+        commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
+        await prefetch_mirrors(repos, result)  # One fetch per mirror
+        plans: list[RepoPass] = []
+        for i, cfg in enumerate(repos):
+            if commit_budget.exhausted():
+                result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+                logger.warning(
+                    "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
+                    "entr%s fetched: %s — the next pass starts there",
+                    commit_budget.seconds,
+                    budget.seconds,
+                    len(repos) - i,
+                    "y" if len(repos) - i == 1 else "ies",
+                    ",".join(c.namespace for c in repos[i:]),
+                )
+                break
+            pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+            if await customer.switched_off(cfg.org):
+                # Its chunks are embedded and described: the repository waits,
+                # watermark unmoved, until the org's model calls are back on.
+                continue
+            try:
+                if await erasing.being_erased(cfg.org, cfg.namespace):
+                    continue  # no work on it starts: its purge waits for the work on it
+                # Its model calls are the namespace's, and when code.refresh runs the pass,
+                # the caller's (its token's subject), as for any request.
+                with (
+                    entry_fenced(cfg.org, cfg.namespace),
+                    customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+                ):
+                    plan = await _run_repo(cfg, result, commit_budget)
+            except customer.HOLDS:
+                continue  # a held call is no failure: the repository waits, watermark unmoved
+            except Exception as e:
+                result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
+                logger.exception("code_ingest: repo %s failed", cfg.label)
+                pass_context.note_failure(e, cfg.namespace)
+                result.tier_failed(cfg, "ingest", caller_text(e))
+                continue
+            if plan is not None:
+                plans.append(plan)
         planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
         for key in [k for k in leased if k not in planned]:
             await leases.release_shielded(leased.pop(key))
-    await ingest_round_robin(plans, result, commit_budget)
-    for leg, run, owing in (
-        ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
-        ("walk", _walk_leg, [p for p in plans if p.walk]),
-        ("documents", _documents_leg, [p for p in plans if p.documents]),
-    ):
-        await _run_leg(
-            result,
-            budget,
-            rotate_to(owing, starts.get(leg, ""), key=lambda p: cut_key(p.cfg)),
-            leg,
-            run,
-        )
-    for plan in plans:
-        pass_context.set_namespace(plan.cfg.namespace)
-        with entry_fenced(plan.cfg.org, plan.cfg.namespace):
-            await _post_steps(plan, result)
-        _ingest_served(plan.cfg, result)
+        await ingest_round_robin(plans, result, commit_budget)
+        for leg, run, owing in (
+            ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+            ("walk", _walk_leg, [p for p in plans if p.walk]),
+            ("documents", _documents_leg, [p for p in plans if p.documents]),
+        ):
+            await _run_leg(
+                result,
+                budget,
+                rotate_to(owing, starts.get(leg, ""), key=lambda p: cut_key(p.cfg)),
+                leg,
+                run,
+            )
+        for plan in plans:
+            pass_context.set_namespace(plan.cfg.namespace)
+            with entry_fenced(plan.cfg.org, plan.cfg.namespace):
+                await _post_steps(plan, result)
+            _ingest_served(plan.cfg, result)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)

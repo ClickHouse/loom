@@ -28,9 +28,8 @@ from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockLost,
     check_held,
-    entry_lease,
     entry_lock,
-    tier_lease_name,
+    tier_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
@@ -184,7 +183,12 @@ async def run_tier[R: TierResult](
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
-            if started_one and _would_not_fit(tier, cfg, result):
+            if started_one and (late := _will_not_fit(tier, cfg)):
+                # The pass ends before the entry, behind, and the next one starts there.
+                result.skipped.append(f"{cfg.namespace}: {late}")
+                pass_context.set_cursor(cut_key(cfg))
+                # An entry that failed this pass did not stop it: the time did.
+                pass_context.mark_behind(despite_failures=True)
                 break
             started_one = True
             # Where a pass the deadline cuts resumes.
@@ -201,21 +205,17 @@ async def run_tier[R: TierResult](
     return result
 
 
-def _would_not_fit(tier: str, cfg: RepoConfig, result: TierResult) -> bool:
-    """Whether the entry's last run is longer than the time the pass has left: the pass
-    then ends before it, behind, with the cursor on it. An entry with no known run fits."""
+def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
+    """Why the entry's last run is longer than the time the pass has left; '' when it
+    fits. An entry with no known run fits."""
     last = _last_runs.get((tier, cfg.org, cfg.namespace))
     left = pass_context.time_left()
     if last is None or last[0] <= left:
-        return False
-    result.skipped.append(
-        f"{cfg.namespace}: its last run ({last[0]:.0f} s) would not fit the "
-        f"{left:.0f} s this pass has left; the next pass starts here"
+        return ""
+    return (
+        f"its last run ({last[0]:.0f} s) would not fit the {left:.0f} s this pass has "
+        "left; the next pass starts here"
     )
-    pass_context.set_cursor(cut_key(cfg))
-    # An entry that failed this pass did not stop it: the time did.
-    pass_context.mark_behind(despite_failures=True)
-    return True
 
 
 def _entry_held(
@@ -226,7 +226,7 @@ def _entry_held(
     if entry_locked:
         return entry_lock(cfg.org, cfg.namespace, wait=False)
     if pg.enabled():
-        return entry_lease(cfg.org, cfg.namespace, tier_lease_name(tier, cfg.org, cfg.namespace))
+        return tier_lease(tier, cfg.org, cfg.namespace)
     return contextlib.nullcontext()
 
 

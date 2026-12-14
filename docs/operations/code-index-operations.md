@@ -539,12 +539,15 @@ The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`, 180 s),
-so triggers landing on different replicas coalesce into one pass. In Postgres mode the
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`), so
+triggers landing on different replicas coalesce into one pass. In Postgres mode the
 `code_ingest` pass takes the same lease for each entry it runs, skips an entry another
-process holds and writes nothing more for one whose lease it lost; it gives up the lease
-of an entry with no work left after the commit phase, so a trigger during the pass waits
-only for an entry the pass is still indexing (`already_running`). It answers 404 for a
+process holds and writes nothing more for one whose lease it lost. It gives up the lease
+of an entry with no work left after the commit phase and the others when the pass ends.
+Its fetch may predate the push, so a trigger that finds the lease held waits for it and
+then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or in the
+background for up to the `code_ingest` deadline. A trigger that finds a refresh already
+running or waiting on its replica answers `already_running`. It answers 404 for a
 namespace no entry configures, so the pusher never decides what gets indexed. It works
 with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a
 deployment that no CI job has refreshed is the `code_repos_untriggered` health error
@@ -763,16 +766,17 @@ memory the workers process has. The full index of such a tree takes about an hou
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
   side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
   of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
-  passes on two hosts exclude each other too; a dead holder's key expires after 180 s.
-  A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
-  running on the host's file alone. A holder counts its key lost after 90 s without a
-  renewal (a pause included), before another host can take it, and writes no further
-  index row or watermark: every such write checks the key first, and the pass ends with
-  `EntryLockLost`. A write sent just before that has the other 90 s to land, against a
-  write's 60 s timeout. In Postgres mode the Python, TypeScript and Go passes take the
-  entry's `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock file,
-  and skip an entry another process holds ("entry lease held (another process runs
-  it)"); ClickHouse-only deployments take none. A manual harness run goes under
+  passes on two hosts exclude each other too; a dead holder's key expires after three
+  times `LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least. A pass that cannot take the key
+  (ClickHouse or Keeper unreachable) fails instead of running on the host's file alone. A
+  holder counts its key lost after half that without a renewal (a pause included),
+  before another host can take it, and writes no further index row or watermark: every
+  such write checks the key first, and the pass ends with `EntryLockLost`. A write sent
+  just before that has the other half to land, one and a half times its timeout. In
+  Postgres mode the Python, TypeScript and Go passes take the entry's
+  `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock file, and skip
+  an entry another process holds ("entry lease held (another process runs it)");
+  ClickHouse-only deployments take none. A manual harness run goes under
   `loom code entry-lock --org ORG --namespace NS -- <command>`, which takes both locks,
   exits 75 when another pass holds the entry, and kills the command (exit 3) if the key
   is lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the

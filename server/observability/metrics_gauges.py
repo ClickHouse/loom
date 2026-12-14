@@ -38,6 +38,7 @@ _repair_walk_started: dict[str, float] = {}
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
+_code_tier_sweep_lock = threading.Lock()
 
 
 class _TTLCache:
@@ -1009,7 +1010,7 @@ def _register_code_tier_gauges(meter: Any) -> None:
     def _sweeps(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        with _worker_failure_lock:
+        with _code_tier_sweep_lock:
             items = list(_code_tier_sweeps.items())
         return [Observation(s, attributes={"tier": t, "scope": scope}) for (t, scope), s in items]
 
@@ -1404,16 +1405,22 @@ def _repair_walk_ages(_options: Any) -> Any:
 def set_code_tier_sweep(tier: str, *, all_s: float, active_s: float) -> None:
     """Publish a compiler tier's sweep seconds on this process. Never raises."""
     try:
-        with _worker_failure_lock:
+        with _code_tier_sweep_lock:
             _code_tier_sweeps[(tier, "all")] = float(all_s)
             _code_tier_sweeps[(tier, "active")] = float(active_s)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
+def clear_code_tier_sweeps() -> None:
+    """Stop exporting the sweeps: this process runs no more tier passes."""
+    with _code_tier_sweep_lock:
+        _code_tier_sweeps.clear()
+
+
 def code_tier_sweeps() -> dict[tuple[str, str], float]:
     """Snapshot of the sweep gauge (tests)."""
-    with _worker_failure_lock:
+    with _code_tier_sweep_lock:
         return dict(_code_tier_sweeps)
 
 

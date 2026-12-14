@@ -15,7 +15,7 @@ Two locks, taken in this order:
   it when the holder exits.
 - The deployment's: the lease `scip_entry:<org>/<namespace>` (`server.core.leases`),
   so two hosts never run one entry at once. It is renewed while held and expires
-  `ENTRY_LEASE_TTL_S` after its holder dies. When it cannot be taken (ClickHouse or
+  `entry_lease_ttl_s()` after its holder dies. When it cannot be taken (ClickHouse or
   Keeper unreachable) the pass fails: the host's file alone excludes nothing on
   another host.
 
@@ -27,13 +27,13 @@ reaches it: inside the block every write of the code store checks it
 (`server.code.store.index.base.write_fence`), and a pass checks it before a compound
 write; the `entry-lock` wrapper kills its command's process group. No write carries
 a fencing token: a statement already sent lands, and has the other half of the TTL to
-do so, 90 s at the 180 s TTL against a write's 60 s (`ch_timeout_write_s`). The
+do so, at least one and a half times the write timeout (`entry_lease_ttl_s`). The
 wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that names it
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
 In Postgres mode the leader's other code passes hold an entry's lease the same way,
-without the host's file (`entry_lease`, `fenced`): the Python, TypeScript and Go tiers
+without the host's file (`tier_lease`, `fenced`): the Python, TypeScript and Go tiers
 take `code_tier:<tier>:<org>/<namespace>`, and the ingest pass the lease `code.refresh`
 takes, `code_refresh:<org>/<namespace>`.
 
@@ -57,13 +57,21 @@ from server.code.store.index.base import write_fence
 from server.core import leases
 from server.settings import settings
 
-# A dead holder's lease is taken over after this long: three times a write's 60 s, so a
-# write checked just before the holder counts the lease lost lands 30 s before a takeover.
-ENTRY_LEASE_TTL_S = 180  # not a setting: the lease takeover protocol between replicas
+# The shortest TTL of an entry lease (`entry_lease_ttl_s`).
+_MIN_LEASE_TTL_S = 180.0  # not a setting: the lease takeover protocol between replicas
 # The environment variable the `entry-lock` wrapper hands its command the holder in.
 HOLDER_ENV = "LOOM_ENTRY_LEASE_HOLDER"
 # How often a waiting pass retries the host's lock file.
 _POLL_S = 1.0
+
+
+def entry_lease_ttl_s() -> float:
+    """How long after its last renewal a dead holder's entry lease is taken over: three
+    times the write timeout (`ch_timeout_write_s`), 180 s at least. The holder counts the
+    lease lost at half of that, so a write checked just before has the other half, one and
+    a half times the write timeout, to land before a takeover. A write timeout of 0 sets
+    no bound for any TTL to outlast; the TTL is then 180 s."""
+    return max(_MIN_LEASE_TTL_S, 3 * float(settings.ch_timeout_write_s))
 
 
 class EntryLockHeld(Exception):
@@ -101,7 +109,7 @@ def current_holder() -> str:
 
 def check_held() -> None:
     """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `entry_lease`, `fenced`) was lost. No store call; outside a block,
+    (`entry_lock`, `tier_lease`, `fenced`) was lost. No store call; outside a block,
     nothing."""
     if lease_lost():
         raise EntryLockLost("entry lease lost")
@@ -119,11 +127,6 @@ def entry_lock_path(org: str, namespace: str) -> Path:
 
 def entry_lease_name(org: str, namespace: str) -> str:
     return f"scip_entry:{_part(org)}/{_part(namespace)}"
-
-
-def tier_lease_name(tier: str, org: str, namespace: str) -> str:
-    """The lease a compiler tier that takes no entry lock holds in Postgres mode."""
-    return f"code_tier:{tier}:{_part(org)}/{_part(namespace)}"
 
 
 async def _acquire(path: Path, *, wait: bool) -> int | None:
@@ -160,7 +163,7 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
     try:
         lease = await leases.take(
             name,
-            ttl_s=ENTRY_LEASE_TTL_S,
+            ttl_s=entry_lease_ttl_s(),
             wait_s=settings.code_entry_lock_wait_s if wait else 0.0,
             poll_s=2.0,
             poll_max_s=30.0,
@@ -226,9 +229,11 @@ async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
 
 
 @contextlib.asynccontextmanager
-async def entry_lease(org: str, namespace: str, name: str) -> AsyncIterator[None]:
-    """Hold the entry's deployment-wide lease `name` for the block, without waiting and
-    without the host's file: `EntryLockHeld` at once when another process holds it."""
+async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the entry's `code_tier:<tier>:` lease for the block, the lease a compiler tier
+    that takes no entry lock holds in Postgres mode: without waiting and without the
+    host's file, `EntryLockHeld` at once when another process holds it."""
+    name = f"code_tier:{tier}:{_part(org)}/{_part(namespace)}"
     lease = await _take_lease(org, namespace, wait=False, name=name)
     async with _holding(lease):
         yield

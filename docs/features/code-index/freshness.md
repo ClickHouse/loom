@@ -152,7 +152,9 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
   otherwise), and indexes its configured branch to the fetched tip.
 - `expected_head` is only logged. `wait=true` blocks until the pass ends (up to
   `wait_timeout_seconds`, default 300); the answer carries `triggered`,
-  `already_running`, `head_before` and `head_after`.
+  `already_running`, `head_before` and `head_after`. In Postgres mode a call that finds
+  the poller's pass on the namespace waits for it first, as that pass may have fetched
+  before the merge, then runs its own.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The
