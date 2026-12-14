@@ -2467,6 +2467,51 @@ type CodeReindexOutput struct {
 	NewHead      string             `json:"new_head"`
 }
 
+// CodeRenamePlanInput is the request to code.rename_plan.
+type CodeRenamePlanInput struct {
+	Org             *string   `json:"org,omitempty"`
+	Namespace       *string   `json:"namespace,omitempty"`
+	Agent           *string   `json:"agent,omitempty"`
+	UserID          *string   `json:"user_id,omitempty"`
+	Consumer        *string   `json:"consumer,omitempty"`
+	Name            *string   `json:"name,omitempty"`
+	SymbolID        *string   `json:"symbol_id,omitempty"`
+	NewName         string    `json:"new_name"`
+	ChangedPaths    *[]string `json:"changed_paths,omitempty"`
+	IncludeMentions *bool     `json:"include_mentions,omitempty"`
+	Offset          *int64    `json:"offset,omitempty"`
+	Format          *string   `json:"format,omitempty"`
+}
+
+// CodeRenamePlanOutput is the response from code.rename_plan.
+type CodeRenamePlanOutput struct {
+	IgnoredArgs     *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                  `json:"mirrored,omitempty"`
+	Degraded        *[]string              `json:"degraded,omitempty"`
+	Verdict         string                 `json:"verdict"`
+	Epistemic       *string                `json:"epistemic,omitempty"`
+	Causes          *[]string              `json:"causes,omitempty"`
+	NextSteps       *map[string]string     `json:"next_steps,omitempty"`
+	AsOf            *string                `json:"as_of,omitempty"`
+	Target          Optional[RenameTarget] `json:"target,omitempty"`
+	FilesCount      *int64                 `json:"files_count,omitempty"`
+	EditsCount      *int64                 `json:"edits_count,omitempty"`
+	UnresolvedCount *int64                 `json:"unresolved_count,omitempty"`
+	MentionsCount   *int64                 `json:"mentions_count,omitempty"`
+	Unresolved      *[]RenameUnresolved    `json:"unresolved,omitempty"`
+	Mentions        *[]string              `json:"mentions,omitempty"`
+	Candidates      *[]RenameCandidate     `json:"candidates,omitempty"`
+	Files           *[]RenameFile          `json:"files,omitempty"`
+	Diff            *string                `json:"diff,omitempty"`
+	NextOffset      Optional[int64]        `json:"next_offset,omitempty"`
+	PlanID          *string                `json:"plan_id,omitempty"`
+	TraceRunID      *string                `json:"trace_run_id,omitempty"`
+	PatchCommand    *string                `json:"patch_command,omitempty"`
+	Apply           *string                `json:"apply,omitempty"`
+	LocalCheck      *string                `json:"local_check,omitempty"`
+}
+
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput struct {
 	Org       string `json:"org"`
@@ -16185,6 +16230,40 @@ type RelatedGrepEvidence struct {
 	DefinitionsNote    *string                       `json:"definitions_note,omitempty"`
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
+}
+
+// RenameCandidate is a model used by Loom operations.
+type RenameCandidate struct {
+	SymbolID      string  `json:"symbol_id"`
+	Site          string  `json:"site"`
+	QualifiedName *string `json:"qualified_name,omitempty"`
+	Kind          *string `json:"kind,omitempty"`
+}
+
+// RenameFile is a model used by Loom operations.
+type RenameFile struct {
+	Path    string `json:"path"`
+	OldBlob string `json:"old_blob"`
+	NewBlob string `json:"new_blob"`
+	Edits   *int64 `json:"edits,omitempty"`
+}
+
+// RenameTarget is a model used by Loom operations.
+type RenameTarget struct {
+	SymbolID      string `json:"symbol_id"`
+	QualifiedName string `json:"qualified_name"`
+	Kind          string `json:"kind"`
+	Site          string `json:"site"`
+	Tier          string `json:"tier"`
+	Scope         string `json:"scope"`
+	OldName       string `json:"old_name"`
+	NewName       string `json:"new_name"`
+}
+
+// RenameUnresolved is a model used by Loom operations.
+type RenameUnresolved struct {
+	Site  string `json:"site"`
+	Cause string `json:"cause"`
 }
 
 // ReplacedByOut is a model used by Loom operations.

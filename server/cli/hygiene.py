@@ -14,7 +14,7 @@ from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, dry_run_orgs, reads, run_connected, writes
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
-from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 
 
 def _bucket_client_installed() -> bool:
@@ -906,6 +906,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             # The owners of every table the fresh census, or the ledger's for a store it
             # could not read, found rows in run again, checkpointed or not (`run_saga`).
             last = erasure_census.parse_residue(row.get("residue"))
+            abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
             out = await run_saga(
                 input=input_obj,
                 row=request_row_template(
@@ -920,6 +921,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 requested_at=row["requested_at"],
                 previously_completed=set(done),
                 residue={**last, **census},
+                resumes_abandoned=abandoned,
             )
             touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
             skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))
