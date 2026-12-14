@@ -1,0 +1,130 @@
+"""The SDK's run live state: `RunClient.begin` and `RunClient.progress` send only the
+fields given, and a run scope opens its turn once on entry, in the async and the blocking
+form, without a failed report ever failing the block."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from loom import Agent, SyncAgent
+
+
+class _Transport:
+    session_protection = None
+
+    def __init__(self, *, fail_progress: bool = False) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.fail_progress = fail_progress
+
+    async def post(
+        self, op_path: str, payload: dict[str, Any], idempotency_key: Any = None, **_: Any
+    ) -> dict[str, Any]:
+        self.calls.append((op_path, payload))
+        if op_path == "/v1/run.progress" and self.fail_progress:
+            raise RuntimeError("ledger down")
+        if op_path == "/v1/run.begin":
+            return {"run_id": "run-1"}
+        return {"run_id": payload.get("run_id", "")}
+
+    async def close(self) -> None:
+        pass
+
+    def bodies(self, op_path: str) -> list[dict[str, Any]]:
+        return [p for o, p in self.calls if o == op_path]
+
+
+def _agent(transport: _Transport) -> Agent:
+    agent = Agent(org="o", namespace="n", agent="ag", api_key="x")
+    agent.transport = transport  # type: ignore[assignment]
+    return agent
+
+
+async def test_begin_sends_the_live_state_fields_only_when_set() -> None:
+    t = _Transport()
+    agent = _agent(t)
+    await agent.run.begin(goal="g")
+    await agent.run.begin(
+        goal="g", repo="github.com/acme/api", branch="main", task_id="T-1", presence="off"
+    )
+    bare, full = t.bodies("/v1/run.begin")
+    assert not {"repo", "branch", "head_sha", "base_commit", "task_id", "presence"} & set(bare)
+    assert {k: full[k] for k in ("repo", "branch", "task_id", "presence")} == {
+        "repo": "github.com/acme/api",
+        "branch": "main",
+        "task_id": "T-1",
+        "presence": "off",
+    }
+    assert "head_sha" not in full
+
+
+async def test_progress_sends_only_the_fields_given() -> None:
+    t = _Transport()
+    await _agent(t).run.progress("r1", turn_open=False, waiting="", last_action="ran pytest")
+    (body,) = t.bodies("/v1/run.progress")
+    assert body == {
+        "org": "o",
+        "namespace": "n",
+        "run_id": "r1",
+        "turn_open": False,
+        "waiting": "",
+        "last_action": "ran pytest",
+    }
+
+
+async def test_an_async_scope_opens_its_turn_once_with_a_signal() -> None:
+    t = _Transport()
+    agent = _agent(t)
+    async with agent.run_scope(goal="g") as run:
+        assert run.run_id == "run-1"
+        await run.progress(last_action="ran pytest")
+        await run.progress(waiting="permission")
+    opened, action, waited = t.bodies("/v1/run.progress")
+    assert (opened["run_id"], opened["turn_open"]) == ("run-1", True)
+    assert "signal_seq" not in action, "only turn and wait reports carry a signal"
+    assert waited["signal_seq"] > opened["signal_seq"]
+    assert [o for o, _ in t.calls] == [
+        "/v1/run.begin",
+        "/v1/run.progress",
+        "/v1/run.progress",
+        "/v1/run.progress",
+        "/v1/run.complete",
+    ]
+
+
+async def test_a_scopes_signals_keep_growing_within_one_millisecond(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import loom.run
+
+    monkeypatch.setattr(loom.run.time, "time_ns", lambda: 5_000_000_000)
+    t = _Transport()
+    async with _agent(t).run_scope(goal="g") as run:
+        await run.progress(turn_open=False)
+    seqs = [b["signal_seq"] for b in t.bodies("/v1/run.progress")]
+    assert seqs == [5_000, 5_001]
+
+
+async def test_a_failed_report_never_fails_the_block() -> None:
+    t = _Transport(fail_progress=True)
+    async with _agent(t).run_scope(goal="g") as run:
+        assert await run.progress(doing="x") is None
+    assert t.bodies("/v1/run.complete")[0]["status"] == "completed"
+
+
+async def test_a_misspelled_field_is_a_programming_error_not_a_failed_report() -> None:
+    t = _Transport()
+    async with _agent(t).run_scope(goal="g") as run:
+        with pytest.raises(TypeError):
+            await run.progress(doign="x")  # type: ignore[call-arg]
+
+
+def test_a_blocking_scope_opens_its_turn_once() -> None:
+    t = _Transport()
+    with SyncAgent("o", "n", "ag", base_url="http://x", api_key="k") as sa:
+        sa._agent.transport = t  # type: ignore[assignment]
+        with sa.run_scope(goal="g") as run:
+            assert run.run_id == "run-1"
+    (opened,) = t.bodies("/v1/run.progress")
+    assert (opened["run_id"], opened["turn_open"]) == ("run-1", True)
+    assert [o for o, _ in t.calls] == ["/v1/run.begin", "/v1/run.progress", "/v1/run.complete"]

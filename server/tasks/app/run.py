@@ -64,11 +64,18 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
-from server.tasks.app import run_as_served
+from server.tasks.app import run_as_served, run_text
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
-from server.tasks.domain.run_summary import brief_summary, requirements_json, summary_json
+from server.tasks.domain.run_summary import (
+    DONE_CHARS,
+    DROPPED_CHARS,
+    REQUIREMENT_CHARS,
+    brief_summary,
+    requirements_json,
+    summary_json,
+)
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_ENVIRONMENT,
@@ -204,25 +211,40 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
     }
 
 
-def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
+async def _masked_texts(org: str, namespace: str, texts: Sequence[tuple[str, int]]) -> list[str]:
+    """Each `(text, limit)` as a run stores it (`run_text.masked`): cleaned and cut, and ''
+    when a blacklist pattern of `namespace` matches it."""
+    out, _ = await run_text.masked(org, namespace, {str(i): t for i, t in enumerate(texts)})
+    return [out[str(i)] for i in range(len(texts))]
+
+
+async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
     """The summary and requirements a begin writes: the summary the run's row holds, and
-    the requirements sent, else the stored ones (a begin that sends none clears none)."""
-    return {
-        "summary": str(prior.get("summary") or ""),
-        "requirements": (
-            requirements_json(r.model_dump() for r in input.requirements)
-            if input.requirements
-            else str(prior.get("requirements") or "[]")
-        ),
-    }
+    the requirements sent, their texts masked, else the stored ones (a begin that sends
+    none clears none)."""
+    requirements = str(prior.get("requirements") or "[]")
+    if input.requirements:
+        texts = await _masked_texts(
+            input.org, input.namespace, [(r.text, REQUIREMENT_CHARS) for r in input.requirements]
+        )
+        requirements = requirements_json(
+            {"id": r.id, "text": text} for r, text in zip(input.requirements, texts, strict=True)
+        )
+    return {"summary": str(prior.get("summary") or ""), "requirements": requirements}
 
 
-def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
-    """The summary a close writes: the one sent, else the one the run's row holds (a
-    session brief saved under the run may have filled it)."""
+async def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
+    """The summary a close writes: the one sent, its texts masked and a dropped item so
+    emptied left out, else the one the run's row holds (a session brief saved under the
+    run may have filled it)."""
     if input.summary is None:
         return str(existing.get("summary") or "")
-    return summary_json(input.summary.model_dump())
+    done, *dropped = await _masked_texts(
+        input.org,
+        input.namespace,
+        [(input.summary.done, DONE_CHARS), *((d, DROPPED_CHARS) for d in input.summary.dropped)],
+    )
+    return summary_json({"done": done, "dropped": [d for d in dropped if d]})
 
 
 def _repeated_requirement(requirements: Sequence[Requirement]) -> str:
@@ -677,11 +699,15 @@ async def _open_run(
         "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
-        **_begin_texts(input, prior),
+        **await _begin_texts(input, prior),
     }
     if version is not None:
         row["version"] = version
-    await runs_store.insert_runs(ch, [row])
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    await asyncio.gather(
+        runs_store.insert_runs(ch, [row]), run_progress.write_begin_state(ch, input, row, existing)
+    )
     next_step = (
         f"run_id={run_id}. Pass it as run_id on writes (memory.set, memory.update, "
         "observe.record) so the run's writes and observations join this ledger. A body run_id on "
@@ -869,6 +895,9 @@ async def _complete(
         }[input.status]
     )
 
+    # Before the credit: a blacklist check that fails refuses the close before any usage
+    # event is written, so a retry never counts the run's usage twice.
+    summary = await _close_summary(input, existing)
     credit = await _credit_used(ch, input, existing, outcome)
     used_keys = credit.used_keys
 
@@ -937,12 +966,17 @@ async def _complete(
             "used_versions": credit.used_versions,
             "memories_written": written,
             "metadata": _metadata_json(meta),
-            "summary": _close_summary(input, existing),
+            "summary": summary,
         }
     )
     if version is not None:
         row["version"] = version
-    await runs_store.insert_runs(ch, [row])
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    await asyncio.gather(
+        runs_store.insert_runs(ch, [row]),
+        run_progress.write_close_state(ch, existing, input.status, idle=version is not None),
+    )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)
     from server.memory.app.recall_credit import note_closer_from_request
@@ -1272,12 +1306,12 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 async def fill_summary_from_brief(
     org: str, namespace: str, run_id: str, done: Sequence[str], dropped: Sequence[str]
 ) -> bool:
-    """Add what a session brief saved under the run `run_id` added (`done`, `dropped`) to
-    the run's summary when the run has none or briefs wrote the one it has (`brief_summary`);
-    True when it wrote one. A summary `run.complete` sent is kept, and another user's run
-    and a curator row are left as a missing one is. The row is written one version above
-    the one read, never at the clock, so a close that landed meanwhile stands with the
-    summary it wrote or kept."""
+    """Add what a session brief saved under the run `run_id` added (`done`, `dropped`, each
+    item masked as a close's summary is) to the run's summary when the run has none or
+    briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
+    `run.complete` sent is kept, and another user's run and a curator row are left as a
+    missing one is. The row is written one version above the one read, never at the
+    clock, so a close that landed meanwhile stands with the summary it wrote or kept."""
     if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
         return False
     ch = get_client()
@@ -1285,7 +1319,10 @@ async def fill_summary_from_brief(
         row = await runs_store.fetch_run(ch, org, namespace, run_id, versioned=True)
     if row is None or not _run_in_scope(row):
         return False
-    summary = brief_summary(str(row.get("summary") or ""), done, dropped)
+    texts = await _masked_texts(
+        org, namespace, [*((d, DONE_CHARS) for d in done), *((d, DROPPED_CHARS) for d in dropped)]
+    )
+    summary = brief_summary(str(row.get("summary") or ""), texts[: len(done)], texts[len(done) :])
     if not summary:
         return False
     filled = RunLedgerRow(**row)
@@ -1472,19 +1509,22 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
         return RunGetOutput(found=False)
-    from server.tasks.app import run_progress
+    from server.tasks.app import run_progress  # run_progress imports this module
 
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
-    written = await runs_store.written_keys(
-        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+    written, observations, recalled, story = await asyncio.gather(
+        runs_store.written_keys(
+            ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+        ),
+        runs_store.observation_count(
+            ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+        ),
+        _recalled_keys(ch, input.org, input.namespace, input.run_id),
+        run_progress.run_story(ch, existing, input),
     )
-    observations = await runs_store.observation_count(
-        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
-    )
-    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
@@ -1498,7 +1538,6 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         turns, unpriced, cost = await runs_store.run_cost(
             ch, input.org, input.namespace, run.session_id, since, until
         )
-    story = await run_progress.run_story(existing, input)
     return RunGetOutput(
         found=True,
         run=run,

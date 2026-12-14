@@ -166,6 +166,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,
+    "RUN_REQUIRED": ValidationError,  # a 422 an op that acts on the caller's run is refused with
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,

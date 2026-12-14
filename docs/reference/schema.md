@@ -367,6 +367,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `retention_restamps` | `ReplacingMergeTree(updated_at)` | `(org, namespace, table_name)` |  |  |  |
 | `retention_tables` | `ReplacingMergeTree(updated_at)` | `table_name` |  |  |  |
 | `revoked_tokens` | `ReplacingMergeTree(version)` | `jti` |  | `toDateTime(expires_at) + toIntervalDay(10)` |  |
+| `run_state` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  | `toDateTime(updated_at) + toIntervalDay(30)` | 1 skip index (bloom_filter) |
 | `runtime_overrides` | `ReplacingMergeTree(version)` | `(kind, key)` |  |  |  |
 | `scim_users` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `search_misses` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(16)` |  |

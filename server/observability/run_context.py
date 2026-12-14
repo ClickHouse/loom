@@ -23,6 +23,12 @@ An MCP call binds a second value: the id its session's reads are labelled with
 binds none: its session has no run. `run.begin` never takes the label and opens a run
 under its own id, so it records this value on the run's row, which ties the session's
 reads to the run.
+
+A third value is the run a call CLAIMS through `X-Loom-Run-Id` (`set_claimed_run`): HTTP binds
+it on every request and MCP once per POST, since a batch's entries share the header; an
+assistant connection binds none, because its header names an answer. Only `run_resolve` reads
+it, for an op that acts on the caller's run without naming it, and a claim is never an
+address: it holds only for a run active in the caller's own namespace.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ RUN_ID_MAX_CHARS = 128
 
 ledger_run_var: ContextVar[str] = ContextVar("loom_ledger_run", default="")
 session_run_var: ContextVar[str] = ContextVar("loom_session_run", default="")
+claimed_run_var: ContextVar[str] = ContextVar("loom_claimed_run", default="")
 
 
 def clean_run_id(value: object) -> str:
@@ -75,8 +82,21 @@ def set_session_run(run_id: object) -> Token[str]:
     return session_run_var.set(clean_run_id(run_id))
 
 
+def claimed_run() -> str:
+    """The run the call's `X-Loom-Run-Id` claims ('' when it sends none, and on an
+    assistant connection)."""
+    return claimed_run_var.get()
+
+
+def set_claimed_run(value: object) -> Token[str]:
+    """Bind the run the request's `X-Loom-Run-Id` claims."""
+    return claimed_run_var.set(clean_run_id(value))
+
+
 __all__ = [
     "RUN_ID_MAX_CHARS",
+    "claimed_run",
+    "claimed_run_var",
     "clean_run_id",
     "current_ledger_run",
     "current_session_run",
@@ -84,6 +104,7 @@ __all__ = [
     "ledger_run_var",
     "reset_ledger_run",
     "session_run_var",
+    "set_claimed_run",
     "set_ledger_run",
     "set_session_run",
 ]

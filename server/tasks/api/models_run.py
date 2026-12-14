@@ -22,13 +22,28 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.memory.api.models_common import version_number
+from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.reliance import RelianceState
-from server.tasks.domain.run_summary import DONE_CHARS, DROPPED_CHARS, DROPPED_ITEMS
+from server.tasks.domain.repo_ref import REF_MAX
+from server.tasks.domain.run_states import (
+    BRANCH_CHARS,
+    DOING_CHARS,
+    LAST_ACTION_CHARS,
+    TASK_ID_CHARS,
+    Presence,
+    StateLabel,
+    Waiting,
+)
+from server.tasks.domain.run_summary import (
+    DONE_CHARS,
+    DROPPED_CHARS,
+    DROPPED_ITEMS,
+    REQUIREMENT_CHARS,
+)
 from server.tasks.domain.states import RunStatus
 
 
@@ -36,7 +51,7 @@ class Requirement(BaseModel):
     # The requirement's id, unique in the run ("R1", "auth.login").
     id: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9._:-]+$")
     # What it requires, one sentence.
-    text: str = Field(default="", max_length=300)
+    text: str = Field(default="", max_length=REQUIREMENT_CHARS)
 
 
 class RunSummary(BaseModel):
@@ -106,6 +121,28 @@ class RunBeginInput(BaseModel):
     requirements: list[Requirement] = Field(
         default_factory=list, max_length=20, json_schema_extra=MCP_HIDDEN
     )
+    # The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the
+    # 10-hex id, `owner/name` or a code namespace. "" keeps the stored one. Hidden over MCP
+    # with the four fields below: a run's caller sets them from its checkout, not the
+    # agent it runs.
+    repo: str = Field(default="", max_length=REF_MAX, json_schema_extra=MCP_HIDDEN)
+    # The branch the run works on; "" keeps the stored one.
+    branch: str = Field(default="", max_length=BRANCH_CHARS, json_schema_extra=MCP_HIDDEN)
+    # The commit the run's checkout is at, hex; "" keeps the stored one.
+    head_sha: str = Field(
+        default="", max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$", json_schema_extra=MCP_HIDDEN
+    )
+    # The commit the run's work started from, hex; "" keeps the stored one.
+    base_commit: str = Field(
+        default="", max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$", json_schema_extra=MCP_HIDDEN
+    )
+    # The task the run works on, a Loom task id or the team's own; "" keeps the stored one.
+    task_id: str = Field(default="", max_length=TASK_ID_CHARS, json_schema_extra=MCP_HIDDEN)
+    # Whether the repository's maintainers may see the run's presence (who, branch, files,
+    # state; never its text); null keeps the stored choice, and a run's first begin
+    # without one stores `on`. Forced `off` when metadata says `off_record`. Hidden over
+    # MCP: the run's person chooses it, not the agent.
+    presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")
     @classmethod
@@ -291,6 +328,52 @@ class RunCompleteOutput(BaseModel):
     expiring: int = 0
 
 
+class RunProgressInput(BaseModel):
+    org: str
+    namespace: str
+    # The run's user and conversation, as run.begin took them (empty reads as `-`): a
+    # token narrowed to one session resolves its scope from these, and reports only on
+    # its own run.
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
+    # The run to report on; it must be in this namespace.
+    run_id: str = Field(min_length=1, max_length=128)
+    # What the run is doing now, one sentence; null keeps the stored value, "" clears it.
+    doing: str | None = Field(default=None, max_length=DOING_CHARS)
+    # True between a person's prompt and the agent's reply; false after it; null keeps.
+    turn_open: bool | None = None
+    # A prompt waiting on the person: `permission` or `asked_in_session`; "" clears; null
+    # keeps.
+    waiting: Waiting | None = None
+    # When the client took the turn and wait values above, as a number that only grows
+    # within a run (milliseconds since the epoch); a value older than the stored one is
+    # not applied. Null: the values apply in the order they arrive.
+    signal_seq: int | None = Field(default=None, ge=0, le=9_007_199_254_740_991)
+    # The last action, a few words ("ran pytest"); null keeps.
+    last_action: str | None = Field(default=None, max_length=LAST_ACTION_CHARS)
+    # The repository, as run.begin takes it; stored only while the run has none.
+    repo: str | None = Field(default=None, max_length=REF_MAX)
+    # The branch the run works on now; null keeps.
+    branch: str | None = Field(default=None, max_length=BRANCH_CHARS)
+    # The commit the run's checkout is at now, hex; null keeps.
+    head_sha: str | None = Field(default=None, max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$")
+    # The commit the run's work started from, hex; null keeps.
+    base_commit: str | None = Field(default=None, max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$")
+    # The task the run works on now; null keeps.
+    task_id: str | None = Field(default=None, max_length=TASK_ID_CHARS)
+
+
+class RunProgressOutput(BaseModel):
+    run_id: str
+    # Whether the run's live state was written.
+    state_recorded: bool = False
+    # When the run first reported live state, ISO UTC; "" before.
+    live_signal_at: str = ""
+    # The fields not applied, each "field: reason": `run is <status>`, `not the run's
+    # person`, `older signal`, `blacklisted` or `run already has a repository`.
+    skipped: list[str] = Field(default_factory=list)
+
+
 class RunRetractCreditInput(BaseModel):
     """Cancel the usage credit of one run, or of the caller's labels over at most 30 days.
 
@@ -444,6 +527,47 @@ class RunGetInput(BaseModel):
     run_id: str = Field(min_length=1, max_length=128)
 
 
+class RunStateView(BaseModel):
+    """A run's live state and the state computed from it."""
+
+    # `working`, `waiting_on_person`, `stuck`, `unknown` (no live signal yet), or the
+    # closed status.
+    state: StateLabel
+    # Why: `permission`, `asked_in_session`, `no_live_signal`, `turn_ended`, `idle`, the
+    # closed status, or "" while working.
+    reason: str = ""
+    # Since when the state holds, ISO UTC.
+    state_since: str = ""
+    # The repository as owner/name, for display; "" when none was reported.
+    repo: str = ""
+    # The repository's 10-hex id; "" when the reference named none Loom can identify.
+    repo_id: str = ""
+    branch: str = ""
+    head_sha: str = ""
+    base_commit: str = ""
+    task_id: str = ""
+    # True while a turn is open, false after the agent replied; null for a client that
+    # does not report turns.
+    turn_open: bool | None = None
+    # The prompt waiting on the person: `permission`, `asked_in_session`, or "".
+    waiting: str = ""
+    # When that prompt started waiting, ISO UTC; "" without one.
+    waiting_since: str = ""
+    # When the run first reported live state, ISO UTC; "" before.
+    live_signal_at: str = ""
+    # When the run last reported anything, ISO UTC.
+    last_activity_at: str = ""
+    # What the run said it is doing, and its last action.
+    doing: str = ""
+    last_action: str = ""
+    # Whether the repository's maintainers may see the run's presence.
+    presence: Presence = "off"
+    # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
+    client: str = ""
+    # The principal whose run it is: the first to begin it.
+    actor: str = ""
+
+
 class RunGetOutput(BaseModel):
     # False when no run with this id exists in the namespace; every other field is then empty.
     found: bool
@@ -483,6 +607,11 @@ class RunGetOutput(BaseModel):
     # The decisions recorded under the run's id (decision.record with its run_id), newest
     # first, at most 50.
     decisions: list[DecisionRow] = Field(default_factory=list)
+    # The run's live state and the state computed from it; null for an MCP session's run
+    # and a curator's, which report none.
+    state: RunStateView | None = None
+    # True when the run is the caller's own: its principal is one of the caller's spellings.
+    own: bool = False
 
 
 class RunRelianceInput(BaseModel):

@@ -960,6 +960,11 @@ module ClickHouse
       CODE = "ROLE_CEILING"
     end
 
+    # `RUN_REQUIRED`: HTTP 422. 422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this namespace: pass run_id.
+    class RunRequired < Error
+      CODE = "RUN_REQUIRED"
+    end
+
     # `SANDBOX_UNAVAILABLE`: Server code
     class SandboxUnavailable < Error
       CODE = "SANDBOX_UNAVAILABLE"
@@ -1428,6 +1433,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RUN_REQUIRED" => RunRequired,
       "SANDBOX_UNAVAILABLE" => SandboxUnavailable,
       "SCHEMA_ACTIVE" => SchemaActive,
       "SCHEMA_NOT_FOUND" => SchemaNotFound,

@@ -227,6 +227,14 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class RunRequiredError(ValidationError):
+    """422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this
+    namespace: pass run_id."""
+
+    code = "RUN_REQUIRED"
+    status_code = 422
+
+
 class UnknownBranchError(LoomServerError):
     """404 — a code call named `<repository>@<branch>` and the repository indexes no such
     branch the caller can read. `branches` lists the ones the caller can read; retry

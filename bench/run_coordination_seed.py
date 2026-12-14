@@ -1,0 +1,386 @@
+r"""Rows and load for the run coordination tables, at the scale their reads are checked at.
+
+`--table run_state` writes live-state rows straight into ClickHouse: `--runs` runs over
+`--namespaces` namespaces and `--repos` repositories of one org, `--active` of them
+active and reporting, the rest closed, each row as `run.begin` and `run.progress` write
+it (every column, an explicit version). Then it prints the table's rows and parts, and
+`--point-reads` reads of one seeded run each, as `run.progress` makes them (`fetch_state`
+under sequential consistency): their count, p50/p99 duration, rows, bytes and granules
+read per statement and peak memory from `system.query_log`, against the granules of the
+whole table.
+
+`--progress-rate N` sends `run.progress` to a server N times a second for `--seconds`,
+open loop (report i starts at start + i / N whatever the earlier ones did), spread over
+`--namespaces` namespaces with `--runs-per-namespace` runs begun in each first. Every
+report carries a turn or wait value with a growing `signal_seq`, as the coding plugins
+send them. It prints the achieved rate, p50/p95/p99 latency and errors, how late the
+senders started their reports, the `run.progress` statements in `system.query_log`
+(count, p50/p99 duration, rows and bytes read per statement), and the ClickHouse
+server's `ZooKeeperTransactions` per second, sampled from `system.events` before and
+after.
+`--senders K` sends the reports from K processes: one Python process starts a few
+hundred reports a second at most, and `send_lag_p99_ms` says when the senders, not the
+server, set the rate. A report past a rate-limit bucket (the namespace's or the org's,
+of the `run.progress` class: 50 and 150 a second) answers 429 and counts under `errors`;
+raise the org's and the namespaces' buckets with `POST /v1/admin/ratelimit.set` to
+measure the op rather than the limiter.
+
+Free: no provider is called. The rows land under the org `--org` (default
+`run-coord-<run>`, one per run), and nothing is deleted, so point it at a private
+ClickHouse.
+
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_state \
+        --runs 100000 --namespaces 20 --repos 10 --active 5000 --point-reads 200
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
+        --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import multiprocessing
+import random
+import time
+import uuid
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+
+from server.code.domain.index.remote import repo_tag
+from server.core.ch import get_client, own_write_reads, query_tag
+from server.core.ch_names import database
+from server.core.datetimes import naive_utc_now_ms
+from server.tasks.store.run_state import fetch_state
+
+_BATCH = 10_000
+_CLIENTS = ("claude-code", "codex", "sdk-python", "cline")
+_WAITS = ("", "", "", "permission", "asked_in_session")
+# How long ago a closed run's row was last written, at most: a day inside the TTL.
+_CLOSED_SPAN_S = 29 * 86_400 - 3600
+# The query tag of the point reads, which finds them in the query log.
+_POINT_READ_TAG = "bench.run_state_point_read"
+
+
+def state_rows(
+    org: str, runs: int, namespaces: int, repos: int, active: int, *, now: datetime
+) -> list[dict[str, Any]]:
+    """`runs` live-state rows of `org`, round-robin over the namespaces and repositories;
+    the first `active` are active and reported within the last hour, the rest closed up
+    to 29 days ago, inside the table's 30-day TTL, so the table keeps every row. Each row
+    carries every column and a version of its own."""
+    base = time.time_ns()
+    rows: list[dict[str, Any]] = []
+    for i in range(runs):
+        repo = f"github.com/acme/repo-{i % max(repos, 1)}"
+        is_active = i < active
+        age = (i * 7) % 3600 if is_active else 3600 + (i * 97) % _CLOSED_SPAN_S
+        last = now - timedelta(seconds=age)
+        reported = i % 4 != 0
+        rows.append(
+            {
+                "org": org,
+                "namespace": f"ns-{i % max(namespaces, 1)}",
+                "agent": f"agent-{i % 8}",
+                "user_id": "-",
+                "session_id": f"s-{i}",
+                "run_id": f"run-{i:08d}",
+                "actor": f"human:dev-{i % 50}@acme.test",
+                "source_class": "observed",
+                "client": _CLIENTS[i % len(_CLIENTS)],
+                "repo_id": repo_tag(repo).removeprefix("repo:"),
+                "repo_name": repo.split("/", 1)[1],
+                "branch": f"feature/branch-{i % 200}",
+                "head_sha": f"{i:040x}",
+                "base_commit": f"{i + 1:040x}",
+                "task_id": "",
+                "task_inbox": "",
+                "status": "active" if is_active else "completed",
+                "closed_at": None if is_active else last,
+                "presence": "on" if i % 3 else "off",
+                "turn_open": (i % 2 == 0) if reported else None,
+                "turn_changed_at": last if reported else None,
+                "waiting": _WAITS[i % len(_WAITS)] if reported else "",
+                "waiting_since": last if reported and _WAITS[i % len(_WAITS)] else None,
+                "signal_seq": int(last.timestamp() * 1000) if reported else 0,
+                "live_signal_at": last - timedelta(minutes=5) if reported else None,
+                "last_activity_at": last,
+                "doing": f"editing module {i % 97}" if reported else "",
+                "last_action": "ran pytest" if reported else "",
+                "started_at": last - timedelta(minutes=30),
+                "updated_at": last,
+                "version": base + i,
+            }
+        )
+    return rows
+
+
+async def _seed_run_state(args: argparse.Namespace) -> dict[str, Any]:
+    ch = get_client()
+    rows = state_rows(
+        args.org, args.runs, args.namespaces, args.repos, args.active, now=naive_utc_now_ms()
+    )
+    started = time.perf_counter()
+    for at in range(0, len(rows), _BATCH):
+        await ch.insert("loom.run_state", rows[at : at + _BATCH], settings={"async_insert": 0})
+    table = await ch.query_one(
+        "SELECT count() AS rows, uniqExact(_part) AS parts FROM loom.run_state "
+        "WHERE org = {org:String}",
+        {"org": args.org},
+    )
+    out: dict[str, Any] = {
+        "org": args.org,
+        "table": "run_state",
+        "rows_written": len(rows),
+        "seconds": round(time.perf_counter() - started, 2),
+        "rows": int((table or {}).get("rows") or 0),
+        "parts": int((table or {}).get("parts") or 0),
+    }
+    if args.point_reads:
+        keys = [(str(r["namespace"]), str(r["run_id"])) for r in rows]
+        out["point_reads"] = await _point_reads(args.org, keys, args.point_reads)
+    return out
+
+
+async def _point_reads(org: str, keys: list[tuple[str, str]], n: int) -> dict[str, Any]:
+    """`n` reads of one seeded run each, as `run.progress` makes them, and what the query
+    log says each read; `table_granules` is the marks of every active part of the table."""
+    ch = get_client()
+    since = time.time()
+    with query_tag(_POINT_READ_TAG), own_write_reads():
+        for namespace, run_id in random.Random(0).sample(keys, min(n, len(keys))):
+            await fetch_state(ch, org, namespace, run_id)
+    until = time.time()
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    row = await ch.query_one(
+        """
+        SELECT count() AS statements,
+               quantile(0.5)(query_duration_ms) AS p50_ms,
+               quantile(0.99)(query_duration_ms) AS p99_ms,
+               avg(read_rows) AS read_rows,
+               avg(read_bytes) AS read_bytes,
+               avg(ProfileEvents['SelectedMarks']) AS granules_read,
+               max(memory_usage) AS max_memory
+        FROM system.query_log
+        WHERE type = 'QueryFinish'
+          AND event_time BETWEEN toDateTime({since:UInt32}) AND toDateTime({until:UInt32})
+          AND startsWith(log_comment, {tag:String})
+        """,
+        {"since": int(since), "until": int(until) + 2, "tag": _POINT_READ_TAG},
+    )
+    table = await ch.query_one(
+        "SELECT sum(marks) AS granules FROM system.parts "
+        "WHERE database = {db:String} AND table = 'run_state' AND active",
+        {"db": database()},
+    )
+    return {
+        **{k: round(float(v), 1) for k, v in (row or {}).items()},
+        "table_granules": int((table or {}).get("granules") or 0),
+    }
+
+
+def _percentile(values: list[float], q: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, int(q * len(ordered)))], 1)
+
+
+async def _keeper_transactions() -> int:
+    row = await get_client().query_one(
+        "SELECT value FROM system.events WHERE event = 'ZooKeeperTransactions'"
+    )
+    return int((row or {}).get("value") or 0)
+
+
+async def _statements(since: float, until: float) -> dict[str, Any]:
+    """The `run.progress` statements of the window, from the query log, by their tag."""
+    ch = get_client()
+    # Only the query log: a flush of every system log waits on the slowest of them.
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    row = await ch.query_one(
+        """
+        SELECT count() AS statements,
+               quantile(0.5)(query_duration_ms) AS p50_ms,
+               quantile(0.99)(query_duration_ms) AS p99_ms,
+               avg(read_rows) AS read_rows,
+               avg(read_bytes) AS read_bytes,
+               max(memory_usage) AS max_memory
+        FROM system.query_log
+        WHERE type = 'QueryFinish'
+          AND event_time BETWEEN toDateTime({since:UInt32}) AND toDateTime({until:UInt32})
+          AND startsWith(log_comment, 'run.progress ')
+        """,
+        {"since": int(since), "until": int(until) + 2},
+    )
+    return {k: round(float(v), 1) for k, v in (row or {}).items()}
+
+
+async def _begin(client: httpx.AsyncClient, body: dict[str, Any]) -> str:
+    r = await client.post("/v1/run.begin", json=body)
+    r.raise_for_status()
+    return str(r.json()["run_id"])
+
+
+def _client(base_url: str, token: str) -> httpx.AsyncClient:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    limits = httpx.Limits(max_connections=256, max_keepalive_connections=256)
+    return httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30.0, limits=limits)
+
+
+async def _send_share(
+    share: int, shares: int, plan: dict[str, Any]
+) -> tuple[list[float], list[float], dict[str, int]]:
+    """Send the reports `i` with `i % shares == share`, each at `start + i / rate`, as a
+    task of its own, so a slow answer delays no later report. Returns the latencies of
+    the answered reports, how late each report started, and the errors by kind."""
+    runs: list[list[str]] = plan["runs"]
+    rate, start = plan["rate"], plan["start"]
+    latencies: list[float] = []
+    lags: list[float] = []
+    errors: dict[str, int] = {}
+
+    async def report(client: httpx.AsyncClient, i: int) -> None:
+        namespace, run_id = runs[i % len(runs)]
+        body = {
+            "org": plan["org"],
+            "namespace": namespace,
+            "run_id": run_id,
+            "turn_open": i % 5 != 4,
+            "waiting": "permission" if i % 7 == 0 else "",
+            "signal_seq": int(time.time() * 1000) + i,
+            "last_action": f"tool call {i}",
+        }
+        t0 = time.perf_counter()
+        try:
+            r = await client.post("/v1/run.progress", json=body)
+            if r.status_code != 200:
+                errors[str(r.status_code)] = errors.get(str(r.status_code), 0) + 1
+                return
+        except httpx.HTTPError as e:
+            errors[type(e).__name__] = errors.get(type(e).__name__, 0) + 1
+            return
+        latencies.append((time.perf_counter() - t0) * 1000)
+
+    async with _client(plan["base_url"], plan["token"]) as client:
+        tasks: list[asyncio.Task[None]] = []
+        for i in range(share, plan["total"], shares):
+            due = start + i / rate
+            await asyncio.sleep(max(0.0, due - time.time()))
+            lags.append((time.time() - due) * 1000)
+            tasks.append(asyncio.create_task(report(client, i)))
+        await asyncio.gather(*tasks)
+    return latencies, lags, errors
+
+
+def _send_share_process(
+    share: int, shares: int, plan: dict[str, Any]
+) -> tuple[list[float], list[float], dict[str, int]]:
+    return asyncio.run(_send_share(share, shares, plan))
+
+
+async def _progress_rate(args: argparse.Namespace) -> dict[str, Any]:
+    runs: list[list[str]] = []
+    async with _client(args.base_url, args.token) as client:
+        for n in range(args.namespaces):
+            namespace = f"ns-{n}"
+            for k in range(args.runs_per_namespace):
+                body = {
+                    "org": args.org,
+                    "namespace": namespace,
+                    "agent": f"agent-{k}",
+                    "goal": "seeded run",
+                    "repo": f"github.com/acme/repo-{(n + k) % max(args.repos, 1)}",
+                    "branch": f"feature/{k}",
+                    "environment": "bench",
+                }
+                runs.append([namespace, await _begin(client, body)])
+    shares = max(1, args.senders)
+    plan = {
+        "org": args.org,
+        "base_url": args.base_url,
+        "token": args.token,
+        "runs": runs,
+        "rate": args.progress_rate,
+        "total": int(args.progress_rate * args.seconds),
+        # The sender processes start before the first report is due.
+        "start": time.time() + (2.0 if shares > 1 else 0.1),
+    }
+    keeper_before = await _keeper_transactions()
+    loop = asyncio.get_running_loop()
+    with ProcessPoolExecutor(shares, mp_context=multiprocessing.get_context("spawn")) as pool:
+        parts = await asyncio.gather(
+            *(
+                loop.run_in_executor(pool, _send_share_process, k, shares, plan)
+                for k in range(shares)
+            )
+        )
+    until = time.time()
+    keeper_after = await _keeper_transactions()
+    latencies = [v for part in parts for v in part[0]]
+    lags = [v for part in parts for v in part[1]]
+    errors: dict[str, int] = {}
+    for part in parts:
+        for kind, count in part[2].items():
+            errors[kind] = errors.get(kind, 0) + count
+    elapsed = until - plan["start"]
+    return {
+        "org": args.org,
+        "target_rate": args.progress_rate,
+        "per_namespace_rate": round(args.progress_rate / max(args.namespaces, 1), 1),
+        "senders": shares,
+        "achieved_rate": round(len(latencies) / elapsed, 1) if elapsed else 0.0,
+        "reports": plan["total"],
+        "errors": errors,
+        "p50_ms": _percentile(latencies, 0.50),
+        "p95_ms": _percentile(latencies, 0.95),
+        "p99_ms": _percentile(latencies, 0.99),
+        # How late the senders started their reports: a high value means the senders, not
+        # the server, set the rate.
+        "send_lag_p99_ms": _percentile(lags, 0.99),
+        "keeper_transactions_per_s": round((keeper_after - keeper_before) / elapsed, 1),
+        "statements": await _statements(plan["start"], until),
+    }
+
+
+async def _main(args: argparse.Namespace) -> dict[str, Any]:
+    await get_client().connect()
+    try:
+        if args.progress_rate:
+            return await _progress_rate(args)
+        if args.table == "run_state":
+            return await _seed_run_state(args)
+        raise SystemExit(f"unknown table {args.table!r}")
+    finally:
+        await get_client().disconnect()
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--table", default="run_state", choices=["run_state"])
+    p.add_argument("--org", default="", help="the org the rows go under (run-coord-<run>)")
+    p.add_argument("--runs", type=int, default=10_000, help="runs to write (--table)")
+    p.add_argument("--active", type=int, default=5_000, help="of them, active (--table)")
+    p.add_argument(
+        "--point-reads", type=int, default=0, help="seeded runs to read one by one (--table)"
+    )
+    p.add_argument("--namespaces", type=int, default=20)
+    p.add_argument("--repos", type=int, default=10)
+    p.add_argument("--progress-rate", type=float, default=0.0, help="run.progress calls a second")
+    p.add_argument("--seconds", type=float, default=60.0)
+    p.add_argument("--runs-per-namespace", type=int, default=5)
+    p.add_argument(
+        "--senders", type=int, default=1, help="processes that send the reports (--progress-rate)"
+    )
+    p.add_argument("--base-url", default="http://localhost:7777")
+    p.add_argument("--token", default="", help="a writer's bearer for every namespace")
+    args = p.parse_args(argv)
+    args.org = args.org or f"run-coord-{uuid.uuid4().hex[:8]}"
+    print(json.dumps(asyncio.run(_main(args)), indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()

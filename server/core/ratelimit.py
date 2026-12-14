@@ -76,6 +76,10 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     "knowledge.source.worker.stored": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
+    # A coding agent's client reports its run's live state on every few tool calls: its
+    # own bucket, so reports never spend the budget of the ops filed under default (the
+    # run's own begin and close among them), and a report storm stops at its own limit.
+    "run.progress": "run.progress",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -212,6 +216,11 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     "source.worker.poll": Limit(capacity=20, rate=2),
     # A turn commits a checkpoint every few seconds at most and ends within its bound.
     "source.worker.write": Limit(capacity=40, rate=0.5),
+    # Two point reads and one batched insert each: a namespace's clients may send 50 a
+    # second, about five reports a minute from each of 600 sessions. The org's bucket,
+    # three times that, stays under the 250 a second one replica served at p99 348 ms;
+    # 500 a second ran out of its ClickHouse connections (bench/run_coordination_seed.py).
+    "run.progress": Limit(capacity=100, rate=50),
     "default": Limit(capacity=50, rate=10),
 }
 

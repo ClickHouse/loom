@@ -5963,6 +5963,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RunCompleteOutput>, crate::CallFailure> {
         self.call("run.complete", &request, options)
     }
+    /// Call `run.progress`.
+    pub fn run_progress(
+        &self,
+        request: crate::RunProgressInput,
+    ) -> Result<crate::RunProgressOutput, crate::Error> {
+        self.run_progress_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.progress` with per-request options and metadata.
+    pub fn run_progress_with_options(
+        &self,
+        request: crate::RunProgressInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunProgressOutput>, crate::CallFailure> {
+        self.call("run.progress", &request, options)
+    }
     /// Call `run.get`.
     pub fn run_get(
         &self,

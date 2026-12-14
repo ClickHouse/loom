@@ -15402,6 +15402,12 @@ export interface RunBeginInput {
   budget_usd?: number;
   budget_seconds?: number;
   requirements?: Requirement[];
+  repo?: string;
+  branch?: string;
+  head_sha?: string;
+  base_commit?: string;
+  task_id?: string;
+  presence?: "on" | "off" | null;
 }
 
 export interface RunBeginOutput {
@@ -15615,6 +15621,28 @@ export interface RequirementView {
   covered?: boolean;
 }
 
+export interface RunStateView {
+  state: "working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled";
+  reason?: string;
+  state_since?: string;
+  repo?: string;
+  repo_id?: string;
+  branch?: string;
+  head_sha?: string;
+  base_commit?: string;
+  task_id?: string;
+  turn_open?: boolean | null;
+  waiting?: string;
+  waiting_since?: string;
+  live_signal_at?: string;
+  last_activity_at?: string;
+  doing?: string;
+  last_action?: string;
+  presence?: "on" | "off";
+  client?: string;
+  actor?: string;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -15630,6 +15658,8 @@ export interface RunGetOutput {
   summary?: RunSummary | null;
   requirements?: RequirementView[];
   decisions?: DecisionRow[];
+  state?: RunStateView | null;
+  own?: boolean;
 }
 
 export interface RunGradeInput {
@@ -15680,6 +15710,31 @@ export interface RunListOutput {
   runs: RunRow[];
   total?: number | null;
   coverage?: Coverage | null;
+}
+
+export interface RunProgressInput {
+  org: string;
+  namespace: string;
+  user_id?: string;
+  session_id?: string;
+  run_id: string;
+  doing?: string | null;
+  turn_open?: boolean | null;
+  waiting?: "" | "permission" | "asked_in_session" | null;
+  signal_seq?: number | null;
+  last_action?: string | null;
+  repo?: string | null;
+  branch?: string | null;
+  head_sha?: string | null;
+  base_commit?: string | null;
+  task_id?: string | null;
+}
+
+export interface RunProgressOutput {
+  run_id: string;
+  state_recorded?: boolean;
+  live_signal_at?: string;
+  skipped?: string[];
 }
 
 export interface RunRelianceInput {
@@ -17887,6 +17942,7 @@ export type OpName =
   | "run.get"
   | "run.grade"
   | "run.list"
+  | "run.progress"
   | "run.reliance"
   | "run.retract_credit"
   | "run.revision_runs"
@@ -18394,6 +18450,7 @@ export interface OpMap {
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
+  "run.progress": { input: RunProgressInput; output: RunProgressOutput };
   "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
   "run.retract_credit": { input: RunRetractCreditInput; output: RunRetractCreditOutput };
   "run.revision_runs": { input: RunRevisionRunsInput; output: RunRevisionRunsOutput };
@@ -18895,12 +18952,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "run.progress", group: "run", method: "progress", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },

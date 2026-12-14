@@ -26,7 +26,6 @@ import asyncio
 import functools
 import inspect
 import threading
-import time
 import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import Future
@@ -417,7 +416,9 @@ class SyncRunScope:
     `run_coroutine_threadsafe` copies into every call the thread makes, so
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
     run_id and `ask` credits its cited keys. Yields the underlying RunScope
-    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`)."""
+    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`);
+    its `progress()` is a coroutine, so a blocking caller reports live state with
+    `sa.run.progress(run.run_id, ...)`."""
 
     def __init__(self, owner: SyncAgent, **begin_kwargs: Any) -> None:
         self._owner = owner
@@ -426,10 +427,9 @@ class SyncRunScope:
 
     def __enter__(self) -> RunScope:
         scope = self._scope
-        res = self._owner._run(scope._client.begin(**scope._begin_kwargs))
-        scope.run_id = str(res.get("run_id") or scope.run_id)
-        scope._t0 = time.perf_counter()
+        turn = scope._opened(self._owner._run(scope._client.begin(**scope._begin_kwargs)))
         self._token = _ACTIVE_RUN.set(scope)
+        self._owner._run(turn)
         return scope
 
     def __exit__(
