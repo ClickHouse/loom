@@ -666,11 +666,11 @@ def test_a_refusal_prints_the_servers_code_and_exits_1(
     for more in ((), ("--json",)):
         code, out, err = _run(capsys, "show", "r1", "--served", *more)
         assert (code, out) == (1, "") and err.startswith("loom runs: ")
+        assert BEARER not in err
     assert server.ops() == [GET, RELIANCE] * 2
     # Without `--served` the run is still read.
     code, out, err = _run(capsys, "show", "r1")
     assert (code, err) == (0, "") and out.startswith("r1\n")
-    assert BEARER not in out + err
 
 
 def test_notes_go_to_standard_error_and_json_is_the_answer_unchanged(
