@@ -480,8 +480,8 @@ again, so a session erasure its saga completed has it. A build from migration
 `205_session_erasure.sql` to 225 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from 7 days after the last time such a build ran, or an older
-build ran after migration 205: a saga it requested may run on under a later build for
-that long.
+build ran after migration 205: a session saga a build from 205 to 225 requested may run
+on under a later build for that long.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).

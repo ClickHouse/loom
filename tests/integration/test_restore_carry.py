@@ -488,7 +488,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             rc = await restore_carry.apply_record(mixed, point, apply=True, ch=store)
         assert rc == 2
         err = capsys.readouterr().err
-        assert "older than the last run of a build that wrote a session erasure's" in err, err
+        assert "older than 7 days after the last run of a build that wrote a" in err, err
     finally:
         ch_client.command(
             "ALTER TABLE loom.instances DELETE WHERE instance_id = {i:String}",

@@ -1850,9 +1850,9 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     before = cutover - timedelta(seconds=1)
     assert _run(out, apply=True, ch=copy.ch, point=before) == 2
     err = capsys.readouterr().err
-    assert "older than the last run of a build that wrote a session erasure's audit" in err
+    assert "older than 7 days after the last run of a build that wrote a session" in err
     assert (
-        f"best effort ({cutover.isoformat()}, with the 7 days" in err
+        f"best effort ({cutover.isoformat()}, since a session saga" in err
         and "--past-erasure-window" in err
     )
     assert copy.issued == []
@@ -1875,7 +1875,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     bound = datetime.fromisoformat(header["receipts_from"])
     assert bound > datetime.fromisoformat(header["exported_at"])
     assert _run(recent, apply=True, ch=copy.ch, point=NOW - timedelta(hours=1)) == 2
-    assert f"best effort ({bound.isoformat()}, with the 7 days" in capsys.readouterr().err
+    assert f"best effort ({bound.isoformat()}, since a session saga" in capsys.readouterr().err
 
 
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:

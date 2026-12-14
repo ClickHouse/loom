@@ -936,10 +936,10 @@ async def _apply_refusal(
     receipts_from = _instant(header, "receipts_from", "")
     if point < receipts_from and not past_window:
         return (
-            f"the point {point.isoformat()} is older than the last run of a build that "
-            f"wrote a session erasure's audit rows best effort ({receipts_from.isoformat()}, "
-            "with the 7 days a session saga it requested may run on): a session it erased "
-            "may have neither row. Pass --past-erasure-window to carry "
+            f"the point {point.isoformat()} is older than 7 days after the last run of a "
+            "build that wrote a session erasure's audit rows best effort "
+            f"({receipts_from.isoformat()}, since a session saga it requested may run on that "
+            "long): a session it erased may have neither row. Pass --past-erasure-window to carry "
             "every other kind, then send `erasure.request` again for each session erased "
             "since the point"
         )
