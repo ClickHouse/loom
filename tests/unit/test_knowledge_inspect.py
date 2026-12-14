@@ -360,6 +360,15 @@ class Stubs:
         self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
+        # The reads behind a listed document's links: it names none and none names it.
+        self.answers |= {"page_links": {}, "serve": ki.links_read.NO_LINKS}
+        for name in ("page_links", "serve"):
+            monkeypatch.setattr(ki.links_read, name, self._stub(name))
+
+        async def derived_into(org: str, docs: Any) -> Any:
+            return {k: ([], False) for k in docs}
+
+        monkeypatch.setattr(ki.links_read, "derived_into", derived_into)
         # The read behind the postings section.
         self.answers["postings"] = POSTINGS
         monkeypatch.setattr(ki.chunk_terms_store, "postings", self._stub("postings"))
@@ -486,7 +495,16 @@ async def test_a_report_of_one_document_reads_no_other_section(
     (doc,) = out.listed
     assert (doc.source_uri, doc.deleted_at) == ("docs/b.md", T1.replace(tzinfo=UTC))
     assert [r.doc_version for r in doc.revisions or []] == [V_LIVE, V_FIRST]
-    assert set(stubs.calls) == {"one_document", "document_ingestions", "retirements", "marks_for"}
+    # its revisions, its marks and its links: the edges it declares and the pages built
+    # from it
+    assert set(stubs.calls) == {
+        "one_document",
+        "document_ingestions",
+        "retirements",
+        "marks_for",
+        "page_links",
+        "serve",
+    }
     # a history names no tracking section, so none is read
     assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True)]
     assert out.skipped and all(line.endswith(": not read for one document") for line in out.skipped)

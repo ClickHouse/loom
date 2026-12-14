@@ -5229,6 +5229,63 @@ full stop covers it.
      ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
      the projection, which N-1 ignores.
 
+268. **A declared class on extracted facts** (`source_class` on
+     `memory.set_from_messages`, setting `memory_extract_declared_source_class`, default
+     off; no migration): N stores every fact the request extracts with the declared
+     downgrade, and its queued payload carries the field. N-1 does not know it: a
+     request N-1 serves, and a payload an N-1 worker replays, store the facts
+     `extracted`, a promotion over the `imported` that `loom ingest-transcript`
+     declares. So N answers a request that declares one with 422 `VALIDATION_FAILED`
+     (`detail.reason` `declared_source_class_off`) while the setting is off, and
+     `loom ingest-transcript --extract` then holds back the turns it was to extract and
+     exits with code 4. N-1 refuses nothing: it drops the field it does not know and
+     queues the request, whose facts it stores `extracted`, and extracts the turns
+     removed from the session's thread that N leaves out. `APPLIED_FIELDS` names the
+     field, so the Python and TypeScript SDKs raise `NotAppliedError` on that answer;
+     the import, which posts without the SDK, reads `ignored_args` itself. The import
+     checks `ops.capabilities` before it starts, and holds back every session to extract
+     when N-1 answered it, so this reaches one call only when an N replica answered that
+     check and an N-1 replica took the call: the import names that call's queue id,
+     whose facts carry its `import-batch:` tag, writes that window's turns, holds back
+     the rest as on the refusal, and exits with code 4 even when no window was left to
+     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
+     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
+     and off before a rollback; a payload queued while it was on replays on N with its
+     class whatever the setting says. A rollback with such payloads still queued lets an
+     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
+     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
+     mixed-version gate does not check this rule.
+
+269. **Pages built from other documents** (`loom.document_links` and
+     `loom.document_link_targets`, filled by `document_link_targets_mv`, migration
+     `229_document_links.sql`): nothing is gated. N's `knowledge.add`, `knowledge.upsert`
+     and `knowledge.bulk_add` entries take `derived_from`; N-1 names it in
+     `ignored_args`, stores the text with no link and answers no `sources_linked`, which
+     `APPLIED_FIELDS` names as the bulk proof, so the SDKs raise `NotAppliedError`. N-1
+     runs no link effects: a source N-1 revises or deletes marks no page until N's links
+     leg of `code_doc_anchors_reconcile` observes the edges naming it (its next cycle),
+     and a page N-1 deletes or moves keeps its edges, inert, since effects skip a page
+     that is not live and a move by N-1 carries none. N's delete closes a page's source
+     mark `document_deleted` whether or not the page holds anchors, and N-1's restore
+     reopens what a delete closed only when that delete tombstoned anchor rows less than
+     six days before (N's reopens the source mark after any delete): a page without
+     anchors that N deleted and N-1 restores comes back with no open source mark
+     while its edges keep their `revised` or `deleted` state, and the links leg raises a
+     part only on a change it observes in a source. Until one of its sources changes
+     again, or the page is rebuilt from its sources' live text, N serves it with
+     `freshness.source` `unchanged` and no built-from note, though its `derived_from`
+     lists those sources `revised` or `deleted`. N-1 refuses a confirm entry that
+     names `seen_source` or `mark_id` (it reads one with no `seen_commit`) and stores
+     nothing, so `loom docs confirm --seen-revision` or `--mark` exits 2 with that
+     refusal. N serves `derived_from` on `knowledge.get` and `knowledge.inspect`,
+     `derived_into` on `knowledge.inspect`, `derived_from_changes` on a hit, and a
+     built-from state in `freshness.source`; N-1 serves none of them. The `links` cursor
+     under the `code_doc_anchors` state namespace of `loom.code_index_state` is N's
+     alone. N-1's erasure has no step for the two tables:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` scrubs and
+     deletes them (rule 247). A rollback leaves the tables, which N-1 ignores; their
+     source marks stay open until N runs again.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

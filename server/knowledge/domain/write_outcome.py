@@ -56,6 +56,7 @@ class Head(Protocol):
     blob_content_type: str
     original_filename: str
     blob_erased_at: datetime | None
+    source_class: str
 
 
 class DocumentCurrent(BaseModel):
@@ -128,6 +129,9 @@ class Proposed:
     tags: tuple[str, ...]
     # As the write stores it: its `source_link` and `source_modified_at` folded in.
     metadata: Mapping[str, Any]
+    # The class a write that decides it stores (one that sends `derived_from`); '' keeps
+    # the live document's.
+    source_class: str = ""
     # The write carries an original's bytes.
     sends_original: bool = False
     # Their sha256; '' when absent or unreadable.
@@ -141,9 +145,9 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
     """Whether `prior` is live with the text fields of `proposed`, the check every text
     write shares: the same title and text, character for character (the content hash
     folds whitespace and compatibility characters, so a re-indented block would match),
-    description, tags in order and metadata. `is_unchanged` adds the original to it; an
-    unguarded replacing load checks it alone, whatever original `prior` holds
-    (`writes._leaves_as_is`)."""
+    description, tags in order, metadata and the class the write decides, if it does (its
+    chunks carry it too). `is_unchanged` adds the original to it; an unguarded replacing
+    load checks it alone, whatever original `prior` holds (`writes._leaves_as_is`)."""
     return (
         prior.superseded_at is None
         and prior.title == proposed.title
@@ -151,6 +155,7 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
         and prior.description == proposed.description
         and list(prior.tags) == list(proposed.tags)
         and json_object(prior.metadata) == dict(proposed.metadata)
+        and proposed.source_class in ("", prior.source_class)
     )
 
 

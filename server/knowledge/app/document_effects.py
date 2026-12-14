@@ -2,13 +2,17 @@
 
 Every route that publishes or deletes a document calls one of these, inside its claim,
 right after the insert: the document's sections and anchors are recorded
-(`anchoring`). A multi-document route hands its documents over at once; they are planned
-a few at a time over one read of their parse records, and inserted in waves, one insert
-per table a wave.
+(`anchoring`), with the sources it names and its source mark (`link_effects`), and the
+pages built from it are marked when its title or text changed or it went. A
+multi-document route hands its documents over at once; they are planned a few at a time
+over one read of their parse records and open marks, and inserted in waves, one insert per
+table a wave.
 
 The effects never fail a write that was stored: a failure is logged and counted, the
 document answers no anchor warnings, and its parse record stays behind its text until
-the next parse.
+the next parse. The one exception is a write that sent `derived_from`: the list is in no
+text a later parse could read it from, so a failure to write its own edges fails the
+call, which the caller retries.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
 
@@ -25,9 +29,11 @@ from server.auth.context import current_auth
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import AnchorWarningOut
-from server.knowledge.app import anchor_views, anchoring, client_channel
+from server.knowledge.app import anchor_views, anchoring, client_channel, link_effects
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.code_readers import CodeReaders
+from server.knowledge.app.link_effects import InertEdges, LinkItem, LinkOutcome, LinkWave
+from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
@@ -55,6 +61,10 @@ class WriteContext:
     row: DocumentRow | None  # the row it stored; None for a delete
     # the client channel the request stated (`client_channel.resolve`); None: none stated
     client_channel: str | None = None
+    # the write's resolved `derived_from` (`link_targets.resolve`); None: not sent
+    links: LinkPlan | None = None
+    # what the write does to the edges a deleted `prior` left live and inert
+    inert_edges: InertEdges = "end"
 
     @classmethod
     def stored(
@@ -65,11 +75,22 @@ class WriteContext:
         actor: str,
         prior: DocumentRow | None,
         client_channel: str | None = None,
+        links: LinkPlan | None = None,
+        inert_edges: InertEdges = "end",
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
         org, ns, uri = row["org"], row["namespace"], row["source_uri"]
-        return cls(org, ns, uri, route, actor, prior, row_of(row), client_channel)
+        return cls(
+            org, ns, uri, route, actor, prior, row_of(row), client_channel, links, inert_edges
+        )
+
+    def item(self) -> LinkItem:
+        channel = client_channel.resolve(self.client_channel, actor=self.actor)
+        key = (self.namespace, self.source_uri)
+        return LinkItem(
+            key, self.prior, self.row, self.links, self.actor, channel, self.inert_edges
+        )
 
     @classmethod
     def deleted(cls, prior: DocumentRow, *, route: str, actor: str) -> WriteContext:
@@ -153,12 +174,12 @@ def _ms_since(started: float) -> float:
     return (time.perf_counter() - started) * 1000
 
 
-async def _planned(ctxs: Sequence[WriteContext]) -> list[RevisionPlan | BaseException]:
+async def _planned(
+    ctxs: Sequence[WriteContext], at: datetime, wave: WaveReads
+) -> list[RevisionPlan | BaseException]:
     """The plan of each of `ctxs`, or the error that stopped it, made a few at a time over
     the wave's shared reads."""
-    at = naive_utc_now_ms()
     reads = {org: _writer_reads(org) for org in {c.org for c in ctxs}}
-    wave = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
     plans = await bounded_gather(
         EFFECTS_CONCURRENCY,
         [_plan(c, at, reads[c.org], wave) for c in ctxs],
@@ -172,38 +193,98 @@ async def _planned(ctxs: Sequence[WriteContext]) -> list[RevisionPlan | BaseExce
 
 
 async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
-    """Plan `ctxs`, then insert their plans at once. A failed shared read or insert
-    defers the whole wave, a failed plan only its document."""
+    """Plan `ctxs`, then insert their plans at once with their edges and source marks;
+    then mark the pages built from those whose title or text changed or that went. A
+    failed shared read or insert defers the whole wave, a failed plan only its document."""
     started = time.perf_counter()
+    at = naive_utc_now_ms()
+    items = [c.item() for c in ctxs]
+    links = LinkWave(ctxs[0].org, at)
     try:
-        plans = await _planned(ctxs)
+        shared = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
+        plans = await _planned(ctxs, at, shared)
         ready = [p for p in plans if isinstance(p, RevisionPlan)]
         if any(p.read_index for p in ready):
             # noted here, in the request's context: the plans ran in tasks of their own
             note_budget_shape("anchored")
-        await anchoring.write_plans(ready)
+        await link_effects.plan_links(links, items, shared.marks_of(links.org))
+        await anchoring.write_plans(ready, links=links.to_plan())
     except ClaimNested:
         raise
-    except Exception as e:  # noqa: BLE001 — a published write's side effects must not fail it; the next parse repairs them
+    except Exception as e:  # the effects must not fail a stored write that sent no links
+        if any(c.links is not None for c in ctxs):
+            raise  # a sent derived_from is in no text: the caller retries the write
         ms = _ms_since(started)
         _log_deferred([(c, e) for c in ctxs])
         return [_deferred(ms) for _ in ctxs]
+    await _mark_dependants(links.org, items)
     ms = _ms_since(started)
     pairs = list(zip(ctxs, plans, strict=True))
     _log_deferred([(c, p) for c, p in pairs if isinstance(p, BaseException)])
-    return [_recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs]
+    outcomes = [
+        _recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs
+    ]
+    return await _with_sources(links, items, outcomes)
 
 
-async def guarded(step: Awaitable[None], ctx: WriteContext) -> None:
+async def guarded(step: Awaitable[None], ctx: WriteContext) -> bool:
     """Await a move's or a restore's carry of code state (`step`) for the document `ctx`
-    stored, before its effects: a failure is logged and counted deferred, as the effects'
-    own are, and the effects then anchor the document afresh."""
+    stored, before its effects; whether it ran. A failure is logged and counted deferred,
+    as the effects' own are, and the effects then anchor the document afresh."""
     started = time.perf_counter()
     try:
         await step
     except Exception as e:  # noqa: BLE001 — a published move or restore must not fail on the code state it carries; its effects anchor afresh
         _log_deferred([(ctx, e)])
         _deferred(_ms_since(started))
+        return False
+    return True
+
+
+async def _mark_dependants(org: str, items: Sequence[LinkItem]) -> None:
+    """The pages built from the wave's documents with a new revision or that went: their
+    source marks, written in claim waves of their own."""
+    try:
+        effects = await link_effects.source_changes(org, items)
+        if effects:
+            await link_effects.write_effects(org, effects, actor=items[0].actor)
+    except ClaimNested:
+        raise
+    except Exception as e:  # noqa: BLE001 — other pages' marks must not fail a stored write; the links leg repairs them
+        log.warning("pages built from a write in %s deferred: %s", org, type(e).__name__)
+
+
+def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
+    """The anchoring outcome with the source mark as the link plan left it."""
+    if link is None:
+        return anchor
+    code = [r for r in anchor.marks_open if r.cause != "source"]
+    return replace(
+        anchor,
+        marks_cleared=anchor.marks_cleared + link.marks_cleared,
+        marks_open=[r for r in code if not r.section]
+        + link.marks_open
+        + [r for r in code if r.section],
+    )
+
+
+async def _with_sources(
+    links: LinkWave, items: Sequence[LinkItem], outcomes: list[AnchorOutcome]
+) -> list[AnchorOutcome]:
+    """`outcomes` with each source part named as the caller may know of it; a failed
+    naming read names each `source:unavailable` (the write is stored)."""
+    merged = [_merged(o, links.outcomes.get(i.key)) for i, o in zip(items, outcomes, strict=True)]
+    groups = [(i.key, o.marks_cleared) for i, o in zip(items, merged, strict=True)]
+    groups += [(i.key, o.marks_open) for i, o in zip(items, merged, strict=True)]
+    try:
+        named = await link_effects.named(links.org, groups, links.edges)
+    except Exception as e:  # noqa: BLE001 — naming sources must not fail a stored write
+        log.warning("source parts of a write in %s unnamed: %s", links.org, type(e).__name__)
+        named = link_effects.unnamed(groups)
+    n = len(items)
+    return [
+        replace(o, marks_cleared=named[j], marks_open=named[n + j]) for j, o in enumerate(merged)
+    ]
 
 
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:

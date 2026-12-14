@@ -5,11 +5,13 @@ Keys are paged per org in sort-key order from a cursor, without FINAL: a revived
 old tombstone keeps matching until a merge collapses it, and `purge_tombstones`' own
 FINAL check leaves it, so the page moves past it instead of reading it again.
 `loom.document_marks` keeps closed episodes (history) and `loom.document_mark_events`
-expires by partition TTL: neither is paged here.
+expires by partition TTL: neither is paged here. An ended document link goes with its
+reverse rows, which carry its tombstone.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from server.core.key_range import key_range_where
@@ -17,6 +19,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.tombstone_purge import TOMBSTONE_DAYS, purge_tombstones
 
 _S = "String"
+_KIND = "Enum8('derived_from' = 1, 'replaces' = 2)"
 # each table's sort key with its ClickHouse types, org first
 DOCUMENT_KEYS: dict[str, tuple[tuple[str, str], ...]] = {
     "loom.document_parses": (("org", _S), ("namespace", _S), ("source_uri", _S)),
@@ -35,6 +38,23 @@ DOCUMENT_KEYS: dict[str, tuple[tuple[str, str], ...]] = {
         ("source_uri", _S),
         ("section_key", _S),
         ("cause", "Enum8('code' = 1, 'source' = 2)"),
+    ),
+    "loom.document_links": (
+        ("org", _S),
+        ("namespace", _S),
+        ("source_uri", _S),
+        ("kind", _KIND),
+        ("edge_id", "UUID"),
+    ),
+    # the reverse rows mirror the edges' versions, tombstones included
+    "loom.document_link_targets": (
+        ("org", _S),
+        ("target_namespace", _S),
+        ("target_key", "UInt64"),
+        ("kind", _KIND),
+        ("namespace", _S),
+        ("source_uri", _S),
+        ("edge_id", "UUID"),
     ),
 }
 PAGE_KEYS = 10_000  # not a setting: tombstoned keys one page reads
@@ -59,4 +79,8 @@ async def purge_page(
     )
     keys = [tuple(r[c] for c in names) for r in rows]
     purged = await purge_tombstones(ch, table, key, keys)
-    return (keys[-1][1:] if len(keys) >= PAGE_KEYS else None), purged
+    # the next start is stored as JSON: an edge id as its text
+    after_last = (
+        tuple(str(v) if isinstance(v, uuid.UUID) else v for v in keys[-1][1:]) if keys else None
+    )
+    return (after_last if len(keys) >= PAGE_KEYS else None), purged
