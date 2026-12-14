@@ -132,6 +132,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
+    "loom.content_keys": "a memory's content key; beside its rows",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,

@@ -17,6 +17,7 @@ loom.org_usage_counts rows by org.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -34,11 +35,19 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
+from server.core.hashing import served_row_value
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
+from server.memory.domain.content_keys import (
+    SEALED,
+    VALUE_LEN,
+    fields_sql,
+    key_sql,
+    open_row,
+)
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
 from server.memory.domain.redaction_lineage import (
@@ -160,11 +169,12 @@ def sparse_row(encoded: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
-    """The insertable loom.memory row back from its JSON, each field it leaves out at its
-    default (`SPARSE_DEFAULTS`), as ClickHouse fills it."""
+def decode_row(stored: Mapping[str, Any], key: bytes | None = None) -> dict[str, Any]:
+    """The insertable loom.memory row back from its JSON, opened with `key`, its content
+    key, when sealed (`open_row`), each field it leaves out at its default
+    (`SPARSE_DEFAULTS`), as ClickHouse fills it."""
     out = {c: list(v) if isinstance(v, list) else v for c, v in SPARSE_DEFAULTS.items()}
-    out.update(stored)
+    out.update(open_row(stored, key))
     if "requires_review" not in stored:
         out["requires_review"] = int(out.get("status") in {"proposed", "rejected"})
     for col in DATETIME_COLS:
@@ -174,10 +184,12 @@ def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-# `_HEAD_TYPED`: the typed columns of head `c`; `_HEAD`: those plus `c.row`, the select list
-# `decode_head` reads.
+# `_HEAD_TYPED`: the typed columns of head `c`; `_HEAD`: those plus `c.row` and its content
+# key, the select list `decode_head` reads.
 _HEAD_TYPED = ", ".join(f"c.{col}" for col in TYPED_HEAD_FIELDS)
-_HEAD = f"{_HEAD_TYPED}, c.row"
+_HEAD = f"{_HEAD_TYPED}, c.row, {key_sql('c')} AS content_key"
+# The same for revision `r`: its row and its content key.
+_REVISION_ROW = f"r.row, {key_sql('r')} AS content_key"
 
 
 def decode_head(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -550,8 +562,8 @@ async def parked_heads(
         args += list(after)
         where += f" AND (d.namespace, d.seq) > (${len(args) - 1}, ${len(args)}::bigint)"
     rows = await pg.fetch(
-        "SELECT d.namespace, d.seq, r.memory_id, c.row->>'value' AS value_text "
-        "FROM loom.memory_deliveries d "
+        f"SELECT d.namespace, d.seq, r.memory_id, {fields_sql('c', ('value',))} AS content, "
+        f"{key_sql('c')} AS content_key FROM loom.memory_deliveries d "
         "JOIN loom.memory_revisions r USING (org, namespace, seq) "
         "JOIN loom.memory_current c ON c.org = r.org AND c.memory_id = r.memory_id "
         "AND c.namespace = r.namespace AND c.seq = r.seq "
@@ -560,7 +572,12 @@ async def parked_heads(
         *args,
     )
     return [
-        ParkedHead(r["namespace"], int(r["seq"]), str(r["memory_id"]), r["value_text"])
+        ParkedHead(
+            r["namespace"],
+            int(r["seq"]),
+            str(r["memory_id"]),
+            open_row(r["content"], r["content_key"]).get("value", ""),
+        )
         for r in rows
     ]
 
@@ -739,10 +756,10 @@ FOR SHARE OF c
 
 _HEADS_BY_KEYS = f"SELECT {_COUNTED_ROW} {_EXACT_KEYS} {_COUNTERS}"
 
-# A head whose value fits `max_value_chars`, bound as $7.
+# A head whose value fits `max_value_chars`, bound as $7: a sealed head's `value_len`.
 _VALUE_WITHIN = (
-    "length(coalesce(c.row->>'value','')) <= $7 AND "
-    "length(coalesce(c.row->>'value_json','{}')) <= $7"
+    f"coalesce((c.row->>'{VALUE_LEN}')::int, greatest(length(coalesce(c.row->>'value','')), "
+    "length(coalesce(c.row->>'value_json','{}')))) <= $7"
 )
 
 _HEADS_OWING = f"""
@@ -768,7 +785,7 @@ WHERE d.targets & {SEARCH_DOC} <> 0 AND d.lease_until <> 'infinity'
 # Lock each exact head only after its six-column key has been sorted.
 # FOR UPDATE keeps the lateral probe separate from the batch's join planning.
 _LOCK_HEADS = f"""
-SELECT {_HEAD}
+SELECT c.*
 FROM (
     SELECT *
     FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
@@ -837,7 +854,7 @@ async def _gap_cleared(conn: Any, admission: Admission, moved: dict[tuple[str, s
         if through - after > settings.pg_admission_gap_rows:
             return False
         gap = await conn.fetch(
-            "SELECT row FROM loom.memory_revisions "
+            f"SELECT {_REVISION_ROW} FROM loom.memory_revisions r "
             "WHERE org = $1 AND namespace = $2 AND seq > $3 AND seq <= $4",
             org,
             ns,
@@ -846,7 +863,7 @@ async def _gap_cleared(conn: Any, admission: Admission, moved: dict[tuple[str, s
         )
         if any(r["row"] is None for r in gap):
             return False  # a payload cleared after its delivery: judged on ClickHouse's copy
-        rows += [decode_row(r["row"]) for r in gap]
+        rows += [decode_row(r["row"], r["content_key"]) for r in gap]
     return admission.gap_check(rows)
 
 
@@ -1464,7 +1481,8 @@ async def claim_due(
           AND (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq)
         RETURNING d.org, d.namespace, d.seq, d.targets, d.lease_token, d.attempts,
                   due.parks OR s.sent IS NULL AS parked, due.held AS taken_over,
-                  s.sent AS row, r.row IS NULL AS from_head, r.audit,
+                  s.sent AS row, {key_sql("r")} AS content_key,
+                  r.row IS NULL AS from_head, r.audit,
                   due.claim_order, due.replaced_lease_s
         )
         -- An UPDATE returns its rows in no order: the claims come back in the order taken.
@@ -1499,8 +1517,12 @@ async def claim_due(
             lease_token=int(r["lease_token"]),
             attempts=int(r["attempts"]),
             # `_SENT_ROW`: the revision's stored row, or for a cleared one (`from_head`) its
-            # head's typed columns and row in one object
-            row=decode_head(r["row"]) if r["from_head"] else decode_row(r["row"]),
+            # head's typed columns and row in one object; the head shares the memory's key
+            row=(
+                decode_head({**r["row"], "content_key": r["content_key"]})
+                if r["from_head"]
+                else decode_row(r["row"], r["content_key"])
+            ),
             audit=decode_audit(r["audit"]),
             deadline=lease_deadline(settings.pg_delivery_lease_seconds, started),
             taken_over=bool(r["taken_over"]),
@@ -2156,8 +2178,10 @@ async def guidance_heads(
     rows = await pg.fetch(
         f"""
         SELECT {_HEAD_TYPED},
-               coalesce((SELECT jsonb_object_agg(k, c.row->k) FROM unnest($7::text[]) AS f(k)
-                WHERE c.row ? k), '{{}}') AS row,
+               CASE WHEN c.row ? '{SEALED}' THEN c.row
+                    ELSE coalesce((SELECT jsonb_object_agg(k, c.row->k)
+                        FROM unnest($7::text[]) AS f(k) WHERE c.row ? k), '{{}}') END AS row,
+               {key_sql("c")} AS content_key,
                CASE WHEN body.fields IS NOT NULL THEN jsonb_build_object(
                    'quarantined', CASE WHEN jsonb_typeof(body.fields->'quarantined') = 'object'
                                        THEN '{{}}'::jsonb END,
@@ -2221,10 +2245,22 @@ async def guidance_heads(
     for row in rows:
         decoded = decode_head(row)
         metadata = {c: decoded[c] for c in columns if c in decoded}
-        if row.get("procedure_fields") is not None:
-            metadata["procedure_fields"] = row["procedure_fields"]
+        fields = row["procedure_fields"]
+        if SEALED in row["row"]:
+            fields = _sealed_procedure_fields(decoded)  # the statement cannot read its body
+        if fields is not None:
+            metadata["procedure_fields"] = fields
         evidence[identity_key(row)] = metadata
     return evidence
+
+
+def _sealed_procedure_fields(row: Mapping[str, Any]) -> str | None:
+    """`guidance_heads`' procedure fields of a sealed head, opened: a procedure's whole
+    body, which the classifier reads as it reads the capped fields of a plain one."""
+    if row.get("memory_type") != "procedural":
+        return None
+    body = served_row_value(row)
+    return json.dumps(body) if isinstance(body, dict) else None
 
 
 async def heads_on_connection(
@@ -2429,8 +2465,9 @@ async def high_entities_by_ids(
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
     rows = await _read(
-        "SELECT DISTINCT ON (memory_id) memory_id, row->'entities' AS entities "
-        "FROM loom.memory_current WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
+        f"SELECT DISTINCT ON (memory_id) memory_id, {fields_sql('c', ('entities',))} AS content, "
+        f"{key_sql('c')} AS content_key FROM loom.memory_current c "
+        "WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
         "AND namespace = $3 AND row->>'sensitivity' = 'high' "
         "ORDER BY memory_id, version DESC",
         [UUID(mid) for mid in memory_ids],
@@ -2438,7 +2475,10 @@ async def high_entities_by_ids(
         namespace,
         durable=True,
     )
-    return {str(r["memory_id"]): r["entities"] or [] for r in rows}
+    return {
+        str(r["memory_id"]): open_row(r["content"], r["content_key"]).get("entities") or []
+        for r in rows
+    }
 
 
 async def head_sensitivities(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
@@ -2461,17 +2501,13 @@ async def head_sensitivities(keys: Sequence[IdentityKey]) -> dict[IdentityKey, s
 # The head fields a graph fence tests (`graph_holders`).
 _FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
 # Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.
-_FENCE_HEAD_SQL = (
-    "jsonb_strip_nulls(jsonb_build_object("
-    + ", ".join(f"'{f}', c.row->'{f}'" for f in _FENCE_FIELDS)
-    + "))"
-)
+_FENCE_HEAD_SQL = fields_sql("c", _FENCE_FIELDS)
 
 
-def fence_head(stored: Mapping[str, Any]) -> dict[str, Any]:
-    """A stored head as a graph fence reads it: only `_FENCE_FIELDS`, a field left out at
-    its default."""
-    decoded = decode_row(stored)
+def fence_head(stored: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
+    """A stored head as a graph fence reads it, opened with its content key `key`: only
+    `_FENCE_FIELDS`, a field left out at its default."""
+    decoded = decode_row(stored, key)
     return {f: decoded[f] for f in _FENCE_FIELDS}
 
 
@@ -2495,7 +2531,8 @@ async def heads_at_values(
         args += list(key)
         keyed = " AND c.agent = $5 AND c.user_id = $6 AND c.session_id = $7 AND c.memory_key = $8"
     rows = await pg.fetch(
-        f"SELECT c.memory_id, c.content_sha256, {_FENCE_HEAD_SQL} AS head "
+        f"SELECT c.memory_id, c.content_sha256, {_FENCE_HEAD_SQL} AS head, "
+        f"{key_sql('c')} AS content_key "
         "FROM loom.memory_current c "
         "JOIN unnest($3::uuid[], $4::text[]) AS v(memory_id, content_sha256) "
         "ON c.memory_id = v.memory_id AND c.content_sha256 = v.content_sha256 "
@@ -2504,7 +2541,7 @@ async def heads_at_values(
     )
     heads = []
     for r in rows:
-        head = fence_head(r["head"])
+        head = fence_head(r["head"], r["content_key"])
         head["memory_id"] = str(r["memory_id"])
         head["content_sha256"] = r["content_sha256"]
         heads.append(head)
@@ -2652,7 +2689,8 @@ async def revisions_at(
     if not by_version or pg.unstorable([org, namespace]):
         return {}
     rows = await pg.fetch(
-        f"SELECT r.memory_id::text AS memory_id, r.version, r.row, {_meta('agent', 'r')} AS agent, "
+        f"SELECT r.memory_id::text AS memory_id, r.version, {_REVISION_ROW}, "
+        f"{_meta('agent', 'r')} AS agent, "
         f"r.user_id, {_meta('session_id', 'r')} AS session_id, "
         f"{_meta('memory_key', 'r')} AS memory_key, {_meta('redacted_at', 'r')} AS redacted_at, "
         f"{_meta('redaction_reason', 'r')} AS redaction_reason "
@@ -2669,7 +2707,7 @@ async def revisions_at(
     for r in rows:
         at = (r["memory_id"], int(r["version"]))
         if r["row"] is not None:
-            out[at] = _hydrate(decode_row(r["row"]))
+            out[at] = _hydrate(decode_row(r["row"], r["content_key"]))
             continue
         copy = by_version[at]
         if (copy.agent, copy.user_id, copy.session_id, copy.memory_key) != (
@@ -2776,7 +2814,8 @@ async def chunk_heads(
         live = _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.memory_key, "
-        "c.row->>'value' AS value, c.row->>'memory_type' AS memory_type "
+        f"{fields_sql('c', ('value',))} AS content, {key_sql('c')} AS content_key, "
+        "c.row->>'memory_type' AS memory_type "
         "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
         "AS h(namespace, agent, user_id, memory_key) "
         "JOIN loom.memory_current c ON c.org = $1 AND c.namespace = h.namespace "
@@ -2787,7 +2826,8 @@ async def chunk_heads(
     out: dict[tuple[str, str, str, str], list[tuple[Any, str]]] = {}
     for r in rows:
         key = (r["namespace"], r["agent"], r["user_id"], r["memory_key"])
-        value = parse_memory_value(r["value"])  # as the writer cut it into chunks
+        # As the writer cut it into chunks.
+        value = parse_memory_value(open_row(r["content"], r["content_key"]).get("value"))
         out.setdefault(key, []).append((value, str(r["memory_type"] or "")))
     return out
 
@@ -3266,10 +3306,10 @@ _SCRUB_VALUES = {
 
 
 def _scrubbed_row(row: str) -> str:
-    """`row` with the columns the ClickHouse scrub clears cleared, and the redaction's
-    time and reason ($10, $11)."""
+    """`row` with the columns the ClickHouse scrub clears cleared, a sealed row's
+    ciphertext with them, and the redaction's time and reason ($10, $11)."""
     return (
-        f"{row} || jsonb_build_object("
+        f"({row} - '{SEALED}' - '{VALUE_LEN}') || jsonb_build_object("
         + "".join(f"'{col}', {value}, " for col, value in _SCRUB_VALUES.items())
         + "'redacted_at', $10::text, 'redaction_reason', $11::text)"
     )
@@ -3453,7 +3493,7 @@ async def revisions_since(
     """The revisions of seqs `after` (excluded) through `through`, or None when one of
     their payloads was cleared after its delivery: a gap read that cannot see a row."""
     rows = await pg.fetch(
-        "SELECT seq, row FROM loom.memory_revisions "
+        f"SELECT seq, {_REVISION_ROW} FROM loom.memory_revisions r "
         "WHERE org = $1 AND namespace = $2 AND seq > $3 AND seq <= $4 ORDER BY seq",
         org,
         namespace,
@@ -3462,7 +3502,7 @@ async def revisions_since(
     )
     if any(r["row"] is None for r in rows):
         return None
-    return [{"seq": int(r["seq"]), **decode_row(r["row"])} for r in rows]
+    return [{"seq": int(r["seq"]), **decode_row(r["row"], r["content_key"])} for r in rows]
 
 
 # ---- reconcile after a restore ----------------------------------------------------
@@ -3493,7 +3533,7 @@ async def hold_for_republish(after: datetime, *, batch: int = 1000) -> int:
     last: tuple[str, str, int] = ("", "", -1)
     while True:
         rows = await pg.fetch(
-            "SELECT org, namespace, seq, row FROM loom.memory_revisions "
+            f"SELECT org, namespace, seq, {_REVISION_ROW} FROM loom.memory_revisions r "
             "WHERE committed_at > $1 AND row IS NOT NULL AND (org, namespace, seq) > ($2, $3, $4) "
             "ORDER BY org, namespace, seq LIMIT $5",
             after,
@@ -3502,7 +3542,7 @@ async def hold_for_republish(after: datetime, *, batch: int = 1000) -> int:
         )
         if not rows:
             return marked
-        decoded = [decode_row(r["row"]) for r in rows]
+        decoded = [decode_row(r["row"], r["content_key"]) for r in rows]
         heads = await heads_by_keys([identity_key(d) for d in decoded], include_tombstoned=True)
         targets = []
         for d in decoded:

@@ -405,7 +405,9 @@ def test_each_holder_test_answers_in_python_as_its_sql_does(
     # Each row as `heads_at_values` hands it to the twin: only the fence fields, the nulls
     # stripped as its SQL strips them, so a twin that reads another field fails here.
     def held(row: dict[str, Any]) -> bool:
-        return holder.holds(pg_memory.fence_head({k: v for k, v in row.items() if v is not None}))
+        return holder.holds(
+            pg_memory.fence_head({k: v for k, v in row.items() if v is not None}, None)
+        )
 
     assert sorted(r["memory_key"] for r in found) == sorted(
         r["memory_key"] for r in rows if held(r)
