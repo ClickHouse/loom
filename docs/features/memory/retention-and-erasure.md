@@ -477,7 +477,7 @@ the lasting record. The request writes the first before the saga's `in_progress`
 one not written fails the request before any delete. The saga writes the second before its
 completed row, and a write that fails fails the saga, which the recovery worker runs
 again, so a session erasure its saga completed has it. A build from migration
-`205_session_erasure.sql` to 223 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 225 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205.
@@ -818,6 +818,11 @@ After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
 then escalate. An attempt that found a namespace's credit-retraction claim held by
 another erasure's step is not counted; one that found it held by a credit retraction is.
+An attempt whose `memory.refusals` drain met a write fence left to expire is not counted
+either: that fence expires within one lease TTL, about 142 s at the defaults, and the next
+run takes it over. The server log's
+`erasure <id> failed at step memory.refusals (transient, will retry, attempt not counted)`
+line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed

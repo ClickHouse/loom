@@ -10,13 +10,13 @@ import { Title } from "@clickhouse/click-ui/Title";
 import {
   getMySharingSummary,
   isAuthDisabled,
-  markNamespaceSeen,
   type SharingAgentNamespaceRow,
   type SharingSummary,
   type CodeRepoSummary,
 } from "../api";
-import { invalidateShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
+import { sharedCodeRepos, sharedMine } from "../lib/sharedReads";
 import { useStore, useIdentity } from "../lib/state";
+import { takeUpNamespace } from "../lib/takeUpNamespace";
 import { canCallCodeRepos } from "../lib/canCall";
 import { Skeleton } from "../components/Skeleton";
 import { EmptyState } from "../components/EmptyState";
@@ -59,18 +59,6 @@ export function Sharing() {
   const navigate = useStore((s) => s.navigate);
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
-  // The caller's visit takes a namespace up. The stored row says so at once, read from the
-  // store now so a list read that landed since is kept, and the next list read confirms it.
-  const takeUp = async (namespace: string) => {
-    await markNamespaceSeen(identity.org, namespace);
-    const { myNamespaces, setMyNamespaces } = useStore.getState();
-    if (myNamespaces) {
-      setMyNamespaces(
-        myNamespaces.map((r) => (r.namespace === namespace ? { ...r, in_sessions: true, is_new: false } : r)),
-      );
-    }
-    invalidateShared("mine:");
-  };
   // The titles are read only once the summary names a collection.
   const collectionRows = useSharedCollections(
     data?.namespaces.some((n) => isCollectionName(n.namespace)) ? identity.org : null,
@@ -281,7 +269,7 @@ export function Sharing() {
                     {/* Stated only from the stored list_mine rows: no line while they are absent. */}
                     <InYourSessions
                       entry={mine?.find((r) => r.namespace === n.namespace)}
-                      onTakeUp={() => takeUp(n.namespace)}
+                      onTakeUp={() => takeUpNamespace(identity.org, n.namespace)}
                     />
                   </div>
                 </div>

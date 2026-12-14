@@ -1258,13 +1258,15 @@ read-only scope, lists any tenancy row the directory does not place.
   a process with `LOOM_CELL` set sends it as a startup parameter (so the cell refresh's
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
-  ordinary table of the authority with an `org` column (not `loom.tenancy` itself, nor
+  table of the authority with an `org` column (not `loom.tenancy` itself, nor
   `loom.idempotency` and `loom.idempotency_fences`, keyed by the caller's token org, nor
   the org registry's replica `loom.orgs`, copied from the router directory) a
   row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
   marked session in its `WHEN` (the update one also skips an update that leaves the row's
   org alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and
-  calls one function (migration 011). The function follows the state rule (above): it
+  calls one function (migration 011). On a partitioned table (`loom.memory_journal`) the
+  triggers go on the parent, and Postgres gives each partition, one created or attached
+  later included, a clone of them. The function follows the state rule (above): it
   passes every row while the state is open or a first cell is recording, and in every
   other state refuses, SQLSTATE `LT001` (503 `TENANCY_REFUSED` to a caller), a row for an
   org with no tenancy row (never `''`, `'-'` or `'*'`); it reads the state once the row is
@@ -1283,8 +1285,8 @@ read-only scope, lists any tenancy row the directory does not place.
   The cell goes `serving` only once `cell_triggers.missing` names no defect. A later cell is `enforced` from prepare
   and gets them at its first migrating boot after prepare, which its attach requires the
   same way. `loom doctor` names a disabled or altered one in any state, a missing one on
-  an `enforced` cell, and a partitioned table with an `org` column as unsupported, since
-  it gets no trigger. Origin triggers do not fire for logical replication's apply or under
+  an `enforced` cell, and a disabled clone on a partition, which the boot enables through
+  its parent. Origin triggers do not fire for logical replication's apply or under
   `session_replication_role = replica`, which a cell's scripts do not use. The marker is
   no privilege boundary: a writer that sets it on purpose passes; the triggers stop
   writers that do not know it, an older CLI, a pod downgraded past the check, or a script,

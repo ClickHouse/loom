@@ -69,6 +69,7 @@ starting "Loom: off the record" says so.
 - What `abstain`, `below_threshold`, `verified: false`, a stale `valid_at`,
   `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
   `reference.md`.
+- Before you change code, read its docs: "Docs about code" in `reference.md`.
 - To change a document, send the `revision` your `knowledge.get` returned as
   `expected_revision`, and the `title`, `description`, `tags` and `metadata` it
   answered: an upsert replaces them. `outcome`, `revision` 0 and the whole loop:

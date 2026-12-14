@@ -35,9 +35,10 @@ Commands fall into two kinds:
     then the file `LOOM_API_KEY_FILE` names, then `~/.loom/config.json` `token`, then, with
     that variable unset, `~/.loom/token`.
   - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
-    `workers status` and the `knowledge source`, `knowledge vector-search` and
-    `knowledge schema-checks` commands take `--server-url` (also spelled `--server`), `--token`
-    and `--profile`, and put the session `loom login` stored into both orders. The URL: the
+    `workers status` and the `knowledge source`, `knowledge vector-search`,
+    `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
+    spelled `--server`), `--token` and `--profile`, and put the session `loom login` stored into
+    both orders. The URL: the
     flag, then `LOOM_BASE_URL`, then the server the profile `LOOM_PROFILE` (else `default`)
     signed in to, then `~/.loom/config.json` `url`, else `http://localhost:7777`. The token: the
     flag, then `LOOM_API_KEY`, then the file `LOOM_API_KEY_FILE` names, then that profile's
@@ -296,12 +297,14 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
+| `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items, its documents and its exclusion list (knowledge.source.inspect). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
+| `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run`, `--no-mining` |
 | `loom knowledge source update` | Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--mining`, `--no-mining`, `--pause`, `--resume` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--dry-run` |
 | `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents` |
-| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove` |
+| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect`… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove` |
 | `loom knowledge source worker-profiles` | List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--limit`, `--after-json` |
 | `loom knowledge source worker-approve` | Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--worker-id`, `--profile-digest`, `--mode`, `--revoke`, `--team-access`, `--expected-generation` |
 | `loom knowledge source worker-accounts` | List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--limit`, `--after-json` |
@@ -322,6 +325,10 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
 | `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |
+| `loom knowledge query-history` | A namespace's ClickHouse sources for schema checks and definition drafts, over a running server. |  |
+| `loom knowledge query-history add` | Register a read-only ClickHouse source in the namespace; the server probes it with the account and stores nothing when the probe fails (knowledge.query_history.add, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--host`, `--port`, `--insecure`, `--user`, `--database`, `--cluster`, `--no-query-log`, `--password-env` |
+| `loom knowledge query-history list` | List the namespace's registered ClickHouse sources, one line each: name, host and port, databases, and whether the query log is read (knowledge.query_history.list, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge query-history remove` | Remove a source's registration and clear its stored password (knowledge.query_history.remove, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--apply`, `--dry-run` |
 | `loom knowledge migrate-originals` | Move the document originals still held in ClickHouse, that a document, upload or ingestion needs, to LOOM_DOCUMENT_S3_BUCKET: each is copied to its own object, hash-verified and switched, fenced by… | `--org`, `--namespace`, `--dry-run` |
 | `loom export-okf` | Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
 | `loom import-okf` | Write the concepts of an OKF v0.2 bundle into a namespace via memory.set. | `<path>`, `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |
@@ -457,6 +464,7 @@ python scripts/codegen/docs_reference.py
 | `loom proposals` | List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`). |  |
 | `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
+| `loom reports` | List a namespace's reports on memories and documents, read, file and settle one (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
 | `loom namespace` | List the namespaces you reach and whether each is in your sessions (`loom namespace --help`). |  |

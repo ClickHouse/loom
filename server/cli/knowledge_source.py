@@ -1,6 +1,8 @@
-"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
-namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
-principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
+"""`loom knowledge source list|inspect|check|add|update|sync-now|assign|exclude|remove`
+and its `worker-*` commands: a namespace's document sources over a running server's
+`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
+and `check` probes one; both are in `server.cli.knowledge_source_inspect`. Items are
+given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts; `list` names on stderr each source whose turn held a
@@ -57,9 +59,7 @@ _NO_MINING = "Do not mine decisions from this source's documents."
 def register_knowledge_source_cli(ksub: Any) -> None:
     p = ksub.add_parser("source", help="A namespace's document sources, over a running server.")
     ssub = p.add_subparsers(dest="source_command", required=True)
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
-    _common(p_list)
-    p_list.set_defaults(func=_cmd_list)
+    _register_reads(ssub)
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
@@ -178,12 +178,23 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_search(ssub)
 
 
+def _register_reads(ssub: Any) -> None:
+    """`list`, then `inspect` and `check`."""
+    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    _common(p_list)
+    p_list.set_defaults(func=_cmd_list)
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
+
+    register_knowledge_source_inspect_cli(ssub)
+
+
 def _register_exclude(ssub: Any) -> None:
     text = (
         "Keep documents of this source out of search: each copy is retired, and the source's "
         "turns store the document no more. --id is a "
-        "document's address, its source_uri as knowledge.source.inspect and a search hit "
-        "show it. With --remove the documents return at the next full turn "
+        "document's address, its source_uri as `loom knowledge source inspect` and a search "
+        "hit show it. With --remove the documents return at the next full turn "
         "(knowledge.source.exclude)."
     )
     p_exclude = ssub.add_parser("exclude", help=text, description=text)

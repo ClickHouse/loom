@@ -1381,8 +1381,8 @@ hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats;
 takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
 both. `excluded` is the size of the list after the call and `retired` the addresses of
 the copies this call retired. An address in `add` that is neither a live copy of this
-source nor on its list already is refused with 422, which names it, and nothing is
-written.
+source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
+which names it, and nothing is written.
 
 - **Which sources.** A source whose copies live in the namespace itself: one assigned to
   a worker subject, and one added with a shared credential. A mirrored source has no
@@ -1394,9 +1394,10 @@ written.
   refused by the namespace gate (403), whether or not the source exists.
 - **What the list holds.** For each document its address, the upstream's id and its
   title, at most 1,000 documents and 256 KiB. A call that would pass either bound is
-  refused with 422 and changes nothing: remove entries first. `knowledge.source.list`
-  shows the size as `excluded`, and `knowledge.source.inspect` the entries as
-  `exclusions`; each of its document rows carries `document_id`, the upstream's id.
+  refused with 422 (`detail.reason` `list_full`) and changes nothing: remove entries
+  first. `knowledge.source.list` shows the size as `excluded`, and
+  `knowledge.source.inspect` the entries as `exclusions`; each of its document rows
+  carries `document_id`, the upstream's id.
 - **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it
@@ -2896,7 +2897,10 @@ Search finds a passage; three other reads cover the rest of the work with a long
   [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
   it with no other hash. It is null on a row stored without one. With `lines` it returns
   only that range of the text and the text's `line_count`
-  ([reading lines](#reading-lines)).
+  ([reading lines](#reading-lines)). It also answers where the text is changed
+  (`text_owner`), one line on how to write it (`write_note`) and the document's open
+  marks (`stale_sections`): see
+  [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
 - **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
@@ -3143,7 +3147,8 @@ document's first heading starts after it.
 | --------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------- |
 | `paths`, `globs`, `applyTo`, `fileMatchPattern`, `covers` | anchors           | Anchors of the whole document.                                                        |
 | `loom-repo`                                               | a repository      | The repository the anchors name code in, when nothing before it in the order applies. |
-| `loom-auto-anchors`, `loom-check`                         | `true` or `false` | Recorded with the document.                                                           |
+| `loom-auto-anchors`                                       | `true` or `false` | `false` turns off the document's [automatic anchors](#automatic-anchors).             |
+| `loom-check`                                              | `true` or `false` | Recorded with the document.                                                           |
 | `replaces`, `supersedes`                                  | addresses         | Recorded as the document's links.                                                     |
 | any other key                                             | a single value    | A [property](#frontmatter-properties) of the document.                                |
 
@@ -3159,6 +3164,13 @@ The first of these that applies gives the document's repositories:
 2. Its `repo:<id>` tags, all of them.
 3. Its `loom-repo:` value: a repository id, a git remote URL, `host/owner/name`,
    `owner/name` or a code namespace.
+4. Its namespace's default repository, which a namespace administrator sets with
+   `namespace.register` `document_repo` (a repository they read; `''` clears it).
+   `namespace.get` serves it in `document_rules`.
+
+A document source's `repo` setting (`knowledge.source.add` and `update`, shared sources
+only) tags each of its documents `repo:<id>`; a changed setting retags the live documents
+over the next sync turns, their text untouched.
 
 A document scoped to more than eight repositories keeps the first eight. Anchors are
 resolved on the code index of the scope's repositories the writer reads, and taken at
@@ -3173,16 +3185,18 @@ the repository wrote the same text before.
 ### What a write answers
 
 `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry answer
-`anchor_warnings`, a list of `{code, declared, channel, section, detail}`:
+`anchor_warnings`, a list of `{code, declared, channel, section, detail, text}`, where
+`text` says what is wrong in one sentence. `knowledge.add` and `knowledge.upsert` also
+answer a `note` that counts the warnings and quotes the first one:
 
-| `code`                 | When                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------- |
-| `bad_syntax`           | An entry, a marker or the frontmatter Loom cannot read; `detail` says why.         |
-| `no_repository_scope`  | The document declares anchors and no repository applies.                           |
-| `repository_unknown`   | A `repo:` tag or the `loom-repo:` value names no repository the writer reads.      |
-| `glob_matches_nothing` | A file or glob matches no file at the commit `detail` names.                       |
-| `symbol_unresolved`    | A name has no definition (`not_found@<commit>`) or several (`ambiguous@<commit>`). |
-| `limit_exceeded`       | A bound below was reached; `detail` names it.                                      |
+| `code`                 | When                                                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `bad_syntax`           | An entry, a marker or the frontmatter Loom cannot read; `detail` says why.                                                             |
+| `no_repository_scope`  | The document declares anchors and no repository applies.                                                                               |
+| `repository_unknown`   | A `repo:` tag, the `loom-repo:` value or the namespace's default repository (`detail` `default`) names no repository the writer reads. |
+| `glob_matches_nothing` | A file or glob matches no file at the commit `detail` names.                                                                           |
+| `symbol_unresolved`    | A name has no definition (`not_found@<commit>`) or several (`ambiguous@<commit>`).                                                     |
+| `limit_exceeded`       | A bound below was reached; `detail` names it.                                                                                          |
 
 In a document of several repositories, `detail` is `repositories` for a file or glob
 none of them holds, and `ambiguous_repositories` for an anchor more than one of them
@@ -3198,6 +3212,40 @@ row with no warnings carries the key only when `fields` is unset or names it.
 When recording the sections and anchors fails, the write is still stored and answers no
 warnings; its next write records them.
 
+### Automatic anchors
+
+In a document with a repository, each name a section writes as code (`` `refund` ``)
+becomes an anchor of that section when it resolves to one definition, preferring the
+files the section's or the document's file anchors name: the first 16 of a section's
+first 64 names. A name the index does not have yet waits (`pending`) while the index
+trails the fetched commit, a qualified name (`Invoice.total`) also while it does not, and
+expires after `memory_code_links_pending_days` if it never resolves. A name that resolves
+to nothing draws no warning. A section with more than 16 names that resolve draws
+`limit_exceeded` with `detail` `automatic:16/<n>`, and a document keeps at most 4,000
+anchor rows (`anchor_rows:4000`).
+
+Automatic anchors are on only when every level allows them; explicit anchors hold at
+every level:
+
+| Level         | Turned off by                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| repository    | `code.repo.set_documents` `auto_anchors: false`                                                              |
+| excluded path | a `code.repo.set_documents` `auto_anchor_exclude` glob matching the file's path, else the document's address |
+| namespace     | `namespace.register` `document_auto_anchors: false`                                                          |
+| document      | `knowledge.update_metadata` `auto_anchors: false`, kept through every later write and sync                   |
+| frontmatter   | `loom-auto-anchors: false`                                                                                   |
+| section       | a `<!-- loom:auto-anchors off -->` line in the section (above the first heading: the whole document)         |
+
+The default exclusions are `CHANGELOG*`, `HISTORY*`, `RELEASE*`, `**/release-notes/**`,
+`**/adr/**`, `**/adrs/**` and `**/decisions/**`. Turning a level off removes the automatic
+anchors it covers and closes their open parts as `auto_anchors_off`: the repository and
+namespace switches and the exclusions within a pass or two of the anchor worker, in the
+name of whoever changed them; the document switch, the frontmatter key and a marker at
+their write, in the writer's name. A file anchor then stops following the names its
+section cites and marks only when its file moves or goes. A marker or an inline anchor
+added to a section, or removed from it, takes effect at that write, though the section's
+other text stands.
+
 ### Anchors in the outline
 
 `knowledge.outline` answers, for each entry of `sections`, the section's `section_key`
@@ -3205,19 +3253,29 @@ warnings; its next write records them.
 or its heading path when another heading has the same title), `section_sha256` and its
 `anchors`. `document_anchors` holds the anchors of the whole document and of sections
 no entry lists, `anchor_warnings` the warnings of the last write, `scope_via` where the
-repository scope comes from (`trunk`, `tag`, `frontmatter` or `none`), and
+repository scope comes from (`trunk`, `tag`, `frontmatter`, `default` or `none`), and
 `repositories` the scope's repositories the caller reads. `anchors_current` is false
-while the record is behind the document's text.
+while the record is behind the document's text. `automatic` says whether automatic
+anchors are on (`allowed`), the first level that turned them off (`off_by`, with the
+glob in `excluded_by`) and the sections a marker turns off (`off_sections`, `''` for a
+marker above the first heading, which turns off the whole document); it is served only
+to a caller who reads every repository of the scope.
 
 Each anchor carries its `declared` text, `channel`, `kind`, `section` and `state`:
 `fresh` (found at `anchored_commit`), `missing` (a file or glob that matches nothing,
 or a followed symbol whose definition is gone) or `unresolved`, with `reason`
 `not_found`, `ambiguous`, `not_indexed`, `no_repository_scope` or `repository_unknown`.
 `tracks` is true for a symbol, and for a file whose section cites names it defines;
-`coverage_only` says why another anchor only records what the section covers (`glob`
-or `file_no_names`). The repository, path, name, lines and commits go only to a caller
-who reads the repository (`code_details`); anyone else is served them empty, and a
-warning's commit likewise.
+`coverage_only` says why another anchor only records what the section covers (`glob`,
+`file_no_names`, or `auto_off` when automatic anchors are off in its section as the
+caller sees them). The repository, path, name, lines and commits go only to a caller
+who reads the repository (`code_details`); anyone else is served them empty. A caller
+who does not read every repository of the scope is served a file, glob or name warning
+with an empty `detail` and its `text` without the commit. Automatic anchors, and the row
+a frontmatter file anchor gets in each section that cites names its file defines, go only
+to a reader of their repository; the `automatic:` and `anchor_rows:` bounds go only to a
+caller who reads every repository of the scope, in the outline and in a `knowledge.list`
+count alike.
 
 ## Frontmatter properties
 

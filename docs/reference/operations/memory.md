@@ -156,7 +156,7 @@ One scope grammar for every write that can touch more than one row.
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
 | `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
-| `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
+| `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version, detail, its marks (`pinned`, `verified`, `has_files`) and, for `demote`, `confidence` and `confidence_after`. |
 
 ## `memory.apply_everywhere`
 

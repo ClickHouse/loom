@@ -298,6 +298,10 @@ full stop covers it.
     and its relay names no kept memory as now recorded as the user's decision.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.
+    A `demote` row of a `memory.apply` answer from an N-1 replica carries no `confidence`
+    or `confidence_after`: a client reads the row as not stating them, and
+    `loom memory apply` prints no confidence on it. Nothing is stored, so a rollback
+    leaves nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -4977,8 +4981,77 @@ full stop covers it.
      `tests/unit/test_cell_fingerprint_reservations.py` the fields; the mixed-version gate
      does not check this rule.
 
-255. **A session erasure's audit rows around its ledger rows** (migration
-     `224_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+255. **Automatic anchors and the switches that turn them off** (`loom.document_rules`,
+     migration `224_document_rules.sql`; `loom.documents.auto_anchors_off`, migration
+     `225_documents_auto_anchors_off.sql`): nothing is gated. N-1 neither reads nor
+     writes parse records, anchors or marks (rules 247 and 253). N's `namespace.register`
+     `document_repo` and `document_auto_anchors`, `update_metadata.auto_anchors`, the
+     `code.repo.set_documents` switches and a source's `repo` are fields N-1 does not
+     know: it names them in `ignored_args` and stores nothing. Under the ClickHouse
+     authority a document write N-1 serves keeps `auto_anchors_off`, which
+     `loom.documents` carries through `rmt_carry` (rule 2). Under the Postgres authority
+     N-1 commits the head's `row` without the column, which N reads as 0: the document's
+     switch is lost and its automatic anchors come back at its next parse, so an
+     operator sets it again (`knowledge.update_metadata` `auto_anchors`) once every
+     process runs N. The rest N-1 rewrites without them: N-1's
+     `code.repo.set_documents` stores the anchor switches at their defaults, which N's
+     reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
+     so N's sync retags its documents without one. A sync turn N-1 serves writes the
+     documents it adds or changes with the trunk's tag alone and keeps the `repo_applied`
+     an N turn recorded, so N leaves them without the source's `repo:<id>` until their
+     text changes again: an operator sets a source's `repo` only once every process runs
+     N, and clears one set before then (`repo: ""`) once they do, then sets it again
+     after the source's next sync turn. An erasure N-1 runs leaves the
+     `loom.document_rules` rows in its scope, which hold no document text, and a user's
+     name where a repository's documents options record them as a setter, until N's
+     `living_documents.delete` step runs for that scope again. A rollback leaves the
+     table and the column, which N-1 ignores.
+
+256. **Memory deletions gate their scope** (no migration, no setting). A memory deletion
+     (a forget, an erasure's drain) takes a gate key for each scope it covers whole, then
+     every one of the scope's 32 refusal stripes in one sorted order, holding what it has
+     while it waits; N-1's deletions take the same stripes all at once. Writes of both
+     builds take the stripes their rows hash to and read no gate. Every deletion of either
+     build takes every stripe, and every write of either build holds at least one stripe
+     of each of its scopes, on the same names, so a deletion and a write of one scope
+     never run together in any pairing: a deletion waits for a write as for any held
+     stripe. `_STRIPES` stays 32 in both builds: a deletion of a build with fewer stripes
+     would miss a write on a stripe beyond them. A rollback leaves gate keys that expire
+     with their lease and that N-1 never reads.
+     `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
+
+257. **Knowledge reads serve marks, and repository documents refuse new text**: nothing
+     is gated and nothing stored changes. N's `knowledge.search` hits carry `code_state`,
+     `code_changed_since`, `code_rev`, `code_moved`, `stale_anchors`, `text_owner` and
+     `stale_note`, its answer `code_note`, its `knowledge.get` `text_owner`, `write_note`
+     and `stale_sections`, its `knowledge.synthesize` `cited_chunks` a `code_state`, and
+     each `anchor_warnings` item of its writes a `text`; N-1 serves none of them, and a
+     client reads an absent field as not served. N's `knowledge.add` and
+     `knowledge.upsert` that store text with warnings answer a `note` counting them,
+     where N-1's `note` is empty. N moves a knowledge hit on a marked section down by
+     `memory_search_code_changed_places` and N-1 does not, so the order of the same
+     search differs by replica while both serve. N answers 423 `mirrored_from_repository`
+     to new text for a repository's document; N-1 stores it as the writer's own document,
+     which the mirror leaves alone, and once N serves only a delete gives the address
+     back to the mirror, whose next pass writes the file again. An ingest job N-1 queued
+     for such a document fails `mirrored_from_repository` when N runs it, and one N
+     queued that N-1 runs publishes. N's `loom.agent_events` rows for `knowledge.search`
+     and `loom_search` may name `out_marked_sections`, which N-1's never do. A rollback
+     leaves nothing behind.
+
+258. **Coverage lookups and collection take-up** (no migration): nothing is gated and
+     nothing stored changes. N serves `knowledge.covering`; N-1 answers 404 for it, and
+     no agent depends on it. N's `namespace.list_mine` and `collection.list` answer
+     `in_sessions` for a collection the knowledge fan-out spans; N-1 answers null or no
+     field, which the dashboard reads as stating nothing. N counts a visit
+     (`namespace.mark_seen`, which both builds write the same way) as taking up a
+     namespace the caller holds no live grant on; N-1 does not, and reads no visit for
+     it. Memory reads are unchanged on both. N's `instruction_lines.loaded_path` also
+     takes `CLAUDE.local.md`, so N tracks an instruction-file marker there and N-1 does
+     not; a ref N writes for one reads the same on N-1. A rollback leaves nothing behind.
+
+259. **A session erasure's audit rows around its ledger rows** (migration
+     `226_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
@@ -4988,7 +5061,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 223: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 225: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and

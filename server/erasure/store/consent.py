@@ -6,12 +6,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from server.core.errors import BackendUnavailableError
+from server.core.lease_writes import Exclusive
 from server.core.repo_base import _CHClient
 
 
 @dataclass(frozen=True)
 class ConsentPolicy:
-    fence_names: Callable[[str, str, str], list[str]]
+    fence: Callable[[str, str, str], Exclusive]
     lease_client: Callable[[_CHClient], _CHClient]
     lock_postgres: Callable[..., Awaitable[None]]
     record_clickhouse: Callable[..., Awaitable[None]]

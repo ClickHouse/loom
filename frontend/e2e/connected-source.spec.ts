@@ -225,6 +225,147 @@ function heldSourceRow() {
   };
 }
 
+const ADMIN_SUBJECT = "admin@example.com";
+const DECK_URIS = ["https://docs.example.com/d/roadmap", "https://docs.example.com/d/pricing"];
+const HANDBOOK_PREFIX = "source-doc:11111111-2222-4333-8444-000000000005:";
+const ONLY_ITS_MANAGER =
+  "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+
+/** Signs the page in as an administrator of the Research collection, which holds two
+ *  sources that keep an exclusion list: `decks`, added with a shared credential, and
+ *  `handbook`, which another subject assigned to a worker subject. The list and each
+ *  source's details are answered, and each exclusion request's body is kept. */
+async function installExcludingSources(page: Page) {
+  await installApi(page, {
+    viewer: true,
+    savedNamespace: "bench",
+    claims: ["bench", DESTINATION],
+    mine: [
+      {
+        namespace: "bench",
+        role: "admin",
+        status: "active",
+        visibility: "private",
+        kind: "memory",
+        description: "",
+        joined_at: "2026-01-01T00:00:00Z",
+        is_new: false,
+      },
+    ],
+    collections: [
+      { namespace: DESTINATION, parent: "", title: "Research", personal: false, role: "admin", description: "" },
+    ],
+    knowledgeSources: [],
+  });
+  await page.route("**/v1/whoami", (route) =>
+    route.fulfill({
+      json: {
+        authenticated: true,
+        subject: ADMIN_SUBJECT,
+        org: "dev",
+        namespaces: ["bench", DESTINATION],
+        roles: ["ADMIN"],
+        is_service_account: false,
+      },
+    }),
+  );
+  const state = { excludeBodies: [] as Record<string, unknown>[] };
+  const sync = {
+    requested_at: "",
+    last_synced_at: "2026-01-02T00:01:00Z",
+    status: "ok",
+    documents_seen: 2,
+    changed: 0,
+    removed: 0,
+    unconverted: 0,
+    unconverted_reasons: {},
+    skipped: 0,
+    error: "",
+  };
+  const decks = () => ({
+    name: "decks",
+    kind: "gdrive",
+    credential_mode: "shared",
+    access: "namespace",
+    config: { folder_ids: ["1AbCdEfGhIjKlMnOp"] },
+    items: [{ type: "folder", id: "1AbCdEfGhIjKlMnOp" }],
+    created_by: ADMIN_SUBJECT,
+    created_at: "2026-01-01T00:00:00Z",
+    sync,
+    excluded: 1 + state.excludeBodies.length,
+  });
+  const handbook = {
+    name: "handbook",
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "namespace",
+    config: {},
+    items: [{ id: "space-1" }, { id: "space-2" }],
+    created_by: "",
+    created_at: "2026-01-01T00:00:00Z",
+    worker_subject: "sa:docs-sync",
+    managed_by: "sa:host-control",
+    reader: "wiki",
+    max_documents: 500,
+    uri_prefix: HANDBOOK_PREFIX,
+    paused: false,
+    sync,
+    excluded: 1,
+  };
+  await page.route("**/v1/knowledge.source.*", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const raw: unknown = route.request().postDataJSON();
+    if (!isRecord(raw)) throw new Error("Expected a source request body");
+    if (path.endsWith(".list")) {
+      return route.fulfill({ json: { sources: [decks(), handbook], enabled: true, accepts_sources: true } });
+    }
+    if (path.endsWith(".inspect") && raw.name === "decks") {
+      return route.fulfill({
+        json: {
+          ...decks(),
+          documents: DECK_URIS.map((source_uri, n) => ({
+            source_uri,
+            title: ["Roadmap", "Pricing"][n],
+            source_revision: "1",
+            ingested_at: "2026-01-02T00:01:00Z",
+            document_id: source_uri,
+          })),
+          exclusions: [{ source_uri: "https://docs.example.com/d/draft", document_id: "draft", title: "Old draft" }],
+        },
+      });
+    }
+    if (path.endsWith(".inspect")) {
+      return route.fulfill({
+        json: {
+          ...handbook,
+          documents: [],
+          exclusions: [{ source_uri: `${HANDBOOK_PREFIX}ab12`, document_id: "page-7", title: "Offsite notes" }],
+        },
+      });
+    }
+    if (path.endsWith(".exclude")) {
+      state.excludeBodies.push(raw);
+      return route.fulfill({ json: { name: "decks", excluded: 2, retired: raw.add } });
+    }
+    return route.fulfill({ status: 400, json: { detail: "Unexpected source operation in this flow." } });
+  });
+  return state;
+}
+
+/** Tabs until `target` holds the focus: the keyboard's way to a control. */
+async function tabTo(page: Page, target: Locator) {
+  for (let presses = 0; presses < 40; presses++) {
+    if (await target.evaluate((el) => el === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+}
+
+/** A section of a dialog, by its heading. */
+function sectionOf(page: Page, dialog: Locator, heading: string) {
+  return dialog.locator("section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+}
+
 async function checkLayout(page: Page, dialog: Locator, width: number) {
   expect(await violations(page)).toEqual([]);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -477,6 +618,96 @@ for (const width of [1400, 375]) {
         full: true,
         accept_absent: true,
       });
+    });
+
+    test("an administrator excludes a document of a source by keyboard", async ({ page }) => {
+      const state = await installExcludingSources(page);
+      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.getByRole("button", { name: "Sources (2)", exact: true }).click();
+      const rows = page.getByRole("list", { name: "Document sources" });
+      await expect(rows).toContainText("1 excluded");
+      await rows.getByRole("button", { name: "decks", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "decks", exact: true });
+      const documents = sectionOf(page, dialog, "Documents");
+      const excluded = sectionOf(page, dialog, "Excluded");
+      await expect(documents).toContainText("2 documents");
+      await expect(excluded).toContainText("1 excluded");
+      await expect(excluded).toContainText("Old draft");
+      expect(await violations(page)).toEqual([]);
+
+      await tabTo(page, dialog.getByRole("button", { name: "Exclude Roadmap", exact: true }));
+      await page.keyboard.press("Enter");
+      const confirm = page.getByRole("dialog", { name: "Exclude this document from decks?", exact: true });
+      await expect(confirm).toContainText(
+        "Roadmap leaves search now and later syncs skip it. The source itself is not changed. You can let it back in from the source's details.",
+      );
+      // The opening focus is on Cancel, never on the action that retires the copy.
+      await expect(confirm.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+      await tabTo(page, confirm.getByRole("button", { name: "Exclude", exact: true }));
+      await page.keyboard.press("Enter");
+      await expect(confirm).toHaveCount(0);
+
+      await expect(excluded).toContainText("2 excluded");
+      await expect(excluded).toContainText("Roadmap");
+      await expect(documents).toContainText("1 documents");
+      await expect(documents).not.toContainText("Roadmap");
+      expect(state.excludeBodies).toHaveLength(1);
+      expect(state.excludeBodies[0]).toMatchObject({
+        org: "dev",
+        namespace: DESTINATION,
+        name: "decks",
+        add: [DECK_URIS[0]],
+        remove: [],
+      });
+      // The row that followed takes the focus the excluded row's button held.
+      await expect(dialog.getByRole("button", { name: "Exclude Pricing", exact: true })).toBeFocused();
+      // The list row, behind the dialog, is read again for its count.
+      await expect(page.getByRole("list", { name: "Document sources", includeHidden: true })).toContainText(
+        "2 excluded",
+      );
+      await checkLayout(page, dialog, width);
+    });
+
+    test("an assigned source's details show what it reads and lead to its documents", async ({ page }) => {
+      const state = await installExcludingSources(page);
+      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.getByRole("button", { name: "Sources (2)", exact: true }).click();
+      const rows = page.getByRole("list", { name: "Document sources" });
+      await rows.getByRole("button", { name: "handbook", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "handbook", exact: true });
+      const value = (label: string) =>
+        dialog
+          .locator("dt")
+          .filter({ hasText: new RegExp(`^${label}$`) })
+          .locator("xpath=following-sibling::dd[1]");
+      await expect(value("Assigned to")).toContainText("sa:docs-sync");
+      await expect(value("Reader")).toHaveText("wiki");
+      await expect(value("Reads").getByRole("listitem")).toHaveText(["space-1", "space-2"]);
+      await expect(value("Document limit")).toHaveText("500");
+      await expect(value("Assigned by")).toContainText("sa:host-control");
+      await expect(value("Address prefix")).toHaveText(HANDBOOK_PREFIX);
+      await expect(value("Last sync")).toContainText("Synced");
+      await expect(sectionOf(page, dialog, "Documents")).toContainText(
+        "This source's documents are listed in the Library.",
+      );
+
+      // The administrator did not assign the source: the button stays, with who can use it.
+      const letIn = dialog.getByRole("button", { name: "Let back in: Offsite notes", exact: true });
+      await expect(letIn).toHaveAttribute("aria-disabled", "true");
+      await expect(letIn).toHaveAccessibleDescription(ONLY_ITS_MANAGER);
+      await letIn.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("dialog", { name: /back in\?$/ })).toHaveCount(0);
+      await checkLayout(page, dialog, width);
+
+      await tabTo(page, dialog.getByRole("button", { name: "Show its documents", exact: true }));
+      await page.keyboard.press("Enter");
+      await expect(dialog).toHaveCount(0);
+      const search = page.getByLabel("Search library", { exact: true });
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("tag:source:handbook");
+      expect(state.excludeBodies).toEqual([]);
     });
   });
 }

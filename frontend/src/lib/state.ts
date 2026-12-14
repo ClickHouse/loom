@@ -133,6 +133,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
+  // The Audit log carries the filters of its Events tab: the period read, one actor and one
+  // event type. Boot rewrites the address to the keys its view owns, so a reload or a
+  // copied link keeps the filters only while they are listed here.
+  "admin:activity": ["period", "actor", "event"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on

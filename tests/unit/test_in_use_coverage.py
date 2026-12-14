@@ -29,6 +29,7 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
+    "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
@@ -127,6 +128,9 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_journal": "each row beside its revision, which the in-use check reads",
+    "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
+    "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.index.repo_documents import BodyMarks
 from server.operations.read_projection import ProjectedRow
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -76,6 +77,15 @@ class CodeRepoDocuments(BaseModel):
     # the deployment's bound on one source's documents, counted from the end of the
     # path order.
     left_out: int = 0
+    # Whether names written as code in the documents this repository scopes become
+    # anchors (automatic anchors).
+    auto_anchors: bool = True
+    # The globs of the documents whose names written as code never become anchors, matched
+    # against a repository file's path, else the document's address.
+    auto_anchor_exclude: list[str] = Field(default_factory=list)
+    # How a body-only change of the code marks a section: `demote` ranks it below fresh
+    # ones, `label` lists and labels it and sorts it last.
+    body_marks: BodyMarks = "demote"
 
 
 class CodeRepoSummary(ProjectedRow):
@@ -416,6 +426,17 @@ class CodeRepoSetDocumentsInput(BaseModel):
     # `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as
     # `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link.
     link_template: str = Field(default="", max_length=2048)
+    # Whether names written as code in the documents this repository scopes become
+    # anchors, in its own documents and in every namespace's; None keeps the stored value.
+    auto_anchors: bool | None = None
+    # Globs, at most 20, of documents whose names written as code never become anchors,
+    # matched against a repository file's path, else the document's address (such as
+    # `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. None keeps the
+    # stored list; [] excludes none.
+    auto_anchor_exclude: list[str] | None = Field(default=None, max_length=20)
+    # How a body-only change of the code marks a section: `demote` ranks it below fresh
+    # ones, `label` lists and labels it and sorts it last. None keeps the stored value.
+    body_marks: BodyMarks | None = None
 
 
 class CodeRepoSetDocumentsOutput(BaseModel):
@@ -433,6 +454,15 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     previous_paths: list[str] = Field(default_factory=list)
     # The link template before this call; '' when the option was never set.
     previous_link_template: str = ""
+    # The automatic-anchor switch as stored, and before this call.
+    auto_anchors: bool = True
+    previous_auto_anchors: bool = True
+    # The exclusion globs as stored, and before this call.
+    auto_anchor_exclude: list[str] = Field(default_factory=list)
+    previous_auto_anchor_exclude: list[str] = Field(default_factory=list)
+    # How a body-only change marks a section, as stored and before this call.
+    body_marks: BodyMarks = "demote"
+    previous_body_marks: BodyMarks = "demote"
 
 
 class CodeRepoRemoveOutput(BaseModel):

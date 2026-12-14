@@ -5089,8 +5089,9 @@ settings:
   # search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
-  # Places a search hit moves down within the served results when its linked code
-  # changed, was not found again or is gone (0 moves nothing). [live]
+  # Places a memory or knowledge search hit moves down within the served results when
+  # its linked code (or a knowledge hit's section's described code) changed, was not
+  # found again or is gone (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
@@ -5937,6 +5938,12 @@ settings:
   # RATE_LIMITED. 0 = no cap. [live]
   # tenant_max_concurrent_held: 256
 
+  # Share of each per-process pool (request and held slots, body bytes, uploads,
+  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
+  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+  # [live]
+  # tenant_pool_reserve: 0.0
+
   # ===== Process shape, deployment, event stream and cost budgets =====
 
   # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in
@@ -6404,7 +6411,8 @@ settings:
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
   # writes commit in its namespace (each round adds only those writes) before answering
   # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
-  # [restart]
+  # Its wait to measure the gap on ClickHouse's copy ends there too (503
+  # PROJECTION_BEHIND). [restart]
   # pg_admission_deadline_ms: 3000
 
   # Revisions committed in a write's namespace during its check that its commit reads to
@@ -6424,9 +6432,10 @@ settings:
   # publishing them; the delivery worker publishes the rest. [restart]
   # pg_admission_help_rows: 20
 
-  # Milliseconds an admission waits for earlier commits in its scope to reach search
-  # before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then
-  # reads on and names `projection` in `skipped`. [restart]
+  # Milliseconds a read or a check waits for earlier commits in its scope to reach
+  # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
+  # then reads on and names `projection` in `skipped`. A write's wait to measure its gap
+  # on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead. [restart]
   # pg_projection_wait_ms: 2000
 
   # The most deliveries one backlog reading counts per source (`loom.pg.backlog`,

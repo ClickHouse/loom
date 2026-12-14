@@ -9,6 +9,7 @@ import type {
   KnowledgeSourceAddResult,
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
+  KnowledgeSourceExcludeResult,
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
@@ -147,6 +148,23 @@ export async function syncKnowledgeSourceNow(
     namespace: id.namespace,
     name,
     ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
+  });
+}
+
+/** Changes a source's exclusion list: `add` excludes the documents at these addresses,
+ *  retiring their copies, and `remove` lets excluded documents back in. Each address is a
+ *  document's `source_uri`. Not idempotent: a failed call may have written the list. */
+export function excludeFromSource(
+  id: Ns,
+  name: string,
+  change: { add?: string[]; remove?: string[] },
+): Promise<KnowledgeSourceExcludeResult> {
+  return post<KnowledgeSourceExcludeResult>("/v1/knowledge.source.exclude", {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    add: change.add ?? [],
+    remove: change.remove ?? [],
   });
 }
 

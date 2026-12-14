@@ -309,6 +309,10 @@ class SectionLookup:
         # key -> address: the warnings of one section share one string, however long its path
         self._named: dict[str, str] = {}
 
+    def section(self, key: str) -> DocSection | None:
+        """The section `key` names; None for the document level or a key no section has."""
+        return self._by_key.get(key)
+
     def at(self, offset: int) -> DocSection | None:
         """The heading section whose body holds `offset`; None above the first heading
         (an inline marker there anchors the document) and on a heading line."""

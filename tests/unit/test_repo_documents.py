@@ -202,8 +202,11 @@ class World:
         assert actor == leg.ACTOR and prefix == docs.address_prefix(RID)
         return self.owed
 
-    async def _upsert(self, request: Any, *, duplicate_hints: bool = True, **kw: Any) -> Any:
-        assert duplicate_hints is False and not kw
+    async def _upsert(
+        self, request: Any, *, duplicate_hints: bool = True, review_route: str = "", **kw: Any
+    ) -> Any:
+        # the mirror writes through its own route, which no text-owner verdict refuses
+        assert duplicate_hints is False and review_route == "internal:repo-documents" and not kw
         assert (request.org, request.namespace) == (ORG, self.cfg.namespace)
         stamp = writes.authorship(request)
         self.docs[request.source_uri] = SimpleNamespace(
@@ -277,6 +280,11 @@ async def test_an_unchanged_head_reads_nothing(world: World) -> None:
         head=world.head, count=3, left_out=0, digest=world.digest(docs.Options(enabled=True))
     )
 
+    await world.run()
+    assert not world.calls and not world.written and not world.retired
+
+    # The leg reads none of the anchor switches: changing them repeats nothing.
+    world.option(auto_anchors=False, auto_anchor_exclude=("docs/**",), body_marks="label")
     await world.run()
     assert not world.calls and not world.written and not world.retired
 
@@ -645,14 +653,9 @@ async def test_the_op_is_audited_and_needs_the_admin_role(
     out = await ask(enabled=True)
     assert (out.enabled, out.paths, out.link_template) == (True, ["**/*.md"], "")
     assert (out.previous_enabled, out.previous_paths) == (False, ["**/*.md"])
-    assert world.state == {
-        docs.STATE_KEY: {
-            "value": "on",
-            "detail": json.dumps(
-                {"enabled": True, "link_template": "", "paths": ["**/*.md"]}, sort_keys=True
-            ),
-        }
-    }
+    assert list(world.state) == [docs.STATE_KEY]
+    assert world.state[docs.STATE_KEY]["value"] == "on"
+    assert docs.parse(world.state[docs.STATE_KEY]["detail"]) == docs.Options(enabled=True)
     out = await ask(enabled=False, paths=[" docs/**/*.md "], link_template=TEMPLATE)
     assert (out.enabled, out.paths, out.link_template) == (False, ["docs/**/*.md"], TEMPLATE)
     assert out.previous_enabled is True
@@ -698,6 +701,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "count": 3,
         "head": world.head,
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
     never_set = _documents(NS, {})
     assert never_set is not None and never_set.model_dump() == {
@@ -708,6 +714,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "count": 0,
         "head": "",
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
     assert _documents(NS, None) is None
 

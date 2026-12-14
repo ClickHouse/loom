@@ -19,6 +19,7 @@ from server.core.cursors import (
     encode_cursor,
 )
 from server.core.diagnostics import private_work
+from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
     PastTimeUnsupportedError,
@@ -37,12 +38,20 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import anchor_views, copy_freshness, pg_serving, source_publication
+from server.knowledge.app import (
+    anchor_views,
+    copy_freshness,
+    marks_read,
+    pg_serving,
+    source_publication,
+)
+from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.marks_read import PageMarks
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import doc_lines, list_filters, list_order, source_fields
+from server.knowledge.domain import doc_lines, list_filters, list_order, mark_notes, source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -50,8 +59,10 @@ from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
+from server.observability import degradations
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
@@ -307,10 +318,12 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
 
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
     """What the parse records of the live rows of `rows` add to them, read whatever
-    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts and the properties."""
+    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts, of the warnings each
+    outline serves the caller, and the properties."""
     live = [r for r in rows if r["superseded_at"] is None]
     heads = {(r["namespace"], r["source_uri"]): (r["content_sha256"], r["version"]) for r in live}
-    return await document_parses.page_parses(org, heads, warnings=True)
+    parsed = await document_parses.page_parses(org, heads, warnings=True)
+    return await anchor_views.warning_counts(org, parsed)
 
 
 def _list_output(
@@ -546,25 +559,88 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if past:
             raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
         doc_lines.check_range(input.lines.start, input.lines.end)
-    if past:
+    if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
-    plan = await source_access.prepare(input.org, [input.namespace])
-    row = await _ordinary_get_row(input)
-    if row is not None or not plan.marked:
-        if row is not None:
-            # An ordinary document's read is receipted; a source copy's never is.
-            note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+    key = (input.namespace, input.source_uri)
+    # Beside the row's read: the namespace's own document is the usual answer.
+    marks_task = asyncio.create_task(_marks(input.org, key))
+    try:
+        plan = await source_access.prepare(input.org, [input.namespace])
+        row = await _ordinary_get_row(input)
+        if row is not None or not plan.marked:
+            if row is not None:
+                # An ordinary document's read is receipted; a source copy's never is.
+                note_document(
+                    input.namespace,
+                    input.source_uri,
+                    revision=row.revision,
+                    doc_version=row.version,
+                )
+            output = _get_output(row, input.source_uri, lines=input.lines)
+        else:
+            checked = await source_documents.get(plan, input.namespace, input.source_uri)
+            if checked is not None:
+                source_publication.retain_document(plan, checked)
+            row = checked.row if checked else None
+            output = _get_output(
+                row, input.source_uri, mirrored=checked is not None, lines=input.lines
             )
-        return _get_output(row, input.source_uri, lines=input.lines)
-    checked = await source_documents.get(plan, input.namespace, input.source_uri)
-    if checked is not None:
-        source_publication.retain_document(plan, checked)
-    return _get_output(
-        checked.row if checked else None,
-        input.source_uri,
-        mirrored=checked is not None,
-        lines=input.lines,
+        if row is not None and row.superseded_at is None:
+            stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
+            page = await _page_marks(input.org, stored, marks_task if stored == key else None)
+            _living(output, row, page)
+        return output
+    finally:
+        _drop(marks_task)
+
+
+def _drop(task: asyncio.Task[PageMarks]) -> None:
+    """Cancel a marks read no answer awaits; a finished one's error is retrieved, unread."""
+    if not task.done():
+        task.cancel()
+    elif not task.cancelled():
+        task.exception()
+
+
+async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
+    """The marks read of a get: its answer names no tracking section, so none is read."""
+    return await marks_read.marks_for(org, [stored], tracking=False)
+
+
+async def _page_marks(
+    org: str, stored: tuple[str, str], started: asyncio.Task[PageMarks] | None
+) -> PageMarks | None:
+    """The marks of the document stored at `stored`: from the read `started` beside the
+    row's, else read now; None when the read failed, after a degradation note."""
+    try:
+        return await started if started is not None else await _marks(org, stored)
+    except Exception as e:  # noqa: BLE001 — a failed marks read leaves the marks out, never fails the get
+        degradations.partial("knowledge.get", "marks_unread", error_summary(e))
+        return None
+
+
+def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None) -> None:
+    """Set where the document's text is changed, the line on how to change it and, when
+    its marks were read, its open marks with each section's heading line."""
+    owner = text_owner(
+        source_uri=row.source_uri,
+        tags=row.tags,
+        metadata=json_object(row.metadata),
+        actor=row.actor,
+        fmt=row.format,
+        ingestion_id=row.ingestion_id,
+        source_link=output.source_link or "",
+        repo_names=page.names if page is not None else repo_display_names(row.org),
+    )
+    mode = mark_notes.write_mode(owner)
+    output.text_owner = owner
+    output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
+    if page is None:
+        return
+    doc = marks_read.served(page)[(row.namespace, row.source_uri)]
+    index = doc.trusted(row.content_sha256, row.version)
+    output.stale_sections = marks_read.mark_outs(
+        doc, owner=owner, mode=mode, lines=marks_read.section_lines(row.content, index)
     )
 
 

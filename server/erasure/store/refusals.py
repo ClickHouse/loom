@@ -166,10 +166,12 @@ _DELIVERED = ("loom.memory_versions", "loom.memory_embeddings")
 async def _drain(org: str, kind: str, value: str) -> None:
     """Wait out the sends admitted under the scope's Keeper fences; the ledger already
     blocks new intake, and a capture can outlast a send lease."""
-    refusals = current_policy()
+    policy = current_policy()
+    fence = policy.fence(org, kind, value)
     async with lease_writes.fenced_many(
-        refusals.fence_names(org, kind, value),
-        ch=refusals.lease_client(_default_client()),
+        list(fence.names),
+        gates=fence.gates,
+        ch=policy.lease_client(_default_client()),
         wait_s=write_limit_s(),
     ):
         pass

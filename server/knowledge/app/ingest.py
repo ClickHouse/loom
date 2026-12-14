@@ -29,7 +29,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput,
 )
-from server.knowledge.app import ingest_jobs
+from server.knowledge.app import document_rules, ingest_jobs
 from server.knowledge.app.extractors import format_availability
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions
@@ -55,13 +55,23 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     documents_repo.check_storable(
         [{"org": input.org, "namespace": input.namespace, "source_uri": input.source_uri, **author}]
     )
+    prior = await documents_repo.get_one(
+        input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    # New text on a repository's document is refused before the job is queued (423); the
+    # publish judges again under the source's claim.
+    document_rules.judge(
+        "knowledge.ingest",
+        org=input.org,
+        uri=input.source_uri,
+        actor=author["actor"],
+        prior=prior,
+        write_tags=input.tags,
+    )
     room = await org_quota.room(input.org, org_quota.DOCUMENTS)
     if room is not None and room <= 0:
         # A new source of an org at its documents limit is refused before the job is
         # queued; a new version of a live one is not.
-        prior = await documents_repo.get_one(
-            input.org, input.namespace, input.source_uri, include_superseded=True
-        )
         new = documents_repo.new_source(prior)
         org_quota.refuse_past_room(input.org, org_quota.DOCUMENTS, new, room)
     upload_id = _uuid(input.upload_id)

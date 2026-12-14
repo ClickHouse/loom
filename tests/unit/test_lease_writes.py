@@ -606,6 +606,15 @@ def test_a_fence_id_is_a_digest_prefix_and_never_a_plain_name() -> None:
     assert writes.fence_id("memory_refusal/not-a-digest/3") == ""
 
 
+def test_a_gate_fence_id_names_the_gate() -> None:
+    from server.memory.store import refusals
+
+    scope = refusals._scope("user_id", "acme", "-")
+    gate = refusals._gate(scope)
+    assert writes.fence_id(gate) == f"{_fence(scope, 0).split('/')[1][:8]}/gate"
+    assert writes.fence_id("memory_gate/acme") == ""
+
+
 @pytest.mark.asyncio
 async def test_a_busy_fence_names_the_key_found_busy(monkeypatch) -> None:
     from tests.unit.claims_fake import FakeLockTable

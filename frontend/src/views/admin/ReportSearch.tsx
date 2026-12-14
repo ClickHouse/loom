@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import type { SearchReference, SearchReferenceHit } from "../../api/reports";
 import { CopyButton } from "../../components/CopyButton";
+import { DegradedNoteList } from "../../components/ui/DegradedNotes";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { versionTime } from "../../lib/versionTime";
 
@@ -33,8 +34,7 @@ function revision(hit: SearchReferenceHit): ReactNode {
  */
 export function ReportSearch({ search }: { search: SearchReference }) {
   const hits = search.hits ?? [];
-  // An entry the caller sent twice says nothing more the second time.
-  const degraded = [...new Set(search.degraded ?? [])];
+  const degraded = search.degraded ?? [];
   const codes: [string, string | undefined][] = [
     ["Abstain code", search.abstain_code],
     ["Term leg", search.term_leg],
@@ -66,14 +66,10 @@ export function ReportSearch({ search }: { search: SearchReference }) {
           ) : null,
         )}
         {degraded.length > 0 && (
+          // The row's label names the list, and the block records an earlier search: the bare
+          // list, with no lead-in and no status region.
           <MetaRow label="Degraded">
-            <ul className="m-0 list-none space-y-1 p-0">
-              {degraded.map((entry) => (
-                <li key={entry} className="break-words font-mono">
-                  {entry}
-                </li>
-              ))}
-            </ul>
+            <DegradedNoteList notes={degraded} />
           </MetaRow>
         )}
         <MetaRow label="Hits">

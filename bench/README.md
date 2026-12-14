@@ -358,6 +358,16 @@ Access patterns where vector-only memory falls down.
   running Loom, what each parse does for `knowledge.search` citations and decision
   extraction (`python -m bench.docparse --help`).
 
+## Living documents
+
+- **`living_docs/`** — the release replay of living documents: a 90-day history replay of
+  three or more repositories through the real ingest and anchor worker
+  (`living_docs_replay.py`), the labelled sample and the decision it makes
+  (`living_docs_label.py`), stale sections in the top 3 knowledge hits
+  (`living_docs_search_replay.py`), hidden-text false positives on a public corpus
+  (`living_docs_hidden.py`) and the ledger metrics (`living_docs_joins.py`)
+  (`make bench-living-docs`, [living_docs/README.md](living_docs/README.md)).
+
 ## Tracker
 
 - **`tracker_similar_bench.py`** — `tracker.similar` per leg, paired per query.

@@ -28,12 +28,14 @@ CHARGE = "def charge(card, amount):\n    return amount + 1\n"
 TEXT = "# Guide\n\n## Billing\n\n<!-- loom:covers src/billing.py#charge -->\n\nCall `charge`.\n"
 
 
-def test_browse_and_grep_call_no_model(
+def test_browse_grep_and_covering_call_no_model(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """A folder listing, a line range and a grep each record a request row with no model,
-    no completion and no embedded or generated token. Fails when one of them reaches an
-    LLM or an embedder."""
+    """A folder listing, a line range, a grep and a coverage lookup each record a request
+    row with no model, no completion and no embedded or generated token. Fails when one
+    of them reaches an LLM or an embedder. The server under test has no repository, so
+    the lookup stops at the repository; `test_knowledge_covering.py` runs one through
+    its anchors, documents and marks in process."""
     org = unique_org("docs-no-model")
     ns = f"kb-{uuid.uuid4().hex[:8]}"
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="no-model")
@@ -58,6 +60,7 @@ def test_browse_and_grep_call_no_model(
             "knowledge.get", source_uri="docs/adr/0001.md", lines={"start": 1, "end": 2}
         ),
         "knowledge.grep": post("knowledge.grep", pattern="token", mode="regex", ignore_case=True),
+        "knowledge.covering": post("knowledge.covering", repo="acme/none", path="src/a.py"),
     }
     assert reads["knowledge.grep"].json()["lines"], reads["knowledge.grep"].text
 
@@ -74,7 +77,7 @@ def test_browse_and_grep_call_no_model(
         ).result_rows
         return {row[0]: tuple(row[1:]) for row in rows} if len(rows) == len(reads) else None
 
-    spent = wait_until(recorded, description="the event rows of the three reads")
+    spent = wait_until(recorded, description="the event rows of the four reads")
     assert spent == dict.fromkeys(reads, ("", 0, 0, 0, 0)), spent
 
 

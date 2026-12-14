@@ -409,12 +409,14 @@ pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
 
 {{/* The Postgres connections the release's pods can open, from its values
 (docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
-two session caps and one retirement proof session. A web pod runs webWorkers processes
+two session caps and one retirement proof session, and a web process 2 more for the pool's
+tenant reserve (server/core/pg.py RESERVED_CONNECTIONS). A web pod runs webWorkers processes
 (8 when the image sizes them itself: web_workers.MAX_WORKERS, which
 scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also
 runs the workers child. `web` and `workers` are each Deployment's figure with one
 ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
-hook at a time, and the analytics export), all at the web values. Only the lease holder
+hook at a time, and the analytics export), all at the web values without the reserved
+connections, which only a process serving requests opens. Only the lease holder
 runs the child, so `webPod` leaves it out and `web` counts it once. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
 refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
@@ -429,7 +431,8 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- if lt (int $v) 1 }}{{ fail (printf "%s must be at least 1" $name) }}{{ end }}
 {{- end }}
 {{- end -}}
-{{- $web := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
+{{- $job := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
+{{- $web := add $job 2 -}}
 {{- $worker := add (int $s.pgPoolMaxSize) (int $s.pgDedicatedMax) (int $s.pgDedicatedLongMax) 1 -}}
 {{- $processes := int (.Values.webWorkers | default 8) -}}
 {{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
@@ -438,7 +441,7 @@ web: {{ add (mul $pods $processes $web) $child }}
 workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
 webPod: {{ mul $processes $web }}
 workersPod: {{ $worker }}
-jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $web }}
+jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
 {{- end }}
 
 {{/* What the running release's pods can open: the figures its Deployments recorded

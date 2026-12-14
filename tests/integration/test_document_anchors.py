@@ -60,6 +60,13 @@ UNKNOWN = {
 }
 
 
+def _stored(served: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Served warnings as the record keeps them: each answer carries its sentence
+    (`text`), which the record does not store."""
+    assert all(w["text"] for w in served), served
+    return [{k: v for k, v in w.items() if k != "text"} for w in served]
+
+
 def _ns() -> str:
     return f"ka-{uuid.uuid4().hex[:8]}"
 
@@ -94,7 +101,7 @@ async def test_a_write_records_its_sections_and_anchors(
         out = await _add(a, uri, tags=[f"repo:{REPO}"])
         outline = await a.call("knowledge.outline", {"source_uri": uri})
         listed = await a.call("knowledge.list", {})
-    assert out["anchor_warnings"] == [NEGATION, UNKNOWN]
+    assert _stored(out["anchor_warnings"]) == [NEGATION, UNKNOWN]
 
     doc = _document(ch_client, ns, uri)
     sections = keyed(uri, TEXT, [])
@@ -113,11 +120,11 @@ async def test_a_write_records_its_sections_and_anchors(
         "content_sha256": doc["content_sha256"],
         "parse_version": PARSE_VERSION,
         "rules_digest": AnchorRules().digest(),
-        "inputs_sha256": row_inputs([f"repo:{REPO}"]),
+        "inputs_sha256": row_inputs([f"repo:{REPO}"], 0),
         "repo_ids": [REPO],
         "scope_via": "tag",
         "scope_ref": "",
-        "auto_anchors": 0,
+        "auto_anchors": 0,  # on, but no index of the scope was read: none found yet
         "sections": [c._asdict() for c in to_record(sections)],
         "properties": {"owner": "ada"},
         "properties_skipped": [],
@@ -193,8 +200,9 @@ async def test_a_write_records_its_sections_and_anchors(
     )
     assert (served["code_details"], served["path"], served["name"]) == (False, "", "")
     assert [a["declared"] for a in outline["document_anchors"]] == ["src/billing.py"]
-    assert outline["document_anchors"][0]["coverage_only"] == "file_no_names"
-    assert outline["anchor_warnings"] == [NEGATION, UNKNOWN]
+    # no configured repository the caller reads: automatic anchors read as off
+    assert outline["document_anchors"][0]["coverage_only"] == "auto_off"
+    assert _stored(outline["anchor_warnings"]) == [NEGATION, UNKNOWN]
     assert (outline["scope_via"], outline["repositories"], outline["anchors_current"]) == (
         "tag",
         [],
@@ -242,7 +250,7 @@ async def test_bulk_add_answers_each_entrys_anchor_warnings(
     ]
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         out = await a.call("knowledge.bulk_add", {"entries": entries})
-    warnings = {o["source_uri"]: o["anchor_warnings"] for o in out["outcomes"]}
+    warnings = {o["source_uri"]: _stored(o["anchor_warnings"]) for o in out["outcomes"]}
     assert warnings == {
         f"doc://plain-{tag}": [],
         f"doc://bad-{tag}": [NEGATION, UNKNOWN],
@@ -285,14 +293,14 @@ async def test_warnings_are_answered_and_stored(control_plane_url: str, ch_clien
             "detail": detail,
         }
 
-    assert out["anchor_warnings"] == [
+    assert _stored(out["anchor_warnings"]) == [
         warning("bad_syntax", "src/{a.py", "frontmatter", "unbalanced_braces"),
         warning("limit_exceeded", detail=f"explicit_anchors:{EXPLICIT_ANCHORS_MAX}"),
         warning("limit_exceeded", detail=f"prefixless_globs:{PREFIXLESS_GLOBS_MAX}"),
         warning("no_repository_scope"),
     ]
     (rec,) = _rows(ch_client, "loom.document_parses", ns, uri)
-    assert json.loads(rec["anchor_warnings"]) == out["anchor_warnings"]
+    assert json.loads(rec["anchor_warnings"]) == _stored(out["anchor_warnings"])
     rows = _rows(ch_client, "loom.document_anchors", ns, uri)
     assert len(rows) == rec["explicit_anchors"] <= EXPLICIT_ANCHORS_MAX
     assert sum(r["kind"] == "glob" for r in rows) == PREFIXLESS_GLOBS_MAX
@@ -313,7 +321,7 @@ async def test_a_delete_tombstones_the_record_and_the_anchors(
         anchors = _rows(ch_client, "loom.document_anchors", ns, uri)
         assert len(anchors) == 2 and all(r["tombstoned_at"] is not None for r in anchors)
         again = await _add(a, uri)
-    assert again["anchor_warnings"] == [
+    assert _stored(again["anchor_warnings"]) == [
         NEGATION,
         {"code": "no_repository_scope", "declared": "", "channel": "", "section": "", "detail": ""},
     ]
@@ -542,7 +550,7 @@ async def _upsert(ns: str, uri: str, text: str, **fields: Any) -> list[dict[str,
     out = await handle_knowledge_upsert(
         KnowledgeUpsertInput(org=ORG, namespace=ns, source_uri=uri, content=text, **fields)
     )
-    return [w.model_dump() for w in out.anchor_warnings]
+    return _stored([w.model_dump() for w in out.anchor_warnings])
 
 
 async def _outline(ns: str, uri: str) -> dict[str, Any]:
@@ -622,6 +630,7 @@ async def test_frontmatter_keys_and_inline_markers_resolve_at_the_indexed_head(
     assert set(rows) == {"src/billing.py", "src/**/*.py", "#Invoice", "src/gone.py"} | {
         "src/billing.py#charge",
         "#nowhere",
+        "total",  # written as code in a section: an automatic anchor
     }
     for r in rows.values():
         assert (r["repo_id"], r["checked_commit"], r["resolvable"]) == (indexed.rid, head, 1)
@@ -668,7 +677,7 @@ async def test_frontmatter_keys_and_inline_markers_resolve_at_the_indexed_head(
         glob.re2,
         glob.rank,
     )
-    assert {r["channel"] for r in rows.values()} == {"frontmatter", "inline"}
+    assert {r["channel"] for r in rows.values()} == {"frontmatter", "inline", "automatic"}
     assert rows["src/**/*.py"]["declared_in"] == "globs"
 
 
@@ -787,7 +796,9 @@ async def test_an_unreadable_repository_answers_as_an_unknown_one(
     ]  # fmt: skip
     alike = _named(unknown, REPO, rid)
     assert same == retitled == alike
-    by_uri = {o.source_uri: [w.model_dump() for w in o.anchor_warnings] for o in bulk.outcomes}
+    by_uri = {
+        o.source_uri: _stored([w.model_dump() for w in o.anchor_warnings]) for o in bulk.outcomes
+    }
     assert by_uri[f"doc://bulk-r-{tag}"] == alike
     assert by_uri[f"doc://bulk-u-{tag}"] == unknown
     assert _named(named, name, "acme/nothing") == nothing

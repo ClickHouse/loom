@@ -16,6 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app import index_status
 from server.code.app import repos as repos_mod
 from server.code.app.repos import repo_slug
+from server.code.domain.index.repo_documents import DEFAULT_AUTO_ANCHOR_EXCLUDE
 from server.operations.base import Role
 from tests.unit.code_fixtures import repo_config
 
@@ -176,4 +177,7 @@ async def test_a_field_list_without_the_newer_row_fields_still_gets_them(plane) 
         "count": 0,
         "head": "",
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
