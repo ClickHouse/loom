@@ -85,8 +85,8 @@ test("a result's Docs covering lists its file's sections, and a row opens the do
     });
   });
 
-  await page.goto("/repositories?repo=code-clickhouse");
-  await page.getByRole("tab", { name: "Explore" }).click();
+  await page.goto("/repositories?repo=code-clickhouse&tab=explore");
+  await expect(page.getByRole("tab", { name: "Explore" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("textbox", { name: "Search code" }).fill("load data parts");
   await page.getByRole("button", { name: "Search", exact: true }).click();
   const toggle = page.getByRole("button", { name: "Docs covering this file" });

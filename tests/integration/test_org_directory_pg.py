@@ -127,6 +127,7 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "007_org_owner_claim.sql",
             "008_org_suspension.sql",
             "009_org_deletion.sql",
+            "010_identity_orgs.sql",
         ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
@@ -1065,10 +1066,10 @@ async def test_jit_walks_past_a_name_holding_a_live_postgres_admin_row(
 ) -> None:
     from server.auth import jit
 
-    async def _no_account(org: str, namespace: str) -> None:
+    async def no_account(org: str, namespace: str) -> None:
         return None  # the registry, in ClickHouse, holds no account under any name
 
-    monkeypatch.setattr(jit, "registry_row", _no_account)
+    monkeypatch.setattr(jit, "registry_row", no_account)
     base = jit.account_name("ann@x.com")
     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
     await org_admins.grant("acme", base)

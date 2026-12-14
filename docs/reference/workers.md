@@ -254,7 +254,7 @@ adding its row.
 | `adoption_telemetry` | Send live domain snapshots and completed adoption reports to the event collector. | `LOOM_ADOPTION_TELEMETRY_ENABLED` | True | fixed | 300 |
 | `audit_verifier` | Audit tamper-detection worker. | `LOOM_AUDIT_VERIFIER_ENABLED` | True | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | 3600 |
 | `code_backport_gaps` | Nightly set-wide backport report: for every merged trunk PR of the last `LOOM_CODE_BACKPORT_GAPS_DAYS` that the maintainers labelled for backport (`pr-must-backport*` on loom's ledger, QA's… | `LOOM_CODE_BACKPORT_GAPS_ENABLED` + `LOOM_CODE_PR_HISTORY_ENABLED` | True | `LOOM_CODE_BACKPORT_GAPS_INTERVAL_SECONDS` | 86400.0 |
-| `code_calibration` | Calibration for the code plane: a namespace gets its own thresholds once it is embedded, and again when the embedder changes. | `LOOM_CODE_CALIBRATION_ENABLED` | False | `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | 3600 |
+| `code_calibration` | Calibration for the code plane: a namespace gets its own thresholds once it is embedded, again when the embedder changes, and again when a row taken from the fixed corpus is outgrown by the… | `LOOM_CODE_CALIBRATION_ENABLED` | False | `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | 3600 |
 | `code_coverage_import` | Daily measured-coverage import (`server.code.app.index.coverage_import`). | `LOOM_CODE_COVERAGE_IMPORT_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | False | `LOOM_CODE_COVERAGE_IMPORT_INTERVAL_SECONDS` | 86400.0 |
 | `code_coverage_notify` | Coverage-watch delivery. | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | True | `LOOM_CODE_COVERAGE_NOTIFY_INTERVAL_SECONDS` | 60 |
 | `code_crossref` | SQL <-> C++ crossref for each C++ entry whose `git_head` moved since its last run: `code_test_map` rows linking test queries to the files that register the functions and settings they use. | `LOOM_CODE_CROSSREF_ENABLED` | True | `LOOM_CODE_CROSSREF_INTERVAL_SECONDS` | 1800 |
@@ -284,6 +284,7 @@ adding its row.
 | `erasure_recovery` | Erasure Saga recovery worker. | `LOOM_ERASURE_RECOVERY_ENABLED` | True | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | 60 |
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
 | `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone, and their row's sort key for the row links stored without one. | always on |  | fixed | 60 |
+| `identity_index_reconcile` | Rewrites the router's email-to-org index for each org this cell holds (`server/identity/app/identity_reindex.py`), a round over every org in name order about once a day. | always on with LOOM_CELL set |  | fixed | 86400 |
 | `instance_transfers` | Runs the exports, uploads and imports a platform admin queues over the API, one a pass. | always on |  | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | 30 |
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old; in Postgres mode also the… | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
 | `knowledge_chunk_terms` | Postings fill: completes each namespace's postings, checks them hourly and removes the postings of chunks that are gone. | always on |  | fixed | 60 |

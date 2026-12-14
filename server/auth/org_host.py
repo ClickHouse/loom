@@ -45,27 +45,48 @@ def _name(host: str) -> str:
     return urlsplit(f"//{normalise_host(host)}").hostname or ""
 
 
+def _label(host_header: str) -> str | None:
+    """The label a Host has under the suffix: None for a host outside it (or org hosts
+    off), '' for a label with no org host (a dot, an invalid or a reserved name)."""
+    from server.core import org_names
+
+    under = suffix()
+    name = _name(host_header)
+    if not under or not name.endswith(f".{under}"):
+        return None
+    label = name.removesuffix(f".{under}")
+    return "" if org_names.refusal(label, org_names.reserved()) else label
+
+
 def org_of(host_header: str) -> str | None:
     """The org a request's Host names: '' for a host outside the suffix, served as before
     (the deployment's own host is one, as `settings_problem` requires), the org for an org
     host this server serves, and None for any other host under the suffix, which is
     answered 421 whatever the reason, so the answer does not say which orgs exist or
     where."""
-    from server.core import org_names, org_registry
+    from server.core import org_registry
 
-    under = suffix()
-    if not under:
+    label = _label(host_header)
+    if label is None:
         return ""
-    name = _name(host_header)
-    if not name.endswith(f".{under}"):
-        return ""
-    label = name.removesuffix(f".{under}")
     # A label with a dot, an invalid or a reserved name has no org host, as behind a router.
-    if org_names.refusal(label, org_names.reserved()):
-        return None
-    if settings.cell and not org_registry.org_host_org(label):
+    if not label or (settings.cell and not org_registry.org_host_org(label)):
         return None
     return label
+
+
+def awaited(host_header: str) -> bool:
+    """Whether a Host under the suffix names a valid org this cell does not serve yet: a
+    new org serves once the cell's registry replica holds it, within one sync. Any valid
+    label answers the same, so it says nothing of which orgs exist."""
+    label = _label(host_header)
+    return bool(label) and bool(settings.cell) and org_of(host_header) is None
+
+
+def serves(org: str) -> bool:
+    """Whether this server serves `org`'s host."""
+    under = suffix()
+    return bool(under) and bool(org) and org_of(f"{org}.{under}") == org
 
 
 def origin(org: str) -> str:
@@ -75,18 +96,6 @@ def origin(org: str) -> str:
     scheme = parts.scheme or "https"
     port = "" if parts.port in (None, {"https": 443, "http": 80}.get(scheme)) else f":{parts.port}"
     return f"{scheme}://{org}.{suffix()}{port}"
-
-
-async def is_issuer(org: str) -> bool:
-    """Whether `org`'s host is the OAuth issuer of the sign-ins started on it: only for a
-    sign-in it can finish itself, the built-in password form or the org's own sign-in
-    connection, whose IdP calls back on this host. The env OIDC client's callback is
-    registered at LOOM_OAUTH_ISSUER, so under it the own host signs in otherwise."""
-    from server.auth import org_connections
-
-    if settings.oauth_login_provider != "oidc":
-        return True
-    return await org_connections.serving(org) is not None
 
 
 def settings_problem() -> str:

@@ -14887,7 +14887,7 @@ export interface OrgListInput {
   /** Only orgs on this cell. */
   cell?: string | null;
   /** Only orgs of this origin. */
-  origin?: "admin" | "backfill" | "config" | "self_service" | null;
+  origin?: "admin" | "backfill" | "config" | "self_service" | "jit" | null;
   /** Only orgs a create made whose owner claim expired unredeemed before this time (ISO 8601 with a time zone); empty filters none. */
   unclaimed_before?: string;
 }

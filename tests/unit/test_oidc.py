@@ -646,7 +646,7 @@ async def test_a_connection_provisions_in_its_org_with_jit_off(monkeypatch) -> N
     monkeypatch.setattr(settings, "oidc_jit_provision", False)  # the deployment's own JIT
     resolved_in: list[str] = []
 
-    async def resolve(email: str, *, org: str = "") -> login.Identity:
+    async def resolve(email: str, *, org: str = "", platform_org: str = "") -> login.Identity:
         resolved_in.append(org)
         return ("u-bob", org, ["u-bob"], ["writer"])
 
@@ -1058,7 +1058,9 @@ async def test_a_link_or_a_consent_finishes_only_at_the_connection_its_sign_in_s
     async def serving(org: str) -> Any:
         return None if now is None else _acme_connection(version=now)
 
-    async def unlinked(email: str, *, org: str = "") -> list[dict[str, Any]]:
+    async def unlinked(
+        email: str, *, org: str = "", platform_org: str = ""
+    ) -> list[dict[str, Any]]:
         reached.append(f"link in {org}")
         return []
 

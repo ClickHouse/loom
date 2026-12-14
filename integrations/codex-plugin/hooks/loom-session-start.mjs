@@ -85,6 +85,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { codexRunLine } from "../lib/run-progress.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
@@ -401,6 +402,11 @@ async function main() {
   }
   // A capture-review gap line is told once per token: marked once printed.
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
+  // Codex's MCP connection names no session: the agent is told its run's id.
+  const runLine =
+    client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
+      ? codexRunLine(sessionRunId(payload.session_id))
+      : "";
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -410,7 +416,7 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : ""],
+    lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.

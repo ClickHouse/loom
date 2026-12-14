@@ -1272,10 +1272,16 @@ ROUTES: dict[str, str] = {
     "/oauth/device/approve POST": "approves a device code by its ticket and cookie: the account is this cell's",
     "/oauth/device_authorization POST": "starts a device flow: no data",
     "/oauth/link POST": "links this cell's account by its ticket and cookie",
+    "/oauth/choose POST": "sign-in: the chosen org signs in at its own host, or here for one "
+    "this cell holds (`jit._provision_jit`)",
+    "/oauth/handoff GET": "sign-in: the org host's own org, which this cell serves",
+    "/oauth/platform GET": "starts an IdP round trip for an org host this cell serves: no data",
     "/oauth/revoke POST": "revokes this cell's own refresh token or JWT",
     "/org/claim GET": "the claim form: no data",
     "/org/claim POST": "named",
     "/org/claim/redeem POST": "named",
+    "/org/find GET": "the form: no data",
+    "/org/find POST": "mails an email the orgs it has accounts in: no cell row",
     "/org/signup/verify GET": "the confirmation page: no data",
     "/org/signup/verify POST": "creates a new org at the router, which places it: no cell row",
     "/oauth/set-password GET": "the page: no data",
@@ -2562,7 +2568,7 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
     async def _none(*_a: Any, **_k: Any) -> Any:
         return []
 
-    async def _free(*_a: Any) -> tuple[Any, str]:
+    async def _free(*_a: Any, **_k: Any) -> tuple[Any, str]:
         return jit.Name.FREE, "alice"
 
     async def _provision(**kw: Any) -> None:
@@ -2579,7 +2585,12 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
     with pytest.raises(errors.BackendUnavailableError):
         asyncio.run(
             jit._provision_jit(
-                "acme-jit", "alice@acme.test", "alice", tags=[jit.JIT_TAG], connection_org=""
+                "acme-jit",
+                "alice@acme.test",
+                "alice",
+                tags=[jit.JIT_TAG],
+                connection_org="",
+                platform_org="",
             )
         )
     assert written == []

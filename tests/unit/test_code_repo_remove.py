@@ -5,6 +5,7 @@ when orphaned; the ingest worker skips deleted rows."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -930,6 +931,89 @@ async def test_the_mirror_goes_only_after_the_erasure_is_registered(widgets, mon
     )
     assert [r.mirror_removed for r in out.removed] == [True, True]
     assert sagas_at_mirror == [1, 2, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["remove", "remove_all"])
+@pytest.mark.parametrize(
+    ("ns", "repo", "entry"),
+    [
+        ("code-widgets", "acme/widgets", "page"),
+        ("code-clickhouse", "ClickHouse/ClickHouse", "operator"),
+    ],
+)
+async def test_a_registry_write_the_change_bound_cuts_still_retires(
+    plane, monkeypatch, op: str, ns: str, repo: str, entry: str
+) -> None:
+    """The write runs to its end past the account claim's change bound; once it landed the
+    retirement goes on to the namespace delete and the erasure, as a retry would find no
+    entry to retire. A page entry's write deactivates its registry row, an operator
+    entry's writes a removed page row."""
+    from server.auth import authz, grant_claims
+
+    async def _reach(org: str, ns: str, role: Any = None) -> bool:
+        return True
+
+    module, name = (
+        (retire, "deactivate_registry_row") if entry == "page" else (reg, "retire_operator_entry")
+    )
+    real = getattr(module, name)
+
+    async def _slow(*a: Any, **k: Any) -> Any:
+        await asyncio.sleep(0.5)  # past the change bound below
+        return await real(*a, **k)
+
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.2)
+    monkeypatch.setattr(module, name, _slow)
+    if op == "remove":
+        one = await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace=ns, confirm=ns)
+        )
+        assert one.erasure_id == "era-1"
+    else:
+        out = await admin.handle_code_repo_remove_all(
+            CodeRepoRemoveAllInput(org=ORG, namespace=ns, confirm=repo, namespaces=[ns])
+        )
+        assert [r.namespace for r in out.removed] == [ns] and out.refused == []
+    assert [json.loads(r.scope_value)["namespaces"] for r in plane.sagas] == [[ns]]
+    assert plane.registry_active is (entry == "operator")  # the page entry's row went off
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["remove", "remove_all"])
+async def test_a_registry_write_that_fails_leaves_the_branch_listed(
+    plane, monkeypatch, op: str
+) -> None:
+    """A registry write that raises did not land: the branch stays listed, to retry, and
+    no erasure starts."""
+    from server.auth import authz
+
+    async def _reach(org: str, ns: str, role: Any = None) -> bool:
+        return True
+
+    async def _refused(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("insert refused")
+
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(retire, "deactivate_registry_row", _refused)
+    if op == "remove":
+        with pytest.raises(RuntimeError, match="insert refused"):
+            await admin.handle_code_repo_remove(
+                CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+            )
+    else:
+        out = await admin.handle_code_repo_remove_all(
+            CodeRepoRemoveAllInput(
+                org=ORG,
+                namespace="code-widgets",
+                confirm="acme/widgets",
+                namespaces=["code-widgets"],
+            )
+        )
+        assert out.removed == []
+        assert [(r.namespace, r.retired) for r in out.refused] == [("code-widgets", False)]
+    assert plane.registry_active and plane.sagas == []
 
 
 @pytest.mark.asyncio

@@ -31,7 +31,8 @@ export interface SuiteCase {
   expectation: string;
   /** The statement the answer must not make; empty unless the kind is `must_not_state`. */
   withdrawn: string;
-  /** The origin runs and reports the server served this caller; it leaves the others out. */
+  /** The origin runs and reports the server served this caller, which leaves the others
+   *  out; on a case no revision holds yet, the entries the page's form names. */
   origin: SuiteOrigin[];
 }
 

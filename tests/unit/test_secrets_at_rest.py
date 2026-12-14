@@ -211,6 +211,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
 # a Keeper claim with a TTL): nothing stored to reseal. Each with its reason.
 SHORT_LIVED: dict[str, str] = {
     "oidc sign-in in flight": "the state cookie of an SSO round trip, refused after ten minutes",
+    "org host sign-in hand-off": (
+        "the cookie binding an org host's sign-in to its browser, refused after ten minutes"
+    ),
     "org_signup_link": (
         "the link an org sign-up mails, which only its recipient holds and which is refused "
         "after 24 hours: nothing is stored to reseal"

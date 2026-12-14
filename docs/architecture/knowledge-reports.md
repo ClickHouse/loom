@@ -914,6 +914,7 @@ one open form:
 | Dismiss               | `open`, `taken` or `needs_evidence`                                             | `action: "dismiss"` and the `reason` typed                                                              |
 | Reopen                | `resolved` or `dismissed`                                                       | `action: "reopen"` and the `reason` typed                                                               |
 | Link a related report | any state                                                                       | `related` with the one id typed and no `action`                                                         |
+| Add a suite case…     | any state                                                                       | nothing to the report: it lists the namespace's suites and opens one's page on a new case that names it |
 | Add evidence          | `open`, `taken` or `needs_evidence`, and the read answered `filed_by_me` `true` | `knowledge.reports.evidence` with one reference, `run:<id>` typed                                       |
 
 The server holds every rule: the dialog leaves out a button the state would refuse and
@@ -921,7 +922,8 @@ decides nothing else. Take is not offered on a taken report, where it would writ
 version that changes nothing for its assignee: taking a report another admin holds is
 Release, then Take. The seven maintainer controls take the role of
 `knowledge.reports.update`; for a caller below admin they stay in view, unavailable, with
-the role they need. Add evidence shows only for a report the server says the caller filed,
+the role they need. Add a suite case… takes the role of `knowledge.suites.list`, admin as
+well, and stays in view the same way. Add evidence shows only for a report the server says the caller filed,
 and compares no name: in front of a replica one release behind, which does not answer
 `filed_by_me`, it is not offered. An admin who filed the report also chooses between a run,
 a knowledge gap, which sends `gap:<id>`, and a reflection, which sends `reflection:<id>`.

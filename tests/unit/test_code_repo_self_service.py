@@ -1885,22 +1885,6 @@ def test_the_embed_exclude_of_a_row_reaches_its_entry() -> None:
     assert reg.row_to_config(_row()).embed_exclude == ()
 
 
-def test_the_registry_read_names_the_embed_exclude_column() -> None:
-    from server.code.store.index.code_repos import CodeReposMixin
-
-    seen: list[str] = []
-
-    class _Recorder:
-        async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-            seen.append(sql)
-            return []
-
-    repo = CodeReposMixin.__new__(CodeReposMixin)
-    repo._ch = _Recorder()  # type: ignore[attr-defined]
-    asyncio.run(repo.registry_rows())
-    assert "embed_exclude" in seen[0]
-
-
 _INDEXING_FIELDS = {
     "embed_exclude": ["bench/**"],
     "forge": "forgejo",

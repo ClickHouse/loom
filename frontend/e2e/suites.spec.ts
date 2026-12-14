@@ -4,9 +4,10 @@ import { installApi, NAMESPACE, SUITES, suiteFixture } from "./fixtures";
 
 // The Regression suites page: the namespace's suites in a Click UI Table (a list of cards
 // under 769 px), New suite, one suite's selection and cases at its address with Publish,
-// Retire, a past revision at its own address, and the draft cases with their details and
-// their dismissal. At desktop and phone width it has rows, stays clean under axe and never
-// scrolls the page sideways.
+// Retire, a past revision at its own address, the draft cases with their details and
+// their dismissal, and a new case that names the run and the report it came from. At
+// desktop and phone width it has rows, stays clean under axe and never scrolls the page
+// sideways.
 
 /** Neither the document nor the scrolling main is wider than the window. */
 async function sideways(page: Page): Promise<number> {
@@ -500,5 +501,63 @@ for (const width of [1400, 375]) {
     await expect(page.getByRole("main").getByText(NAMESPACE, { exact: true })).toHaveCount(0);
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
+  });
+}
+
+for (const width of [1400, 375]) {
+  test(`A new case names where it came from at ${width}px, axe clean and no sideways scroll`, async ({ page }) => {
+    const report = "0123456789abcdef0123456789abcdef";
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    // Registered after installApi, so this answers first.
+    const published: Record<string, unknown>[] = [];
+    await page.route("**/v1/knowledge.suites.publish", (route) => {
+      published.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { written: true, conflict: false, revision: SUITES[0].revision + 1 } });
+    });
+
+    await page.goto("/admin/suites?suite=finance");
+    await expect(page.getByRole("heading", { level: 1, name: "finance", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Add case", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "Add case", exact: true });
+    await form.getByLabel("Case id", { exact: true }).fill("tax-rate");
+    await form.getByLabel("Prompt", { exact: true }).fill("What is the tax rate?");
+    await form.getByLabel("Expected behaviour or rubric", { exact: true }).fill("Twenty percent.");
+    const group = form.getByRole("group", { name: "Came from (optional)", exact: true });
+    await expect(
+      group.getByText("Recorded when the case is first published. It cannot be added later.", { exact: true }),
+    ).toBeVisible();
+    await form
+      .getByRole("group", { name: "Entry 1", exact: true })
+      .getByLabel("Run id", { exact: true })
+      .fill("run-000077");
+    await group.getByRole("button", { name: "Add another", exact: true }).click();
+    const second = form.getByRole("group", { name: "Entry 2", exact: true });
+    // The new row takes the focus on its chosen kind.
+    await expect(second.getByRole("radio", { name: "Run", exact: true })).toBeFocused();
+    await second.getByRole("radio", { name: "Report", exact: true }).click();
+    await second.getByLabel("Report id", { exact: true }).fill("abc123");
+
+    // An id of the wrong shape is refused under its own field, and nothing is added.
+    await form.getByRole("button", { name: "Add case", exact: true }).click();
+    await expect(
+      second.getByText("Enter the report's id: 32 characters, 0 to 9 and a to f.", { exact: true }),
+    ).toBeVisible();
+    expect(await form.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    await second.getByLabel("Report id", { exact: true }).fill(report);
+    await form.getByRole("button", { name: "Add case", exact: true }).click();
+    await expect(form).toHaveCount(0);
+    await page.getByRole("button", { name: "Publish (1)", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Publish finance?", exact: true });
+    await confirm.getByRole("button", { name: "Publish", exact: true }).click();
+    await expect.poll(() => published.length).toBe(1);
+    const sent = published[0].cases as { case_id: string; origin: unknown[] }[];
+    expect(sent.find((c) => c.case_id === "tax-rate")?.origin).toEqual([
+      { namespace: NAMESPACE, run_id: "run-000077", report_id: "" },
+      { namespace: NAMESPACE, run_id: "", report_id: report },
+    ]);
   });
 }

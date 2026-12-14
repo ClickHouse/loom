@@ -248,18 +248,38 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "org": "o",
         "namespace": "n",
         "agent": "a",
-        "user_id": "-",
-        "session_id": "-",
+        "user_id": "u",
+        "session_id": "s",
         "memory_key": "k",
     }
     ch = _CH({"UNION DISTINCT": [[key]], "FROM loom.memory FINAL": [[key]]})
-    idents, heads = await store.backfill_page(("o", "n", "a", "-", "-", "j"), 50, ["code-a"], ch=ch)
-    assert idents == [("o", "n", "a", "-", "-", "k")] and heads == [key]
+    cursor = ("o", "n", "a", "u", "s", "j")
+    idents, heads = await store.backfill_page(cursor, 50, ["code-a"], ch=ch)
+    assert idents == [("o", "n", "a", "u", "s", "k")] and heads == [key]
     sql, params = ch.sql[0]
     assert (params["cns"], params["lim"]) == (["code-a"], 50)
-    # the cursor bound column by column, which loom.memory's primary index can use
-    assert "org >= {a0:String} AND (org > {a0:String} OR (namespace >= {a1:String}" in sql
-    assert "memory_key > {a5:String}" in sql and params["a5"] == "j"
+    # Each leg must apply the sort-key bound before it takes its page.
+    predicate = (
+        "(org > {a0:String} OR (org = {a0:String} AND "
+        "(namespace > {a1:String} OR (namespace = {a1:String} AND "
+        "(agent > {a2:String} OR (agent = {a2:String} AND "
+        "(user_id > {a3:String} OR (user_id = {a3:String} AND "
+        "(session_id > {a4:String} OR (session_id = {a4:String} AND "
+        "memory_key > {a5:String}))))))))))"
+    )
+    page = "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {lim:UInt32}"
+    flat = " ".join(sql.split())
+    bound = f"{predicate} {page}"
+    assert flat.endswith(f") {page}")  # the union's own page, which `backfill` counts
+    # DISTINCT in each leg: a link leg's page counts memories, not their many links.
+    leg = "SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM"
+    assert (
+        f"{leg} loom.memory WHERE tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, "
+        f"'repo:'), tags) OR namespace IN {{cns:Array(String)}}) AND {bound}"
+    ) in flat
+    assert f"{leg} loom.memory_code_links FINAL WHERE tombstoned_at IS NULL AND {bound}" in flat
+    assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
+    assert ch.sql[1][1] == {"ident": idents}  # heads of the page's identities alone
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
     )

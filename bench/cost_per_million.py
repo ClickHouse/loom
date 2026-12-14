@@ -333,15 +333,21 @@ def _models(cell: Json, models: Json) -> list[Line]:
 
 def _loom(prices: Json, cell: Json, ends: Sequence[_End]) -> list[Line]:
     """Loom's own processes, nodes and volumes. `web_processes` is a full cell's and follows
-    its traffic; the nodes and volumes are a cell's whatever its fill."""
+    its traffic, each at the CPU its pod requests (`web_vcpu_a_process`); the nodes and
+    volumes are a cell's whatever its fill."""
     vcpu, gib = cell["worker_vcpu"], cell["volume_gib"]
+    web_vcpu = cell["web_vcpu_a_process"]
     return [
         _line(
             "Loom web",
-            f"{_span(cell['web_processes'])} one-vCPU processes a cell",
+            f"{_span(cell['web_processes'])} processes a cell at {_number(web_vcpu)} vCPU each",
             ends,
             lambda e: (
-                _at(cell["web_processes"], e.end) * prices["web_vcpu_hour_usd"] * e.hours / e.full
+                _at(cell["web_processes"], e.end)
+                * web_vcpu
+                * prices["web_vcpu_hour_usd"]
+                * e.hours
+                / e.full
             ),
         ),
         _line(

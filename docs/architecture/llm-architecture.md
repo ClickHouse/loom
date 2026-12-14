@@ -186,7 +186,7 @@ the namespace's documented functions (the doc comment's first paragraph as the q
 function without it as the positive, a function in another language or another
 directory two levels deep as the distractor, or another file when every function shares
 one language and directory), or from a fixed corpus for a namespace that yields fewer
-than 20 such probes:
+than 20 such probes or whose probes do not separate (below):
 
 | Threshold         | Derived as                                           |
 | ----------------- | ---------------------------------------------------- |
@@ -215,8 +215,9 @@ for a namespace's.
 it measured on its probe pairs (up to `LOOM_CODE_CALIBRATE_PROBES`, 200 by default, or
 the fixed corpus) and keeps the noise floor 0.05 under it; the trigger gates are then
 clamped to that floor. When the distractors' 90th percentile reaches the pairs' 75th,
-no cosine separates a right function from an unrelated one, so the cap is skipped and
-the calibration has no confidence scale. The 10th-percentile cap describes the probe
+no cosine separates a right function from an unrelated one: a namespace's own probes are
+then set aside for the fixed corpus, and on the fixed corpus the cap is skipped and the
+calibration has no confidence scale. The 10th-percentile cap describes the probe
 pairs, not the namespace: it places no bound on how often search abstains for a function the
 sample did not draw, or for a query whose correct hit never enters the candidate set.
 

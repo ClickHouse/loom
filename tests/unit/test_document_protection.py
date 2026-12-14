@@ -5,9 +5,9 @@ every write keeps it.
 A defect these fail on: an agent token or an MCP call protecting or unprotecting a
 document, protection turned on before every replica runs the migration that adds it, a
 repository's document protected in Loom, a removal by someone who neither set it nor
-administers the namespace, a call that sends the stored state rewriting the row, a
-stored change without its audit row, or a route whose row drops the protection of the
-row it replaces."""
+administers the namespace, a removal refused as theirs when its setter or admin check
+could not be read, a call that sends the stored state rewriting the row, a stored change
+without its audit row, or a route whose row drops the protection of the row it replaces."""
 
 from __future__ import annotations
 
@@ -18,8 +18,14 @@ from typing import Any
 
 import pytest
 
+from server.auth import fail_closed
 from server.code.domain.index.repo_documents import KIND_TAG
-from server.core.errors import AuthInsufficientError, OverloadedError, PreconditionFailedError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+)
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import document_rules, protection
@@ -60,16 +66,25 @@ def _input(protected: bool | None) -> KnowledgeUpdateMetadataInput:
 def server(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """An HTTP call on a server that requires sign-in and whose fleet runs protection;
     the caller administers nothing."""
-    state: dict[str, Any] = {"transport": "http", "fleet": True, "admin": False, "asked": []}
+    state: dict[str, Any] = {
+        "transport": "http",
+        "fleet": True,
+        "admin": False,
+        "asked": [],
+        "aliases_unread": False,
+    }
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
         state["asked"].append(migration)
         return bool(state["fleet"])
 
-    async def row_reach(_org: str, _ns: str, _role: Any) -> bool:
-        return bool(state["admin"])
+    async def row_reach(_org: str, _ns: str, _role: Any) -> bool | None:
+        return state["admin"]  # None: the grant could not be read
 
     async def subject_aliases(_org: str, subject: str) -> list[str]:
+        if state["aliases_unread"]:  # as the directory read that fails: the subject alone
+            fail_closed.note_unreadable()
+            return [subject]
         spellings = ["dana", "dana@example.com"]
         return (
             [subject, *(s for s in spellings if s != subject)]
@@ -173,6 +188,25 @@ async def test_anyone_else_is_told_who_can_remove_it(server: dict[str, Any]) -> 
     assert refused.value.message == (
         "Only bo (person) or an admin of docs can remove this protection; ask them."
     )
+
+
+async def test_an_unread_admin_check_answers_503_not_who_can_remove_it(
+    server: dict[str, Any],
+) -> None:
+    server["admin"] = None
+    with pytest.raises(BackendUnavailableError, match="could not be verified"):
+        await _fields(False, _doc(protected_by=OTHER))
+
+
+async def test_an_unread_alias_read_answers_503_to_its_setter_under_another_spelling(
+    server: dict[str, Any],
+) -> None:
+    server["aliases_unread"] = True
+    aliased = _doc(protected_by="human:dana@example.com")
+    with pytest.raises(BackendUnavailableError, match="whether you set this protection"):
+        await _fields(False, aliased, actor="human:dana")
+    server["admin"] = True  # an admin removes it whoever set it
+    assert (await _fields(False, aliased, actor="human:dana"))["protected_by"] == ""
 
 
 async def test_the_single_user_removes_any_protection(

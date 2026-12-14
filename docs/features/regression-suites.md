@@ -278,7 +278,10 @@ add a case, open a case to change it, or remove one. The page sends the two docu
 lists only when one of them changed. When a server a release behind did not take a document selection, the page says so
 after the publish. A suite that such a server served comes without its document lists,
 and Publish is unavailable for a document change made on it. A case
-made in the page has no origin, and an edited case keeps the origin it was stored with.
+made in the page names the runs and the reports it came from in the form's
+**Came from (optional)** group, each by its id in the page's namespace, until the case is
+first published, and an edited case keeps the origin it was stored with. An opened report
+on the Review queue's Reports tab starts such a case with **Add a suite case…**.
 The case form lists the origin the server served the reader under **Origin runs** and
 **Origin reports**: each origin run is a link to the Runs page and each origin report a
 link to the Review queue's Reports tab. The id of a case that a published revision holds cannot
