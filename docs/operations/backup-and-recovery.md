@@ -648,8 +648,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   removes the turns written to the session since. A session saga deletes for up to 7 days
   after its request, so the file holds session erasures from 7 days after the audit log's
   retention bound (`sessions_from`): one whose start row the retention dropped may have
-  deleted until then. At a retention of 7 days or less it holds none the ledger has
-  dropped, and the apply refuses every point unless `--past-erasure-window` is passed. It
+  deleted until then. At a retention of 7 days or less that bound is at or after the
+  export: the apply refuses every point unless `--past-erasure-window` is passed. It
   names each, with its org's state when the org is
   suspended: start the deployment, resume a suspended org, send `erasure.request` for the
   session until it completes, then stop the deployment and export again. A deleted org's are
@@ -698,8 +698,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
   two lease terms (a minute by default) or a process's heartbeat is live. A point older than the erasures the file holds,
-  than the session erasures the audit log kept, or than the last run of such an older
-  build, is refused too;
+  than the session erasures the audit log kept, or than 7 days after the last run of such
+  an older build, is refused too;
   `--past-erasure-window` carries every other kind and the session erasures the ledger
   or a receipt still held, and says the others are not carried. The apply names each
   erasure whose refusals the file holds from the point on and which it does not carry,

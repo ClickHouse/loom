@@ -681,15 +681,15 @@ async def _audit_days(ch: Any) -> int:
 
 
 async def _receipts_from(ch: Any) -> datetime:
-    """From when every process that ran wrote a session saga's audit rows strictly: the
-    last beat of one that may not have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
+    """From when no session saga runs that may have written its audit rows best effort: the
+    last beat of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
     beat of each schema version for good, `instances._prune`), plus how long it may have
-    run a saga after it, a live window while its beats failed, then its shutdown drain,
-    and a session saga's 7 days. A session such a build erased may have neither row once
-    the ledger drops the saga."""
+    taken requests after it, a live window while its beats failed, then its shutdown
+    drain, and how long a saga it requested may run on. A session such a saga erased may
+    have neither row once the ledger drops the saga."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
-    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
+    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 
     # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
@@ -704,11 +704,10 @@ async def _receipts_from(ch: Any) -> datetime:
     if row is None:
         raise ValueError("loom.instances returned no row")
     # A saga such a build requested and wrote no start row for may run on under this build
-    # until the ledger's TTL drops its rows, 7 days after its request: the recovery worker
-    # resumes it with no start row of its own.
+    # (`SESSION_RUN_DAYS`): the recovery worker resumes it with no start row of its own.
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    saga = timedelta(days=SESSION_ROW_DAYS + 1)
-    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after) + saga
+    runs_on = timedelta(days=SESSION_RUN_DAYS)
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after) + runs_on
 
 
 async def _server_time(ch: Any) -> datetime:
@@ -737,7 +736,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
-    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
+    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
 
     def kept(org: str) -> bool:
@@ -786,10 +785,9 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         # The ledger's window and the audit log's retention run on the server's clock: a
         # time read after every scan is no earlier than any scan's start.
         read = await _server_time(ch)
-        # A session saga may run until the ledger's TTL drops its rows, 7 days after its
-        # request: one whose start row the retention may have dropped, and whose receipt
-        # never landed, may have deleted until 7 days after the bound.
-        held = timedelta(days=audited - SESSION_ROW_DAYS - 1)
+        # A saga whose start row the retention may have dropped, and whose receipt never
+        # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
+        held = timedelta(days=audited - SESSION_RUN_DAYS)
         header = {
             "format": FORMAT,
             "version": VERSION,
@@ -1186,14 +1184,15 @@ def _uncarried_sessions(run: _Apply) -> bool:
         lines.append(
             f"  the session erasures that deleted before {run.sessions_from.isoformat()} are "
             "carried only where the ledger or a receipt still held them: the store's audit "
-            "log, which LOOM_RETENTION_AUDIT_LOG_DAYS bounds, may have dropped the start row "
-            "of one whose receipt never landed"
+            "log, which LOOM_RETENTION_AUDIT_LOG_DAYS bounds, may have dropped their receipts, "
+            "and the start row of one whose receipt never landed"
         )
     if run.point < run.receipts_from:
         lines.append(
-            "  the session erasures an older build ran, to "
-            f"{run.receipts_from.isoformat()}, are carried only where the ledger or a "
-            "receipt still held them: that build wrote their audit rows best effort"
+            "  the session erasures an older build requested, to "
+            f"{run.receipts_from.isoformat()} (with the 7 days one may run on under this "
+            "build), are carried only where the ledger or a receipt still held them: that "
+            "build wrote their audit rows best effort"
         )
     for line in lines:
         print(line)
@@ -1287,8 +1286,8 @@ class _Apply:
     exported: datetime
     since: datetime
     # From when the record holds the session erasures the ledger no longer does
-    # (`_sessions_from`), and from when every build that ran wrote their audit rows
-    # strictly (`_receipts_from`).
+    # (`_sessions_from`), and from when no session saga runs that may have written its
+    # audit rows best effort (`_receipts_from`).
     sessions_from: datetime | None = None
     receipts_from: datetime = UNIX_EPOCH
     # The marks this run's redaction calls returned, to the second as they are stored, by

@@ -5108,7 +5108,7 @@ full stop covers it.
      for each session N-1 erased since the point
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
      A rollback changes no data, and N's export after it holds session erasures from the
-     rollback's last N-1 beat on. `tests/unit/test_erasure_session_scope.py` and
+     rollback's last N-1 beat on, with the window, the drain and the 7 days. `tests/unit/test_erasure_session_scope.py` and
      `tests/unit/test_restore_carry_cli.py` check N's side, and the mixed-version gate does
      not check this rule.
 

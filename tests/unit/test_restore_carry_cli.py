@@ -1804,7 +1804,7 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     unrecorded = tmp_path / "unrecorded.jsonl"
     assert asyncio.run(restore_carry.export(_store(), unrecorded)) == 0
     header = json.loads(unrecorded.read_text().splitlines()[0])
-    assert datetime.fromisoformat(header["sessions_from"]) == NOW  # 7 days: none held
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW  # 7 days: at the read
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=40)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1861,19 +1861,29 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
-    assert f"the session erasures an older build ran, to {cutover.isoformat()}" in captured.out
+    assert f"older build requested, to {cutover.isoformat()} (with the 7 days" in captured.out
     assert "the record may lack session erasures since the point" in captured.err
     # From the cutover on, the record holds them all.
     assert _run(out, apply=False, ch=copy.ch, point=cutover) == 0
     captured = capsys.readouterr()
     assert "older build" not in captured.out + captured.err
+    # Within a saga's 7 days of an older build's run, the bound is past the export: every
+    # point is refused.
+    recent = tmp_path / "recent.jsonl"
+    assert asyncio.run(restore_carry.export(_store(older_build=timedelta(days=1)), recent)) == 0
+    header = json.loads(recent.read_text().splitlines()[0])
+    bound = datetime.fromisoformat(header["receipts_from"])
+    assert bound > datetime.fromisoformat(header["exported_at"])
+    assert _run(recent, apply=True, ch=copy.ch, point=NOW - timedelta(hours=1)) == 2
+    assert f"best effort ({bound.isoformat()}, with the 7 days" in capsys.readouterr().err
 
 
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
     """90 s of scans between the export's clock read and its heartbeat query leave the
-    cutoff at the older build's beat itself, plus its live window and drain. The ledger's
-    and the audit log's bounds are taken on the server's clock once every scan ended,
-    the open starts' scan from the retention's bound on the same clock."""
+    cutoff at the older build's beat itself, plus its live window, drain and a session
+    saga's 7 days. The ledger's and the audit log's bounds are taken on the server's
+    clock once every scan ended, the open starts' scan from the retention's bound on the
+    same clock."""
     from server.core import instances
 
     clock = [NOW]
