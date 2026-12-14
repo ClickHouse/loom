@@ -803,14 +803,15 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
 
     org, namespace = cfg.org, cfg.namespace
     ch = get_client()
-    landed: list[bool] = []  # whether a registry row changed, once its write landed
+    registry_off: bool | None = None  # whether a registry row changed, once its write landed
 
     async def _unlist() -> None:
+        nonlocal registry_off
         if cfg.source == "registry":
-            landed.append(await retire.deactivate_registry_row(ch, org, namespace))
+            registry_off = await retire.deactivate_registry_row(ch, org, namespace)
         else:
             await reg.retire_operator_entry(cfg, retired_by=requester, ch=ch)
-            landed.append(True)
+            registry_off = True
         # Until the caller's saga is registered this line names the namespace for an
         # `erasure.request`, should the process die first.
         logger.info("code repo %s retired; awaiting its erasure", cfg.label)
@@ -833,11 +834,11 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
             # Sources before the registry row, so a failure in between leaves the
             # repository registered to retry.
             sources_off = await deactivate_namespace_sources(org, namespace)
-            # To its end within the claims, as code.repo.add's write: one the change's
-            # bound cuts is known to have landed.
+            # To its end within the claims, as code.repo.add's write: whether one the
+            # change's bound cuts landed is known.
             await to_its_end_within_claims(_unlist(), name=f"code.repo.remove {namespace}")
     except Exception as e:  # past the registry write, the retirement goes on
-        if not landed:
+        if registry_off is None:
             raise
         logger.warning("code repo %s retired, then: %s", cfg.label, e)
     if cfg.source != "registry":
@@ -846,7 +847,7 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
             "remove the entry there",
             cfg.label,
         )
-    return landed[0], sources_off
+    return registry_off, sources_off
 
 
 async def _finish_retirement(

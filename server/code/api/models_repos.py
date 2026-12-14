@@ -338,9 +338,10 @@ class CodeRepoAddBranchInput(BaseModel):
 
 class CodeRepoRemoveInput(BaseModel):
     """Retire a repository index. `confirm` must equal the namespace. The registry row and
-    the directory row go inactive at once; everything in the namespace (its code_* rows,
-    and any memories and documents stored there) is erased by a background saga; the bare
-    mirror Loom made is deleted when no other branch of the repository uses it. An
+    the directory row go inactive at once; what Loom stores in the namespace (its code_*
+    rows and any memories and documents) is erased by a background saga, and copies an
+    external trace backend holds stay; the bare mirror Loom made is deleted when no other
+    branch of the repository uses it. An
     operator entry whose namespace is not a code namespace is refused
     (REPO_NAMESPACE_SHARED). An operator-configured entry is retired the same way and stays
     retired on every replica while the configuration still lists it, until the repository
