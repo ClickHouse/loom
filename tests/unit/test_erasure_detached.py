@@ -63,12 +63,12 @@ async def test_begin_registers_the_saga_and_keeps_the_flags_in_the_scope(ledger)
 async def test_detached_returns_at_once_and_runs_the_saga_in_the_background(
     ledger, monkeypatch
 ) -> None:
-    ran: list[tuple[str, str, set[str], bool]] = []
+    ran: list[tuple[str, str, set[str]]] = []
     gate = asyncio.Event()
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, started):
+    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, **_):
         await gate.wait()
-        ran.append((erasure_id, input.scope_type, set(previously_completed), started))
+        ran.append((erasure_id, input.scope_type, set(previously_completed)))
         return "done"
 
     monkeypatch.setattr(h, "run_saga", _saga)
@@ -78,8 +78,7 @@ async def test_detached_returns_at_once_and_runs_the_saga_in_the_background(
     gate.set()
     await asyncio.sleep(0)
     await asyncio.sleep(0)
-    # `begin_erasure` wrote its start row.
-    assert ran == [(erasure_id, "namespace_list", set(), True)]
+    assert ran == [(erasure_id, "namespace_list", set())]
     assert not any(t.get_name() == f"erasure-{erasure_id[:8]}" for t in h._DETACHED)
 
 
@@ -98,10 +97,10 @@ async def test_a_detached_saga_that_raises_is_logged_not_lost(ledger, monkeypatc
 
 @pytest.mark.asyncio
 async def test_erasure_request_still_runs_inline_through_begin(ledger, monkeypatch) -> None:
-    seen: list[tuple[str, bool]] = []
+    seen: list[str] = []
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, started):
-        seen.append((erasure_id, started))
+    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, **_):
+        seen.append(erasure_id)
         return SimpleNamespace(status="inline")
 
     monkeypatch.setattr(handlers, "run_saga", _saga)
@@ -110,7 +109,7 @@ async def test_erasure_request_still_runs_inline_through_begin(ledger, monkeypat
 
     set_current_auth(None)  # auth-off: the admin gate is skipped, the saga runs inline
     out = await handlers.handle_erasure_request(_req())
-    assert out.status == "inline" and out.ignored_args == [] and [s for _, s in seen] == [True]
+    assert out.status == "inline" and out.ignored_args == [] and len(seen) == 1
 
 
 @pytest.mark.parametrize(
@@ -133,7 +132,7 @@ async def test_a_request_naming_the_removed_purge_hears_it_in_ignored_args(
 
     ran: list[str] = []
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, started):
+    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, **_):
         ran.append(input.scope_value)
         return ErasureRequestOutput(
             erasure_id=erasure_id, status="completed", steps=[], requested_at=requested_at

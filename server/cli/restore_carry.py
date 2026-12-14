@@ -1862,8 +1862,6 @@ async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
     )
-    # A session saga's run writes its start before any step (`run_saga`): an export of the
-    # copy refuses on the rerun until it completes.
     async with saga_session():
         return await run_saga(
             input=input_obj,

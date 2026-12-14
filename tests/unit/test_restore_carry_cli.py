@@ -2074,9 +2074,9 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
 
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
     """90 s of scans between the export's clock read and its heartbeat query leave the
-    cutoff at the older build's beat itself, plus its live window and drain. The ledger's and the audit log's bounds are taken on the server's
-    clock once every scan ended, the open starts' scan from the retention's bound on the
-    same clock."""
+    cutoff at the older build's beat itself, plus its live window and drain. The ledger's
+    and the audit log's bounds are taken on the server's clock once every scan ended, the
+    open starts' scan from the retention's bound on the same clock."""
     from server.core import instances
 
     clock = [NOW]
@@ -2236,10 +2236,10 @@ def test_a_carried_session_erasure_runs_again(
 ) -> None:
     """A session's erasure records no refusal: no scope of the record waits on it. Its
     rerun's ledger rows, which leave 7 days after their request, are written at the
-    apply's time, for a later apply to read. Its run writes its start row before any step,
-    as every run of a session saga does (`run_saga`), and skips no step the copy shows
-    done: the saga fences no write, so the copy holds the turns written after a step ran,
-    which its last run deleted."""
+    apply's time, for a later apply to read. Its run is left to write its own start row,
+    as every run of a session saga does (`run_saga` with `started` unset), and skips no
+    step the copy shows done: the saga fences no write, so the copy holds the turns
+    written after a step ran, which its last run deleted."""
     from server.erasure.app.saga_steps import SESSION_STEPS
 
     ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}

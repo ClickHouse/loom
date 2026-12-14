@@ -556,7 +556,8 @@ async def test_a_session_saga_run_again_writes_its_start_before_any_step(
     result = recovery.RecoveryResult()
     await recovery._resume_one(row=since, cfg=recovery.RecoveryConfig(), result=result)
     assert ran == [] and written == ["failed"] and result.completed == 0
-    (failed,) = rows[-1:]
+    failed = rows[-1]
+    assert str(failed["failure_reason"]).startswith("audit.started: ")
     assert "raw_evidence.delete" not in failed["steps_completed"]
     failing.clear()
     written.clear()
