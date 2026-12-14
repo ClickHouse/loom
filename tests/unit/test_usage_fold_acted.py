@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import org_registry
 from server.memory.workers import usage_fold
 from server.memory.workers.usage_fold import (
     ACTED_CREDITS_SQL,
@@ -407,14 +408,16 @@ def test_a_pair_another_leader_marks_during_the_lookups_is_not_credited_twice(ev
 
 
 class StopsDuring(LookupDown):
-    """The pass is stopped, as by a stale lease, while the lookup of `stop_at` runs."""
+    """The pass is stopped, as by a stale lease, while the lookup of `stop_at` runs, or the
+    credit marks read when `stop_at` is "marks"."""
 
     def __init__(self) -> None:
         super().__init__()
         self.stop_at = ""
 
     async def query_all(self, sql, params=None):
-        if _is_lookup(params) and params["org"] == self.stop_at:
+        stop = sql == ACTED_CREDITS_SQL if self.stop_at == "marks" else False
+        if stop or (_is_lookup(params) and params["org"] == self.stop_at):
             ctx = pass_context.current()
             assert ctx is not None
             ctx.stopped.set()
@@ -448,11 +451,16 @@ def test_a_pass_stopped_during_the_lookups_writes_nothing_and_keeps_its_state(ev
     assert usage_fold.current_acted_watermark() == held and usage_fold._acted_recent == recent
 
 
-def test_a_pass_stopped_during_its_last_lookup_writes_nothing(events) -> None:
-    """Stopped while the last org's lookup runs: no lookup is left to see it, and the check
-    before the writes stops the pass before it reads or writes a mark or sends an event."""
+# The "marks" case fails when the check runs before the marks read.
+@pytest.mark.parametrize("stop_at", ["o", "marks"])
+def test_a_pass_stopped_during_its_last_lookup_or_the_marks_read_writes_nothing(
+    events, stop_at
+) -> None:
+    """Stopped while the last org's lookup or the marks read runs: no lookup is left to see
+    it, and the check before the writes stops the pass before it writes a mark or sends an
+    event."""
     ch = StopsDuring()
-    ch.stop_at = "o"
+    ch.stop_at = stop_at
     ch.query_one_returns.append(None)
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
@@ -463,7 +471,7 @@ def test_a_pass_stopped_during_its_last_lookup_writes_nothing(events) -> None:
     finally:
         pass_context.clear()
     assert ch.lookups == ["o"]
-    assert ch.credit_reads == [] and ch.credits == [] and events == []
+    assert len(ch.credit_reads) == 1 and ch.credits == [] and events == []
     # The cold-start watermark, not advanced by the stopped pass.
     assert usage_fold.current_acted_watermark() == T0 - timedelta(days=1)
     assert usage_fold._acted_recent == set()
@@ -611,8 +619,6 @@ def test_result_dataclass_carries_the_acted_counters() -> None:
 
 
 def test_a_shut_cell_gate_credits_nothing_and_keeps_the_watermark(events, monkeypatch) -> None:
-    from server.core import org_registry
-
     async def shut() -> None:
         return None
 
@@ -629,7 +635,6 @@ def test_a_shut_cell_gate_credits_nothing_and_keeps_the_watermark(events, monkey
 def test_a_refused_org_is_not_looked_up_or_credited(events, monkeypatch) -> None:
     """An org this cell takes no work for gets no lookup, mark or event; the org beside it is
     credited."""
-    from server.core import org_registry
 
     async def refuse_bad() -> list[str]:
         return ["bad"]
