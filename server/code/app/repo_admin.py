@@ -803,15 +803,16 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
 
     org, namespace = cfg.org, cfg.namespace
     ch = get_client()
-    registry_off: bool | None = None  # whether a registry row changed, once its write landed
+    landed = registry_off = False  # whether the registry write landed, and changed a row
 
     async def _unlist() -> None:
-        nonlocal registry_off
+        nonlocal landed, registry_off
         if cfg.source == "registry":
             registry_off = await retire.deactivate_registry_row(ch, org, namespace)
         else:
             await reg.retire_operator_entry(cfg, retired_by=requester, ch=ch)
             registry_off = True
+        landed = True
         # Until the caller's saga is registered this line names the namespace for an
         # `erasure.request`, should the process die first.
         logger.info("code repo %s retired; awaiting its erasure", cfg.label)
@@ -838,7 +839,7 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
             # change's bound cuts landed is known.
             await to_its_end_within_claims(_unlist(), name=f"code.repo.remove {namespace}")
     except Exception as e:  # past the registry write, the retirement goes on
-        if registry_off is None:
+        if not landed:
             raise
         logger.warning("code repo %s retired, then: %s", cfg.label, e)
     if cfg.source != "registry":
