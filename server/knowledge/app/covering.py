@@ -688,9 +688,10 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
 
 async def _section_text(org: str, v: CoveringRowView) -> str:
     """The row's section text as the hook prints it, without the passages its original
-    hid; '' when the document changed between the reads (its hash no longer the row's)
-    or its copy is withheld now, so the pointer prints instead. The passages leave after
-    the check: the section's hash covers the stored text, theirs included."""
+    hid; '' when the document changed between the reads (its hash no longer the row's),
+    its copy is withheld now or its hidden spans do not verify over the section, so the
+    pointer prints instead. The passages leave after the check: the section's hash
+    covers the stored text, theirs included."""
     # served: hidden_text.served_slice
     start, end = v.body_span
     ns, uri = v.out.namespace, v.out.source_uri
@@ -699,8 +700,10 @@ async def _section_text(org: str, v: CoveringRowView) -> str:
     got = await documents.section_slice(org, ns, uri, start, end)
     if got is None or body_sha256(got.body) != v.out.section_sha256:
         return ""
-    body = hidden_reads.served_slice(got.body, got.hidden_json, offset=start, op=_HOOK_OP)
-    return escape_invisible(hook_text(body))
+    s = hidden_reads.served_slice(got.body, got.hidden_json, offset=start, op=_HOOK_OP)
+    # A stale slice may hold a passage: a record an older build parsed with the passages
+    # in can open a section inside one.
+    return "" if s.stale else escape_invisible(hook_text(s.text))
 
 
 def _local_path(v: CoveringRowView, repo: Repository) -> str:

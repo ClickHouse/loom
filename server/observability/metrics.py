@@ -389,7 +389,7 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     _hidden_spans_stale = meter.create_counter(
         name="loom.knowledge.hidden_spans_stale",
         description="Reads of a document whose stored hidden-text spans did not match its "
-        "text, served as holding none, by op",
+        "text, served as holding none or, in the file hook, as its pointer, by op",
         unit="1",
     )
     _person_only_refusals = meter.create_counter(

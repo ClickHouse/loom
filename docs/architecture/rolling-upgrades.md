@@ -5195,7 +5195,12 @@ full stop covers it.
      same with `hnsw`. N parses at `PARSE_VERSION` 3 and its reconcile parses every
      record written at 2 again; a document without spans parses to the same record (its
      spans are a parse input only when it holds some), so the two builds agree on every
-     document N-1 can have written. N's `include_hidden` on get, outline, search,
+     document N-1 can have written. A document N wrote with spans they parse again in
+     turn while both serve: N-1's digest of the parse inputs leaves the spans out, and it
+     parses the text with the passages in, so a heading a passage holds can open a
+     section. N trusts that record until its reconcile parses the document again; its
+     file hook prints the pointer, not the text, of a section whose spans do not verify
+     over its slice. N's `include_hidden` on get, outline, search,
      synthesize and grep is a field N-1 does not know: it names it in `ignored_args` and
      serves the stored text, and `APPLIED_FIELDS` names it, so the SDKs raise
      `NotAppliedError`. N's `hidden_omitted`, `hidden_note`, `hidden_passages`, a hit's

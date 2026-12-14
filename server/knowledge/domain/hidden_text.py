@@ -334,9 +334,11 @@ def served(content: str, hidden_json: str, *, include: bool = False) -> Served:
 
 def served_slice(body: str, hidden_json: str, *, offset: int) -> Served:
     """`served` of `body`, a section's slice of the stored text from code point
-    `offset`: the excluded spans over it removed, each verified against it. No section's
-    edge falls inside a passage, so a span crossing the slice's edge was computed for
-    other text and does not verify: the stored slice is served, `stale` set."""
+    `offset`: the excluded spans over it removed, each verified against it. A span
+    crossing the slice's edge does not verify: a record parsed with the spans blanked
+    puts no section's edge inside a passage, but one parsed from the text with its
+    passages in (an older build's) can. Spans that do not verify serve the stored slice,
+    `stale` set."""
     spans = _load(hidden_json)
     if spans is None:
         return Served(body, 0, (), True)

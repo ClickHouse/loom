@@ -1144,8 +1144,9 @@ text says, and no model reads it.
   chunk.
 - **Carried only with its text.** A write of the same text (a reindex, `loom rechunk`, an upsert that changes metadata)
   keeps the spans and the chunk marks; a write of other text drops them (`build_document_row`). Every read verifies each
-  span against the text it reads, by position and passage hash; spans that do not verify serve the stored text and are
-  counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text it was not computed for.
+  span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
+  hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
+  it was not computed for.
 - **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
   blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
   names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
@@ -1314,11 +1315,15 @@ body is empty the slice runs to the end of its subtree, the subsections that are
 text. The slice must hash to the row's `section_sha256`; otherwise the document changed
 between the reads and the pointer prints instead. Only then are the passages the
 original hid removed (`hidden_text.served_slice`): the section's hash covers the stored
-text, theirs included. Each span over the slice must verify by position and hash. No
-section's edge falls inside a passage, so a span that crosses one was computed for other
-text; spans that do not verify print the slice as stored, counted in
-`loom.knowledge.hidden_spans_stale`. The hook never asks for hidden text. Marker lines
-are blanked, blank runs collapsed and each line indented (`covering_rank.hook_text`).
+text, theirs included. Each span over the slice must verify by position and hash. A
+record parsed with the spans blanked puts no section's edge inside a passage, but during a
+rolling upgrade the hook trusts a record an older build parsed from the text with its
+passages in until the reconcile parses the document again, and there a heading a passage
+holds opens a section ([rolling upgrades](rolling-upgrades.md), rule 263). Spans that do
+not verify, a span crossing the slice's edge among them, print the pointer instead,
+counted in `loom.knowledge.hidden_spans_stale`. The hook never asks for hidden text.
+Marker lines are blanked, blank runs collapsed and each line indented
+(`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit

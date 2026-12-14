@@ -168,9 +168,9 @@ _NEW = "# A\n\nA.\n\n# B\n\nB.\n\n# C\n\nC."  # an older build's write over `_OL
     ],
 )
 def test_a_span_crossing_the_slice_edge_serves_the_stored_slice(text: str, section: str) -> None:
-    """Fails when a span crossing the slice's edge cuts the slice. No section's edge falls
-    inside a passage, so such a span was computed for another text: the stored slice is
-    served, `stale`, as `served` serves the whole text."""
+    """Fails when a span crossing the slice's edge cuts the slice. Here the span was
+    computed for another text (an older build's write that kept the spans): the stored
+    slice is served, `stale`, as `served` serves the whole text."""
     s = hidden_text.served_slice(section, _OLD_SPANS, offset=text.index(section))
     assert (s.text, s.omitted, s.stale) == (section, 0, True)
     assert served(text, _OLD_SPANS).stale

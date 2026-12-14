@@ -25,12 +25,12 @@ def served(content: str, hidden_json: str, *, op: str, include: bool = False) ->
     return s
 
 
-def served_slice(body: str, hidden_json: str, *, offset: int, op: str) -> str:
+def served_slice(body: str, hidden_json: str, *, offset: int, op: str) -> hidden_text.Served:
     """`hidden_text.served_slice` for one read of `op`, its stale spans counted."""
     s = hidden_text.served_slice(body, hidden_json, offset=offset)
     if s.stale:
         metrics.record_hidden_read(op=op, stale=True)
-    return s.text
+    return s
 
 
 def count_marked(spans: Sequence[hidden_text.HiddenSpan]) -> None:
