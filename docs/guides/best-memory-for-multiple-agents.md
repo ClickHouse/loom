@@ -44,9 +44,26 @@ The [comparison hub](compare-coding-agent-memory.md) is the full matrix, includi
 
 A reported handoff is not a passing test or an accepted patch. Your orchestrator still enforces review and CI.
 
-## Where another tool fits
+## When not to pick ClickHouse Loom
 
 Stay with claude-mem when each person keeps memory on their own machine, or when TeamBrain's choose-what-to-share workspace is the sharing you want. Stay with Mem0 when the memory is user state inside an application, or when one Mem0 project pool and a platform API key are enough. Stay with Supermemory when a shared project container for the plugins its README names is enough, and you do not need a lesson flagged when the code changes. Keep the rules in the repository. ClickHouse Loom does not replace `AGENTS.md`.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Stay with claude-mem when each person keeps memory on their own machine, or when TeamBrain's choose-what-to-share workspace is the sharing you want. Stay with Mem0 when the memory is user state inside an application, or when one Mem0 project pool and a platform API key are enough. Stay with Supermemory when a shared project container for the plugins its README names is enough, and you do not need a lesson flagged when the code changes. Keep the rules in the repository. ClickHouse Loom does not replace AGENTS.md."
+      }
+    }
+  ]
+}
+</script>
 
 ## Sources
 

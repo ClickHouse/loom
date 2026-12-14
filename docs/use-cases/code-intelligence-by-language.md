@@ -1,18 +1,21 @@
 ---
-description: Check which languages Loom indexes and where compiler data resolves definitions and callers.
+title: "ClickHouse Loom: code index by language"
+description: ClickHouse Loom's code index answers definition, caller and impact questions in the languages a repository holds, with a compiler tier for C++, Python, TypeScript and Go.
 seo:
-  title: Code intelligence by language
+  title: "ClickHouse Loom: code index by language"
 ---
 
-# Code intelligence for C++, Python, TypeScript, Go, Rust, Java, C#, PHP, Kotlin, Swift and infrastructure code
+# ClickHouse Loom: code intelligence by language
 
-Loom's code index answers a coding agent's structure questions in the languages a
-repository holds: where a symbol is defined, who calls it, and what a change touches.
-Needs a repository added. Every language with a parser gets the fast
-tier, parsed with tree-sitter grammars or hand-written scanners; C/C++, Python, TypeScript
-and Go can add a compiler tier that resolves names the way the compiler does. Other source
-languages are indexed as text, found by search and grep with no symbols or callers. The full
-list of extensions and edges is the
+ClickHouse Loom's code index answers a coding agent's structure questions in the languages a repository holds.
+
+## Short answer
+
+Use ClickHouse Loom when agents need definitions, callers and impact for the languages in the [language table](../features/code-index/overview.md#language-support). Every language with a parser gets the fast tier. C/C++, Python, TypeScript and Go can add a compiler tier that resolves names the way the compiler does. Other source languages are indexed as text, found by search and grep, with no symbols or callers. The published file-localization and caller numbers are not broken out by language. [Code index](code-intelligence.md#short-answer).
+
+It answers where a symbol is defined, who calls it, and what a change touches.
+Needs a repository added. The fast tier is parsed with tree-sitter grammars or
+hand-written scanners. The full list of extensions and edges is the
 [language support table](../features/code-index/overview.md#language-support), and the
 compiler tiers' setup is in
 [code index operations](../operations/code-index-operations.md#compiler-tier).

@@ -10,6 +10,7 @@ outcome = a record revision that also credits the deciding run's memories.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -66,6 +67,7 @@ from server.memory.store import (
     WriterRecord,
     active_decision_records,
     active_record,
+    decision_keys_for_runs,
     get_by_key,
     live_writer_record,
     next_version,
@@ -137,6 +139,27 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0) -> Any:
         stage=rec["stage"],
         similarity=float(similarity),
     )
+
+
+async def decisions_for_runs(
+    org: str, namespace: str, run_ids: Sequence[str], *, per_run: int = 50
+) -> dict[str, list[DecisionRow]]:
+    """The decisions recorded under each of `run_ids` in the namespace, newest first, at
+    most `per_run` a run; a run with none has no entry. A record names its run only in its
+    JSON, so the read parses every decision record of the namespace: call this once per
+    namespace with all of its runs, never once per run."""
+    if not run_ids:
+        return {}
+    ch = get_client()
+    keys = await decision_keys_for_runs(org, namespace, run_ids, per_run=per_run, ch=ch)
+    records = await _decision_records(ch, org, namespace, list(dict.fromkeys(k for _, k in keys)))
+    found: dict[str, list[DecisionRow]] = {}
+    for run_id, key in keys:
+        if key in records:
+            found.setdefault(run_id, []).append(_row(key, records[key]))
+    for rows in found.values():
+        rows.sort(key=lambda row: row.made_at, reverse=True)
+    return found
 
 
 # ------------------------------------------------------------------ tags

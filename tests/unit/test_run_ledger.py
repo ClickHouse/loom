@@ -87,6 +87,7 @@ def _run_row(**over: Any) -> dict[str, Any]:
 def env(monkeypatch):
     from server.memory import store as memory_repo
     from server.tasks.app import run as h
+    from server.tasks.app import run_progress
 
     fake = _FakeCH()
     events: list[dict[str, Any]] = []
@@ -94,7 +95,12 @@ def env(monkeypatch):
     async def record(**kw):
         events.append(kw)
 
+    async def no_decisions(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
+    # run.get's decisions come from the memory plane's own client.
+    monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
     monkeypatch.setattr(h, "_now", lambda: datetime(2026, 9, 11, 12, 0, 42, 500000))
     with patch.object(h, "get_client", return_value=fake):
         yield fake, events, h
@@ -763,6 +769,99 @@ def test_a_run_without_a_session_reads_no_cost(env) -> None:
     assert not [c for c in fake.calls if "agent_turn_usage" in c[1]]
 
 
+def test_a_read_of_run_get_that_fails_raises_its_own_error(env, monkeypatch) -> None:
+    """The decisions are read beside the run's other reads; a read that fails still
+    raises its own error, never a group of them, so the transport maps it as before."""
+    fake, _, h = env
+    fake.one.append(_run_row())
+
+    async def failing(*_: Any, **__: Any) -> int:
+        raise LookupError("written keys")
+
+    monkeypatch.setattr(h.runs_store, "written_keys", failing)
+    with pytest.raises(LookupError, match="written keys"):
+        asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+
+
+def test_a_begin_refuses_a_requirement_id_given_twice(env) -> None:
+    fake, _, h = env
+    from server.core.errors import ValidationError as Refused
+
+    with pytest.raises(Refused, match="requirement ids must be unique: R1"):
+        _begin(h, requirements=[{"id": "R1"}, {"id": "R2"}, {"id": "R1", "text": "again"}])
+    # Refused before the claim and the row: nothing is written.
+    assert fake.calls == [] and fake.inserted == []
+
+
+def test_requirements_are_bounded_on_the_wire() -> None:
+    for refused in (
+        {"id": ""},
+        {"id": "has space"},
+        {"id": "x" * 41},
+        {"id": "R", "text": "t" * 301},
+    ):
+        with pytest.raises(ValidationError):
+            RunBeginInput(org="o", namespace="n", agent="a", goal="g", requirements=[refused])
+    with pytest.raises(ValidationError):
+        RunBeginInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            goal="g",
+            requirements=[{"id": f"R{i}"} for i in range(21)],
+        )
+
+
+def test_get_answers_the_stored_summary_requirements_and_decisions(env, monkeypatch) -> None:
+    fake, _, h = env
+    from server.memory.api.models_decision import DecisionRow
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def decisions(org: str, ns: str, run_ids: list[str], *, per_run: int) -> dict[str, Any]:
+        asked.append((org, ns, run_ids, per_run))
+        return {"r1": [DecisionRow(memory_key="d1", outcome="pin the image", run_id="r1")]}
+
+    monkeypatch.setattr(run_progress, "decisions_for_runs", decisions)
+    row = _run_row(
+        summary='{"done":"pinned the image","dropped":["a retry loop"]}',
+        requirements='[{"id":"R1","text":"CI is green"},{"id":"R2","text":""}]',
+    )
+    out = _get_with(env, row, cost=0.0)
+    assert out.summary is not None and out.summary.done == "pinned the image"
+    assert out.summary.dropped == ["a retry loop"]
+    assert [(r.id, r.text, r.covered) for r in out.requirements] == [
+        ("R1", "CI is green", False),
+        ("R2", "", False),
+    ]
+    assert [d.memory_key for d in out.decisions] == ["d1"]
+    # One read for the run, in its namespace.
+    assert asked == [("o", "n", ["r1"], 50)]
+
+
+def test_get_reads_a_malformed_or_empty_column_as_none(env) -> None:
+    out = _get_with(env, _run_row(summary="{not json", requirements='{"id":"R1"}'), cost=0.0)
+    assert out.summary is None and out.requirements == []
+    out = _get_with(env, _run_row(summary="", requirements="[]"), cost=0.0)
+    assert out.summary is None and out.requirements == [] and out.decisions == []
+
+
+def test_a_failed_decision_read_answers_none_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> dict[str, Any]:
+        raise RuntimeError("records unreadable")
+
+    monkeypatch.setattr(run_progress, "decisions_for_runs", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(summary='{"done":"x","dropped":[]}'), cost=0.0)
+    assert out.found and out.decisions == [] and out.summary is not None
+    assert noted == [("run_get", "decisions_failed")]
+
+
 def test_get_missing_run(env) -> None:
     fake, _, h = env
     fake.one.append(None)
@@ -1071,8 +1170,10 @@ def test_the_sweep_closes_a_client_run_no_request_named(env, monkeypatch) -> Non
     assert table == "loom.agent_runs"
     assert (written["status"], written["completed_at"]) == ("completed", NOW)
     assert json.loads(written["metadata"]) == {"k": 1, "closed_by": "idle", "retain": "keep"}
-    # One above the version the sweep read: a begin or complete that landed since stands.
-    assert written["version"] == PICKED_VERSION + 1
+    # One second of ns above the version the sweep read: a begin or complete that landed
+    # since stands, and the session brief fills since, each one above the row it read, do
+    # not.
+    assert written["version"] == PICKED_VERSION + 1_000_000_000
     assert events == []  # no outcome: nothing credited
     kind, sql, params = fake.calls[0]
     assert kind == "all" and "ORDER BY rand()" in sql and params == {"idle": IDLE, "lim": 500}

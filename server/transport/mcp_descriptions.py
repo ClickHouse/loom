@@ -55,6 +55,11 @@ REVIEW_RULE_WRITES = (
     "stored as a proposal and is not recalled until an admin accepts it."
 )
 
+# What the stale list is and what to do with a row, on every listing's knowledge.list.
+STALE_LIST = (
+    "`stale: true` lists the documents with sections that may be stale, most stale first "
+    'with `order: "stale_since"`; read the section, then fix or confirm it.'
+)
 
 _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
@@ -1273,7 +1278,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "questions; for semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order; "
-        "copies a source admits per reader are not in a folder."
+        "copies a source admits per reader are not in a folder. " + STALE_LIST
     ),
     "knowledge.grep": (
         "Every line of the namespace's documents that holds `pattern` (a literal string, or "
@@ -2800,7 +2805,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         'time, or by the document\'s date with `order: "recent"`. For content search '
         "them with knowledge.search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
-        "and, in `prefixes`, its subfolders with their document counts, in path order."
+        "and, in `prefixes`, its subfolders with their document counts, in path order. "
+        + STALE_LIST
     ),
     "knowledge.grep": (
         "Every line of the namespace's documents that holds an exact string or an RE2 regex "

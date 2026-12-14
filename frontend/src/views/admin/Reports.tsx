@@ -26,6 +26,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { focusViewHeading } from "../../lib/place";
 import {
+  FILED_BY_ME,
   KIND_LABEL,
   kindLabel,
   noItemWords,
@@ -101,11 +102,11 @@ const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") })
  *
  * The server filters, orders and cuts the list and decides whose reports the caller reads:
  * the panel draws the rows it answers, in its order, and never adds, removes or compares
- * one. The caller's role only chooses words and whether "Assigned to me" is offered. It
- * reads when the tab opens, for a role that reaches the list, when a filter changes, on
- * Retry, after an act on the open report and after a refused act that may mean the report
- * changed elsewhere. The open report and the item filter are the address's (`report`,
- * `key`); the other filters last as long as the panel.
+ * one. The caller's role only chooses words and whether "Assigned to me" and "Filed by me"
+ * are offered. It reads when the tab opens, for a role that reaches the list, when a filter
+ * changes, on Retry, after an act on the open report and after a refused act that may mean
+ * the report changed elsewhere. The open report and the item filter are the address's
+ * (`report`, `key`); the other filters last as long as the panel.
  *
  * "By revision" shows the same reports folded by the revision they are about
  * (`ReportsByRevision`), under the same filters. A row of it opens the list filtered to
@@ -128,6 +129,7 @@ export function ReportsPanel() {
   const [states, setStates] = useState<ReportState[]>(STARTING_STATES);
   const [kinds, setKinds] = useState<ReportKind[]>([]);
   const [mine, setMine] = useState(false);
+  const [filed, setFiled] = useState(false);
   const [view, setView] = useState<View>("list");
   // Counts each press of "By revision": a press reads the fold again.
   const [folds, setFolds] = useState(0);
@@ -141,19 +143,22 @@ export function ReportsPanel() {
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const assigned = mine && administers;
+  // Offered to an administrator alone: anyone else already lists only the reports they filed.
+  const filedMine = filed && administers;
   // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
   const revision = opened ? `${opened.kind}:${opened.key}@${opened.version}` : "";
-  const asked = `${states.join()}/${kinds.join()}/${assigned}/${address.key ?? ""}/${revision}/${reload}`;
+  const asked = `${states.join()}/${kinds.join()}/${assigned}/${filedMine}/${address.key ?? ""}/${revision}/${reload}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
-  // A 403 for a read that carried the assignment filter may refuse the filter: the server
-  // resolves the caller's person only for it. The chip goes off with the server's words,
-  // and the read that starts, of the list or of the fold, answers without it. True when
-  // the failure was taken that way.
+  // A 403 for a read that carried a person filter may refuse the person: the server
+  // resolves the caller's person only for those two filters. Both chips go off with the
+  // server's words, and the read that starts, of the list or of the fold, answers without
+  // them. True when the failure was taken that way.
   const refusedMine = (e: unknown): boolean => {
-    if (!(assigned && e instanceof ApiError && e.status === 403)) return false;
+    if (!((assigned || filedMine) && e instanceof ApiError && e.status === 403)) return false;
     setNotice(errorLine(e, { read: true }));
     setMine(false);
+    setFiled(false);
     return true;
   };
 
@@ -187,6 +192,7 @@ export function ReportsPanel() {
         targetKey: opened?.key ?? address.key ?? undefined,
         targetVersion: opened?.version,
         assignedToMe: assigned,
+        filedByMe: filedMine,
         limit: LISTED,
         signal,
       })
@@ -197,6 +203,11 @@ export function ReportsPanel() {
           if (assigned && r.ignored_args?.includes("assigned_to_me")) {
             setNotice(UPGRADE);
             setMine(false);
+            return;
+          }
+          if (filedMine && r.ignored_args?.includes("filed_by_me")) {
+            setNotice(UPGRADE);
+            setFiled(false);
             return;
           }
           // Likewise the revision: the answer holds every revision's reports, which are
@@ -256,6 +267,7 @@ export function ReportsPanel() {
     STARTING_STATES.every((s) => states.includes(s)) &&
     kinds.length === 0 &&
     !assigned &&
+    !filedMine &&
     address.key === null &&
     opened === null;
   const clear = () =>
@@ -263,6 +275,7 @@ export function ReportsPanel() {
       setStates(STARTING_STATES);
       setKinds([]);
       setMine(false);
+      setFiled(false);
       setOpened(null);
       dropKey();
     });
@@ -343,6 +356,14 @@ export function ReportsPanel() {
               className="shrink-0"
             />
           )}
+          {administers && (
+            <Chip
+              label={FILED_BY_ME}
+              selected={filed}
+              onClick={() => filter(() => setFiled((v) => !v))}
+              className="shrink-0"
+            />
+          )}
           {address.key !== null && (
             <span className="flex max-w-80 shrink-0">
               <Chip
@@ -381,7 +402,13 @@ export function ReportsPanel() {
         <ReportsByRevision
           org={identity.org}
           namespace={identity.namespace}
-          filters={{ states, kinds, targetKey: address.key ?? undefined, assignedToMe: assigned }}
+          filters={{
+            states,
+            kinds,
+            targetKey: address.key ?? undefined,
+            assignedToMe: assigned,
+            filedByMe: filedMine,
+          }}
           filtered={!starting}
           again={folds}
           keys={!inspectedMemoryKey && (address.report === null || missing)}

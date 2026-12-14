@@ -7204,7 +7204,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": "", "property_equals": ""},
+    "knowledge.list": {"delimiter": "", "mine": "", "property_equals": "", "repo": "", "stale": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
         "confirm": "confirm_results",
@@ -10246,6 +10246,10 @@ class CodeRepoDocuments(TypedDict, total=False):
     auto_anchors: NotRequired[bool]
     auto_anchor_exclude: NotRequired[list[str]]
     body_marks: NotRequired[Literal["demote", "label"]]
+    repo_id: NotRequired[str]
+    can_enable: NotRequired[bool]
+    notice: NotRequired[str]
+    enable_effects: NotRequired[str]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):
@@ -15861,6 +15865,8 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     extraction: Required["ExtractionTotals"]
     ingest_findings: NotRequired[list["IngestFinding"]]
     memory_findings: NotRequired[list["MemoryFindingRef"]]
+    anchors: NotRequired["AnchorTotals"]
+    repositories: NotRequired[list["RepoAnchorTotals"]]
     skipped: NotRequired[list[str]]
 
 
@@ -15956,6 +15962,8 @@ class InspectDocument(TypedDict, total=False):
     deleted_at: NotRequired[Optional[str]]
     stale_history: NotRequired[Optional[list["MarkOut"]]]
     stale_history_more: NotRequired[bool]
+    anchors: NotRequired[Optional[list["AnchorOut"]]]
+    marks: NotRequired[Optional[list["MarkOut"]]]
 
 
 class DocumentChunks(TypedDict, total=False):
@@ -16031,6 +16039,29 @@ class DocumentRevision(TypedDict, total=False):
     recorded_at: Required[str]  # date-time as ISO-8601 text
     retired_at: NotRequired[Optional[str]]
     passages: Required[int]
+
+
+class AnchorOut(TypedDict, total=False):
+    "One anchor of a document: what a section declares it describes, and how the code"
+
+    anchor_key: Required[str]
+    section: Required[str]
+    section_key: Required[str]
+    channel: Required[Literal["frontmatter", "inline", "automatic"]]
+    kind: Required[Literal["symbol", "file", "glob"]]
+    declared: Required[str]
+    state: Required[Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]]
+    reason: NotRequired[str]
+    tracks: Required[bool]
+    coverage_only: NotRequired[Literal["", "glob", "file_no_names", "auto_off"]]
+    code_details: NotRequired[bool]
+    repo_id: NotRequired[str]
+    path: NotRequired[str]
+    name: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    anchored_commit: NotRequired[str]
+    checked_commit: NotRequired[str]
 
 
 class DocumentFinding(TypedDict, total=False):
@@ -16147,6 +16178,40 @@ class MemoryFindingRef(TypedDict, total=False):
     remedy: Required[str]
 
 
+class AnchorTotals(TypedDict, total=False):
+    anchored_documents: NotRequired[Optional[int]]
+    anchors: NotRequired[list["AnchorStateCount"]]
+    open_marks: NotRequired[Optional[int]]
+    open_marks_by_state: NotRequired[dict[str, int]]
+
+
+class AnchorStateCount(TypedDict, total=False):
+    "The live anchors of one state and channel."
+
+    state: Required[str]
+    channel: Required[str]
+    anchors: Required[int]
+    tracking: Required[int]
+
+
+class RepoAnchorTotals(TypedDict, total=False):
+    "One repository you can read that the namespace's documents describe, across every"
+
+    repo: Required[str]
+    checked: Required["CheckStateOut"]
+    open_marks: NotRequired[int]
+    trend: NotRequired[list["MarkTrendDay"]]
+
+
+class MarkTrendDay(TypedDict, total=False):
+    "One UTC day of a repository's open code marks."
+
+    day: Required[str]  # date as ISO-8601 text
+    open: Required[int]
+    raised: Required[int]
+    cleared: Required[int]
+
+
 class KnowledgeListInput(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
@@ -16161,11 +16226,14 @@ class KnowledgeListInput(TypedDict, total=False):
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
-    order: NotRequired[Literal["ingested", "recent"]]
+    order: NotRequired[Literal["ingested", "recent", "stale_since"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     delimiter: NotRequired[Optional[Literal["/"]]]
     fields: NotRequired[Optional[list[str]]]
+    stale: NotRequired[bool]
+    repo: NotRequired[str]
+    mine: NotRequired[bool]
 
 
 class KnowledgeListBody(TypedDict, total=False):
@@ -16182,17 +16250,22 @@ class KnowledgeListBody(TypedDict, total=False):
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
-    order: NotRequired[Literal["ingested", "recent"]]
+    order: NotRequired[Literal["ingested", "recent", "stale_since"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     delimiter: NotRequired[Optional[Literal["/"]]]
     fields: NotRequired[Optional[list[str]]]
+    stale: NotRequired[bool]
+    repo: NotRequired[str]
+    mine: NotRequired[bool]
 
 
 class KnowledgeListOutput(TypedDict, total=False):
     rows: Required[list["KnowledgeListEntry"]]
     prefixes: NotRequired[list["DirectoryPrefix"]]
     next_cursor: NotRequired[Optional[str]]
+    checked: NotRequired[list["CheckStateOut"]]
+    mine_note: NotRequired[str]
 
 
 class KnowledgeListEntry(TypedDict, total=False):
@@ -16213,6 +16286,11 @@ class KnowledgeListEntry(TypedDict, total=False):
     source_modified_at: NotRequired[Optional[str]]
     anchor_warnings: NotRequired[int]
     properties: NotRequired[Optional[dict[str, str]]]
+    text_owner: NotRequired[Optional["TextOwner"]]
+    marks: NotRequired[list["MarkOut"]]
+    tracks_code_in: NotRequired[list[str]]
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -16302,29 +16380,6 @@ class OutlineEntry(TypedDict, total=False):
     section_sha256: NotRequired[str]
     anchors: NotRequired[list["AnchorOut"]]
     mark: NotRequired[Optional["MarkOut"]]
-
-
-class AnchorOut(TypedDict, total=False):
-    "One anchor of a document: what a section declares it describes, and how the code"
-
-    anchor_key: Required[str]
-    section: Required[str]
-    section_key: Required[str]
-    channel: Required[Literal["frontmatter", "inline", "automatic"]]
-    kind: Required[Literal["symbol", "file", "glob"]]
-    declared: Required[str]
-    state: Required[Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]]
-    reason: NotRequired[str]
-    tracks: Required[bool]
-    coverage_only: NotRequired[Literal["", "glob", "file_no_names", "auto_off"]]
-    code_details: NotRequired[bool]
-    repo_id: NotRequired[str]
-    path: NotRequired[str]
-    name: NotRequired[str]
-    start_line: NotRequired[int]
-    end_line: NotRequired[int]
-    anchored_commit: NotRequired[str]
-    checked_commit: NotRequired[str]
 
 
 class AutomaticOut(TypedDict, total=False):
@@ -28076,6 +28131,12 @@ class RunBeginInput(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+    requirements: NotRequired[list["Requirement"]]
+
+
+class Requirement(TypedDict, total=False):
+    id: Required[str]
+    text: NotRequired[str]
 
 
 class RunBeginBody(TypedDict, total=False):
@@ -28095,6 +28156,7 @@ class RunBeginBody(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+    requirements: NotRequired[list["Requirement"]]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -28247,6 +28309,7 @@ class RunCompleteInput(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
+    summary: NotRequired[Optional["RunSummary"]]
 
 
 class RunReflection(TypedDict, total=False):
@@ -28260,6 +28323,11 @@ class RunReflection(TypedDict, total=False):
     confidence: NotRequired[float]
     evidence: NotRequired[list[str]]
     expires_in_days: NotRequired[int]
+
+
+class RunSummary(TypedDict, total=False):
+    done: NotRequired[str]
+    dropped: NotRequired[list[str]]
 
 
 class RunCompleteBody(TypedDict, total=False):
@@ -28281,6 +28349,7 @@ class RunCompleteBody(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
+    summary: NotRequired[Optional["RunSummary"]]
 
 
 class RunCompleteOutput(TypedDict, total=False):
@@ -28326,6 +28395,9 @@ class RunGetOutput(TypedDict, total=False):
     cost_usd: NotRequired[float]
     elapsed_seconds: NotRequired[int]
     over_budget: NotRequired[list[Literal["cost", "time"]]]
+    summary: NotRequired[Optional["RunSummary"]]
+    requirements: NotRequired[list["RequirementView"]]
+    decisions: NotRequired[list["DecisionRow"]]
 
 
 class RunRow(TypedDict, total=False):
@@ -28356,6 +28428,12 @@ class RunRow(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+
+
+class RequirementView(TypedDict, total=False):
+    id: Required[str]
+    text: NotRequired[str]
+    covered: NotRequired[bool]
 
 
 class RunGradeInput(TypedDict, total=False):
@@ -29553,6 +29631,7 @@ class StewardshipItem(TypedDict, total=False):
     next_review_at: NotRequired[Optional[str]]
     last_review: NotRequired[Optional["StewardshipReview"]]
     rewritten_since_review: NotRequired[bool]
+    open_marks: NotRequired[Optional[int]]
 
 
 class StewardshipReview(TypedDict, total=False):

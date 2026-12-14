@@ -1,11 +1,13 @@
 ---
-description: See how Loom stores searchable memory, documents, and code for agents, and choose what to share across tools and teams.
+description: ClickHouse Loom stores memory, documents and a code index for coding agents. This page says when that server is the right one to run.
+seo:
+  title: "ClickHouse Loom: when it fits"
 ---
 
 # Overview
 
-Loom is a server that stores memory, documents, conversations, an entity graph and a
-code index for AI agents, as rows in ClickHouse, with
+ClickHouse Loom is a server that stores memory, documents, conversations, an entity graph and a
+code index for coding agents, as rows in ClickHouse, with
 [Postgres](../operations/postgres.md) as an option for live memory and knowledge state.
 Agents and people reach it over MCP, HTTP, the Python, TypeScript and Rust SDKs,
 and the dashboard. It is Apache-2.0. This page helps you decide whether it fits.

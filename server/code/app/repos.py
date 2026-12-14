@@ -28,6 +28,7 @@ from server.code.store.index import CodeRepo
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
+from server.knowledge.domain import mark_notes
 from server.observability import degradations
 from server.operations.base import Role, grant_rank, rank_role
 from server.operations.read_projection import project_rows
@@ -217,6 +218,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     every = list(configured_repos())  # every entry, not only the listed ones
     readable_keys = {(c.org, c.namespace) for c in readable_entries}
     bound = await _bound_trackers()
+    can_enable = _enable_checks(auth, state)
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
         # the class rides every row (readable or not): the view's pill and
@@ -275,7 +277,13 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     has_maintainer=has_maintainer,
                     docs_namespace=trunk_ns,
                     primary_namespace=trunk_ns,
-                    documents=_documents(trunk_ns, trunk_state),
+                    documents=_documents(
+                        trunk_ns,
+                        trunk_state,
+                        repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
+                        can_enable=trunk_state is not None
+                        and await can_enable((cfg.org, trunk_ns)),
+                    ),
                     # The links as they are, said only to the maintainer
                     bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
                 )
@@ -325,10 +333,15 @@ async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
     }
 
 
-def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
+def _documents(
+    namespace: str, state: Any, *, repo_id: str, can_enable: bool
+) -> CodeRepoDocuments | None:
     """The repository's file documents block from its trunk's state rows (None: the
-    caller does not read the trunk): the option, and what the last pass that brought
-    the tree over left."""
+    caller does not read the trunk): the option, what the last pass that brought the
+    tree over left, whether the caller can turn it on, and the person's text on turning
+    it on, which names the trunk, the name `loom docs enable --repo` takes. No notice
+    offers it for a repository whose files would have no address (`repo_id` ''), which
+    `code.repo.set_documents` refuses to turn on."""
     if state is None:
         return None
     options = (
@@ -348,7 +361,50 @@ def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
         auto_anchors=options.auto_anchors,
         auto_anchor_exclude=list(options.auto_anchor_exclude),
         body_marks=options.body_marks,
+        repo_id=repo_id,
+        can_enable=can_enable,
+        notice=""
+        if options.enabled or not repo_id
+        else mark_notes.documents_off_notice(namespace, can_enable=can_enable),
+        enable_effects=mark_notes.documents_enable_effects(namespace),
     )
+
+
+def _enable_checks(
+    auth: Any, state: _DirectoryState
+) -> Callable[[tuple[str, str]], Awaitable[bool]]:
+    """`_can_set_documents` for one listing, asked once per trunk: every branch row of a
+    repository asks the same check of the same trunk."""
+    known: dict[tuple[str, str], bool] = {}
+
+    async def can_enable(trunk: tuple[str, str]) -> bool:
+        if trunk not in known:
+            known[trunk] = await _can_set_documents(auth, state, trunk)
+        return known[trunk]
+
+    return can_enable
+
+
+async def _can_set_documents(auth: Any, state: _DirectoryState, trunk: tuple[str, str]) -> bool:
+    """Whether `code.repo.set_documents`' own gate, admin on the trunk, admits the caller:
+    by a grant, a role its token claims, or with auth off. The grant is the one the
+    listing read, so the check reads none of its own."""
+    from server.auth.authz import check_authorized
+
+    try:
+        await check_authorized(
+            auth,
+            Role.ADMIN,
+            org=trunk[0],
+            namespace=trunk[1],
+            **_known_grant_kw(state.roles, trunk, grants_read=state.maintained is not None),
+        )
+    except Exception as exc:  # noqa: BLE001 — the enable hint must not fail the listing
+        if not isinstance(exc, (PermissionError, IdentityIncompleteError)):
+            # a refusal is the answer; a check that could not run says no without knowing
+            degradations.partial("identity", "documents_enable_unchecked", exc)
+        return False
+    return True
 
 
 async def _bound_trackers() -> Any:

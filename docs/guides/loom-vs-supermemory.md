@@ -13,6 +13,27 @@ Supermemory is a memory and context engine with a hosted API, coding-agent plugi
 
 Use ClickHouse Loom when several coding agents share one codebase and a lesson has to stay linked to the code. Use Supermemory when you want the memory API its README describes for people building products, or the coding-agent plugins that page names. This page is ClickHouse Loom's own documentation. Supermemory's facts below are from its own docs. The [comparison hub](compare-coding-agent-memory.md) covers the other tools on the same terms.
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom when you want the memory API Supermemory's README describes for people building products, or the coding-agent plugins that page names. Those situations are under [Where Supermemory fits](#where-supermemory-fits). Do not pick it to replace `AGENTS.md` or `CLAUDE.md`.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom when you want the memory API Supermemory's README describes for people building products, or the coding-agent plugins that page names. Those situations are under Where Supermemory fits. Do not pick it to replace AGENTS.md or CLAUDE.md."
+      }
+    }
+  ]
+}
+</script>
+
 ## Measured results
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs, not a comparison against Supermemory. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).

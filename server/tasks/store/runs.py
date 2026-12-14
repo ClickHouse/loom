@@ -75,8 +75,17 @@ RUN_COLUMNS = (
     # order (0 = none named); empty when it named none. Every write of the row carries
     # the two lists together.
     "used_versions",
+    # The change summary (JSON, '' = none) run.complete or a session brief sets, and the
+    # requirements (a JSON list) run.begin sets. Every write of the row carries them as
+    # it read them, or a grade or a close would clear them.
+    "summary",
+    "requirements",
 )
 _RUN_SELECT = ", ".join(RUN_COLUMNS)
+# The columns a read that only answers selects (`run.list`, the session-run probe): all
+# but the summary and requirements, which it never serves. A row read with them is never
+# written back, as `run_row` would write the two columns' defaults over the stored ones.
+_LISTED_SELECT = ", ".join(c for c in RUN_COLUMNS if c not in ("summary", "requirements"))
 # A row read without a column (a replica behind the migration that adds it, a fake)
 # still writes it: the columns' own defaults, never a KeyError on close.
 _COLUMN_DEFAULTS: dict[str, Any] = {
@@ -88,12 +97,14 @@ _COLUMN_DEFAULTS: dict[str, Any] = {
     "budget_usd": 0.0,
     "budget_seconds": 0,
     "used_versions": [],
+    "summary": "",
+    "requirements": "[]",
 }
 _SYNC_INSERT = {"async_insert": 0, "wait_for_async_insert": 1}
 
 
 def run_row(row: RunLedgerRow) -> dict[str, Any]:
-    """Every agent_runs column of `row`, the grade, budget and `used_versions` columns defaulted."""
+    """Every agent_runs column of `row`, those of `_COLUMN_DEFAULTS` defaulted."""
     cols: dict[str, Any] = dict(row)
     out = {c: cols[c] if c in cols else _COLUMN_DEFAULTS[c] for c in RUN_COLUMNS}
     if "version" in cols:
@@ -102,17 +113,25 @@ def run_row(row: RunLedgerRow) -> dict[str, Any]:
 
 
 async def fetch_run(
-    ch: Any, org: str, ns: str, run_id: str, *, version: int | None = None
+    ch: Any,
+    org: str,
+    ns: str,
+    run_id: str,
+    *,
+    version: int | None = None,
+    versioned: bool = False,
 ) -> RunLedgerRow | None:
-    """The run's row; with `version`, only while that is still its newest version."""
+    """The run's row; with `version`, only while that is still its newest version. With
+    `versioned` the row carries its `version`, for a write that takes the one above it."""
     params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
     unchanged = ""
     if version is not None:
         unchanged = "AND version = {version:UInt64}"
         params["version"] = version
+    columns = f"{_RUN_SELECT}, version" if versioned else _RUN_SELECT
     row: RunLedgerRow | None = await ch.query_one(
         f"""
-        SELECT {_RUN_SELECT}
+        SELECT {columns}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{rid:String}}
           {unchanged}
@@ -162,6 +181,52 @@ async def runs_by_id(
             {"org": org, "nss": list(namespaces), "key": key, "ids": list(run_ids)},
             "ids",
         )
+
+
+# What `run_heads` reads of each run by default: its head, the goal cut to 200
+# characters, the working directory its client recorded, and its summary and
+# requirements as stored. A caller that may serve no free text passes its own list.
+RUN_HEAD_COLUMNS: tuple[str, ...] = (
+    "namespace",
+    "run_id",
+    "agent",
+    "toString(status) AS status",
+    "substringUTF8(goal, 1, 200) AS goal_head",
+    "started_at",
+    "completed_at",
+    "environment",
+    "JSONExtractString(metadata, 'cwd') AS cwd",
+    "requirements",
+    "summary",
+    "version",
+)
+
+
+async def run_heads(
+    ch: Any,
+    org: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    columns: Sequence[str] = RUN_HEAD_COLUMNS,
+    concurrency: int = 1,
+) -> list[dict[str, Any]]:
+    """`columns` of the row of each run `pairs` names as `(namespace, run_id)`, for those
+    the ledger holds, each pair in its own namespace of the org. The pairs are bound a
+    slice at a time, `concurrency` slices at once; a slice of one bound field holds fewer
+    pairs than the statement's LIMIT."""
+    return await query_all_sliced(
+        ch,
+        f"""
+        SELECT {", ".join(columns)}
+        FROM loom.agent_runs FINAL
+        PREWHERE org = {{org:String}}
+          AND (namespace, run_id) IN {{pairs:Array(Tuple(String, String))}}
+        LIMIT 10000
+        """,
+        {"org": org, "pairs": list(pairs)},
+        "pairs",
+        concurrency=concurrency,
+    )
 
 
 # ---------------------------------------------------------------- run id claims
@@ -409,7 +474,7 @@ async def list_runs(
     clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
-        SELECT {_RUN_SELECT}
+        SELECT {_LISTED_SELECT}
         FROM loom.agent_runs FINAL
         WHERE {" AND ".join(clauses)}
         ORDER BY {order}
@@ -567,7 +632,7 @@ async def active_runs_by_id(ch: Any, org: str, run_id: str) -> list[RunLedgerRow
     one per namespace when the subject's tokens default to different ones."""
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
-        SELECT {_RUN_SELECT}
+        SELECT {_LISTED_SELECT}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND run_id = {{rid:String}} AND status = 'active'
           AND environment = 'mcp' AND match(run_id, '^mcp-[0-9a-f]{{40}}$')
@@ -1004,6 +1069,7 @@ __all__ = [
     "RECEIPT_PAIRS",
     "SERVED_RUNS",
     "RUN_COLUMNS",
+    "RUN_HEAD_COLUMNS",
     "RUN_TEXT_MATCH",
     "count_runs",
     "fetch_run",
@@ -1019,6 +1085,7 @@ __all__ = [
     "request_label",
     "run_label",
     "run_cost",
+    "run_heads",
     "run_row",
     "runs_by_id",
     "runs_served",
