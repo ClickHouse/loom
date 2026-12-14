@@ -8,6 +8,7 @@ rule the slices end on. An entry in any other stage keeps the stage its writer s
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -128,3 +129,32 @@ def test_the_coverage_is_read_with_sequential_consistency(
     store.chunk_embed_coverage = _embed_coverage
     assert _backfill() == 0
     assert seen == [True]
+
+
+@pytest.mark.parametrize(("embedded", "stage"), [(10, "ready"), (0, "embedding")])
+def test_a_worker_pass_settles_the_stage_a_failed_coverage_read_left_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, embedded: int, stage: str
+) -> None:
+    from server.code.app.index.bootstrap import maybe_finish_embedding
+    from tests.unit.code_fixtures import repo_config
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "queued"
+    reads = 0
+
+    async def _embed_coverage(_org: str, _ns: str) -> tuple[int, int]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise RuntimeError("replica unavailable")
+        return 10, embedded
+
+    store.chunk_embed_coverage = _embed_coverage
+    with pytest.raises(RuntimeError, match="replica unavailable"):
+        _backfill()
+    assert store.state["git_head"] == "f" * 40
+    assert store.state[STAGE_KEY] == "queued"
+
+    cfg = repo_config(org="acme", namespace="code-x", git_dir="/nowhere.git", path_prefixes=())
+    assert asyncio.run(maybe_finish_embedding(cfg, store)) == stage
+    assert store.state[STAGE_KEY] == stage
