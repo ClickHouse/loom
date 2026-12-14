@@ -411,7 +411,8 @@ export function Audit() {
           if (live()) setError(e);
         });
     },
-    [identity.org, identity.namespace, isPlatformAdmin, reload, period, eventChip, actorKey],
+    // The key that clears the rows starts the read: one list decides both.
+    [readKey],
   );
 
   // 100 more, older than the last row shown; the rows already shown stay.
