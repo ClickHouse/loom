@@ -228,9 +228,10 @@ async def test_a_read_of_the_history_hands_the_stored_bytes() -> None:
         assert {key: row.value_text for key, row in rows.items()} == {
             key: stored[key] for key, _ in asked
         }, read
-        assert rows[("a", "-", "-", "as spelled")].value == json.loads(
-            '{"b":[1,2],"day":"2024-1-1","whole":1}'
-        ), read
+        # The value served beside the stored bytes is the stored text's object: a read
+        # serves the full persisted object verbatim, so nothing the JSON column renders
+        # away (the null and empty-object members, the whole float) is lost.
+        assert rows[("a", "-", "-", "as spelled")].value == json.loads(AS_SPELLED), read
     unnamed = await past_time.versions_naming(
         "o", "n", [(("a", "-", "-", "dates"), 0)], 9, scope=WHOLE_NAMESPACE, ch=ch
     )
