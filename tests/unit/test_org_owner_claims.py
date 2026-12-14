@@ -1090,25 +1090,32 @@ async def test_jit_and_an_idp_redeem_pass_a_name_holding_data_alike(
     assert cell_writes.admins == {("acme", f"{_base()}-2"): True}
 
 
-async def test_an_idp_redeem_walk_asks_jits_predicate_and_reads_the_registry_once(
+async def test_an_idp_redeem_walk_reads_the_registry_and_asks_holds_state_once(
     directory: _Directory,
     identities: _Accounts,
     names: _Names,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The walk reads a name's registry row once, then asks `jit.holds_state`, as JIT's
-    # walk does; only the check under the sign-up claims reads the registry again.
+    # The walk reads the name's registry row once and asks `jit.holds_state` once; only
+    # the check under the sign-up claims reads the name again.
     from server.auth import jit
 
+    read: list[tuple[str, str]] = []
     asked: list[tuple[str, str]] = []
+
+    async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
+        read.append((org, namespace))
+        return await identities.registry_row(org, namespace)
 
     async def holds(org: str, namespace: str) -> bool:
         asked.append((org, namespace))
         return await names.holds(org, namespace)
 
+    monkeypatch.setattr(jit, "registry_row", registry_row)
     monkeypatch.setattr(jit, "holds_state", holds)
     page = await _idp_redeem(directory)
     assert page.status_code == 200, page.body
+    assert read == [("acme", _base())]
     assert asked == [("acme", _base())]
     assert names.checked_under == [[("acme", _base(), "owner@x.com")]]
 
@@ -2082,6 +2089,9 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
     async def _no_row(*_a: Any) -> None:
         return None
 
+    async def _holds_nothing(*_a: Any) -> bool:
+        return False
+
     async def _row(org: str) -> dict[str, Any]:
         return {"version": 1, "cell": ""}
 
@@ -2098,6 +2108,7 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
         ("auth.org_owner_ungrant_failed", {"org": "acme", "namespace": "ann"})
     ]
     monkeypatch.setattr(jit, "registry_row", _no_row)
+    monkeypatch.setattr(jit, "holds_state", _holds_nothing)
     assert await jit.free_name("acme", "ann@x.com", "ann") == (jit.Name.FREE, "ann-2")
 
     monkeypatch.setattr(org_claims, "directory_row", _row)

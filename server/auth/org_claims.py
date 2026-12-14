@@ -14,7 +14,6 @@ deployment's one sign-in method: the platform identity provider under
 
 from __future__ import annotations
 
-import functools
 import html
 import logging
 import time
@@ -754,9 +753,8 @@ async def _redeem_for_email(
             "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    # JIT's walk, with its predicate, so both give the email the same name.
-    held = functools.partial(jit.holds_state, org)
-    walked, name = await jit.free_name(org, ident, jit.account_name(ident), held=held)
+    # JIT's walk, so both give the email the same name.
+    walked, name = await jit.free_name(org, ident, jit.account_name(ident))
     if walked is jit.Name.THEIRS:
         return _try_again(nothing_spent=True)  # as above, written since the accounts read
     if walked is jit.Name.NONE_FREE:
