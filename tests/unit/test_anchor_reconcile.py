@@ -225,7 +225,7 @@ async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     assert cur["rest_until"] == "2026-11-02T00:15:00.000+00:00"
     assert cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
     assert probes == [ORG]  # the fourth turn only probes
-    now = datetime(2026, 11, 2, 0, 14, 59)
+    now = datetime(2026, 11, 2, 0, 14, 59, 999_999)
     assert await anchor_reconcile._org(ORG, result, until=float("inf")) is False
     assert len(world["pages"]) == 3
     now = datetime(2026, 11, 2, 0, 15)
