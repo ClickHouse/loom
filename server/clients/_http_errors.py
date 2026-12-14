@@ -78,19 +78,32 @@ def _google_reason(resp: httpx.Response) -> str:
         return ""
 
 
+def _google_refused_key(resp: httpx.Response) -> bool:
+    """Gemini's 400 for a key it does not accept. Its own API names `API_KEY_INVALID` in the
+    body's ErrorInfo; its OpenAI-compatible endpoint sends no ErrorInfo, only the status
+    `INVALID_ARGUMENT` and a message asking for a valid API key."""
+    if _google_reason(resp) == "API_KEY_INVALID":
+        return True
+    try:
+        err = resp.json()["error"]
+        return err["status"] == "INVALID_ARGUMENT" and "valid API key" in str(err["message"])
+    except Exception:  # noqa: BLE001 — any other body names no key
+        return False
+
+
 def refused_credentials(exc: BaseException) -> str:
     """`HTTP <status> <error code>` when the provider refused the deployment's
     credentials, which every later call gets too until an operator fixes them; ''
     otherwise. A 403, a 401 outside the bearer mode, where a 401 makes the next
-    call read the workload token file again, or a 400 whose reason is
-    `API_KEY_INVALID`, Gemini's answer to a key it does not accept. Never the body's
+    call read the workload token file again, or Gemini's 400 for a key it does not
+    accept, from its own API or its OpenAI-compatible endpoint. Never the body's
     message, which can quote part of the key."""
     from server.llm import gateway
 
     if not isinstance(exc, httpx.HTTPStatusError):
         return ""
     status = exc.response.status_code
-    if status == 400 and _google_reason(exc.response) == "API_KEY_INVALID":
+    if status == 400 and _google_refused_key(exc.response):
         return "HTTP 400 API_KEY_INVALID"
     if status == 403 or (status == 401 and not gateway.bearing()):
         code = provider_error_code(exc)

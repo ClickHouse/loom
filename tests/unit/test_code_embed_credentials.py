@@ -39,11 +39,28 @@ def _gemini_bad_key() -> httpx.HTTPStatusError:
     )
 
 
+def _gemini_compatible_bad_key() -> httpx.HTTPStatusError:
+    """The answer of Gemini's OpenAI-compatible endpoint to a key it does not accept: a 400
+    with no ErrorInfo, only the status and a message asking for a valid key."""
+    request = httpx.Request("POST", "https://provider.test/v1beta/openai/embeddings")
+    body = {
+        "error": {
+            "code": 400,
+            "message": "Please pass a valid API key",
+            "status": "INVALID_ARGUMENT",
+        }
+    }
+    return httpx.HTTPStatusError(
+        "400 Bad Request", request=request, response=httpx.Response(400, request=request, json=body)
+    )
+
+
 def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> None:
     from server.clients._http_errors import refused_credentials, refused_key
 
-    assert refused_credentials(_gemini_bad_key()) == "HTTP 400 API_KEY_INVALID"
-    assert refused_key(_gemini_bad_key()) == "HTTP 400 API_KEY_INVALID"
+    for refused in (_gemini_bad_key(), _gemini_compatible_bad_key()):
+        assert refused_credentials(refused) == "HTTP 400 API_KEY_INVALID"
+        assert refused_key(refused) == "HTTP 400 API_KEY_INVALID"
     request = httpx.Request("POST", "https://provider.test/v1/embeddings")
     too_long = {"error": {"code": "context_length_exceeded", "message": "too long"}}
     other = httpx.HTTPStatusError(
@@ -55,6 +72,11 @@ def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> 
         "400", request=request, response=httpx.Response(400, request=request, json=quota)
     )
     assert refused_credentials(google_other) == ""  # only API_KEY_INVALID names the key
+    argument = {"error": {"code": 400, "message": "Invalid input", "status": "INVALID_ARGUMENT"}}
+    invalid_input = httpx.HTTPStatusError(
+        "400", request=request, response=httpx.Response(400, request=request, json=argument)
+    )
+    assert refused_credentials(invalid_input) == ""  # an argument the key did not cause
 
 
 class _Refusing:

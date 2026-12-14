@@ -13,7 +13,7 @@ stubs are hidden until filled.
 A row whose embed raises deterministically (content-policy, token limit)
 accrues `embed_attempts` and retries; after `max_attempts` it's poisoned
 (`embed_failed_at` set, skipped by the query filter) so one bad row can't
-stall the batch. A key the provider refuses (401, Gemini's 400 API_KEY_INVALID)
+stall the batch. A key the provider refuses (401, Gemini's 400 for a bad key)
 is not a row's failure: the identity's rows wait
 `inference_refusal_cooldown_seconds` with no attempt spent.
 """
