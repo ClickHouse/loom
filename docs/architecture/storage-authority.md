@@ -491,34 +491,38 @@ partition with `pg_repack` (`server/erasure/store/key_rewrite.py`). A page that 
 a key marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that
 deleted none, such as a repository's removal or a user with no Postgres row, rewrites
 nothing; one whose ledger row is missing rewrites. `pg_repack` copies the live rows to a
-new file while writes go on and takes the partition's exclusive lock twice, at its start
-to put its trigger on the partition and at the end to swap the files in. A key read
+new file while writes go on and takes the partition's exclusive lock three times: at its
+start to put its trigger on the partition, at the end to swap the files in and drop the
+trigger, and after the swap commits to drop its log table and the old file. A key read
 selects from every partition (the key's org comes from the row it is read beside, so the
-planner prunes none), so while either lock request waits, memory reads in every org of
-the cell wait behind it. `pg_repack` never cancels a session that holds the partition
-(`--no-kill-backend`) and asks for each lock for 1 to 2 s (`--wait-timeout=1`, which it
-counts in whole seconds), in requests of up to a second each. A lock it gives up at its
-start ends the run with exit 0 and nothing changed. One it gives up at the swap is asked
-for twice more, by its cleanup and at its exit, so reads wait through three such asks,
-and the run exits 1 with its trigger and tables left on the partition. The step compares
-the partition's file before and after each run, drops what a failed run left under the
-partition's exclusive lock (three tries of a second each), and runs `pg_repack` up to
-three times, one to four seconds apart, before it fails and the saga runs it again. What
-it could not drop waits for the partition's next rewrite. Only a copy that starts after
-the delete committed leaves the key out: the erasures waiting on one partition take
-turns under a session advisory lock, which each tries again every half second rather
-than waits for, since a session waiting for it would hold a transaction open that the
-holder's `pg_repack` waits on before its swap. One whose ask came before the start of
-the last finished rewrite (`loom.content_key_rewrites`) is served by it, so they share
-one. A rewrite cut off is interrupted and waited for, as only an interrupt makes
-`pg_repack` drop its trigger and tables; a run killed outright leaves them, copying
-every key a commit inserts, and the next rewrite drops them under the partition's lock
-before it starts, or fails while that run still holds `pg_repack`'s own lock on the
-partition. The step marks itself in the ledger row (`PG_ONLY_STEPS`), so a restore to a
-point before it runs it again, and a census that reopens a step that deletes keys
-reopens it too. An org's deletion deletes its keys after every table a sealed row lives
-in, then rewrites the partition. The ciphertext left in freed pages, the WAL and base
-backups is unreadable once the rewrite has run and the base backups and WAL archived
+planner prunes none), so while any of these lock requests waits, memory reads in every
+org of the cell wait behind it. `pg_repack` never cancels a session that holds the
+partition (`--no-kill-backend`) and asks for each lock for 1 to 2 s (`--wait-timeout=1`,
+which it counts in whole seconds), in requests of up to a second each. A lock it gives up
+at its start ends the run with exit 0 and nothing changed. One it gives up at the swap or
+the drop is asked for twice more, by its cleanup and at its exit, so reads wait through
+three such asks, and the run exits 1 with what it made left on the partition: its trigger
+and tables at the swap, its tables at the drop, where its copy table holds the old file.
+The step compares the partition's file before and after each run, whatever its exit code.
+A changed file means the rewrite ran: the step drops what the run left under the
+partition's exclusive lock (three tries of a second each), and fails if it cannot, as the
+old file still holds the erased keys. Unchanged, the step drops what the run left and
+runs `pg_repack` again, up to three runs one to four seconds apart, before it fails and
+the saga runs it again. What it could not drop waits for the partition's next rewrite.
+Only a copy that starts after the delete committed leaves the key out: the erasures
+waiting on one partition take turns under a session advisory lock, which each tries again
+every half second rather than waits for, since a session waiting for it would hold a
+transaction open that the holder's `pg_repack` waits on before its swap. One whose ask
+came before the start of the last finished rewrite (`loom.content_key_rewrites`) is
+served by it, so they share one. A rewrite cut off is interrupted and waited for, as only
+an interrupt makes `pg_repack` drop its trigger and tables; a run killed outright leaves
+them, copying every key a commit inserts, and the next rewrite drops them under the
+partition's lock before it starts, or fails while that run still holds `pg_repack`'s own
+lock on the partition. The step marks itself in the ledger row (`PG_ONLY_STEPS`), so a
+restore to a point before it runs it again, and a census that reopens a step that deletes
+keys reopens it too. An org's deletion deletes its keys after every table a sealed row
+lives in, then rewrites the partition. The ciphertext left in freed pages, the WAL and
+base backups is unreadable once the rewrite has run and the base backups and WAL archived
 before it have expired.
 
 A build before content keys stored every row plain, and the copy of a ClickHouse

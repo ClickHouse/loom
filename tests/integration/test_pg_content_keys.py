@@ -797,6 +797,52 @@ async def test_a_run_that_cannot_swap_exits_1_and_the_next_try_drops_what_it_lef
     assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
 
 
+async def test_a_run_that_cannot_drop_the_old_file_has_rewritten_the_partition(
+    conn: Any, dsn: str, admin: Any, repacking: None
+) -> None:
+    """A session queued behind the swap gets the partition as the swap commits, as key reads
+    do. Open through pg_repack's drop, its cleanup and its exit, it makes the run exit 1
+    with its log and copy tables left, the copy holding the old file. The new file shows
+    the rewrite ran: once the session ends the rewrite drops them, and runs no other
+    pg_repack."""
+    import asyncpg
+
+    from server.erasure.store import key_rewrite
+
+    part, oid = await _key_partition(conn)
+    before = await conn.fetchval(key_rewrite._FILENODE, part)
+    # An older transaction keeps pg_repack waiting before its swap, after its copy.
+    older = conn.transaction()
+    await older.start()
+    await conn.execute("SELECT txid_current()")
+    run = asyncio.ensure_future(key_rewrite.rewrite("o"))
+    await _until(lambda: _has_copy(admin, oid))
+    reader = await asyncpg.connect(dsn)
+    try:
+        held = reader.transaction()
+        await held.start()
+        # SHARE waits on the lock pg_repack holds from its start to its swap, so it is
+        # granted when the swap commits, before the drop asks.
+        queued = asyncio.ensure_future(reader.execute(f"LOCK TABLE {part} IN SHARE MODE"))
+        await _until(
+            lambda: _activity(admin, "wait_event_type = 'Lock' AND query LIKE '%IN SHARE MODE'")
+        )
+        await older.commit()
+        await asyncio.wait_for(queued, 30)
+        await _until(lambda: _not(_repack_running(admin)))
+        swapped = await conn.fetchval(key_rewrite._FILENODE, part)
+        assert swapped != before
+        assert sorted(await _left_on(admin, part, oid)) == [f"log_{oid}", f"table_{oid}"]
+        assert not run.done()
+        await held.commit()
+    finally:
+        await reader.close()
+    await asyncio.wait_for(run, 60)
+    assert await _left_on(admin, part, oid) == []
+    assert await conn.fetchval(key_rewrite._FILENODE, part) == swapped
+    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+
+
 async def _has_copy(admin: Any, oid: int) -> bool:
     return bool(await admin.fetchval("SELECT to_regclass($1) IS NOT NULL", f"repack.table_{oid}"))
 

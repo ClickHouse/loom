@@ -126,9 +126,10 @@ class _Session:
         self.recorded: list[tuple[Any, ...]] = []
         self.statements: list[str] = []
         # Whether a pg_repack still runs on the partition, what one left on it at each
-        # look, and how many tries of the partition's exclusive lock time out.
+        # look (nothing once the list runs out), and how many tries of the partition's
+        # exclusive lock time out.
         self.repacking = False
-        self.left: list[bool] = [False]
+        self.left: list[bool] = []
         self.locked = 0
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
@@ -149,7 +150,7 @@ class _Session:
             return True
         if sql == key_rewrite._LEFT_BEHIND:
             assert args == (700,)
-            return self.left.pop(0)
+            return self.left.pop(0) if self.left else False
         if "::regclass::oid" in sql:
             return 700
         if "content_key_rewrites" in sql:
@@ -301,7 +302,9 @@ def _runs(monkeypatch: pytest.MonkeyPatch, failures: list[str]) -> list[str]:
     return ran
 
 
-_SWAP_FAILED = "pg_repack exited 1: lock_exclusive failed in connection during cleanup"
+# How a run that gave up its swap or its drop lock ends: its cleanup cannot lock the table
+# either.
+_EXITED_1 = "pg_repack exited 1: lock_exclusive failed in connection during cleanup"
 
 
 async def test_a_rewrite_runs_pg_repack_again_until_it_rewrites_the_partition(
@@ -310,10 +313,10 @@ async def test_a_rewrite_runs_pg_repack_again_until_it_rewrites_the_partition(
     """A run that could not take its swap lock exits 1 and leaves its trigger and tables,
     which the next try drops first; one that gave up its first lock exits 0 and changes
     nothing. The third run swaps a new file in."""
-    session = _Session(None, [10, 10, 10, 10, 11])
+    session = _Session(None, [10, 10, 10, 10, 10, 11])
     session.left = [False, True, False]
     _on(monkeypatch, session)
-    ran = _runs(monkeypatch, [_SWAP_FAILED, "", ""])
+    ran = _runs(monkeypatch, [_EXITED_1, "", ""])
     await key_rewrite.rewrite("o")
     assert ran == ["loom.content_keys_7"] * 3
     assert session.dropped() == 1
@@ -326,15 +329,15 @@ async def test_a_rewrite_whose_runs_all_fail_drops_what_the_last_left_and_fails(
 ) -> None:
     """The trigger the last run left would copy every key write in the partition into
     its log table until the next rewrite: it goes before the partition's lock does."""
-    session = _Session(None, [10] * 3)
+    session = _Session(None, [10] * 6)
     session.left = [False, True, True, True]
     _on(monkeypatch, session)
-    ran = _runs(monkeypatch, [_SWAP_FAILED] * 3)
+    ran = _runs(monkeypatch, [_EXITED_1] * 3)
     with pytest.raises(
-        RuntimeError, match=f"loom.content_keys_7 was not rewritten in 3 tries: {_SWAP_FAILED}"
+        RuntimeError, match=f"loom.content_keys_7 was not rewritten in 3 tries: {_EXITED_1}"
     ):
         await key_rewrite.rewrite("o")
-    assert len(ran) == key_rewrite._REPACK_TRIES == 3
+    assert len(ran) == key_rewrite._REPACK_RUNS == 3
     assert session.dropped() == 3 and session.left == []
     assert session.recorded == []
 
@@ -353,6 +356,55 @@ async def test_a_run_that_gave_up_its_first_lock_is_tried_again_then_fails(
     assert session.dropped() == 0 and session.recorded == []
 
 
+async def test_a_run_that_swapped_in_and_could_not_drop_has_rewritten_the_partition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that queued behind the swap holds the partition when pg_repack comes to drop
+    the old file: it exits 1, its copy table holding the old file. The new file shows the
+    rewrite ran: what it left is dropped, and no other run starts."""
+    session = _Session(None, [10, 11])
+    session.left = [False, True]
+    _on(monkeypatch, session)
+    ran = _runs(monkeypatch, [_EXITED_1])
+    await key_rewrite.rewrite("o")
+    assert ran == ["loom.content_keys_7"]
+    assert session.dropped() == 1 and session.left == []
+    assert session.recorded == [(7, session.asked + timedelta(seconds=5))]
+
+
+async def test_a_swapped_in_run_whose_old_file_cannot_be_dropped_fails_the_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy table holds the erased keys' dead rows: the rewrite is not done, and not
+    recorded, until it is dropped."""
+    import asyncpg
+
+    session = _Session(None, [10, 11])
+    session.left = [False, True]
+    session.locked = key_rewrite._DROP_TRIES
+    _on(monkeypatch, session)
+    _runs(monkeypatch, [_EXITED_1])
+    with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+        await key_rewrite.rewrite("o")
+    assert session.dropped() == 0 and session.recorded == []
+
+
+async def test_a_last_drop_that_cannot_lock_still_fails_with_why_the_rewrite_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncpg
+
+    session = _Session(None, [10] * 6)
+    session.left = [False, False, False, True]
+    session.locked = key_rewrite._DROP_TRIES
+    _on(monkeypatch, session)
+    _runs(monkeypatch, [_EXITED_1] * 3)
+    with pytest.raises(RuntimeError, match=f"not rewritten in 3 tries: {_EXITED_1}") as e:
+        await key_rewrite.rewrite("o")
+    assert isinstance(e.value.__cause__, asyncpg.exceptions.LockNotAvailableError)
+    assert session.dropped() == 0 and session.recorded == []
+
+
 @pytest.mark.parametrize("locked", [1, 2, 3])
 async def test_a_drop_tries_the_partitions_lock_a_few_times(
     monkeypatch: pytest.MonkeyPatch, rewriting: list[str], locked: int
@@ -366,7 +418,7 @@ async def test_a_drop_tries_the_partitions_lock_a_few_times(
     session.left = [True]
     session.locked = locked
     _on(monkeypatch, session)
-    if locked < key_rewrite._REPACK_TRIES:
+    if locked < key_rewrite._DROP_TRIES:
         await key_rewrite.rewrite("o")
         assert session.dropped() == 1 and rewriting == ["loom.content_keys_7"]
     else:
@@ -374,7 +426,9 @@ async def test_a_drop_tries_the_partitions_lock_a_few_times(
             await key_rewrite.rewrite("o")
         assert session.dropped() == 0 and rewriting == []
     assert session.statements.count("ROLLBACK") == locked
-    assert session.statements.count(key_rewrite._REPACK_UNLOCK) == 1
+    assert session.statements.count(key_rewrite._REPACK_UNLOCK) == session.statements.count(
+        key_rewrite._TRY_REPACK_LOCK
+    )
 
 
 def _fake_pg_repack(tmp_path: Path, code: int, *, body: str = "") -> Path:

@@ -9,12 +9,15 @@ starts after the delete committed leaves the key behind, so a caller waits for o
 the erasures waiting on one partition share the first rewrite that starts after them all
 (`loom.content_key_rewrites`).
 
-`pg_repack` gives up a lock it cannot take within `--wait-timeout` rather than cancel a
-session that holds the table. Given up at its start, it exits 0 having changed nothing;
-given up at its swap, it exits 1 and leaves its trigger and tables on the partition. So
-each run is checked by the partition's file, what a failed run left is dropped before
-the partition's lock goes, and a rewrite tries a few times before it raises: the erasure
-is not done until it has run.
+`pg_repack` takes the partition's exclusive lock three times: at its start, at its swap,
+and after the swap commits, to drop its log table and the old file. It gives up a lock it
+cannot take within `--wait-timeout` rather than cancel a session that holds the table.
+Given up at its start, it exits 0 having changed nothing; given up at its swap, it exits
+1 and leaves its trigger and tables on the partition, and given up at its drop, its
+tables, the copy holding the old file. So a run has rewritten the partition when the
+partition's file changed, whatever its exit code; what a run left is dropped before the
+partition's lock goes, and a rewrite tries a few times before it raises: the erasure is
+not done until it has run.
 """
 
 from __future__ import annotations
@@ -38,12 +41,16 @@ _LOCK_CLASS = 0x6C6B7277  # "lkrw"
 # not a setting: the pause between tries for the partition's lock, which is never waited for
 _LOCK_RETRY_S = 0.5
 # pg_repack's --wait-timeout, which it counts in whole seconds: it asks for a lock for 1 to
-# 2 s, every memory read in the cell queuing behind each request for up to a second, and a
-# run that cannot swap asks three times (the swap, its cleanup, its exit).
+# 2 s, every memory read in the cell queuing behind each request for up to a second. A run
+# asks three times (its start, its swap, its drop), and one that cannot take its swap or
+# drop lock asks twice more (its cleanup, its exit).
 # not a setting: the shortest ask pg_repack's whole seconds allow
 _REPACK_WAIT_S = 1
-# not a setting: the pg_repack runs, and the drops of what one left, a rewrite tries
-_REPACK_TRIES = 3
+# not a setting: the pg_repack runs a rewrite tries before it raises
+_REPACK_RUNS = 3
+# not a setting: the tries of the partition's exclusive lock, `_REPACK_WAIT_S` each, in one
+# drop of what a run left; a rewrite drops before each run and after its last
+_DROP_TRIES = 3
 # not a setting: the jittered pause before a retry, in seconds, for a reader to finish
 _REPACK_PAUSE_S = (1.0, 4.0)
 # not a setting: how long a cut-off pg_repack has to drop its trigger and tables
@@ -60,8 +67,9 @@ _TRY_REPACK_LOCK = "SELECT pg_try_advisory_lock(16185446, ($1::bigint - 21474836
 _REPACK_UNLOCK = "SELECT pg_advisory_unlock(16185446, ($1::bigint - 2147483648)::int)"
 
 # What a pg_repack of the table with oid $1 makes, and drops when it ends well or is
-# interrupted (SIGINT): a run killed outright, or one that could not take its swap lock,
-# leaves them.
+# interrupted (SIGINT): a run killed outright, or one that could not take its swap or drop
+# lock, leaves them. The swap drops the trigger, and repack.table_<oid> then holds the old
+# file.
 _LEFT_BEHIND = (
     "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = $1::oid "
     "AND tgname = 'repack_trigger') "
@@ -96,20 +104,26 @@ async def rewrite(org: str) -> None:
         if last is not None and last > asked:
             return  # a rewrite that started after the ask finished meanwhile
         oid = await conn.fetchval("SELECT $1::regclass::oid", table)
-        for attempt in range(1, _REPACK_TRIES + 1):
+        for attempt in range(1, _REPACK_RUNS + 1):
             await _drop_left_behind(conn, table, oid)
             started = await conn.fetchval("SELECT clock_timestamp()")
             before = await conn.fetchval(_FILENODE, table)
             failure = await _pg_repack(table)
-            if not failure:
-                if await conn.fetchval(_FILENODE, table) != before:
-                    break
-                failure = "pg_repack could not lock the table at its start"
-            log.warning("content keys: try %d to rewrite %s failed: %s", attempt, table, failure)
-            if attempt == _REPACK_TRIES:
-                # What the last run left goes now, not at the partition's next rewrite.
+            if await conn.fetchval(_FILENODE, table) != before:
+                # Swapped in. A run that then could not take its drop lock exits 1, and its
+                # copy table holds the old file, the erased keys' dead rows with it.
                 await _drop_left_behind(conn, table, oid)
-                raise RuntimeError(f"{table} was not rewritten in {attempt} tries: {failure}")
+                break
+            failure = failure or "pg_repack could not lock the table at its start"
+            log.warning("content keys: try %d to rewrite %s failed: %s", attempt, table, failure)
+            if attempt == _REPACK_RUNS:
+                failed = RuntimeError(f"{table} was not rewritten in {attempt} tries: {failure}")
+                # What the last run left goes now, not at the partition's next rewrite.
+                try:
+                    await _drop_left_behind(conn, table, oid)
+                except Exception as e:  # the step fails with why the rewrite did
+                    raise failed from e
+                raise failed
             await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
         await conn.execute(
             "INSERT INTO loom.content_key_rewrites (part, started_at) VALUES ($1, $2) "
@@ -133,7 +147,7 @@ async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:
     try:
         if not await conn.fetchval(_LEFT_BEHIND, oid):
             return
-        for attempt in range(1, _REPACK_TRIES + 1):
+        for attempt in range(1, _DROP_TRIES + 1):
             try:
                 async with conn.transaction():
                     # The table first, as pg_repack's cleanup does: a write holds it and
@@ -146,7 +160,7 @@ async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:
                 log.warning("content keys: dropped what a failed pg_repack of %s left", table)
                 return
             except asyncpg.exceptions.LockNotAvailableError:
-                if attempt == _REPACK_TRIES:
+                if attempt == _DROP_TRIES:
                     raise
             await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
     finally:
