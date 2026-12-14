@@ -527,7 +527,7 @@ def test_a_schema_without_the_credits_table_still_credits(events) -> None:
 
 
 def test_a_full_page_moves_the_watermark_to_the_second_before_its_last_write(
-    events, monkeypatch
+    events, monkeypatch, caplog
 ) -> None:
     monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
     ch = StubCH()
@@ -542,6 +542,7 @@ def test_a_full_page_moves_the_watermark_to_the_second_before_its_last_write(
     asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     # The last write's second may hold more pairs than the page took.
     assert usage_fold.current_acted_watermark() == T0 - timedelta(hours=4, seconds=1)
+    assert "MAX_ROWS_PER_PASS" not in caplog.text  # a page of two seconds loses nothing
 
 
 # Fails when a full page holds the watermark at its last write less the write lag: a page
@@ -589,6 +590,28 @@ def test_a_full_page_within_one_second_moves_the_watermark_past_it(
     asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     assert usage_fold.current_acted_watermark() == second
     assert "raise LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS" in caplog.text
+
+
+# Fails when every page that one second fills warns: while the write lag still holds the
+# watermark back, the page is read again and nothing is lost yet.
+def test_a_one_second_page_warns_only_when_the_watermark_passes_its_second(
+    events, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
+    lag = timedelta(seconds=usage_fold.ACTED_WRITE_LAG_SECONDS)
+    ch = StubCH()
+    ch.query_one_returns.append({"last": T0.replace(tzinfo=None)})  # the watermark: T0 - lag
+    second = T0 - lag + timedelta(seconds=1)
+    rows = [_acted_row("k1", at=second), _acted_row("k2", at=second)]
+    ch.query_all_returns.append(rows)
+    ch.query_all_returns.append(_id_rows("k1", "k2"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert usage_fold.current_acted_watermark() == T0 - lag
+    assert "MAX_ROWS_PER_PASS" not in caplog.text
+    ch.query_all_returns.append(rows)
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0 + timedelta(seconds=1)))
+    assert usage_fold.current_acted_watermark() == second
+    assert caplog.text.count("MAX_ROWS_PER_PASS") == 1
 
 
 def test_a_full_page_with_a_failed_org_holds_the_watermark_for_its_retry(

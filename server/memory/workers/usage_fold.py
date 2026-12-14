@@ -990,7 +990,8 @@ async def acted_pass(
     ids_by_org = await _lookup_org_ids(ch, new_pairs, pass_budget_s)
     # An org's pairs without ids stay unmarked for the next pass, which re-reads only past
     # the new watermark: ACTED_WRITE_LAG_SECONDS back, or a full page's last second if that
-    # is earlier, or nothing of a page that one second fills. Its older pairs are lost.
+    # is earlier, or, once a page that one second fills is ACTED_WRITE_LAG_SECONDS old,
+    # nothing of it. Its older pairs are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
     # The marks are read after the lookups, so they also hold what a leader overlapping
     # this one marked meanwhile: those credits are its own.
@@ -1008,17 +1009,18 @@ async def acted_pass(
         )
     lagged = now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
     if len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass:
-        # Every pair before the last write's second is on the page; that second may be cut,
-        # and a page that one second fills moves past it, leaving its rest uncredited.
+        # Every pair before the last write's second is on the page; that second may be cut.
+        # A page that one second fills moves past it once that second is
+        # ACTED_WRITE_LAG_SECONDS old, leaving any more of its pairs uncredited.
         last_write = max(_utc(r.get("first_write")) for r in rows)
         cut = last_write - timedelta(seconds=1)
         lagged = min(lagged, cut if cut > since else last_write)
         if lagged == last_write:
             log.warning(
-                "usage fold: more acted pairs in the second at %s than one page of %d; the rest "
-                "go uncredited (raise LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS)",
-                last_write.isoformat(),
+                "usage fold: a page of %d acted pairs all from the second at %s; any more in "
+                "that second go uncredited (raise LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS)",
                 settings.memory_usage_fold_acted_max_rows_per_pass,
+                last_write.isoformat(),
             )
     _acted_watermark = max(since, lagged)
     _acted_recent = seen_now
