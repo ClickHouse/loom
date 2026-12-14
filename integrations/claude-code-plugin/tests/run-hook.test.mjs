@@ -8,10 +8,12 @@ import {
   lastAssistantText,
   markedBegin,
   readRecalledStash,
+  readRunState,
   retainFor,
   runIdFor,
   servedMemoryKeys,
   statusFor,
+  writeRunBegun,
 } from "../lib/run-hook.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -204,4 +206,43 @@ test("the SessionEnd re-ask is withheld while off", () => {
   assert.equal(reasked.user_request, "");
   assert.ok(offAllows("run.begin", reasked));
   assert.equal(markedBegin(kept, null), kept);
+});
+
+test("a begin names the checkout's repository and keeps presence off", () => {
+  const repo = { canonical: "github.com/acme/api", id: "e1dcaa3496", slug: "acme/api" };
+  const b = beginBody({ ...scope, repo }, { session_id: "s1" }, "fix the parser");
+  assert.equal(b.repo, "github.com/acme/api");
+  // A begin that leaves presence out publishes the run beyond its namespace.
+  assert.equal(b.presence, "off");
+  assert.equal(beginBody(scope, { session_id: "s1" }, "fix the parser").repo, "");
+});
+
+test("an off session's begin withholds the checkout and keeps presence off", () => {
+  const kept = {
+    ...beginBody(scope, { session_id: "s1" }, "fix the parser"),
+    presence: "on",
+    branch: "fix/parser",
+    head_sha: "a".repeat(40),
+    base_commit: "b".repeat(40),
+  };
+  const off = markedBegin(kept, offNow);
+  assert.equal(off.presence, "off");
+  for (const key of ["branch", "head_sha", "base_commit"]) assert.equal(key in off, false, key);
+  assert.ok(offAllows("run.begin", off));
+  assert.equal(offAllows("run.begin", { ...off, branch: "fix/parser" }), false);
+  assert.equal(offAllows("run.begin", { ...off, presence: "on" }), false);
+  // A session that was off and is on again sends its checkout.
+  assert.equal(markedBegin(kept, wasOff).branch, "fix/parser");
+});
+
+test("the run's state keeps the commit its begin started from, when it is a full commit id", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-run-begun-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const sha = "c".repeat(40);
+  writeRunBegun("s1", "cc-s1", { tmp, startHead: sha });
+  assert.equal(readRunState("s1", tmp).start_head, sha);
+  for (const bad of ["", "HEAD", "c".repeat(39), "--upload-pack=x", undefined]) {
+    writeRunBegun("s2", "cc-s2", { tmp, startHead: bad });
+    assert.equal("start_head" in readRunState("s2", tmp), false, String(bad));
+  }
 });

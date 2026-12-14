@@ -49,7 +49,9 @@ What you get once it is installed:
 ## Data handling
 
 The hooks send prompts, tool inputs and outputs, file paths, repository identity,
-session summaries and outlines of uncommitted diffs to the configured Loom server.
+the run's live state (branch, `HEAD` and merge base, the turn, a permission wait and
+the last action in a few words), session summaries and outlines of uncommitted diffs
+to the configured Loom server.
 The server can keep conversation turns, extract memories from the session's turns,
 which reach it in windows of up to 200, and pass text to the providers its operator
 configures. Users whose grants allow them to read a stored row, and the server's
@@ -131,6 +133,9 @@ prompt already carries Loom's answer; it does not change the block.
 | `transcript_path` may be null, or point at a file in Codex's own shape                                         | The hooks keep a **turn journal**: `loom-run` records each prompt, `loom-conversation` records each reply from `last_assistant_message` at `Stop`; the working-memory note, the run's final text, the conversation plane and the session memory read it. |
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                              |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                   |
+| No launcher                                                                                                    | `loom-run` reports the run's live state (`run.progress`) from its hook at each prompt, at `Stop`, at `PermissionRequest` (Codex 0.122 or later) and at `Interrupt` (0.150 or later), waiting at most 700 ms; `loom-capture` reports after a tool call.   |
+| No `AskUserQuestion` tool and no notification event                                                            | No wait on a question asked in the session and no idle prompt is reported. An older Codex ignores the events it does not know.                                                                                                                           |
+| MCP calls carry no session                                                                                     | SessionStart's primer tells the agent its run's id (`cx-<session_id>`) to pass where a Loom op asks for one; Claude Code's entry sends it in `X-Loom-Run-Id`.                                                                                            |
 | Hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows                                               | Each hook starts through `bin/loom-node`, which finds Node 18+ when PATH has none; on Windows `commandWindows` runs `node` from the system PATH; it needs Codex 0.131 or later, as an earlier build runs the `sh` command through `cmd.exe` and fails.   |
 | No install-time option                                                                                         | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks (the Claude Code README, Modes); the bundled MCP entry lists the same tools in every mode.                                                                                                 |
 | Run ids                                                                                                        | `cx-<session_id>` (Claude Code: `cc-<session_id>`); session memories carry `source:codex`; hook-written rows default to agent `codex`.                                                                                                                   |

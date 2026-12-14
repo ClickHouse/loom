@@ -1,0 +1,9 @@
+{
+  "session_id": "019a-cx01",
+  "turn_id": "turn-7",
+  "transcript_path": null,
+  "cwd": "{cwd}",
+  "hook_event_name": "Interrupt",
+  "model": "{model}",
+  "permission_mode": "default"
+}

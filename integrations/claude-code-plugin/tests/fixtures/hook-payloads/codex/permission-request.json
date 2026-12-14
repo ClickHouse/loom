@@ -1,0 +1,11 @@
+{
+  "session_id": "019a-cx01",
+  "turn_id": "turn-7",
+  "transcript_path": null,
+  "cwd": "{cwd}",
+  "hook_event_name": "PermissionRequest",
+  "model": "{model}",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_input": { "command": "rm -rf build" }
+}

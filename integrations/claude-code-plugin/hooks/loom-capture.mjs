@@ -12,6 +12,9 @@
 //   PreCompact         → crystallize the session before context is dropped
 //   Stop / SessionEnd  → crystallize the finished session
 //
+// After a tool call it also reports the run's live state when a report is
+// due (run.progress: the last action, a wait cleared, the turn reopened).
+//
 // Captures land via Loom's `observe.record` wire op (episodic plane,
 // zero-token heuristic typing). Crystallization triggers `observe.crystallize`,
 // which runs Loom's deferred extraction/embedding/conflict path server-side.
@@ -57,6 +60,7 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -420,6 +424,16 @@ async function main() {
   const event = (process.argv[2] || "").trim();
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
+  const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
+  // The run's live state first, also off the record, where only the wait it
+  // clears or the turn it reopens is sent (lib/run-progress.mjs).
+  if (afterTool && planeEnabled("ledger") && runLedgerEnabled()) {
+    try {
+      await afterToolProgress(resolvedEvent, payload);
+    } catch {
+      /* a lost report heals at the next one */
+    }
+  }
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
   // Off the record: no observation, no crystallize, no stash, no count, and
   // no post of the code hook's events, which wait for the idle sweep.
@@ -457,7 +471,6 @@ async function main() {
 
   const scope = resolveScope(payload.cwd);
   const opts = { token, serverUrl };
-  const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
 
   if (afterTool && planeEnabled("code")) {
     try {

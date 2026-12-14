@@ -20,6 +20,7 @@ import {
   hookToken,
   loadingHeader,
   repoDir,
+  runHeader,
 } from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
@@ -236,6 +237,8 @@ const BEARER = { Authorization: "Bearer env.tok" };
 const CODE_SCOPE = { "X-Loom-Code-Scope": "clickhouse/code-example-private" };
 // The session sessionHeaders publishes.
 const SESSION = { "X-Loom-Conversation-Id": "repo" };
+// The run the plugin's hooks open for that session.
+const RUN = { "X-Loom-Run-Id": "cc-repo" };
 
 test("memory mode carries X-Loom-Repo and the client, and no code scope", async () => {
   assert.deepEqual(await sessionHeaders(pluginEntry("memory")), {
@@ -243,20 +246,36 @@ test("memory mode carries X-Loom-Repo and the client, and no code scope", async 
     ...REPO_HEADER,
     ...CLIENT,
     ...SESSION,
+    ...RUN,
   });
 });
 
-test("the connection names its session unless LOOM_SHUNT_REPORT is off, and its client either way", async () => {
-  assert.deepEqual(await sessionHeaders(pluginEntry("code")), { ...BEARER, ...CODE_SCOPE, ...CLIENT, ...SESSION });
+test("the connection names its session unless LOOM_SHUNT_REPORT is off, and its client and run either way", async () => {
+  assert.deepEqual(await sessionHeaders(pluginEntry("code")), {
+    ...BEARER,
+    ...CODE_SCOPE,
+    ...CLIENT,
+    ...SESSION,
+    ...RUN,
+  });
   assert.deepEqual(await sessionHeaders(pluginEntry("code", { LOOM_SHUNT_REPORT: "off" })), {
     ...BEARER,
     ...CODE_SCOPE,
     ...CLIENT,
+    ...RUN,
   });
   // A session id the server would not store is not sent.
   assert.deepEqual(conversationHeader({ session: "bad id" }, {}), {});
   assert.deepEqual(conversationHeader({ session: "s-1" }, {}), { "X-Loom-Conversation-Id": "s-1" });
   assert.deepEqual(conversationHeader(null, {}), {});
+});
+
+test("Claude Code's entry names the session's run as the hooks open it; the fixed entry names none", () => {
+  assert.deepEqual(runHeader({ session: "s-1" }, { fixed: false }), { "X-Loom-Run-Id": "cc-s-1" });
+  assert.deepEqual(runHeader({ session: "bad id" }, { fixed: false }), {});
+  assert.deepEqual(runHeader(null, { fixed: false }), {});
+  // Codex's connection has no session context to name a run from.
+  assert.deepEqual(runHeader({ session: "s-1" }, { fixed: true }), {});
 });
 
 test("the helper names no branch and no lineage: it runs once per connection", async () => {
@@ -269,6 +288,7 @@ test("the helper names no branch and no lineage: it runs once per connection", a
     ...REPO_HEADER,
     ...CLIENT,
     ...SESSION,
+    ...RUN,
   });
 });
 
@@ -278,6 +298,7 @@ test("LOOM_MCP_CODE_SCOPE=false keeps X-Loom-Repo", async () => {
     ...REPO_HEADER,
     ...CLIENT,
     ...SESSION,
+    ...RUN,
   });
   // Both planes with the scope on: the code scope and the repository.
   assert.deepEqual(await sessionHeaders(pluginEntry()), {
@@ -286,13 +307,14 @@ test("LOOM_MCP_CODE_SCOPE=false keeps X-Loom-Repo", async () => {
     ...REPO_HEADER,
     ...CLIENT,
     ...SESSION,
+    ...RUN,
   });
 });
 
 test("code mode sends no X-Loom-Repo: its listing holds no memory tool", async () => {
   const env = pluginEntry("code");
   assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env }), "");
-  assert.deepEqual(await sessionHeaders(env), { ...BEARER, ...CODE_SCOPE, ...CLIENT, ...SESSION });
+  assert.deepEqual(await sessionHeaders(env), { ...BEARER, ...CODE_SCOPE, ...CLIENT, ...SESSION, ...RUN });
 });
 
 test("neither repository header without session context", async () => {

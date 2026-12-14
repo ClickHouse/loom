@@ -796,11 +796,13 @@ test("the Claude Code plugin's session in an indexed checkout hears one checkout
       /^Code index scope \(x\/y @ main\): pass namespace: "code-x" on EVERY loom_code_\* call[^\n]*\n\n# Loom code index: this repository is indexed/,
     );
     assert.match(text, /Use Loom first/);
+    // Codex's connection names no session, so its agent hears the run's id.
+    const runLine = other.client === "codex" ? String.raw`\n\n# Loom: this session's run id is cx-s1; [^\n]*` : "";
     assert.match(
       text,
       new RegExp(
         String.raw`\n\n# Loom memory primer: Repository x\/y — hook captures carry the tag \`repo:[0-9a-f]+\`; pass tags: \["repo:[0-9a-f]+"\] to loom_search[^\n]*` +
-          `${SWITCHES}\n\n# Loom: the Stop hook records this conversation[^\n]*\n$`,
+          `${SWITCHES}${runLine}\n\n# Loom: the Stop hook records this conversation[^\n]*\n$`,
       ),
     );
   }

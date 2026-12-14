@@ -77,7 +77,7 @@ test("every hook script names its plane, and HOOKS.md lists the same planes for 
 // turns them off.
 const CODE = ["code.hook_events", "code.impact", "code.index_status", "code.outline", "code.repos", "code.test_gate"];
 const POINTERS = ["code.search"];
-const LEDGER = ["cost.record_turns", "run.begin", "run.complete"];
+const LEDGER = ["cost.record_turns", "run.begin", "run.complete", "run.progress"];
 const MEMORY = [
   "collection.list",
   "context.pack",

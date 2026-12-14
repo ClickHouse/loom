@@ -94,6 +94,7 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
+import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
 import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
@@ -104,13 +105,19 @@ import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 /** The scripts each event records with, in the order they start. At
  *  SessionEnd loom-run reads the recalled-key stash before
  *  loom-session-memory removes it, and loom-working-memory writes the note
- *  only of a session that ended inside a turn just then, which no Stop wrote. */
+ *  only of a session that ended inside a turn just then, which no Stop wrote.
+ *  A permission prompt, a notification, an interrupt and a question asked in
+ *  the session only report the run's wait or turn (loom-run). */
 export const RECORDERS = {
   UserPromptSubmit: ["loom-run", "loom-namespace-health"],
+  PreToolUse: ["loom-run"],
+  PermissionRequest: ["loom-run"],
+  Notification: ["loom-run"],
+  Interrupt: ["loom-run"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
   PreCompact: ["loom-capture", "loom-working-memory", "loom-session-memory", "loom-session-brief", "loom-file-context"],
-  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory"],
+  Stop: ["loom-capture", "loom-conversation", "loom-usage", "loom-working-memory", "loom-session-memory", "loom-run"],
   SessionEnd: [
     "loom-capture",
     "loom-conversation",
@@ -122,13 +129,24 @@ export const RECORDERS = {
 };
 
 /** What a session off the record still records: the run's mark at a prompt
- *  and at its end (lib/off-record-gate.mjs lets nothing else out). At the end
- *  capture and session memory send nothing and remove the session's local
- *  state, as they do for a session on the record. */
+ *  and at its end, and its turn and wait (lib/off-record-gate.mjs lets
+ *  nothing else out): loom-capture reports after a tool call only the wait it
+ *  clears or the turn it reopens. At the end capture and session memory send
+ *  nothing and remove the session's local state, as they do for a session on
+ *  the record. */
 export const OFF_RECORDERS = {
   UserPromptSubmit: ["loom-run"],
+  PreToolUse: ["loom-run"],
+  PermissionRequest: ["loom-run"],
+  Notification: ["loom-run"],
+  Interrupt: ["loom-run"],
+  PostToolUse: ["loom-capture"],
+  PostToolUseFailure: ["loom-capture"],
+  Stop: ["loom-run"],
   SessionEnd: ["loom-capture", "loom-run", "loom-session-memory"],
 };
+// The events recorded only for the run's turn and wait (loom-run).
+const SIGNAL_ONLY = new Set(["PreToolUse", "PermissionRequest", "Notification", "Interrupt"]);
 const recordersFor = (event, off) => (off ? (OFF_RECORDERS[event] ?? []) : RECORDERS[event]);
 
 /** Whether `event`'s recording scripts run in the hook, which exits when they
@@ -250,12 +268,13 @@ function run(raw, names, payload, waits) {
   );
 }
 
-/** Whether `event`'s recording scripts have anything to record of `payload`.
- *  After a tool call the capture script is the one recorder, and it says
- *  (`recordsToolCall`); every other event has a script that always records
- *  (the ledger runs in every mode). */
-function records(event, payload) {
-  return RECORDERS[event].some((name) => name !== "loom-capture") || recordsToolCall(payload);
+/** Whether the scripts `names` record anything of `payload` at `event`. After
+ *  a tool call loom-capture records an observation (`recordsToolCall`, never
+ *  off the record) or a run report (`due`, the hook's one progressDue answer);
+ *  every other recorder always records (the ledger runs in every mode). */
+function records(event, payload, names, off, due) {
+  const afterTool = event === "PostToolUse" || event === "PostToolUseFailure";
+  return names.some((name) => name !== "loom-capture" || !afterTool || due || (!off && recordsToolCall(payload)));
 }
 
 /** One answer for the host from what each script answered, in their order,
@@ -310,7 +329,7 @@ async function hook(script, event, client) {
   const { off } = switched.view;
   const base = switched.stripped ?? payload;
   const sent = off ? { ...base, loom_off_record: true } : base;
-  const job = sent === payload ? raw : JSON.stringify(sent);
+  let job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
     // A prompt that is only a switch, or one whose `off-record` could be kept
     // nowhere while the session reads on: the person reads the answer, and
@@ -325,6 +344,7 @@ async function hook(script, event, client) {
   if (event === "SessionEnd") {
     if (planeEnabled("memory") && testReportOn()) (await import("../lib/test-cost.mjs")).settleRun(payload.session_id);
     endReport(payload.session_id);
+    endRunState(payload.session_id);
   }
   if (recordedInHook(event)) {
     // Left open, a stdin its host never closes would hold this process
@@ -362,11 +382,28 @@ async function hook(script, event, client) {
     (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
   }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
-  // anyway: renewing one is a request. An off session's copy runs only at a
-  // prompt and at the end, for the run's mark.
-  const copies = !off || event === "UserPromptSubmit" || event === "SessionEnd";
-  const copied = copies && records(event, sent) && (agentMode() || resolveToken());
-  if (copied) {
+  // anyway: renewing one is a request. An off session's copy runs only for the
+  // run's mark and its turn and wait (OFF_RECORDERS). Whether a tool call is
+  // due a run report is asked once: it decides both the copy and the stamp.
+  const copies = !off || Object.hasOwn(OFF_RECORDERS, event);
+  const ledger = planeEnabled("ledger") && runLedgerEnabled() && Boolean(payload.session_id);
+  const afterTool = event === "PostToolUse" || event === "PostToolUseFailure";
+  const due = ledger && afterTool && progressDue(event, sent, { off, turns: true });
+  const copied = copies && records(event, sent, recordersFor(event, off), off, due) && (agentMode() || resolveToken());
+  // The session's turn and wait are written here, in the process the host
+  // started, never in the copy: a copy that ran late would undo a newer
+  // event. The copy sends the stamped snapshot its job carries.
+  const signal =
+    copied && ledger
+      ? SIGNAL_EVENTS.has(event)
+        ? noteSignal(event, payload, { turns: true })
+        : due && claimSend(payload.session_id, { turns: true })
+      : null;
+  if (signal) job = JSON.stringify({ ...JSON.parse(job), loom_run_signal: snapshotOf(signal) });
+  // An event recorded only for the run's turn and wait that changed neither
+  // (a permission notification after the PermissionRequest that noted it)
+  // leaves its one recorder nothing to send.
+  if (copied && (signal || !SIGNAL_ONLY.has(event))) {
     if (event === "UserPromptSubmit") keepBegin(sent, switched.view);
     spawnDetached([script, event, client || "-"], job, { kind: `record-${event}` });
   }

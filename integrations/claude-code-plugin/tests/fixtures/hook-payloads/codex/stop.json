@@ -1,0 +1,11 @@
+{
+  "session_id": "019a-cx01",
+  "turn_id": "turn-7",
+  "transcript_path": null,
+  "cwd": "{cwd}",
+  "hook_event_name": "Stop",
+  "model": "{model}",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "last_assistant_message": "Fixed the parser test. The suite passes."
+}
