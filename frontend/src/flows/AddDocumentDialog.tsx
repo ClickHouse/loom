@@ -591,7 +591,8 @@ export function AddDocumentDialog({
   const replaceLive = ({ sourceUri: uri, current }: WriteConflict) =>
     current ? () => void send(uri, overRevision(current.revision)) : undefined;
   const addAs = (uri: string) => {
-    setSourceUri(uri);
+    // The field names the free address only when the write goes to it: a job is said by the field.
+    if (!dateRefused()) setSourceUri(uri);
     void send(uri, CREATE_ONLY);
   };
   // The read of the revision a Replace is guarded by failed: nothing can be sent.

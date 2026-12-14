@@ -1041,6 +1041,8 @@ describe("AddDocumentDialog", () => {
       }
       expect(addKnowledge).toHaveBeenCalledTimes(1);
       expect(onAdded).not.toHaveBeenCalled();
+      // A refused press sent nothing to the free address, so the field does not name it.
+      expect(within(dialog).getByLabelText(/^Source URI/)).toHaveValue("notes/runbook.md");
       // The conflict is still said, and its way out sends the corrected day.
       fireEvent.change(date, { target: { value: "2026-03-01" } });
       await user.click(within(dialog).getByRole("button", { name: "Add as notes/runbook-2.md" }));
