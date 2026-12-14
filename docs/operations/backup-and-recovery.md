@@ -533,6 +533,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ([above](#connected-account-authority-after-a-restore));
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
+- after a Postgres restore, before any erasure runs again: copies back into Postgres the
+  refusal rows the captures of each erasure it lists recorded, and of each abandoned since
+  the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where
+  each capture page writes them. It reads every row of the erasure's scope, whatever its
+  time, and keeps a row Postgres holds. A capture run again reads only what ClickHouse still
+  holds, so without these rows the value of a memory written after the point and then erased
+  could be written again. If the copy fails, nothing else runs, and the reconcile exits 1. A
+  ClickHouse restore loses the twin rows written after its point, and nothing writes them
+  again: a memory written and erased after that point keeps its refusals in Postgres alone,
+  which a later Postgres restore to a point between the write and the erasure loses
+  ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
@@ -618,9 +629,9 @@ same way as that step
 
 An erasure's ledger row and its refusal sit in the stores the erasure wrote. Under the
 Postgres authority `loom reconcile` runs again an erasure the other store records as
-completed after the point. On a ClickHouse-only server and on Lite, a backup from
-before the erasure brings the scope back until `erasure.request` is sent again with the
-same scope.
+completed after the point, and after a Postgres restore copies its refusals back from
+ClickHouse first. On a ClickHouse-only server and on Lite, a backup from before the erasure
+brings the scope back until `erasure.request` is sent again with the same scope.
 
 ## The Postgres journal and a ClickHouse restore
 

@@ -31,6 +31,9 @@ describe("the page each mentor plane links to", () => {
     expect(planePage("claims", false)).toMatchObject({ view: "memories", page: "Memories" });
     // Typed records live on Settings' Structure tab.
     expect(planePage("records", false)).toMatchObject({ view: "setup", query: { tab: "structure" } });
+    // Skills and Tasks are pages every reader of the namespace opens.
+    expect(planePage("skills", false)).toMatchObject({ view: "skills", page: "Skills" });
+    expect(planePage("tasks", false)).toMatchObject({ view: "tasks", page: "Tasks" });
     expect(planePage("scratchpad", true)).toBeNull();
     expect(planePage("a later plane", true)).toBeNull();
     expect(planePage(null, true)).toBeNull();

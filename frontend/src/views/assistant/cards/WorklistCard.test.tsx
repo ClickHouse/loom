@@ -989,7 +989,7 @@ describe("Assistant: the worklist card", () => {
     await userEvent.click(
       within(config).getByRole("button", { name: "Open Setup > Config of docs/setup.md in the Library" }),
     );
-    expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", "m-cfg");
+    expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", { mark: "m-cfg" });
     expect(await axeViolations(card)).toEqual([]);
   });
 

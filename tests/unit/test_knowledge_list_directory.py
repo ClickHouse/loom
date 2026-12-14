@@ -262,7 +262,7 @@ _LIST_STATEMENT = (
     "               JSONExtractString(metadata, 'repo_path') AS repo_path,\n"
     "               title, description, ingested_at, dated_at, blob_path, blob_size,\n"
     "               toString(blob_content_type) AS blob_content_type, original_filename,\n"
-    "               content_preview, version, content_sha256\n"
+    "               content_preview, hidden_json, version, content_sha256\n"
     "        FROM loom.documents FINAL\n"
     "        WHERE org = {org:String} AND namespace IN {ns:Array(String)}\n"
     "               AND hasAll(arrayMap(t -> lowerUTF8(t), tags), arrayMap(t -> lowerUTF8(t), "

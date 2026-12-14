@@ -82,6 +82,7 @@ async def get(
 ) -> CheckedDocument | None:
     """Admit metadata before text, then retain only an unchanged, freshly admitted copy.
     `copy`, a (mirror, source URI) pair, reads that copy alone."""
+    # served: hidden_text.served
     pairs = sorted(
         (mirror, source_uri + "#" + source)
         for (mirror, source), original in plan.discovery_sources.items()

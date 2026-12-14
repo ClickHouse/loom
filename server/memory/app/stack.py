@@ -20,12 +20,14 @@ from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
+from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
 from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
+from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.event_refs import EventFlag
@@ -71,21 +73,28 @@ async def recall_guidance_for_rows(
     org: str, rows: list[dict[str, Any]], *, procedure_statuses: list[str] | None = None
 ) -> list[UseGuidance]:
     """Project guidance from the authorized revisions whose bodies supply recall. Reads
-    no event: for procedures, which are never out of date by one."""
-    guidance, _ = await _recall_guidance(org, rows, procedure_statuses, _no_event_flags(rows))
+    no event and no upstream note: for procedures, which are never out of date by one."""
+    guidance, _, _ = await _recall_guidance(org, rows, procedure_statuses, _none(rows), _none(rows))
     return guidance
 
 
 async def recall_guidance_with_events(
     org: str, rows: list[dict[str, Any]]
-) -> tuple[list[UseGuidance], list[EventFlag | None]]:
-    """`recall_guidance_for_rows`, and the event flag of each row that is out of date
-    (`guidance_event_flags`), aligned with `rows`."""
-    return await _recall_guidance(org, rows, None, guidance_event_flags(org, rows))
+) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+    """`recall_guidance_for_rows`, the event flag of each row that is out of date
+    (`guidance_event_flags`) and the newest change of each row a memory it rests on
+    changed (`upstream.row_flags`), aligned with `rows`."""
+    return await _recall_guidance(
+        org,
+        rows,
+        None,
+        guidance_event_flags(org, rows),
+        row_flags(org, rows, op="memory.stack"),
+    )
 
 
-async def _no_event_flags(rows: list[dict[str, Any]]) -> list[EventFlag | None]:
-    """The event flags of a read that asks for none."""
+async def _none(rows: list[dict[str, Any]]) -> list[Any]:
+    """The event flags or upstream notes of a read that asks for none."""
     return [None] * len(rows)
 
 
@@ -94,15 +103,20 @@ async def _recall_guidance(
     rows: list[dict[str, Any]],
     procedure_statuses: list[str] | None,
     event_read: Awaitable[list[EventFlag | None]],
-) -> tuple[list[UseGuidance], list[EventFlag | None]]:
-    code_states, source_states, flags = await asyncio.gather(
-        guidance_code_states(org, rows), guidance_source_states(org, rows), event_read
+    upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
+) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+    code_states, source_states, flags, upstream = await asyncio.gather(
+        guidance_code_states(org, rows),
+        guidance_source_states(org, rows),
+        event_read,
+        upstream_read,
     )
     statuses = (
         procedure_statuses
         if procedure_statuses is not None
         else [procedure_status_for_row(row) for row in rows]
     )
+    notes = [u or ("not_applicable", None) for u in upstream]
     guidance = [
         guidance_for_row(
             row,
@@ -110,12 +124,13 @@ async def _recall_guidance(
             source_state=source,
             procedure_status=status,
             event_state="closed" if flag else "not_applicable",
+            upstream_state=note[0],
         )
-        for row, code, source, status, flag in zip(
-            rows, code_states, source_states, statuses, flags, strict=True
+        for row, code, source, status, flag, note in zip(
+            rows, code_states, source_states, statuses, flags, notes, strict=True
         )
     ]
-    return guidance, flags
+    return guidance, flags, [note[1] for note in notes]
 
 
 @dataclass
@@ -234,8 +249,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
     fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
-    guidance, flags = await recall_guidance_with_events(input.org, pinned_rows)
-    for r, use_guidance, flag in zip(pinned_rows, guidance, flags, strict=True):
+    guidance, flags, upstream = await recall_guidance_with_events(input.org, pinned_rows)
+    for r, use_guidance, flag, changed in zip(pinned_rows, guidance, flags, upstream, strict=True):
         # A pin decides an undecided row: its idea prints the option alone.
         val = _served_value(r.get("value"))
         cost = _est_tokens(val)
@@ -255,6 +270,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             event=flag,
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
+        entry._upstream_change = changed
         fill.add(entry)
 
 
@@ -318,8 +334,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     recent_rows, dropped = await current_file_rows(input.org, recent_rows)
     fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
-    guidance, flags = await recall_guidance_with_events(input.org, recent_rows)
-    for r, use_guidance, flag in zip(recent_rows, guidance, flags, strict=True):
+    guidance, flags, upstream = await recall_guidance_with_events(input.org, recent_rows)
+    for r, use_guidance, flag, changed in zip(recent_rows, guidance, flags, upstream, strict=True):
         if r["memory_key"] in pinned_keys:
             continue
         val = _served_value(r.get("value"))
@@ -341,6 +357,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             event=flag,
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
+        entry._upstream_change = changed
         fill.add(entry)
     return most_recent_excerpt
 

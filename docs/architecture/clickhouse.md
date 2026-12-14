@@ -36,7 +36,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                                          |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                                        |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_decisions`, `entity_communities`, `operator_edges`            | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
@@ -1776,7 +1776,9 @@ rankings hold the same candidates. A query token longer than 128 bytes has no po
 and both rankings drop it. Retired versions are left out by
 `version_id NOT IN (SELECT version_id FROM chunk_supersessions …)` over the namespaces'
 retirements under the request's model, 8 bytes a retired version. `shared_only` is the
-posting's `shared` flag. Any other filter of the request (tags, a source prefix, dates,
+posting's `shared` flag, and a search without `include_hidden` reads only postings whose
+`hidden` flag is 0, so a chunk whose text the original hid takes no place of the ranked
+ids. Any other filter of the request (tags, a source prefix, dates,
 a source whose copies are withheld) is a key set inside the statement:
 `(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
 chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
@@ -1916,7 +1918,8 @@ list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its co
 and text, split and lower-cased as the ranking splits them
 (`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
 carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`) and `shared`, 1 when the chunk's `user_id` is `-`. The chunk row
+any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
 carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
 term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
 user's postings without `chunks`, and says that the chunk's postings exist. The columns

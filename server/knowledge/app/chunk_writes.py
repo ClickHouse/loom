@@ -74,7 +74,8 @@ async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
         if not namespaces:
             continue
         index_rows += vector_index.index_rows(
-            (cast("dict[str, Any]", r) for r in rows if r["org"] == org),
+            # A hidden chunk takes no index row (`vector_index._INDEXABLE`).
+            (cast("dict[str, Any]", r) for r in rows if r["org"] == org and not r.get("hidden")),
             namespaces=namespaces,
             model=get_embedder().model_name,
             width=await index_state.index_width(DOCUMENT_INDEX, org),

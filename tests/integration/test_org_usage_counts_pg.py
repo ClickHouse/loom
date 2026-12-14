@@ -340,7 +340,13 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
     assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"], deleted=True) == {"a", "b"}
 
     # An erasure removes the live head and the tombstoned one; only the live one counted.
+    # Its pages' refusal twin goes to ClickHouse, which this test does not reach.
     from server.erasure.store import steps_pg
+    from server.memory.store import refusals
 
+    async def _no_twin(ch: Any, rows: Any) -> None:
+        pass
+
+    monkeypatch.setattr(refusals, "insert_clickhouse", _no_twin)
     assert await steps_pg.delete_pg_memory_by_namespace("o", "ns") > 0
     assert await _sum("o", MEMORIES) == 0

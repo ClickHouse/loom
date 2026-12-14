@@ -12,7 +12,7 @@ move a whole deployment onto new hosts, see
 
 | Moves                                                                                                                                                             | Stays behind                                                                                                                                                                                                                                 |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Memory namespaces, with their settings, per-type settings, policies and guide                                                                                     | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                 |
+| Memory namespaces, with their settings, per-type settings, policies, guide and identity decisions                                                                 | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                 |
 | Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                              |
 | Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                        |
 | Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links, category assignments and entity types: the manifest counts them per namespace                                 |
@@ -20,7 +20,7 @@ move a whole deployment onto new hosts, see
 | Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                            |
 | Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                        |
 |                                                                                                                                                                   | A memory's earlier versions and its deleted memories: on the target, its history and a rollback start at the imported version                                                                                                                |
-|                                                                                                                                                                   | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
+|                                                                                                                                                                   | Embeddings, the alias map, the entity graph, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                  |
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
@@ -71,9 +71,11 @@ vector search once the worker's walk over every memory reaches them, one slice o
    With `--namespace`, the bundle carries that namespace's content, and the account rows
    its grants and owner name, so the plan can place them, each with its blacklist
    entries and single sign-on links. Those accounts' own content, their per-type
-   settings, policies and guide included, moves with a later export that selects them,
+   settings, policies, guide and identity decisions included, moves with a later export that selects them,
    which the target reads as the same landing. An org or namespace with nothing to
-   export refuses the export.
+   export refuses the export. The manifest names the bundle's format version, and an
+   import refuses a bundle of another: export with a build whose bundles the target's
+   build reads, such as the same release.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -242,10 +244,13 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   orgs landing in one target org may not bring the same name. In a target org that
   serves others, a namespace anyone in the source org could join at once lands with
   `join_policy: approval`, so a namespace admin approves each member of the target org
-  who asks. Its rows name their verifier and locker, and its policies and guide
-  revisions their writer, under the mapped subject, and no one where the map drops it.
-  Per-type settings, policies and the guide land with a created namespace only, from the
-  bundle that brings its content. Its grants land before its memories, so each write of
+  who asks. Its rows name their verifier and locker, its policies and guide revisions
+  their writer, and its identity decisions who made and who revoked each, under the
+  mapped subject, and no one where the map drops it. Per-type settings, policies, the
+  guide and identity decisions land with a created namespace only, from the bundle that
+  brings its content. The alias map, which the export leaves behind, is built again from
+  the names each written batch of memories carries, as their writes built it; the
+  one-time upgrade pass's entries do not move. Its grants land before its memories, so each write of
   memories reads the namespace's keys again just before it: a key someone writes there
   while the run goes on stays theirs.
 - **Merged namespaces.** `merge` writes into an existing namespace through
@@ -326,7 +331,10 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   of the target covers is not written until the suite holds passing results for its
   text: the receipt counts it as `documents_checks_required`, and the run goes on. A
   held copy does not take its address: a later copy of it, from another namespace
-  merged into the same target, is tried.
+  merged into the same target, is tried. A document keeps the passages its original
+  hid ([hidden text](../architecture/living-documents.md#hidden-text)), so agents on
+  the target read it without them, as on the source; a bundle exported before Loom
+  marked hidden text holds none.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.
@@ -382,8 +390,8 @@ and a map naming more than 10,000 orgs, counting those prefixes.
     token it already holds keeps its grants until it expires. For a landing an earlier
     run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
-  grants, owner and end users, and whoever verified or locked a memory or wrote a policy
-  or guide revision there; a merged one's end users, and its grant subjects when it
+  grants, owner and end users, and whoever verified or locked a memory, wrote a policy
+  or guide revision, or made or revoked an identity decision there; a merged one's end users, and its grant subjects when it
   carries its grants; none of a skipped one's. It also decides each end user a deletion
   refusal names: a point deletion's where its namespace needs its users, and a user
   erasure's in any case, since the erasure applies across the org, so a `--namespace`
@@ -435,7 +443,7 @@ its owners deleted or revoked on the target since stays so. Within an unfinished
 namespace, a run writes nothing the target holds already: no memory key (agent, user,
 session and key) the namespace has held, deleted ones included, so a fact someone wrote
 there before the rerun stays theirs, no document whose `source_uri` it has held, no
-setting, policy or single sign-on link it holds in any state, no guide revision where it
+setting, policy, identity decision or single sign-on link it holds in any state, no guide revision where it
 holds a guide (its highest revision is the guide), and no grant the person holds at that
 role or higher, or was revoked from. Under the Postgres memory authority, what the
 authority holds counts, its publication to ClickHouse owed or not. These rows live as

@@ -373,6 +373,10 @@ class _SearchHit(BaseModel):
     # With `known_as_of`: true when a restore recorded without the delete's time followed
     # the time asked, so the document may have been deleted then.
     restored_since: bool | None = None
+    # Hidden text
+    # Why the original hid this text: hidden_slide or hidden_sheet on any hit; a detected
+    # reason only with include_hidden. '' for none.
+    hidden: str = ""
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -506,6 +510,11 @@ class KnowledgeSearchInput(BaseModel):
             "each. Empty runs no live search."
         ),
     )
+    # Hidden text
+    # Also return text the original file hid (white text, hidden runs, invisible PDF
+    # text), each hit saying why. A person's token over HTTP only; refused to agents and
+    # over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("live_sources")
     @classmethod
@@ -549,7 +558,8 @@ class VectorIndexSkip(BaseModel):
     # `page_size` (the request asks for too many rows),
     # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
     # last ten minutes) or `failed` (a read of the index failed, timed out or came back
-    # short).
+    # short). A search with `include_hidden` reads hidden chunks, which no index holds:
+    # `filtered`.
     reason: str
 
 
@@ -784,6 +794,28 @@ class KnowledgeGetInput(BaseModel):
     # document's: never write a range back as the whole text. Not with `known_as_of` or
     # `revision` (PAST_TIME_UNSUPPORTED). None reads the whole text.
     lines: LineRange | None = None
+    # Hidden text
+    # Also return the passages the original hid, each listed in hidden_passages. A
+    # person's token over HTTP only; refused to agents and over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class HiddenPassageOut(BaseModel):
+    """A passage of the returned text that the original file hid."""
+
+    # The passage's hash.
+    passage_sha256: str
+    # Why the original hid it: `low_contrast`, `vanish`, `hidden_slide`, ...
+    reason: str
+    # What a read prints beside it: "[hidden in the original: white text]".
+    label: str
+    # Where a person finds it in the original: "paragraph 12", "page 3".
+    place: str
+    # Its offsets in `content`, in characters, end exclusive.
+    start: int
+    end: int
+    # True when default reads leave it out (a hidden slide or sheet is served, labelled).
+    excluded: bool
 
 
 class DocumentPassage(BaseModel):
@@ -799,6 +831,10 @@ class DocumentPassage(BaseModel):
     doc_version: int
     # The document revision it was written as; 0 when the chunk records none.
     revision: int = 0
+    # Hidden text
+    # Why the original hid the passage's text (`hidden_slide`, `hidden_sheet`; any reason
+    # with include_hidden); '' for none.
+    hidden: str = ""
 
 
 class KnowledgeOutlineInput(BaseModel):
@@ -820,6 +856,11 @@ class KnowledgeOutlineInput(BaseModel):
     section_path: list[str] = Field(default_factory=list)
     # When True, `section_content` also includes the section's subsections.
     include_children: bool = True
+    # Hidden text
+    # Also outline and return the chunks whose text the original hid, each led by its
+    # label in `section_content`. A person's token over HTTP only; refused to agents and
+    # over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _OutlineEntry(BaseModel):
@@ -881,6 +922,9 @@ class KnowledgeOutlineOutput(BaseModel):
     # Whether the names the document writes as code become anchors and what turned them
     # off, for a caller who reads every repository of its scope; None otherwise.
     automatic: AutomaticOut | None = None
+    # Hidden text
+    # Chunks whose text the original hid, left out of the outline and `section_content`.
+    hidden_omitted: int = 0
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -912,6 +956,10 @@ class KnowledgeSynthesizeInput(BaseModel):
     # Cap on map calls; a corpus needing more is answered from the first
     # `max_windows` windows and `truncated` is set.
     max_windows: int = Field(default=64, ge=1, le=512)
+    # Hidden text
+    # Also read the chunks whose text the original hid, each led by its label. A person's
+    # token over HTTP only; refused to agents and over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @model_validator(mode="after")
     def _documents_and_datasets_hold(self) -> KnowledgeSynthesizeInput:
@@ -983,6 +1031,9 @@ class KnowledgeSynthesizeOutput(BaseModel):
     calculations: list[SynthesizeCalculation] = Field(default_factory=list)
     # LLM that wrote the notes and the answer; empty when it abstained before any call.
     model: str = ""
+    # Hidden text
+    # Chunks of the named documents whose text the original hid, not read.
+    hidden_omitted: int = 0
 
 
 class KnowledgeGetOutput(BaseModel):
@@ -1079,6 +1130,18 @@ class KnowledgeGetOutput(BaseModel):
     # With `known_as_of` or `revision`: what the answer covers and what it may leave
     # out. The extraction's report is `coverage`.
     history_coverage: Coverage | None = None
+    # Hidden text
+    # Hidden passages left out of `content` (or of `passages`); a whole-text write built
+    # on this read drops them.
+    hidden_omitted: int = 0
+    # The sentence saying so; '' when nothing was left out.
+    hidden_note: str = ""
+    # The passages present in `content` that the original hid (hidden slides and sheets,
+    # and every one with include_hidden), offsets into `content`.
+    hidden_passages: list[HiddenPassageOut] = Field(default_factory=list)
+    # The ranges of the stored text the read left out, for the marks' heading lines; not
+    # served.
+    _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
 
 
 class KnowledgeListInput(BaseModel):

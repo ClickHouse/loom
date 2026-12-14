@@ -33,7 +33,7 @@ export interface ListToolbarProps {
     count: number;
     onClear: () => void;
     actions: ListToolbarAction[];
-    /** The select-all checkbox, as Click UI's Table header has: every row on the page. */
+    /** The select-all checkbox, as Click UI's Table header has: `total` counts the rows it takes. */
     all?: { total: number; checked: boolean; onToggle: () => void };
   } | null;
 }

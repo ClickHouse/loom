@@ -25,18 +25,34 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, ddl, migration, run
 
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
 
-# Found by its name, so a renumbered file needs no edit here.
+# Found by their names, so a renumbered file needs no edit here.
 [_FILE] = sorted((ROOT / "schemas" / "migrations").glob("*_chunk_terms.sql"))
 MIGRATION = _FILE.name
-VIEW = "CREATE MATERIALIZED VIEW IF NOT EXISTS loom.chunk_terms_mv TO loom.chunk_terms AS"
+[_HIDDEN_FILE] = sorted((ROOT / "schemas" / "migrations").glob("*_hidden_text_marks.sql"))
+QUERY = "ALTER TABLE loom.chunk_terms_mv MODIFY QUERY"
 VECTOR_DIM = 3072
 ACL_NAMESPACE = "acl-0123456789abcdef01234567"
 
 
 def _statements() -> dict[str, str]:
-    """The migration's statements by what each does."""
+    """The migration's statements by what each does, then the hidden-text file's column
+    of the postings and query of the view, its last two."""
     table, view, column, materialize = migration(MIGRATION)
-    return {"table": table, "view": view, "column": column, "materialize": materialize}
+    *_, hidden, query = migration(_HIDDEN_FILE.name)
+    return {
+        "table": table,
+        "view": view,
+        "column": column,
+        "materialize": materialize,
+        "hidden": hidden,
+        "query": query,
+    }
+
+
+def postings_schema() -> list[str]:
+    """The postings table and its view as the migrations leave them."""
+    parts = _statements()
+    return [parts["table"], parts["hidden"], parts["view"], parts["query"]]
 
 
 def _hex(text: str) -> str:
@@ -54,6 +70,7 @@ def _chunk(
     user_id: str = "-",
     dim: int = VECTOR_DIM,
     erased: bool = False,
+    hidden: int = 0,
 ) -> str:
     """One loom.chunks row as VALUES text; the bytes go as hex, so a control byte is
     stored as written. The vector itself stays empty: the view reads its width alone
@@ -61,7 +78,7 @@ def _chunk(
     stamp = "now()" if erased else "NULL"
     return (
         f"('o', '{namespace}', '{uri}', {idx}, unhex('{_hex(text)}'), unhex('{_hex(context)}'), "
-        f"'m', {dim}, {version}, '{user_id}', {stamp})"
+        f"'m', {dim}, {version}, '{user_id}', {stamp}, {hidden})"
     )
 
 
@@ -72,22 +89,22 @@ def _chunks_table() -> str:
 
 
 def _setup(*chunks: str) -> list[str]:
-    """The production chunk table, the migration's table and view, then `chunks` in one
-    insert that names neither a posting nor the lower-case columns."""
-    parts = _statements()
+    """The production chunk table, the postings table and view as the migrations leave
+    them, then `chunks` in one insert that names neither a posting nor the lower-case
+    columns."""
     return [
         _chunks_table(),
-        parts["table"],
-        parts["view"],
+        *postings_schema(),
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
-        "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at) VALUES "
-        + ", ".join(chunks),
+        "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at, hidden) "
+        "VALUES " + ", ".join(chunks),
     ]
 
 
 _STORED = (
-    "SELECT namespace, term, version_id, chunk_idx, term_count, doc_len, shared, source_uri, "
-    "doc_version, user_id FROM loom.chunk_terms ORDER BY namespace, version_id, chunk_idx, term"
+    "SELECT namespace, term, version_id, chunk_idx, term_count, doc_len, shared, hidden, "
+    "source_uri, doc_version, user_id FROM loom.chunk_terms "
+    "ORDER BY namespace, version_id, chunk_idx, term"
 )
 
 # The parity alphabet: what `splitByNonAlpha` keeps inside a word (`~`, a control byte,
@@ -189,11 +206,12 @@ def test_the_chunk_row_carries_the_key_and_term_rows_do_not() -> None:
     """Fails when a term row stores the chunk's address, version or writer (a posting
     row would cost several times its bytes), when the chunk row lacks one of them (an id
     could not be mapped back to its chunk, and a user erasure could not find the user's
-    postings), when `shared` is not `user_id = '-'`, or when the chunk row is not the
-    last row the view writes for a chunk."""
+    postings), when `shared` is not `user_id = '-'`, when a row lacks its chunk's
+    `hidden` (a default ranking would read a hidden chunk's postings), or when the chunk
+    row is not the last row the view writes for a chunk."""
     setup = _setup(
         _chunk("guide/setup", "Install the server", context="Guide", idx=2, version=41),
-        _chunk("notes/alice", "private note", user_id="alice", version=42),
+        _chunk("notes/alice", "private note", user_id="alice", version=42, hidden=1),
     )
     rows = run(setup, _STORED)
     chunk_rows = {r["source_uri"]: r for r in rows if r["term"] == ""}
@@ -216,6 +234,8 @@ def test_the_chunk_row_carries_the_key_and_term_rows_do_not() -> None:
     assert {(r["source_uri"], r["doc_version"], r["user_id"]) for r in term_rows} == {("", 0, "")}
     by_id = {r["version_id"]: r["shared"] for r in term_rows}
     assert by_id == {shared["version_id"]: 1, own["version_id"]: 0}
+    hidden = {(r["version_id"], r["hidden"]) for r in rows}
+    assert hidden == {(shared["version_id"], 0), (own["version_id"], 1)}
 
     # The view's select in the order it writes: a chunk row closes its chunk's rows.
     written = run(setup, f"SELECT version_id, term FROM ({VIEW_SELECT_SQL})")
@@ -259,9 +279,10 @@ def test_the_id_constant_is_the_view_s_and_the_supersession_column_s() -> None:
     """Fails when the view, the column of `loom.chunk_supersessions` and a statement
     that computes an id from bound values disagree on a version's id: a retired version
     would then not be excluded by its id, or a delete would name another version's
-    postings. Also fails when the migration's view is not the select the server holds."""
+    postings. Also fails when the view the migrations leave is not the select the server
+    holds."""
     parts = _statements()
-    assert _flat(parts["view"]) == _flat(f"{VIEW} {VIEW_SELECT_SQL}")
+    assert _flat(parts["query"]) == _flat(f"{QUERY} {VIEW_SELECT_SQL}")
     assert _flat(parts["column"]).endswith(f"`version_id` UInt64 MATERIALIZED {VERSION_ID_SQL}")
     assert VERSION_ID_SQL == "sipHash64(namespace, source_uri, doc_version)"
     assert Path(_FILE).read_text().count("sipHash64(") == 3  # the header, the view, the column
