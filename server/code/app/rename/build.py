@@ -751,12 +751,12 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
     too, which its shadowing check reads (`_star_importers`)."""
     if placed.scope == "nested":
         ix = b.index()
-        return _NO_MODULES, resolver(ix.includes, ix.roots, ix.indexed)
+        return _NO_MODULES, resolver(ix.includes, ix.roots, ix.indexed, b.facts)
     member = placed.scope == "member"
     name = placed.owner if member else b.t.info.old_name
     decls = placed.owner_decls if member else placed.decls
     # a barrel's other `export *` may reach a module of the new name (`conflicts`)
-    barrels = not member and bool(module_definers(b.index()))
+    barrels = placed.scope == "module" and bool(module_definers(b.index()))
     followed: set[str] = set()
     with code_span("rename.modules"):
         for _ in range(MODULE_ROUNDS):
@@ -867,7 +867,7 @@ async def _module_set(
     barrels: bool,
 ) -> tuple[ModuleSet, Resolver]:
     ix = b.index()
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, b.facts)
     found = await parse_pool.run(
         module_set, name, decls, b.facts, resolve, followed=frozenset(followed), barrels=barrels
     )

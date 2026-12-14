@@ -79,7 +79,7 @@ def _run(
     ix = replace(ix, indexed=ix.indexed.union(files, ix.includes, *ix.includes.values()))
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     decls = found.owner_decls if owner else found.decls
     modules = module_set(owner or head.name, decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), states or {}, modules, resolve, "Bar")
@@ -95,7 +95,7 @@ def _bind(
     """`bind` over `facts`, with the module set of the target's name after `followed`."""
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     modules = module_set(ix.target[0].name, found.decls, facts, resolve, followed)
     keys = facts.keys() if candidates is None else candidates
     return bind(found, ix, facts, keys, {}, modules, resolve, "Bar")
@@ -856,7 +856,7 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
         {"pkg/models.py": MODELS, "app/use.py": "from pkg import Foo\nFoo()\n"}, ("Foo", "Bar")
     )
     ix = _ix(FOO, includes=BARREL)
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     found = place(ix, facts)
     assert found is not None
     assert module_set("Foo", found.decls, facts, resolve).follow == (("pkg/__init__.py", ()),)
@@ -1469,7 +1469,7 @@ def _foreign(
 
 def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> None:
     ix = _ix(SAVE, family=Family(OWNER, (MID, LEAF, SQL_REPO), (), (), (), (), True))
-    resolve = resolver({}, {}, frozenset())
+    resolve = resolver({}, {}, frozenset(), {})
     searched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner", "Mid", "Leaf"))
     assert _foreign(ix, searched, resolve) == {
         ("pkg/models.py", 9): ("Mixin",),
@@ -1525,7 +1525,7 @@ def test_a_base_is_a_family_class_only_through_a_binding_of_it(
         "pkg/user.py": frozenset(files) - {"pkg/user.py"},
         "pkg/__init__.py": frozenset({"pkg/models.py"}),
     }
-    resolve = resolver(includes, {}, frozenset(files))
+    resolve = resolver(includes, {}, frozenset(files), facts)
     expected = {("pkg/user.py", line): foreign} if foreign else {}
     assert _foreign(_ix(SAVE, family=family), facts, resolve) == expected
 
@@ -2138,11 +2138,12 @@ def _js_sites(
         tuple(occs),
         (),
         (),
+        (),
     )
     ix = _ix(target, family=family)
     found = place(ix, {"src/m.ts": ff})
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)  # Python's: no import is resolved
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, {})  # Python's: no import is resolved
     return bind(found, ix, {"src/m.ts": ff}, {"src/m.ts"}, {}, modules, resolve, "Bar")
 
 

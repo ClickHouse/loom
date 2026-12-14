@@ -21,6 +21,7 @@ from server.code.app.rename import build as build_mod
 from server.code.app.rename import handler as handler_mod
 from server.code.app.rename import index_reads, parse_pool
 from server.code.app.rename import reply as reply_mod
+from server.code.domain.extract.lang_typescript_imports import BARREL_CONFIDENCE
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.rename import assemble, limits
@@ -574,6 +575,31 @@ def test_a_family_is_complete_when_no_class_lies_past_its_reads(
     monkeypatch.setattr(index_reads, "MAX_FAMILY", 2)
     assert not _family(_Hierarchy(depth=1, width=2)).complete  # the read stopped at the cap
     assert _family(_Hierarchy(depth=1, width=1)).complete
+
+
+class _Includes:
+    """A file's include edges as the index holds them: its own import at 1.0, and the
+    forward through the barrel it imports at BARREL_CONFIDENCE."""
+
+    rows = (
+        {"path": "src/a.ts", "to_qualified_name": "src/lib/index.ts", "confidence": 1.0},
+        {
+            "path": "src/a.ts",
+            "to_qualified_name": "src/lib/redis.ts",
+            "confidence": BARREL_CONFIDENCE,
+        },
+    )
+
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], *, min_confidence: float = 0.0, **_: Any
+    ) -> list[dict[str, Any]]:
+        return [r for r in self.rows if r["confidence"] >= min_confidence]
+
+
+def test_the_include_read_holds_a_files_own_imports_and_no_barrels_forwards() -> None:
+    # a forward names no specifier the file writes: `redis` must not resolve to it
+    got = asyncio.run(index_reads.includes(_Includes(), "o", "n", ["src/a.ts"]))  # type: ignore[arg-type]
+    assert got == {"src/a.ts": frozenset({"src/lib/index.ts"})}
 
 
 @pytest.mark.parametrize(
@@ -1455,7 +1481,12 @@ def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them(
     assert repo.asked == [
         (
             [file_symbol_id("pkg/m.py")],
-            {"direction": "callers", "edge_kinds": ["includes"], "limit": bound},
+            {
+                "direction": "callers",
+                "edge_kinds": ["includes"],
+                "limit": bound,
+                "min_confidence": 0.0,
+            },
         )
     ]
 

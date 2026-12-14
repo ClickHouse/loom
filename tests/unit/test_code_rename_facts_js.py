@@ -317,6 +317,14 @@ def test_strings_name_their_lookup() -> None:
     ]
 
 
+def test_a_file_writes_the_specifier_of_every_import_whatever_it_imports() -> None:
+    source = (
+        'import a from "./a";\nimport "./side.css";\nexport * from "@app/b";\n'
+        "const c = require('c');\nconst d = await import(\"./d\");\nimport type { E } from 'e';\n"
+    )
+    assert _facts(source, "Foo").specs == ("./a", "./side.css", "@app/b", "c", "./d", "e")
+
+
 # ---------------------------------------------------------------------------- Pass B
 
 
@@ -334,7 +342,7 @@ def _plan(
     )
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     modules = module_set(target.name, found.decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
     out = {(p, e[0]): "edit" for p, edits in sites.edits.items() for e in edits}
@@ -368,23 +376,28 @@ def test_a_module_target_renames_imports_namespace_members_barrels_and_shorthand
 
 
 @pytest.mark.parametrize(
-    ("spec", "includes", "label"),
+    ("spec", "other", "includes", "label"),
     [
         # a `tsconfig` path alias or `baseUrl` only the ingest resolved
-        ("@app/models", {"src/models.ts"}, "edit"),
-        ("models", {"src/models.ts"}, "edit"),
-        ("@app/models", {"src/models.ts", "src/legacy/models.ts"}, "unbound_import"),
+        ("@app/models", "react", {"src/models.ts"}, "edit"),
+        ("models", "react", {"src/models.ts"}, "edit"),
+        ("@app/models", "react", {"src/models.ts", "src/legacy/models.ts"}, "unbound_import"),
+        # a package named like the include another import names
+        ("@tanstack/models", "./models", {"src/models.ts"}, "unbound_import"),
+        # ... or like a file a barrel the file imports forwards, which no include read holds
+        ("models", "./lib", {"src/lib/index.ts"}, ""),
     ],
 )
 def test_an_import_the_ingest_resolved_through_a_path_alias(
-    spec: str, includes: set[str], label: str
+    spec: str, other: str, includes: set[str], label: str
 ) -> None:
     files = {
         "src/models.ts": "export class Foo {}\n",
-        "src/use.ts": f'import {{ Foo }} from "{spec}";\nnew Foo();\n',
+        "src/use.ts": f'import {{ Foo }} from "{spec}";\nimport "{other}";\nnew Foo();\n',
     }
     got = _plan(files, FOO, includes={"src/use.ts": frozenset(includes)})
-    assert got == {("src/models.ts", 1): "edit", ("src/use.ts", 1): label, ("src/use.ts", 2): label}
+    sites = {("src/use.ts", 1): label, ("src/use.ts", 3): label} if label else {}
+    assert got == {("src/models.ts", 1): "edit", **sites}
 
 
 def test_a_module_read_through_a_pattern_or_another_modules_export() -> None:
@@ -397,12 +410,14 @@ def test_a_module_read_through_a_pattern_or_another_modules_export() -> None:
         "src/use.ts": (
             'import * as m from "./models";\nimport { ns, make } from "./index";\n'
             "const { Foo } = m;\nnew Foo();\nnew ns.Foo();\nmake().Foo;\n"
+            'import * as idx from "./index";\nnew idx.ns.Foo();\n'
         ),
     }
     assert _plan(files, FOO) == {
         ("src/models.ts", 1): "edit",
         ("src/use.ts", 3): "edit",
         ("src/use.ts", 5): "unbound_import",
+        ("src/use.ts", 8): "unbound_import",
     }
 
 
@@ -437,6 +452,9 @@ def test_a_method_renames_through_this_and_a_typed_receiver() -> None:
         "export class Foo {\n  save() {}\n  run() { this.save(); }\n}\n"
         "const f = new Foo();\nf.save();\nfunction g(x: Foo) { x.save(); }\n"
         "const { save } = f;\n"
+        # a `let` may hold another class's object later; its annotation names no one class
+        "let h = new Foo();\nif (c) h = new Bar();\nh.save();\n"
+        "let u: Foo | Bar = new Foo();\nu.save();\n"
     )
     owner = Def("src.models::Foo", "Foo", "class", "src/models.ts", 1, 4, ("o",))
     assert _plan_member({"src/models.ts": source}, save, owner) == {
@@ -445,6 +463,8 @@ def test_a_method_renames_through_this_and_a_typed_receiver() -> None:
         ("src/models.ts", 6): "edit",
         ("src/models.ts", 7): "edit",
         ("src/models.ts", 8): "edit",  # `{ store: save } = f`
+        ("src/models.ts", 11): "dynamic_dispatch",
+        ("src/models.ts", 13): "dynamic_dispatch",
     }
 
 
@@ -459,7 +479,7 @@ def _plan_member(files: Mapping[str, str], target: Def, owner: Def) -> dict[tupl
     ix = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(files), frozenset(), family, ())
     found = place(ix, facts)
     assert found is not None and found.scope == "member"
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     modules = module_set(owner.name, found.owner_decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, "store")
     out = {(p, e[0]): "edit" for p, edits in sites.edits.items() for e in edits}

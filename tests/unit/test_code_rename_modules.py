@@ -45,7 +45,7 @@ pytest.importorskip("tree_sitter_python")
 def test_a_python_spec_resolves_through_the_files_includes(
     path: str, spec: str, present: set[str], expected: Resolved
 ) -> None:
-    got = resolve_spec(path, spec, "python", {path: frozenset(present)}, {}, present)
+    got = resolve_spec(path, spec, "python", {path: frozenset(present)}, {}, present, ())
     assert got == expected
 
 
@@ -80,14 +80,16 @@ def test_a_python_spec_resolves_through_the_files_includes(
 def test_a_python_spec_resolves_against_the_indexed_paths_as_the_ingest_did(
     path: str, spec: str, includes: set[str], indexed: set[str], expected: Resolved
 ) -> None:
-    got = resolve_spec(path, spec, "python", {path: frozenset(includes)}, {}, includes | indexed)
+    got = resolve_spec(
+        path, spec, "python", {path: frozenset(includes)}, {}, includes | indexed, ()
+    )
     assert got == expected
 
 
 def test_a_root_the_importers_manifest_declares_resolves_a_spec() -> None:
     includes = {"app/use.py": frozenset({"lib/python/pkg/m.py"})}
     roots = {"app/use.py": ("lib/python",)}
-    got = resolve_spec("app/use.py", "pkg.m", "python", includes, roots, includes["app/use.py"])
+    got = resolve_spec("app/use.py", "pkg.m", "python", includes, roots, includes["app/use.py"], ())
     assert got == Resolved("path", "lib/python/pkg/m.py")
 
 
@@ -131,7 +133,7 @@ def _set(
         if v.scope == 0 and v.name == name
         for i in v.decls
     }
-    resolve = resolver(includes, {}, _live(facts, includes))
+    resolve = resolver(includes, {}, _live(facts, includes), facts)
     return module_set(name, decls, facts, resolve, followed, barrels=barrels)
 
 
@@ -218,7 +220,7 @@ def test_a_definition_file_that_may_bind_the_name_again_is_lost(models: str) -> 
     facts = _facts(files, "Foo")
     # the class statement alone declares the target
     decls = {("pkg/models.py", next(i for i, o in enumerate(facts["pkg/models.py"].occs)))}
-    got = module_set("Foo", decls, facts, resolver(includes, {}, _live(facts, includes)))
+    got = module_set("Foo", decls, facts, resolver(includes, {}, _live(facts, includes), facts))
     # and so is the importer, which re-exports what it reads, and the stub twin, which
     # declares nothing of its own
     assert not got.paths and not got.defs
@@ -530,7 +532,34 @@ def test_a_typescript_spec_resolves_through_the_files_includes(
     spec: str, includes: set[str], indexed: set[str], expected: Resolved
 ) -> None:
     path = "src/use.ts"
-    got = resolve_spec(path, spec, "typescript", {path: frozenset(includes)}, {}, indexed)
+    got = resolve_spec(path, spec, "typescript", {path: frozenset(includes)}, {}, indexed, ())
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("spec", "written", "includes", "expected"),
+    [
+        # an npm scope reads as an alias head: the include that ends like the package is
+        # the one another specifier names, by its ladder or by its own end
+        ("@tanstack/react-query", ["../lib/react-query"], {"src/lib/react-query.ts"}, UNBOUND),
+        ("@tanstack/react-query", ["@app/lib/react-query"], {"src/lib/react-query.ts"}, UNBOUND),
+        # the index read keeps a file's own includes, not what a barrel it imports forwards
+        # (`src/lib/redis.ts` through `./lib`)
+        ("redis", ["./lib"], {"src/lib/index.ts"}, EXTERNAL),
+        (
+            "@app/models",
+            ["@app/api/client", "react"],
+            {"src/models.ts", "src/api/client.ts"},
+            Resolved("path", "src/models.ts"),
+        ),
+    ],
+)
+def test_an_include_another_specifier_may_name_is_no_alias_match(
+    spec: str, written: list[str], includes: set[str], expected: Resolved
+) -> None:
+    path = "src/pages/a.tsx"
+    specs = [spec, *written]
+    got = resolve_spec(path, spec, "tsx", {path: frozenset(includes)}, {}, set(), specs)
     assert got == expected
 
 

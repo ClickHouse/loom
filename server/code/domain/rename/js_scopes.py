@@ -788,8 +788,9 @@ def import_spec(node: Any, source: bytes) -> str:
 
 def binding(node: Any, kind: VarKind, source: bytes) -> Binding:
     """What a binding token says about its variable: an import's module and name, a
-    variable's or a parameter's type (its annotation, or the class it is constructed
-    from)."""
+    variable's or a parameter's type (its annotation, or the class a `const` is
+    constructed from). A `let` or `var` may be assigned another class's object later,
+    which binds nothing, so only its annotation types it."""
     if kind in _IMPORT_KINDS:
         stmt = _statement(node)
         spec = _string_value(stmt.child_by_field_name("source"), source) if stmt else ""
@@ -804,9 +805,8 @@ def binding(node: Any, kind: VarKind, source: bytes) -> Binding:
     parent = node.parent
     if kind in ("const", "let", "var") and parent.type == "variable_declarator":
         typed = _annotation(parent.child_by_field_name("type"), source)
-        return Binding(
-            value_type=typed or _constructed(parent.child_by_field_name("value"), source)
-        )
+        value = parent.child_by_field_name("value")
+        return Binding(value_type=typed or (_constructed(value, source) if kind == "const" else ""))
     if kind == "param" and parent.type in _PARAMETERS:
         return Binding(value_type=_annotation(parent.child_by_field_name("type"), source))
     return Binding()
@@ -914,6 +914,18 @@ def star_imports(root: Any, source: bytes) -> tuple[str, ...]:
         if src is not None and not named:
             out.append(_string_value(src, source))
     return tuple(out)
+
+
+# Every module specifier a source may write, as the ingest reads its includes: an
+# import's or a re-export's `from "m"`, a bare `import "m"`, `require("m")` and `import("m")`.
+# One in a comment or a string matches too; it only explains more includes away.
+_SPECS = re.compile(rb"""\b(?:from|import|require)\s*\(?\s*(["'])([^"'\n]+)\1""")
+
+
+def module_specs(source: bytes) -> tuple[str, ...]:
+    """The module specifiers `source` may write, whatever they import: the include an
+    alias specifier matches must be no other's (`modules._typescript`)."""
+    return tuple(dict.fromkeys(m[2].decode("utf-8", "replace") for m in _SPECS.finditer(source)))
 
 
 # ---------------------------------------------------------------------------- resolve

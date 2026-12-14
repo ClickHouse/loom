@@ -840,6 +840,12 @@ def star_imports(root: Any, source: bytes) -> tuple[str, ...]:
     return tuple(out)
 
 
+def module_specs(source: bytes) -> tuple[str, ...]:
+    """None: Python's import ladder resolves a module against the includes on its own,
+    and no other import of the file explains an include away (`modules._python`)."""
+    return ()
+
+
 # ---------------------------------------------------------------------------- resolve
 
 

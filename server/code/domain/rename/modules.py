@@ -25,7 +25,7 @@ when an `export` names it; a barrel re-exports what `export { Foo } from` and
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
@@ -142,7 +142,12 @@ def indexed_modules(
 
 
 def _python(
-    path: str, spec: str, includes: frozenset[str], roots: tuple[str, ...], indexed: Set[str]
+    path: str,
+    spec: str,
+    includes: frozenset[str],
+    roots: tuple[str, ...],
+    indexed: Set[str],
+    written: Sequence[str],
 ) -> Resolved:
     # The ingest's ladder saw every live path, so the indexed package markers above the
     # importer join its includes: inside a package, `import json` never names a sibling.
@@ -207,18 +212,30 @@ _ALIAS_HEAD = re.compile(r"@[^/]*/|[~#]/?|\$lib/")
 
 
 def _typescript(
-    path: str, spec: str, includes: frozenset[str], roots: tuple[str, ...], indexed: Set[str]
+    path: str,
+    spec: str,
+    includes: frozenset[str],
+    roots: tuple[str, ...],
+    indexed: Set[str],
+    written: Sequence[str],
 ) -> Resolved:
     """The first file of the ingest's candidate ladder among the importer's includes; for
-    a relative specifier, among the indexed files, since the ladder reads no other input.
-    Another specifier may name an include the ingest resolved through a `tsconfig` path
-    alias or `baseUrl`, or a workspace package's `exports` table, which only the ingest
-    reads: the one include whose path, without its extension or `/index`, ends with the
-    specifier's last two segments past an alias head and without them too
-    (`@app/models.js` is `.../models`). Else
-    a relative or local specifier is unbound, and so is one that an include may be:
-    several match, one ends with its last segment, or one is under a directory of the
-    workspace package it names. Any other is a package."""
+    a relative specifier, among the indexed files too, since the ladder reads no other
+    input.
+
+    Another specifier may name a file the ingest resolved through a `tsconfig` path
+    alias, `baseUrl` or a workspace package's `exports` table, which only the ingest
+    reads. It names the one include whose path, without its extension or `/index`, ends
+    with the specifier's last one or two segments, after any alias head (`@app/`, `~/`,
+    `#`, `$lib/`) and extension are dropped: `@app/models.js` matches `.../models`. An
+    npm scope reads as an alias head too (`@tanstack/react-query`), so that include must
+    be one no other specifier the file writes may name (`_claimed`); `includes` holds the
+    file's direct edges, not a barrel's forwards.
+
+    Otherwise a relative or local specifier, or one an include may be, is unbound, and
+    any other is a package. An include may be it when several match, when the one that
+    matches is another specifier's, when one ends with its last segment, or when one is
+    under a directory of the workspace package it names."""
     cands = import_candidates(path, spec)
     hit = next((c for c in cands if c in includes), "")
     if not hit and spec.startswith("."):
@@ -227,20 +244,38 @@ def _typescript(
         return Resolved("path", hit)
     if spec.startswith("."):
         return UNBOUND
-    head = _ALIAS_HEAD.match(spec)
-    parts = _stem(spec[head.end() if head else 0 :].strip("/")).split("/")
+    tail = _tail(spec)
     stems = [(p, f"/{_stem(p)}") for p in includes]
-    tail = "/" + "/".join(parts[-2:])
     found = [p for p, stem in stems if stem.endswith(tail)]
-    if len(found) == 1:
+    if len(found) == 1 and not _claimed(path, found[0], spec, written):
         return Resolved("path", found[0])
+    last = "/" + tail.rpartition("/")[2]
     dirs = tuple(f"{d}/" for d in package_dirs_for(spec))
     may = (
         found
         or spec.startswith(_LOCAL_SPECS)
-        or any(stem.endswith(f"/{parts[-1]}") or p.startswith(dirs) for p, stem in stems)
+        or any(stem.endswith(last) or p.startswith(dirs) for p, stem in stems)
     )
     return UNBOUND if may else EXTERNAL
+
+
+def _tail(spec: str) -> str:
+    """The end of a path a non-relative specifier names: its last two segments past an
+    alias head, without an extension (`/models/user` of `@app/models/user.js`)."""
+    head = _ALIAS_HEAD.match(spec)
+    parts = _stem(spec[head.end() if head else 0 :].strip("/")).split("/")
+    return "/" + "/".join(parts[-2:])
+
+
+def _claimed(path: str, include: str, spec: str, written: Sequence[str]) -> bool:
+    """Whether a specifier `path` writes other than `spec` may name `include`: a candidate
+    of its ladder, or for a non-relative one, an include its end matches (`_tail`)."""
+    stem = f"/{_stem(include)}"
+    return any(
+        include in import_candidates(path, s) or (not s.startswith(".") and stem.endswith(_tail(s)))
+        for s in written
+        if s != spec
+    )
 
 
 def _stem(path: str) -> str:
@@ -252,7 +287,9 @@ def _stem(path: str) -> str:
     return path.removesuffix("/index")
 
 
-_RESOLVERS: dict[str, Callable[[str, str, frozenset[str], tuple[str, ...], Set[str]], Resolved]] = {
+_RESOLVERS: dict[
+    str, Callable[[str, str, frozenset[str], tuple[str, ...], Set[str], Sequence[str]], Resolved]
+] = {
     "python": _python,
     "typescript": _typescript,
     "tsx": _typescript,
@@ -267,11 +304,13 @@ def resolve_spec(
     includes: Mapping[str, frozenset[str]],
     roots: Mapping[str, tuple[str, ...]],
     indexed: Set[str],
+    written: Sequence[str],
 ) -> Resolved:
     """The file a module specifier written in `path` names, against `path`'s includes,
-    the roots its manifests and conftest files declare, and the indexed paths."""
+    the roots its manifests and conftest files declare, the indexed paths, and the module
+    specifiers `path` writes (`FileFacts.specs`)."""
     return _RESOLVERS[grammar](
-        path, spec, includes.get(path, frozenset()), roots.get(path, ()), indexed
+        path, spec, includes.get(path, frozenset()), roots.get(path, ()), indexed, written
     )
 
 
@@ -279,13 +318,19 @@ def resolver(
     includes: Mapping[str, frozenset[str]],
     roots: Mapping[str, tuple[str, ...]],
     indexed: Set[str],
+    facts: Mapping[str, FileFacts],
 ) -> Resolver:
-    """`resolve_spec` over one plan's index facts, run once per (path, specifier)."""
+    """`resolve_spec` over one plan's index facts and the facts of the files it read, run
+    once per (path, specifier)."""
     memo: dict[tuple[str, str], Resolved] = {}
 
     def resolve(path: str, spec: str, grammar: str) -> Resolved:
         if (got := memo.get((path, spec))) is None:
-            got = memo[path, spec] = resolve_spec(path, spec, grammar, includes, roots, indexed)
+            ff = facts.get(path)
+            written = ff.specs if ff is not None else ()
+            got = memo[path, spec] = resolve_spec(
+                path, spec, grammar, includes, roots, indexed, written
+            )
         return got
 
     return resolve

@@ -20,7 +20,7 @@ from server.code.domain.identifiers import identifier_columns
 from server.code.domain.rename.bind import DECL_KINDS, Placement, Unresolved, bind
 from server.code.domain.rename.causes import BLOCKING, CAPPED, VERDICT_OF_REFUSAL
 from server.code.domain.rename.conflicts import reads_census, shadowing
-from server.code.domain.rename.facts import FileFacts
+from server.code.domain.rename.facts import COMPONENT_SUFFIXES, SCRIPT_GRAMMARS, FileFacts
 from server.code.domain.rename.index_facts import IndexFacts
 from server.code.domain.rename.limits import (
     MAX_EDIT_FILES,
@@ -37,21 +37,20 @@ from server.code.domain.rename.plan import Edit, FilePlan, Plan, TargetInfo
 from server.code.domain.units import estimate_tokens
 
 # The grammars whose scopes a plan reads; a target in any other answers language_unsupported.
-RENAME_GRAMMARS = frozenset({"python", "typescript", "tsx", "javascript"})
+RENAME_GRAMMARS = frozenset({"python", *SCRIPT_GRAMMARS})
 # The index kinds a plan can place a declaration of.
 RENAME_KINDS = frozenset(DECL_KINDS)
 # Index kinds of a definition whose members are member targets.
 OWNER_KINDS = frozenset({"class", "interface", "enum"})
 # Per grammar: the grammars its names cross into, and the files of its family the plan
 # does not parse (a notebook, a Cython module, a component file whose script imports it).
-_SCRIPTS = frozenset({"typescript", "tsx", "javascript"})
 _FAMILIES: dict[str, frozenset[str]] = {
     "python": frozenset({"python"}),
-    **dict.fromkeys(_SCRIPTS, _SCRIPTS),
+    **dict.fromkeys(SCRIPT_GRAMMARS, SCRIPT_GRAMMARS),
 }
 _UNPARSED_SUFFIXES: dict[str, tuple[str, ...]] = {
     "python": (".ipynb", ".pyx"),
-    **dict.fromkeys(_SCRIPTS, (".vue", ".svelte", ".astro", ".mdx")),
+    **dict.fromkeys(SCRIPT_GRAMMARS, COMPONENT_SUFFIXES),
 }
 
 Site = tuple[str, str]  # ("path:line:text", cause)

@@ -53,8 +53,7 @@ def _typed_names(tree: ast.AST) -> set[str]:
 def _literals_read(source: str) -> tuple[set[str], set[str]]:
     """(node types, field names) code spells: compared with a node's `.type`, directly or
     through a name bound to it, or a key of a dict literal looked up by one; or passed
-    to `child_by_field_name`, `_is`, `_field_role` or `_field_decl` (rules that call
-    `_is` with it)."""
+    to `child_by_field_name`, `_is`, or `_field_role` (a rule that calls `_is` with it)."""
     tree = ast.parse(source)
     typed = _typed_names(tree)
 
@@ -69,7 +68,7 @@ def _literals_read(source: str) -> tuple[set[str], set[str]]:
                 fields |= _strings(args)
             case ast.Call(func=ast.Name(id="_is"), args=[_, field, *_]):
                 fields |= _strings([field])
-            case ast.Call(func=ast.Name(id="_field_role" | "_field_decl"), args=[field, *_]):
+            case ast.Call(func=ast.Name(id="_field_role"), args=[field, *_]):
                 fields |= _strings([field])
             case ast.Compare(left=left, comparators=rights) if is_type(left):
                 for right in rights:
@@ -88,7 +87,6 @@ def test_the_scan_reads_every_form_a_node_type_is_read_in() -> None:
 x = node.child_by_field_name("f1")
 _is(parent, "f2", child)
 _field_role("f3", "member")
-_field_decl("f4", "param")
 if node.type == "a" or node.type in ("b", "c"): pass
 t = parent.type
 if t == "d" or t not in {"e"}: pass
@@ -98,7 +96,7 @@ u, pt = node.type, parent.type
 if pt == "i" or u == "j": pass
 other == "no"
 """
-    assert _literals_read(source) == (set("abcdeghij"), {"f1", "f2", "f3", "f4"})
+    assert _literals_read(source) == (set("abcdeghij"), {"f1", "f2", "f3"})
 
 
 def test_every_listed_node_type_and_field_exists_in_the_python_grammar() -> None:

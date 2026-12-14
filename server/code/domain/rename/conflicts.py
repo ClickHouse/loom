@@ -11,10 +11,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from server.code.domain.declaration import grammar_for
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.rename.bind import Placement, Sites
 from server.code.domain.rename.facts import (
+    COMPONENT_SUFFIXES,
     RESOLVED,
+    SCRIPT_GRAMMARS,
     Bindings,
     FileFacts,
     Occ,
@@ -142,8 +145,15 @@ def _exported_as(ff: FileFacts, new: str) -> list[int]:
 
 
 def module_definers(ix: IndexFacts) -> frozenset[str]:
-    """The files the index defines the new name in at module level."""
-    return frozenset(d.path for d in ix.new_name_defs if "::" not in d.parent)
+    """The files the index defines the new name in at module level that a barrel's
+    `export *` may reach: TypeScript and JavaScript modules, and the component files
+    whose script one may re-export. Another language's definition is no module's export."""
+    return frozenset(
+        d.path
+        for d in ix.new_name_defs
+        if "::" not in d.parent
+        and (grammar_for(d.path) in SCRIPT_GRAMMARS or d.path.endswith(COMPONENT_SUFFIXES))
+    )
 
 
 def reads_census(place: Placement, facts: Mapping[str, FileFacts], modules: ModuleSet) -> bool:
@@ -186,7 +196,8 @@ def _other_stars(
     exports it when the index defines it there at module level, or its facts bind or
     export it (`_exported_as`); while the index defines it at module level outside the
     set, so may a module the facts did not read, which the module set asks for
-    (`module_set(barrels=True)`). The statement's line is not read, so the file is the
+    (`module_set(barrels=True)`), or one an `export *` may name that no include is sure
+    to be (`Resolved` unbound). The statement's line is not read, so the file is the
     site."""
     if not _barrel(facts[path]):
         return []
@@ -196,6 +207,8 @@ def _other_stars(
     while todo:
         holder = facts[todo.pop()]
         for r in (resolve(holder.path, s, holder.grammar) for s in holder.star_specs):
+            if r.kind == "unbound" and defines:
+                return [(path, 0)]
             if r.kind != "path" or r.path in seen:
                 continue
             seen.add(r.path)

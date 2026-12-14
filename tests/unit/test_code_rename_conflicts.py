@@ -46,7 +46,7 @@ def _conflicts(
     ix = replace(ix, **kw)  # type: ignore[arg-type]
     found = place(ix, facts)
     assert found is not None
-    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     decls = found.owner_decls if owner else found.decls
     modules = module_set(owner or target.name, decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
@@ -426,5 +426,34 @@ def test_a_javascript_module_that_exports_the_new_name_is_a_conflict(
         others={"src/other.ts": "export class Bar {}\n", **others},
         new_name_defs=(other,),
         indexed=TS_PATHS,
+    )
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("bar", "expected"),
+    [
+        # two includes may be what the barrel's other `export *` names, which the facts
+        # then do not read, while the index defines the new name in a module
+        (
+            Def("src.other::Bar", "Bar", "class", "src/other.ts", 1, 1, ("o",)),
+            [("src/index.ts", 0)],
+        ),
+        # a definition in another language's file is no module's export
+        (Def("pkg.other::Bar", "Bar", "class", "pkg/other.py", 1, 1, ("o",)), []),
+    ],
+)
+def test_a_barrels_export_star_that_no_include_is_sure_to_be(
+    bar: Def, expected: list[tuple[str, int]]
+) -> None:
+    services = frozenset({"src/a/services.ts", "src/b/services.ts"})
+    got = _conflicts(
+        "export class Foo {}\n",
+        "Bar",
+        TS_FOO,
+        others={"src/index.ts": 'export * from "./m";\nexport * from "@app/services";\n'},
+        new_name_defs=(bar,),
+        includes={"src/index.ts": services | {"src/m.ts"}},
+        indexed=TS_PATHS | services,
     )
     assert got == expected

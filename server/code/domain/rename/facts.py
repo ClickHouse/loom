@@ -51,6 +51,10 @@ _SEEN_BY = {
 }
 # The grammars whose star imports bind names in the importing module.
 _STAR_BINDS = frozenset({"python"})
+# TypeScript and JavaScript: the grammars whose names cross into each other's files, and
+# the component files whose script may import or re-export them, which no plan parses.
+SCRIPT_GRAMMARS = frozenset({"typescript", "tsx", "javascript"})
+COMPONENT_SUFFIXES = (".vue", ".svelte", ".astro", ".mdx")
 # Receiver roots that name the enclosing method's object, never a variable to look up.
 RECEIVER_WORDS = frozenset({"self", "cls", "this", "super"})
 # Calls that import a module by a computed name: what they return has unknown members.
@@ -158,13 +162,16 @@ class FileFacts:
     variables: tuple[Variable, ...]
     occs: tuple[Occ, ...]  # sorted by (line, col)
     star_specs: tuple[str, ...]  # module-scope star imports, as written
+    # every module specifier the file may write, whatever it imports; none in Python
+    # (`Language.module_specs`)
+    specs: tuple[str, ...]
     # (line, stripped text up to LINE_TEXT_BYTES) per occurrence line, sorted: a tuple,
     # since one FileFacts is shared across requests
     line_text: tuple[tuple[int, str], ...]
 
     def weight(self) -> int:
         """Bytes it holds, near enough for a cache's `maxweight`."""
-        text = sum(len(t) for _, t in self.line_text)
+        text = sum(len(t) for _, t in self.line_text) + sum(len(s) for s in self.specs)
         return 512 + 96 * len(self.occs) + 64 * len(self.variables) + text
 
 
@@ -222,6 +229,7 @@ class Language(Protocol):
     def conditional(self, node: Any, kind: VarKind) -> bool: ...
     def literal(self, node: Any, name: str, source: bytes, start: int) -> TextMatch: ...
     def star_imports(self, root: Any, source: bytes) -> tuple[str, ...]: ...
+    def module_specs(self, source: bytes) -> tuple[str, ...]: ...
     def resolve(
         self,
         name: str,
@@ -274,7 +282,7 @@ def failed_facts(
     path: str, blob: str, grammar: str, names: tuple[str, ...], status: Status
 ) -> FileFacts:
     """The facts of a file that could not be read: its status and nothing else."""
-    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), ())
+    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), (), ())
 
 
 def file_facts(
@@ -481,6 +489,7 @@ class _Walk:
             variables=variables,
             occs=occs,
             star_specs=star_specs,
+            specs=self.lang.module_specs(self.source),
             line_text=_line_text(self.source, newlines, sorted({o.line for o in occs})),
         )
 

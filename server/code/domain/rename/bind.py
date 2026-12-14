@@ -1062,13 +1062,15 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
 
 def _exported(f: _File, v: Variable, receiver: str) -> bool:
     """Whether `receiver`, a dotted name from `v`, may be a module through a JavaScript
-    import of `v` other than a namespace import, which names a repository module's export
-    (`ns.Foo` after `import { ns } from "./index"`)."""
+    import of `v` that names a repository module's export: an import other than a
+    namespace import (`ns.Foo` after `import { ns } from "./index"`), or a namespace
+    import read past its own name (`m.ns.Foo` after `import * as m from "./index"`). Either
+    may be `export * as ns`, which the set does not follow."""
     return (
         f.ff.grammar != "python"
         and DOTTED_NAME.fullmatch(receiver) is not None
         and any(
-            imp.kind != "namespace_import"
+            (imp.kind != "namespace_import" or "." in receiver)
             and f.plan.resolve(f.path, imp.module_spec, f.ff.grammar).kind != "external"
             for imp in v.imports
         )
