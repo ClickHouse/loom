@@ -941,6 +941,27 @@ def test_a_new_name_census_cut_short_keeps_a_member_rename_from_complete(
         assert [f.path for f in out.files] == ["pkg/models.py"]
 
 
+@pytest.mark.parametrize(
+    ("name", "new_name", "scope"), [("Foo", "Account", "module"), ("helper", "assist", "nested")]
+)
+def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str, new_name: str, scope: str
+) -> None:
+    """Only a member or fixture target's shadowing check reads the new name's census."""
+    _add(world, {"pkg/nest.py": NEST})
+    world.rows["helper"] = [_row("pkg.nest::outer::helper", "function", "pkg/nest.py", 2, 3)]
+    world.rows[new_name] = [
+        _row(f"m{i:03}::{new_name}", "function", f"m{i:03}.py", 1, 2)
+        for i in range(limits.MAX_SAME_NAME_DEFS + 1)
+    ]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name=name, new_name=new_name)
+    assert out.target is not None and out.target.scope == scope
+    assert out.verdict == "complete" and out.epistemic == "exact", (out.causes, out.unresolved)
+    assert "new_name_too_common" not in out.causes
+    _apply(world, out.diff)
+
+
 @pytest.mark.parametrize(("cap", "read"), [(2, True), (1, False)])
 def test_every_followed_read_of_a_plan_counts_against_one_cap(
     world: World, monkeypatch: pytest.MonkeyPatch, cap: int, read: bool

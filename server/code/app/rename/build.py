@@ -361,8 +361,10 @@ async def _index_wave1(b: _Build) -> IndexFacts:
     """The other definitions of both names, the edges into the old name's, and a member
     target's family. The target is every row of its qualified name, a stub's included,
     however the call named it. A new-name census cut at MAX_SAME_NAME_DEFS is
-    `new_name_too_common`: the shadowing check finds a member of the family or a fixture
-    of the new name in a file that does not hold the old name only through it."""
+    `new_name_too_common`, which a member or fixture target's plan keeps: its shadowing
+    check finds a member of the family or a fixture of the new name in a file that does
+    not hold the old name only through it. The parse decides the target's scope, so
+    `assemble.plan_from_facts` drops the cause for any other."""
     req, t = b.req, b.t
     with code_span("rename.index"):
         (same, too_common), (new_defs, new_too_common) = await asyncio.gather(

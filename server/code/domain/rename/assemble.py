@@ -1,11 +1,7 @@
 """What one build's reads become: Pass B over the placed target, shadowing, the sites and
 mentions with their line text, the caps, the verdict and every edited file's diff, as the
 compact `Plan` the cache stores and every page reads. Pure; the app runs it on the rename
-pass pool, so a large plan never holds the event loop.
-
-Python is planned here; TypeScript and JavaScript join `RENAME_GRAMMARS` with their scope
-rules.
-"""
+pass pool, so a large plan never holds the event loop."""
 
 from __future__ import annotations
 
@@ -137,7 +133,9 @@ def plan_from_facts(r: Reads) -> Plan:
     listed = _prefix(mentions[:MAX_MENTIONS], MENTIONS_MAX_CHARS, _string_chars)
     kept, over = _kept_unresolved(unresolved)
     edits_count = sum(len(e) for e in sites.edits.values())
-    causes = [*r.causes, *ix.causes]
+    # only a member or fixture target's `shadowing` reads the new name's census
+    census = r.place.scope == "member" or r.place.fixture
+    causes = [*r.causes, *(c for c in ix.causes if census or c != "new_name_too_common")]
     causes += ["mentions_capped"] if len(listed) < len(mentions) else []
     causes += ["files_capped"] if len(sites.edits) > MAX_EDIT_FILES else []
     causes += ["edits_capped"] if edits_count > MAX_EDITS else []
