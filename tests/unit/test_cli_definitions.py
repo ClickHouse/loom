@@ -262,9 +262,9 @@ def test_the_command_is_in_both_command_lists_and_has_no_list_action(
     assert listed.index("definitions") > listed.index("agent-use")
     assert len(SDK_COMMANDS["definitions"]) <= 200
     server = _wired(monkeypatch, tmp_path, _Server([_dispute()]))
-    for argv in (["definitions", "list", "--namespace", "team"], ["disputes", "term=sla"]):
+    for argv in (("list",), ("disputes", "term=sla")):
         with pytest.raises(SystemExit) as refused:
-            _run(capsys, *argv) if argv[0] == "disputes" else cli.main(argv)
+            _run(capsys, *argv)
         assert refused.value.code == 2
     assert "unrecognized arguments: term=sla" in capsys.readouterr().err
     assert server.calls == []
@@ -398,6 +398,15 @@ def test_disputes_says_what_was_not_compared(
     code, out, err = _run(capsys, "disputes", "--term", "SLA")
     assert (code, err) == (0, "")
     assert out.split("\n")[0] == 'No definitions of "SLA" differ.'
+    # A name whose definitions were not read is not said to hold none that differ.
+    server.read["unread_names"] = ["sla"]
+    code, out, err = _run(capsys, "disputes", "--term", "SLA")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        skipped.replace("2 definitions", "1 definition"),
+        "Not compared, too much text to read at once: sla.",
+        "",
+    ]
 
 
 def test_an_answer_of_an_older_build_prints_without_the_missing_lines(

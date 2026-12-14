@@ -338,8 +338,14 @@ def _closing(
     """The lines after the disputes: how many names differ among how many definitions,
     then what the read did not compare. `filtered` says the answer is `term`'s alone."""
     compared = _line(answer.get("compared", 0))
+    listed = answer.get("unread_names")
+    unread = listed if isinstance(listed, list) else []
     if found:
         lines = [f"names with definitions that differ: {found}; definitions compared: {compared}"]
+    elif filtered and unread:
+        # The name's definitions were not read, so nothing says they agree: the line for
+        # the names not compared is the answer.
+        lines = []
     elif filtered:
         lines = [f'No definitions of "{_line(term)}" differ.']
     else:
@@ -352,8 +358,7 @@ def _closing(
             f"{_plural(skipped, 'definition')} not compared: no valid term or aliases, names "
             "too long to compare, a high sensitivity label, or a change during the read."
         )
-    unread = answer.get("unread_names")
-    if isinstance(unread, list) and unread:
+    if unread:
         hint = "" if term is not None else " Read one with --term."
         names = ", ".join(_line(name) for name in unread)
         lines.append(f"Not compared, too much text to read at once: {names}.{hint}")
