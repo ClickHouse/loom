@@ -146,15 +146,19 @@ a version above the clock of another replica.
 client stamps each turn or wait change with a number that grows within the run
 (milliseconds since the epoch); a value with an older `signal_seq` than the stored one is
 not applied, and the stored `signal_seq` is the larger of the two. The gap
-(`signal_gap`) is the growth of the stored `signal_seq`, capped at one day: two reports
-computed from the same row then take different versions, and the newer signal wins under
-`FINAL`. The last tool of a turn and the turn's end race this way: the tool's report
-stamped 99 and the reply's stamped 100 leave the turn closed in either order. The gaps of
-a run sum to about its length in milliseconds, and versions are nanoseconds, so its
-reports stay far below the clock a later begin or close takes. Two reports with the same
-signal, or none, tie, and one of their other fields (`doing`, `last_action`) is lost;
-clients send those again with the next report, and the turn and wait values of a tie are
-equal.
+(`signal_gap`) is the growth of the stored `signal_seq`, capped at 30 days, the table's
+TTL: two reports computed from the same row then take different versions, and the newer
+signal wins under `FINAL`. The last tool of a turn and the turn's end race this way: the
+tool's report stamped 99 and the reply's stamped 100 leave the turn closed in either
+order, also when the session resumes after a night idle. Two reports whose signals are
+both 30 days or more past the stored one both take the cap and tie. The cap is about
+2.6 seconds of the nanosecond clock, the gaps of a run sum to about its length in
+milliseconds, and versions are nanoseconds, so its reports stay far below the clock a
+later begin or close takes. Two reports with the same signal, or none, tie as well: the
+one inserted last stands and the other's fields are lost. A client that stamps each
+turn or wait value with a new signal, as the Python SDK's run scope does, loses only a
+`doing` or `last_action` that way and sends it again with the next report; a turn or
+wait value sent without a signal applies in arrival order.
 
 Before the run's first signal is stored there is no stored `signal_seq` to grow from, so
 the gap is 0: two reports computed from that row take one version, and the one inserted

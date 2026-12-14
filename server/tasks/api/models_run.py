@@ -138,10 +138,11 @@ class RunBeginInput(BaseModel):
     )
     # The task the run works on, a Loom task id or the team's own; "" keeps the stored one.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS, json_schema_extra=MCP_HIDDEN)
-    # Whether the repository's maintainers may see the run's presence (who, branch, files,
-    # state; never its text); null keeps the stored choice, and a run no begin chose for
-    # stores `off`. Forced `off` when metadata says `off_record`. Hidden over MCP: the
-    # run's person chooses it, not the agent.
+    # The run's choice of whether people outside its namespace may see that it runs,
+    # stored and answered in run.get's `state`; no answer shows a run outside its
+    # namespace. Null keeps the stored choice, and a run no begin chose for stores `off`.
+    # Forced `off` when metadata says `off_record`. Hidden over MCP: the run's person
+    # chooses it, not the agent.
     presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")
@@ -574,7 +575,8 @@ class RunStateView(BaseModel):
     doing: str = ""
     # The run's last action, a few words.
     last_action: str = ""
-    # Whether the repository's maintainers may see the run's presence.
+    # The run's choice of whether people outside its namespace may see that it runs; no
+    # answer shows a run outside its namespace.
     presence: Presence = "off"
     # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
     client: str = ""
@@ -622,7 +624,8 @@ class RunGetOutput(BaseModel):
     # first, at most 50.
     decisions: list[DecisionRow] = Field(default_factory=list)
     # The run's live state and the state computed from it; null for an MCP session's run
-    # and a curator's, which report none.
+    # and a curator's, which report none, and when the read fails (`run_get: state_failed`
+    # in `degraded`).
     state: RunStateView | None = None
     # True when the run is the caller's own: its principal is one of the caller's spellings.
     own: bool = False

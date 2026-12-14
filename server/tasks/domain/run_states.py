@@ -61,9 +61,10 @@ STATE_FIELDS = (
 )
 # The fields ordered by the client's signal_seq rather than by arrival.
 SIGNAL_FIELDS = ("turn_open", "waiting")
-# One day of signal_seq milliseconds: the most a report's version moves past stored + 1.
+# 30 days of signal_seq milliseconds, the table's TTL: the most a report's version moves
+# past stored + 1, about 2.6 s of the nanosecond clock a begin or close takes.
 # not a setting: part of the version rule, which every build must apply alike
-MAX_SIGNAL_GAP = 86_400_000
+MAX_SIGNAL_GAP = 2_592_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,9 +148,11 @@ def _first_rule(
 
 def signal_gap(stored_seq: int, seq: int | None) -> int:
     """How far the version of a report moves past stored + 1: the growth of the stored
-    signal_seq, 0 without a signal or before the first, at most one day. Two reports read
-    from one row then order by their signals, and the gaps of a run sum to about its length
-    in milliseconds, far below the nanosecond clock a later begin or close takes."""
+    signal_seq, 0 without a signal or before the first, at most 30 days. Two reports read
+    from one row then order by their signals, unless both are 30 days or more past the
+    stored one: both take the cap, and the one inserted last stands. The gaps of a run sum
+    to about its length in milliseconds, far below the nanosecond clock a later begin or
+    close takes."""
     if seq is None or stored_seq <= 0:
         return 0
     return min(max(seq - stored_seq, 0), MAX_SIGNAL_GAP)

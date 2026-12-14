@@ -310,9 +310,10 @@ class RunClient:
         them keeps the stored ones.
         `repo` (`host/owner/name`, a remote URL or `owner/name`), `branch`,
         `head_sha`, `base_commit` and `task_id` go to the run's live state;
-        `presence` says whether the repository's maintainers may see who runs
-        where; None sends no choice, so a re-begin keeps the stored one and a
-        run no begin chose for stays `off`. Each is sent only when set."""
+        `presence` is the run's choice of whether people outside its namespace
+        may see that it runs (no answer shows a run outside its namespace yet);
+        None sends no choice, so a re-begin keeps the stored one and a run no
+        begin chose for stays `off`. Each is sent only when set."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

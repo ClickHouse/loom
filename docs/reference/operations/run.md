@@ -38,7 +38,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `head_sha` | `str` | `''` | The commit the run's checkout is at, hex; "" keeps the stored one. |
 | `base_commit` | `str` | `''` | The commit the run's work started from, hex; "" keeps the stored one. |
 | `task_id` | `str` | `''` | The task the run works on, a Loom task id or the team's own; "" keeps the stored one. |
-| `presence` | `Literal['on', 'off'] \| None` | `None` | Whether the repository's maintainers may see the run's presence (who, branch, files, state; never its text); null keeps the stored choice, and a run no begin chose for stores `off`. |
+| `presence` | `Literal['on', 'off'] \| None` | `None` | The run's choice of whether people outside its namespace may see that it runs, stored and answered in run.get's `state`; no answer shows a run outside its namespace. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `summary` | `RunSummary \| None` | What the run did and dropped, from run.complete or a session brief saved under the run; null when it has none. |
 | `requirements` | `list[RequirementView]` | The requirements run.begin stored, in the order given. |
 | `decisions` | `list[DecisionRow]` | The decisions recorded under the run's id (decision.record with its run_id), newest first, at most 50. |
-| `state` | `RunStateView \| None` | The run's live state and the state computed from it; null for an MCP session's run and a curator's, which report none. |
+| `state` | `RunStateView \| None` | The run's live state and the state computed from it; null for an MCP session's run and a curator's, which report none, and when the read fails (`run_get: state_failed` in `degraded`). |
 | `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
 
 ## `run.grade`

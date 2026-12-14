@@ -278,7 +278,7 @@ def test_a_newer_signal_moves_the_version_by_its_gap() -> None:
         (1_000, 900, 0),  # an older one
         (1_000, 1_000, 0),
         (1_000, 1_042, 42),
-        (1_000, 1_000 + 3 * MAX_SIGNAL_GAP, MAX_SIGNAL_GAP),  # at most one day
+        (1_000, 1_000 + 3 * MAX_SIGNAL_GAP, MAX_SIGNAL_GAP),  # at most 30 days
     ],
 )
 def test_signal_gap(stored_seq: int, seq: int | None, gap: int) -> None:
@@ -291,6 +291,16 @@ def test_two_reports_read_from_one_row_order_by_their_signals() -> None:
     stored = {**STORED, "signal_seq": 98, "version": 7}
     tool, _ = merge_progress(stored, {"turn_open": True}, NOW, signal_seq=99)
     stop, _ = merge_progress(stored, {"turn_open": False}, NOW, signal_seq=100)
+    assert stop["version"] > tool["version"]
+
+
+def test_two_reports_after_a_night_idle_still_order_by_their_signals() -> None:
+    """A session idle overnight resumes: its Stop (S + 2 days + 100) and a late tool
+    report (S + 2 days + 99) both read the row stamped S, and the closed turn stands."""
+    two_days = 2 * 86_400_000
+    stored = {**STORED, "signal_seq": 1_000, "version": 7}
+    tool, _ = merge_progress(stored, {"turn_open": True}, NOW, signal_seq=1_000 + two_days + 99)
+    stop, _ = merge_progress(stored, {"turn_open": False}, NOW, signal_seq=1_000 + two_days + 100)
     assert stop["version"] > tool["version"]
 
 
