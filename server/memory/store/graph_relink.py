@@ -90,6 +90,31 @@ def _past(columns: Sequence[str]) -> str:
     return cond
 
 
+# `loom.memory`'s sort key after (org, namespace).
+_ROW_KEY = "agent, user_id, session_id, memory_key"
+# What the legs read of a head.
+_HEAD = "memory_id, memory_key, agent, user_id, session_id, content_sha256"
+
+
+def _heads_sql(columns: str, found: str, kept: str) -> str:
+    """A read of `columns` of heads in two steps. The first reads, without FINAL, the
+    sort keys of the stored versions that match `found`. The second reads the heads of
+    those keys under FINAL, which merges only their granules, and keeps those that
+    match `kept` (every one when it is empty). Read by an id or a key name alone, FINAL
+    merges every head of the namespace. A key's head can carry another id than an
+    older version of that key, so a condition on ids in `found` is repeated in
+    `kept`."""
+    where = f"\n            WHERE {kept}" if kept else ""
+    return f"""
+            SELECT {columns}
+            FROM loom.memory FINAL
+            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND ({_ROW_KEY}) IN (
+                  SELECT {_ROW_KEY} FROM loom.memory
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND {found}){where}"""
+
+
 # Of the triples {among} selects, those stored only as facet edges. No row is linked
 # to one: the build before this one reads such a link as a stated triple's
 # (rolling-upgrade rule 116).
@@ -111,6 +136,7 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
     fact = ", ".join(tables.fact)
     key = f"{fact}, memory_key"
     facts = ", ".join(f"k.{col}" for col in tables.fact)
+    heads = _heads_sql(_HEAD, "memory_key IN (SELECT memory_key FROM keys)", heads_where)
     facet = ""
     if tables is TRIPLES:
         among = f"SELECT {fact} FROM keys"
@@ -123,11 +149,7 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
             ORDER BY {key}
             LIMIT {{limit:UInt32}}
         ),
-        heads AS (
-            SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key IN (SELECT memory_key FROM keys) {heads_where}
+        heads AS ({heads}
         )
         SELECT w.size AS size, w.last AS last, c.id AS id, c.agent AS agent,
                c.user_id AS user_id, c.session_id AS session_id,
@@ -175,16 +197,17 @@ async def unlinked_page(
     namespace: str,
     after: Sequence[str],
     limit: int,
+    since: datetime | None,
 ) -> Page:
     """The next page of the namespace's key links, in the key-link table's order, with
     the facts a row of their key links at no value: at most `limit` key links and
     `limit` such (key link, row) pairs, cut between two key links
     (`plan.whole_key_links`). `after` is where the page before stopped: a key link and
     the last row read of it, empty for a key link read whole; empty for the first
-    page."""
+    page. With `since`, only the key links seen from then on."""
     columns = (*tables.fact, "memory_key")
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit, "more": limit + 1}
-    keys_where = heads_where = ""
+    keys_where = heads_where = seen = ""
     placed = len(after) == len(columns) + 1
     inside = placed and bool(after[-1])
     if placed:
@@ -193,9 +216,14 @@ async def unlinked_page(
     if inside:
         # The rest of one key link's rows.
         same = " AND ".join(f"{col} = {{after_{i}:String}}" for i, col in enumerate(columns))
-        keys_where, heads_where = f"AND {same}", "AND memory_id > {after_row:UUID}"
+        keys_where, heads_where = f"AND {same}", "memory_id > {after_row:UUID}"
         params["after_row"] = after[-1]
-    rows = await ch.query_all(_unlinked_sql(tables, keys_where, heads_where), params=params)
+    if since is not None:
+        # Any stored copy seen since: the merge keeps the newest.
+        seen = "AND seen_at >= {since:DateTime}"
+        params["since"] = since
+    sql = _unlinked_sql(tables, f"{keys_where} {seen}", heads_where)
+    rows = await ch.query_all(sql, params=params)
     size = int(rows[0]["size"]) if rows else 0
     if not size:
         # A key link read part of and no longer stored: on to the next.
@@ -218,13 +246,10 @@ async def unlinked_of_rows(
     part of."""
     fact = ", ".join(tables.fact)
     facts = ", ".join(f"k.{col}" for col in tables.fact)
+    ids = "memory_id IN {rows:Array(UUID)}"
     found = await ch.query_all(
         f"""
-        WITH heads AS (
-            SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN {{rows:Array(UUID)}}
+        WITH heads AS ({_heads_sql(_HEAD, ids, ids)}
         )
         SELECT toString(h.memory_id) AS id, toString(h.agent) AS agent,
                h.user_id AS user_id, h.session_id AS session_id,
@@ -279,6 +304,8 @@ async def rows_linking_another_value(
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_id IN (SELECT memory_id FROM page)"""
         facet = f"AND ({facts}) NOT IN ({_FACET_ONLY_SQL.format(among=among)})"
+    found = f"memory_id IN (SELECT memory_id FROM page) {written}"
+    heads = _heads_sql(_HEAD, found, f"{found} AND {GRAPH_HOLDER_SQL}")
     rows = await ch.query_all(
         f"""
         WITH page AS (
@@ -288,12 +315,7 @@ async def rows_linking_another_value(
             ORDER BY memory_id
             LIMIT {{limit:UInt32}}
         ),
-        heads AS (
-            SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM page)
-              AND {GRAPH_HOLDER_SQL} {written}
+        heads AS ({heads}
         )
         SELECT w.size AS size, toString(w.last) AS last, c.id AS id, c.agent AS agent,
                c.user_id AS user_id, c.session_id AS session_id,
@@ -340,7 +362,9 @@ async def retired_page(
     """The next `limit` rows of the namespace retired behind another row and not
     deleted, after the row `after` names (its agent, user, session and memory key; the
     first ones when it is empty), in the memory table's order. With `since`, only the
-    rows retired from then on, and a row retired as of a later date until that date."""
+    rows retired from then on, and a row retired as of a later date until that date.
+    Two reads: the next `limit` sort keys with a stored version that reads so, without
+    FINAL, then the heads of those keys under FINAL, which keeps those that still do."""
     columns = ("agent", "user_id", "session_id", "memory_key")
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
@@ -356,25 +380,37 @@ async def retired_page(
         written = """AND (updated_at >= {since:DateTime} OR invalid_at >= {since:DateTime}
                OR version >= toUnixTimestamp64Nano(toDateTime64({since:DateTime}, 9)))"""
         params["since"] = since
-    rows = await ch.query_all(
+    retired = f"""status = 'superseded' AND tombstoned_at IS NULL AND superseded_by != ''
+          {written}"""
+    keys = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS id,
-               superseded_by
-        FROM loom.memory FINAL
+        SELECT DISTINCT {_ROW_KEY}
+        FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
-          AND status = 'superseded' AND tombstoned_at IS NULL AND superseded_by != ''
-          {written}
-        ORDER BY agent, user_id, session_id, memory_key
+          AND {retired}
+        ORDER BY {_ROW_KEY}
         LIMIT {{limit:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,
     )
-    if not rows:
+    if not keys:
         return Retired(False, (), [])
-    last = tuple(str(rows[-1][col]) for col in columns)
+    page = [tuple(str(k[col]) for col in columns) for k in keys]
+    rows = await ch.query_all(
+        f"""
+        SELECT toString(memory_id) AS id, superseded_by
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ({_ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
+        WHERE {retired}
+        ORDER BY {_ROW_KEY}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params={**params, "keys": page},
+    )
     pairs = [(str(r["id"]), str(r["superseded_by"])) for r in rows]
-    return Retired(len(rows) == limit, last, pairs)
+    return Retired(len(keys) == limit, page[-1], pairs)
 
 
 async def triple_links_of(
@@ -405,13 +441,12 @@ async def values_of(
 ) -> dict[str, tuple[Any, list[str]]]:
     """The stored value and entities of each of the rows `rows` (ids) that may hold
     graph facts, by id."""
+    ids = "memory_id IN {rows:Array(UUID)}"
+    heads = _heads_sql(
+        "toString(memory_id) AS id, value, entities", ids, f"{ids} AND {GRAPH_HOLDER_SQL}"
+    )
     found = await ch.query_all(
-        f"""
-        SELECT toString(memory_id) AS id, value, entities
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_id IN {{rows:Array(UUID)}}
-          AND {GRAPH_HOLDER_SQL}
+        f"""{heads}
         SETTINGS select_sequential_consistency = 1
         """,
         params={"org": org, "ns": namespace, "rows": rows},
@@ -505,11 +540,10 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
 
     `owed` reads each link's newest copy: a test over every stored copy would pass over
     a link written again without a key while an older copy has one, and the merge
-    would then remove the key. `heads` finds a row by id as a read by id does: the keys
-    any version of the id was written under, then those keys under `FINAL`. A link
-    whose row is gone, or is stored under another user, joins nothing and is left. An
-    id two keys hold takes the key of a row that holds the link's value now, else of a
-    holder, else the least key.
+    would then remove the key. `heads` finds a row by id as a read by id does
+    (`_heads_sql`). A link whose row is gone, or is stored under another user, joins
+    nothing and is left. An id two keys hold takes the key of a row that holds the
+    link's value now, else of a holder, else the least key.
 
     A pair link of a 'high' row to a pair the row does not name gets no key: the row's
     other links are taken to be gone (`temporal_sql.edge_holder_sql`), so a keyed copy
@@ -521,6 +555,13 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
     if tables is PAIRS:
         holder = EDGE_HOLDER_SQL
         named = "AND (h.sensitivity != 'high' OR hasAll(h.entities, [l.entity_a, l.entity_b]))"
+    owed = "memory_id IN (SELECT memory_id FROM owed)"
+    heads = _heads_sql(
+        "memory_id, user_id, agent, session_id, memory_key, content_sha256, sensitivity,"
+        f" entities, ({holder}) AS holds",
+        owed,
+        owed,
+    )
     return f"""
         INSERT INTO {tables.rowed}
             ({", ".join(link_columns(tables))})
@@ -531,16 +572,7 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
               AND memory_id <= {{last:UUID}}
               AND {_NO_KEY}
         ),
-        heads AS (
-            SELECT memory_id, user_id, agent, session_id, memory_key, content_sha256,
-                   sensitivity, entities, ({holder}) AS holds
-            FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND (agent, user_id, session_id, memory_key) IN (
-                  SELECT agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND memory_id IN (SELECT memory_id FROM owed))
-            WHERE memory_id IN (SELECT memory_id FROM owed)
+        heads AS ({heads}
         )
         SELECT {{org:String}}, {{ns:String}}, {of_link},
                h.agent, h.session_id, h.memory_key

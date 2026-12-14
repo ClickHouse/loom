@@ -22,6 +22,7 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app import evidence_turns
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -290,7 +291,7 @@ async def handle_memory_provenance(
     if row is None:
         return MemoryProvenanceOutput(found=False)
 
-    source_trace = getattr(row, "source_trace", "") or ""
+    source_trace = trace_body(getattr(row, "source_trace", ""))
     source = classify_trace(source_trace)
     thread_id = source.refs[0] if source.kind == "conversation" and source.refs else ""
 

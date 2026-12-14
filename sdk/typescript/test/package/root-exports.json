@@ -17,6 +17,7 @@
   "IdempotentInProgress",
   "LOG_LEVELS",
   "LOOM_TOOL_SPECS",
+  "Locked",
   "LoomClient",
   "LoomError",
   "MAX_RETRY_AFTER_S",

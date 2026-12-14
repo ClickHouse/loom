@@ -24,6 +24,7 @@ import { errorLine } from "../lib/errorWords";
 import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { CITES_CHECK_RESULT } from "../lib/reportWords";
 import { navigationHref, useStore } from "../lib/state";
 import { randomId } from "../views/assistant/conversations";
 
@@ -90,6 +91,9 @@ export interface ReportProblemProps {
    *  the item changed: for a memory, and for a document with a read on record without its
    *  revision. */
   run?: { id?: string; read: readonly string[] | null };
+  /** The `result_id` of a schema check result the report cites as evidence: the form says
+   *  so, because a report sends no reference its filer was not shown. */
+  checkResult?: string;
   onClose: () => void;
 }
 
@@ -175,7 +179,7 @@ async function readNow(
  * nothing else: the item stays as it is until an administrator of that namespace acts.
  *
  * Opened with a search and no item, it reports that knowledge is missing: it asks what is
- * missing, reads nothing, and files the report with the search's request id and verdict.
+ * missing, reads nothing, and files the report with the search as its host names it.
  *
  * After the submit it says what the server answered: a report that is filed, a report the
  * person filed before in the same words that is taken or waits for evidence, or nothing
@@ -196,6 +200,7 @@ export function ReportProblemDialog(props: ReportProblemProps | ReportMissingPro
   const search = "search" in props ? props.search : undefined;
   const target = item?.target;
   const run = item?.run;
+  const checkResult = item?.checkResult;
   const held = item ? onScreen(item.target, item.read.write, item.owner) : NO_ITEM;
   // undefined while the item is read; null for an item that is gone.
   const [now, setNow] = useState<ReadNow | null | undefined>(undefined);
@@ -251,6 +256,7 @@ export function ReportProblemDialog(props: ReportProblemProps | ReportMissingPro
       ...(fix ? { suggested_correction: fix } : {}),
       ...(run?.id ? { run_id: run.id } : {}),
       ...(search ? { search } : {}),
+      ...(checkResult ? { evidence: [`schema_check:${checkResult}`] } : {}),
     };
     const body = JSON.stringify(report);
     if (sent.current.body !== body) sent.current = { body, key: randomId() };
@@ -319,6 +325,7 @@ export function ReportProblemDialog(props: ReportProblemProps | ReportMissingPro
           <p className="m-0 text-sm">{gone}</p>
         ) : (
           <>
+            {checkResult && <p className="m-0 text-sm text-text-muted">{CITES_CHECK_RESULT}</p>}
             {run && now && (
               <p className="m-0 text-sm text-text-muted">
                 {run.read && !run.read.includes(now.revision) ? `${AS_NOW} ${CHANGED_SINCE_RUN}` : AS_NOW}

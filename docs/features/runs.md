@@ -24,6 +24,9 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `observations`                     | derived           | episodic rows from `observe.record` tagged with the `run_id`                                                                                            |
 | `turns`, `cost_usd`                | derived           | the session's turns in `loom.agent_turn_usage` made while the run was open (written by the Claude Code plugin, or by an agent with `cost.record_turns`) |
 | `budget_usd`, `budget_seconds`     | stored            | `run.begin` (0 = no budget)                                                                                                                             |
+| `requirements`                     | stored            | `run.begin`: what the run must achieve ([change summary and requirements](#change-summary-and-requirements))                                            |
+| `summary`                          | stored            | `run.complete`, or a session brief saved under the run: what the run did and dropped                                                                    |
+| `decisions`                        | derived           | decision records that carry the run's `run_id` (`decision.record`)                                                                                      |
 | `elapsed_seconds`, `over_budget`   | derived           | from the run's start to its close (or now), on the server's clock, and `cost_usd`, against the budget                                                   |
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
@@ -123,6 +126,60 @@ Limits:
   session's turns, keeps its time budget, and says so in its `next`. That is the only way a budget is removed.
   When `run.begin` answered with a different `run_id` than the one sent, re-send that `run_id`, or the same
   `session_id`; otherwise the retry opens a new run.
+
+## Change summary and requirements
+
+A run keeps two short texts beside its goal: what it did and set out to do but dropped
+(its change summary), and what its caller asked of it (its requirements). Both are stored
+on the run's row as JSON and read back by `run.get`.
+
+**Summary.** `run.complete` takes `summary` as `{"done": "…", "dropped": ["…"]}`: `done`
+up to 800 characters, `dropped` up to 5 items of up to 200 characters each. A close that
+sends no `summary` keeps the stored one, and a close that sends an empty one clears it.
+
+**A summary from a session brief.** `session.brief_save` takes `run_id`, a field not
+listed over MCP, which the MCP session's own run is never stamped into. The save adds
+what it added to the brief to that run's summary, in the brief's namespace: its new done
+items joined with "; " after those of earlier saves, and its new dead ends after theirs,
+until `done` reaches 800 characters and `dropped` 5 items of 200 characters. Only the
+save's own additions count, because a brief keyed by project and branch also holds the
+work of earlier sessions on that line. As each save adds its own, a session that
+compacts and saves once a window gets every window's items. A summary `run.complete`
+sent is never changed by a save; a close that sends none keeps the briefs' summary,
+which later saves still add to. The fill writes one version above the row it read, and
+a close writes above every fill made since it read the row (`run.complete` at the
+clock's version, the idle close one second of the nanosecond clock above the row it
+read), so a close that lands at the same moment stands with the summary it sent or
+kept, and of two saves that land together only one's additions are kept. A run the
+caller's token does not reach, a curator pass or request
+([ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
+or dead end are left alone. With conversation recording off, an automatic save
+(`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
+`model` save stores the brief and fills the summary. A fill that fails never fails the
+save: the answer lists `session.brief_save: run_summary_failed` in `degraded`.
+
+**Requirements.** `run.begin` takes up to 20 `requirements`, each `{"id": "…", "text": "…"}`:
+an `id` of 1 to 40 characters from letters, digits and `._:-`, unique in the run (a
+repeated id is refused with 422), and a `text` of up to 300 characters. A `run.begin`
+sent again without `requirements` keeps the stored ones, and one with others replaces
+them; no call clears them. The field is not listed over MCP: a run's caller sets them,
+not the agent it runs.
+
+**Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
+the order given, each with `covered: false`, as no check is recorded against a
+requirement, and `decisions`: the decisions recorded with the run's `run_id`, newest
+first, at most 50. A decision record names its run only in its fields, so finding a
+run's decisions reads every active decision record of the namespace; a value that does
+not parse reads as none, and a decision read that fails leaves `decisions` empty and
+lists `run_get: decisions_failed` in `degraded`.
+
+**Erasure.** The summary and requirements live on the run's row and leave with it. A
+`user_id` erasure deletes the runs filed under that user id; a run filed under no user,
+as a coding plugin's are, stays with its goal, summary and requirements, and a `session`
+erasure deletes no run row. A summary filled from a brief filed under a user, for a run
+filed under none, therefore outlives the brief: a `user_id` erasure deletes the brief and
+leaves the run. A `namespace` erasure deletes both
+([retention and erasure](memory/retention-and-erasure.md#erasure)).
 
 ## Recalled is not relied on
 
@@ -1151,8 +1208,10 @@ worker closes such a run once no request has named it for
 - **A later `run.complete` replaces it.** The client's own close, sent after the sweep's,
   stands as on any closed run: its status, outcome and `retain` apply, and `closed_by`
   goes. A `run.complete` or `run.begin` that lands while the sweep is closing the run
-  wins too: the sweep's row is written one version above the row it read, below any
-  write made since.
+  wins too: the sweep's row is written one second of the nanosecond clock above the row
+  it read, which nothing wrote within the idle window, so it stays below any write made
+  since at the clock's version. A session brief's summary fill writes one version above
+  the row it read, so the sweep's close stands over every fill made since its read.
 - **After the close.** `run.grade` lands on the run. A request that names the run again
   does not re-open it; a `run.begin` sent again with its id does.
 
@@ -1168,7 +1227,8 @@ it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
 documents has a run too. A write that names no run carries the session's run
 (`working_memory.*` and `conversation.update` apart, where `run_id` scopes or
-binds the row), and a read is labelled with it: its receipts, its request
+binds the row, and `session.brief_save`, where it names the run whose summary the save
+fills), and a read is labelled with it: its receipts, its request
 ledger row and its exposure row are filed under it.
 [Reading the table](../architecture/read-receipts.md#reading-the-table) names
 the calls that are filed otherwise, and those that begin no run.
@@ -1324,19 +1384,111 @@ show one notice, "No run with this id in this namespace.", and neither prints th
 address carried. A namespace the reader holds no role on opens the page that says so, as
 for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
+## The Loom-Run trailer
+
+A commit can name the run that made it in a `Loom-Run:` trailer. The trailer is opt-in,
+per repository unless repositories share a hooks directory (below): `loom git-hook
+install` adds a marked block to the repository's `prepare-commit-msg` hook, and the block
+writes `Loom-Run: <run id>` into a commit message while the shell that runs `git commit`
+holds the run's id in `LOOM_RUN_ID`. A script that starts an agent exports the id
+`run.begin` answered. The command needs no server and no sign-in. With only the Python
+SDK installed, run it as `python -m loom git-hook install`.
+
+```bash
+loom git-hook install          # the checkout in the current directory; --path DIR for another
+export LOOM_RUN_ID=triage-1234
+git commit -m "Retry the export on a timeout"
+git log -1 --format=%B         # ends with: Loom-Run: triage-1234
+loom git-hook status           # whether the block is installed and LOOM_RUN_ID is set
+loom git-hook uninstall
+```
+
+- The run id is the only thing the block writes to git. A value longer than 128
+  characters, or holding a character other than a letter, a digit or `.`, `_`, `:`, `-`,
+  adds nothing, so a value cannot add a second trailer.
+- A message given with `-m` or `-F`, reused with `-c`, `-C` or `--amend`, or written by a
+  cherry-pick or a revert gets the trailer, including a cherry-pick or revert that
+  stopped on a conflict or ran with `-n` and is committed afterwards. So does the message
+  of a `git commit -m` that ends a merge or a squash. A message git prepares for a merge
+  or a squash gets none, and neither does a message written in the editor.
+- Of these, one that git opens in an editor gets none: a person who clears the text above
+  a trailer to abort the commit would commit the trailer alone, since git's test for an
+  empty message skips only `Signed-off-by:` lines. So `-e`, `-c`, `--amend` without
+  `--no-edit`, and a stopped cherry-pick or revert finished in the editor add none. The
+  exception is `GIT_EDITOR=true`, which a coding agent's shell may set so that git never
+  waits on an editor: it saves the message as git wrote it, so those messages get the
+  trailer. The block reads only `GIT_EDITOR`, which git sets to `:` for the hook when no
+  editor opens, so a `true` named by `core.editor`, `VISUAL` or `EDITOR` counts as a
+  person's editor.
+- A message with no text gets none, so git still aborts a commit whose message is empty:
+  `-m ""`, an empty `-F` file or an editor left empty. A `Signed-off-by:` line that `-s`
+  adds is not text, as git counts it, so `git commit -s -m ""` still aborts. When no
+  editor opens, git keeps lines that start with `#`, so they count as text:
+  `-m "#123 Fix the login"` gets the trailer. With `GIT_EDITOR=true`, git drops those
+  lines and the diff that `-v` writes below its cut line, so neither counts. A hook
+  cannot see `--cleanup`: with `--cleanup=strip` or `commit.cleanup=strip` and no editor,
+  a message of only `#` lines commits holding only the trailer. The block takes
+  `GIT_EDITOR=:` to mean that no editor opens: with `GIT_EDITOR=:` exported in the shell,
+  `-e` on a message of only `#` lines also commits holding only the trailer.
+- A commit made while a rebase is in progress gets none, including one made at a stop of
+  `git rebase -i`. A rebase replays commits that a person or another run may have made,
+  so it leaves each one's trailer, or the lack of one, as it was.
+- A message that already has a `Loom-Run:` trailer is kept as it is, so an amended or
+  rebased commit keeps the run that made it. Other trailers, such as `Co-Authored-By:`,
+  stay in place, and the new trailer goes after them whatever the `trailer.*` git
+  settings say.
+- The block never fails a commit. It needs git 2.20 or later; an older git commits
+  without the trailer.
+- The block goes into the hook git runs: the one in the directory `core.hooksPath` names
+  when it is set, else in the repository's hooks directory, which its linked worktrees
+  share. It goes right after the hook's first line, so a hook that ends in `exec` still
+  runs it. A hook that is not a shell script, or is a symbolic link, is left as it is,
+  and the command says what to change by hand. With `core.hooksPath` set, `install` warns
+  that a tool that manages that directory may overwrite the block.
+- When the hook is a file a commit can carry, one the repository tracks (such as a hook
+  in a committed `.githooks/` directory) or one in its work tree that git does not
+  ignore, `install` says that committing it adds the block for everyone who uses that
+  directory.
+- An absolute `core.hooksPath` set in the global or system git config names a directory
+  that every repository without its own setting runs hooks from. Installing there adds
+  the trailer in all of those repositories, not only the one named, and `install` says
+  so. A relative value names a directory in each repository's work tree, so only the
+  repository named runs the block. One set by `git -c` or a `GIT_CONFIG_*` variable
+  applies wherever that variable is set, over a repository's own setting, and nowhere
+  else: only a commit made with it runs the block, in any repository when the value is
+  an absolute path, and `install` and `uninstall` say so. A git older than 2.26 cannot
+  say where the setting comes from, so `install` and `uninstall` say what holds when an
+  absolute value comes from outside.
+- A `core.hooksPath` in a repository's own config can also name a directory outside the
+  repository, such as `~/.githooks` set by a setup script. Every repository set to that
+  directory runs the block, and `install` says so.
+- Without `core.hooksPath`, a repository's `.git/hooks` can be a symbolic link to a
+  directory outside the repository that other repositories link to as well. Every
+  repository linked there runs the block, and `install` says so.
+- A directory git cannot use, such as one in no repository, one that does not exist or a
+  repository git does not trust, is refused with exit 1 and git's own message.
+- git skips a hook that is not executable. `install` keeps the mode of a hook it adds the
+  block to, and `install` and `status` say when git skips the hook.
+- `loom git-hook uninstall` removes only the block, and deletes a hook left with nothing
+  else. In a hooks directory other repositories use, it says that they no longer add the
+  trailer either.
+
+The server links no commit to a run by its trailer: a reader of the history opens the run it
+names with `run.get` or [a link to a run](#a-link-to-a-run).
+
 ## Operations
 
-| Operation                                                              | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
-| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                      |
-| `run.get`                                                              | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
-| `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                     |
-| [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                      |
-| [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                       |
-| `run.compare_revisions`                                                | viewer | Two revisions of one item compared by the runs each was served: the runs by grade, the pass share with its 95% Wilson interval, the durations and the values of the run rows ([comparing two revisions](#comparing-two-revisions)). Experimental.                                                                                                                                      |
-| `run.grade`                                                            | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                |
-| `run.retract_credit`                                                   | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                             |
+| Operation                                                              | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`, `requirements`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
+| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                           |
+| `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements and the decisions recorded under it.                                                                                                                                                                                                                                                                                                  |
+| `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                     |
+| [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                                      |
+| [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                                       |
+| `run.compare_revisions`                                                | viewer | Two revisions of one item compared by the runs each was served: the runs by grade, the pass share with its 95% Wilson interval, the durations and the values of the run rows ([comparing two revisions](#comparing-two-revisions)). Experimental.                                                                                                                                                      |
+| `run.grade`                                                            | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                                |
+| `run.retract_credit`                                                   | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                                             |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most

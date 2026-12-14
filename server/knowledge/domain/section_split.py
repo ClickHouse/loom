@@ -221,6 +221,16 @@ def _heading_at(lines: list[str], i: int) -> tuple[int, str, str, int]:
     return 0, "", "", 1
 
 
+def heading_start(text: str, body_start: int) -> int:
+    """Where the heading over the section body starting at `body_start` (`Section.start`)
+    begins in `text`: its line, or for a setext heading its title line over the
+    underline."""
+    last = text.rfind("\n", 0, max(body_start - 1, 0)) + 1  # where its last line starts
+    if last and _SETEXT_UNDERLINE.match(text[last : body_start - 1]):
+        return text.rfind("\n", 0, last - 1) + 1
+    return last
+
+
 class _Opaque:
     """Which lines are inside a fenced code block or an HTML block, where a `#`
     or an underline is text, never a heading (CommonMark's block rules)."""
@@ -248,26 +258,30 @@ class _Opaque:
         self.after_text = False
         return True
 
-    def text(self, line: str) -> None:
-        """`line` is no heading: it may open an HTML block."""
+    def text(self, line: str) -> bool:
+        """`line` is no heading: whether it opens an HTML block, which makes the line
+        itself HTML."""
         opened = _html_block(line)
         if opened is not None and (opened[1] or not self.after_text):
             end = opened[0]
             # A block ends on its opening line when its end marker is there too.
             self.html = None if end and end in line.lower() else end
             self.after_text = False
-            return
+            return True
         # Only a paragraph's line: a rule or an empty `#` line ends what is above it.
         self.after_text = (
             bool(line.strip()) and not _THEMATIC_BREAK.match(line) and _atx_line(line) is None
         )
+        return False
 
-    def heading(self, line: str) -> None:
-        """`line` started a heading. A one-line `<hN>` opens a block-tag HTML
-        block in CommonMark, which runs to the next blank line."""
+    def heading(self, line: str) -> bool:
+        """`line` started a heading: whether it opens an HTML block. A one-line `<hN>`
+        opens a block-tag HTML block in CommonMark, which runs to the next blank line."""
         self.after_text = False
         if _HTML_H.match(line):
             self.html = ""
+            return True
+        return False
 
 
 def detect_sections(content: str, *, frontmatter: bool = True) -> list[Section]:
@@ -332,6 +346,34 @@ def detect_sections(content: str, *, frontmatter: bool = True) -> list[Section]:
     return out
 
 
+def prose_lines(text: str, start: int = 0) -> Iterator[tuple[int, int, str]]:
+    """(1-based line number, offset, line) of each line of `text` at or after `start` that
+    lies outside fenced code and HTML blocks, by the walk `detect_sections` makes: a
+    Markdown heading's lines are prose, a line that opens an HTML block (`<!--`,
+    `<details>`, `<h2>`) is HTML, and the lines before `start` are not read."""
+    lines = text.split("\n")
+    opaque = _Opaque()
+    offset = 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        consumed = 1
+        if offset >= start and not opaque.takes(line):
+            depth, title, _raw, taken = _heading_at(lines, i)
+            if depth and title:
+                html = opaque.heading(line)
+                consumed = taken
+            else:
+                html = opaque.text(line)
+            for k in range(consumed):
+                if not html:
+                    yield i + k + 1, offset, lines[i + k]
+                offset += len(lines[i + k]) + 1
+        else:
+            offset += len(line) + 1
+        i += consumed
+
+
 # A loom marker line (`<!-- loom: ... -->`): an instruction to Loom, never document text.
 MARKER_LINE: re.Pattern[str] = re.compile(r"^[ \t]{0,3}<!--[ \t]*loom:[^\n]*?-->[ \t]*\r?$")
 _ASCII_WS = re.compile(r"[ \t\n\r\f\v]+")
@@ -368,10 +410,10 @@ def frontmatter_end(text: str) -> int:
     return frontmatter_block(text)[2]
 
 
-def marker_lines(text: str) -> Iterator[tuple[int, str]]:
+def marker_lines(text: str, *, frontmatter: bool = True) -> Iterator[tuple[int, str]]:
     """(offset, line) of each MARKER_LINE outside fenced code and outside the frontmatter,
-    in text order."""
-    body_start = frontmatter_end(text)
+    in text order. `frontmatter=False` for a slice of a document, which opens with none."""
+    body_start = frontmatter_end(text) if frontmatter else 0
     offset = 0
     fence = ""
     for line in text.split("\n"):
@@ -385,12 +427,12 @@ def marker_lines(text: str) -> Iterator[tuple[int, str]]:
         offset += len(line) + 1
 
 
-def blank_markers(text: str) -> str:
+def blank_markers(text: str, *, frontmatter: bool = True) -> str:
     """`text` with each line `marker_lines` finds replaced by spaces (every character but
     the newline), so offsets are kept."""
     parts: list[str] = []
     end = 0
-    for offset, line in marker_lines(text):
+    for offset, line in marker_lines(text, frontmatter=frontmatter):
         parts += (text[end:offset], " " * len(line))
         end = offset + len(line)
     parts.append(text[end:])

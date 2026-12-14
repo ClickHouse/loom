@@ -156,16 +156,42 @@ cost.
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
   http://localhost:7777/v1/admin/workers.status | jq
+loom workers status            # each worker's state, last pass and what it counted
+loom workers status --failing  # the degraded and stalled workers alone
 ```
 
 `GET /v1/admin/workers.status` (a platform admin's token) lists every registered
 worker, disabled ones included, with `enabled`, its interval and, for a disabled
-worker, `disabled_reason: disabled_by_setting`. It merges this process's
-in-process registry with the latest `loom.worker_status` row per worker, so a
-web-only container still reports the passes the workers container ran; its
-`store` block says how many rows came from the table and which instances
+worker, `disabled_reason: disabled_by_setting` with the cause in `disabled_detail`;
+`outside_mode` names the mode (`postgres`, `clickhouse` or `cell`) a disabled worker
+runs under when the process that answers is not in it.
+It merges this process's in-process registry with the latest `loom.worker_status` row
+per worker, so a web-only container still reports the passes the workers container
+ran; its `store` block says how many rows came from the table and which instances
 reported them. The dashboard's **Health** view shows the same to a platform admin, and
 `/v1/health?include=workers` adds the supervisor's view of the process it asks.
+
+Each worker's row carries `state`, the first of these that holds:
+
+| State      | Holds when                                                                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `disabled` | The worker is off in the process that answers.                                                                                                                                                                                     |
+| `degraded` | Its failure streak is above 0, or its last pass failed, timed out or finished with a failed leg.                                                                                                                                   |
+| `waiting`  | No pass is reported.                                                                                                                                                                                                               |
+| `stalled`  | Its last pass ended longer ago than three of its waits, or than one wait and its pass deadline when that is longer. A wait is the longer of the worker's interval and its idle interval; a worker with neither is never `stalled`. |
+| `healthy`  | None of the above.                                                                                                                                                                                                                 |
+
+- `disabled` is the configuration of the process that answers: a web container with a
+  worker's flag off answers `disabled` while the workers container runs the worker.
+- `waiting` also covers a worker with no pass in the 7 days the route reads.
+- `degraded` starts at the first failed pass. The supervisor's `DEGRADED` log line and
+  the `worker` incident of `ops.incidents` start at three in a row.
+
+The row also carries `description`, the worker's sentence in the [table](#workers), and,
+when its freshest report is a stored pass, what that pass counted: `items_planned`,
+`items_done`, `rows_written`, `llm_calls`, `spent_usd` and `partial_failures`.
+`loom workers status` prints the state, the counts that are not zero and the numbers of
+the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
 A pass that spent LLM or embedder money, or failed, also writes one
@@ -186,7 +212,7 @@ under the outcome `rejected`.
 | Column              | Meaning                                                                                                                                                                                                                                                                                |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Worker**          | The registry name. It appears in `workers.status`, in `worker.<name>` query tags and in the `DEGRADED` log line.                                                                                                                                                                       |
-| **What it does**    | The first sentence of the worker module's docstring.                                                                                                                                                                                                                                   |
+| **What it does**    | The first sentence of the worker module's docstring, or of its pass function's for a second row that runs a module another row runs. The status route answers the same sentence as the worker's `description`.                                                                         |
 | **Switched on by**  | The environment variable of the row's `enabled` field (plus `also_requires`), or "always on", followed by the one mode the row runs under (`runs_under`), when it has one: outside it the worker is not started.                                                                       |
 | **Default**         | That setting's value as it loads with a real LLM provider and nothing else set (a validator resolves some: the conflict resolver is off with the fake provider). A deployment's `.env` can differ; the stock stack is described in the [quickstart](../getting-started/quickstart.md). |
 | **Cadence setting** | The interval's environment variable, or `fixed` when the registry supplies a constant.                                                                                                                                                                                                 |
@@ -233,7 +259,7 @@ adding its row.
 | `code_coverage_notify` | Coverage-watch delivery. | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | True | `LOOM_CODE_COVERAGE_NOTIFY_INTERVAL_SECONDS` | 60 |
 | `code_crossref` | SQL <-> C++ crossref for each C++ entry whose `git_head` moved since its last run: `code_test_map` rows linking test queries to the files that register the functions and settings they use. | `LOOM_CODE_CROSSREF_ENABLED` | True | `LOOM_CODE_CROSSREF_INTERVAL_SECONDS` | 1800 |
 | `code_doc_anchors` | The document anchor follow pass checks each trunk whose head moved or whose anchors a write changed, and marks the sections whose code changed (`server.knowledge.app.anchor_pass`). | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | 60 |
-| `code_doc_anchors_reconcile` | The document anchor reconcile pass re-parses the documents whose parse record is behind them, a page of each org with documents a turn, until each org's cycle ends or 0.9 of its budget. | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | 60 |
+| `code_doc_anchors_reconcile` | The document anchor reconcile pass checks the pages built from other documents, then re-parses the documents whose parse record is behind them. | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | 60 |
 | `code_embed_recovery` | Embedding recovery for the code plane (mirror of the memory plane's embedding worker). | `LOOM_CODE_EMBED_RECOVERY_ENABLED` | False | `LOOM_CODE_EMBED_RECOVERY_INTERVAL_SECONDS` | 30 |
 | `code_graph_stats` | Weekly graph statistics: PageRank over the include graph, per-file degrees, and the test↔source map. | `LOOM_CODE_GRAPH_STATS_ENABLED` | False | `LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS` | 604800 |
 | `code_ingest` | Per-merge fast-tier ingest for the code plane. | `LOOM_CODE_INGEST_ENABLED` | True | `LOOM_CODE_INGEST_INTERVAL_SECONDS` | 120 |
@@ -259,7 +285,7 @@ adding its row.
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
 | `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone, and their row's sort key for the row links stored without one. | always on |  | fixed | 60 |
 | `instance_transfers` | Runs the exports, uploads and imports a platform admin queues over the API, one a pass. | always on |  | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | 30 |
-| `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old. | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
+| `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old; in Postgres mode also the… | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
 | `knowledge_chunk_terms` | Postings fill: completes each namespace's postings, checks them hourly and removes the postings of chunks that are gone. | always on |  | fixed | 60 |
 | `knowledge_gaps` | Once a day, group each namespace's recent misses into the gaps `knowledge.gaps.list` serves. | `LOOM_KNOWLEDGE_GAPS_ENABLED` | False | `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | 86400 |
 | `knowledge_ingest` | Runs ingestion jobs (`server/knowledge/app/ingest_run.py`). | `LOOM_KNOWLEDGE_INGEST_ENABLED` | True | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | 0 |
@@ -286,6 +312,7 @@ adding its row.
 | `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
 | `pg_delivery` | Postgres delivery worker: publishes committed revisions a request did not. | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `pg_journal_partitions` | pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`) 48 hours ahead of the Postgres clock and drops the past ones that hold no row (storage-authority.md, "The… | always on under the Postgres memory authority |  | fixed | 10 |
 | `pg_payload_clear` | Postgres payload clearing: drops the payload (`row`) of a memory revision once every ClickHouse backup a restore may use holds it. | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` under the Postgres memory authority | False | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | 60 |
 | `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, and settled deliveries past the insert bound… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `profile_consolidation` | Profile-consolidation worker. | `LOOM_PROFILE_CONSOLIDATION_ENABLED` | False | `LOOM_PROFILE_CONSOLIDATION_INTERVAL_SECONDS` | 21600 |
@@ -299,7 +326,6 @@ adding its row.
 | `retention_restamp` | Retention restamp worker: writes each namespace's (and org default's) retention change onto the rows written before it, on every backfilled table. | `LOOM_RETENTION_RECONCILE_ENABLED` | True | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | 300 |
 | `sensitivity_sweep` | Daily sensitivity sweep. | `LOOM_SENSITIVITY_SWEEP_ENABLED` | True | `LOOM_SENSITIVITY_SWEEP_INTERVAL_SECONDS` | 86400 |
 | `structured_profile` | Structured-profile worker. | `LOOM_STRUCTURED_PROFILE_ENABLED` | True | `LOOM_STRUCTURED_PROFILE_INTERVAL_SECONDS` | 120 |
-| `suites_backfill` | Suites backfill worker: under the Postgres authority, copies into Postgres the suite rows a build that writes ClickHouse alone sent (`id` ''), so every such row stamped before the backfill's boundary… | always on |  | `LOOM_SUITES_BACKFILL_INTERVAL_SECONDS` | 300 |
 | `task_lease_sweep` | Task inbox sweeper. | `LOOM_TASK_LEASE_SWEEP_ENABLED` | True | `LOOM_TASK_LEASE_SWEEP_INTERVAL_SECONDS` | 60 |
 | `task_webhook_deliver` | Signed webhooks for the task inbox plane (wake-up layer). | `LOOM_TASK_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_TASK_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |
 | `tracker_embed` | The `tracker_embed` pass: every thirty minutes (the leg's query-time catch-up covers the gap on the call), for EVERY configured tracker namespace (`configured_namespaces()` — the source map; a… | `LOOM_TRACKER_EMBED_ENABLED` | True | `LOOM_TRACKER_EMBED_INTERVAL_SECONDS` | 1800.0 |

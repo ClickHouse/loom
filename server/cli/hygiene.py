@@ -14,7 +14,7 @@ from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, dry_run_orgs, reads, run_connected, writes
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
-from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 
 
 def _bucket_client_installed() -> bool:
@@ -618,12 +618,7 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             living = await _living_documents_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
-    suites = (
-        await _suite_rows_left(ch, org, scope_value, resume=resume)
-        if scope_type == "namespace"
-        else 0
-    )
-    return 1 if links or receipts or history or living or suites else 0
+    return 1 if links or receipts or history or living else 0
 
 
 async def _living_documents_left(
@@ -636,12 +631,13 @@ async def _living_documents_left(
     *,
     resume: bool,
 ) -> int:
-    """The parse records, anchors and marks in the saga's scope written before its census,
-    which an erasure run by a build with no step for them leaves: counted, and with
-    `resume` deleted up to the census, so a document written since keeps its own. For a
-    user, each key holding one of theirs loses every version before the census, so FINAL
-    serves no other writer's older one, and the anchor reconcile then parses the touched
-    documents still live again. How many are left."""
+    """The parse records, anchors, marks and links in the saga's scope written before its
+    census, which an erasure run by a build with no step for them leaves: counted, and
+    with `resume` deleted up to the census, so a document written since keeps its own.
+    For a user, each key holding one of theirs loses every version before the census, so
+    FINAL serves no other writer's older one. The anchor reconcile then parses the touched
+    documents still live again and observes the pages whose links were scrubbed. How many
+    are left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
     from server.knowledge.app import anchor_reconcile
@@ -655,23 +651,26 @@ async def _living_documents_left(
 
     found = await count()
     if not found or not resume:
-        print(f"    parse records, anchors and marks before the census: {found}")
+        print(f"    parse records, anchors, marks and links before the census: {found}")
         return found
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope("living_documents.delete"),
     ):
         if scope_type == "namespace":
-            deleted = await steps_living_documents.delete_by_namespace(
+            deleted, documents = await steps_living_documents.delete_by_namespace(
                 org, scope, before=cut, ch=ch
             )
         else:
             deleted, documents = await steps_living_documents.delete_by_user(
                 org, spellings, before=cut, ch=ch
             )
-            await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
+        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     left = await count()
-    print(f"    parse records, anchors and marks before the census: deleted {deleted}; left {left}")
+    print(
+        f"    parse records, anchors, marks and links before the census: deleted {deleted};"
+        f" left {left}"
+    )
     return left
 
 
@@ -709,48 +708,6 @@ async def _re_verify_purge(ch: Any, row: Mapping[str, Any], *, resume: bool) -> 
         found = await stamped.count_stamped(org, scope_type, scope, before=cut, ch=ch)
     print(f"    deleted {deleted}; left {sum(found.values())}")
     return 1 if any(found.values()) else 0
-
-
-async def _suite_rows_left(ch: Any, org: str, scope: str | Sequence[str], *, resume: bool) -> int:
-    """Under the Postgres authority, the Postgres suite rows of the saga's namespaces with
-    no ClickHouse twin of their id (the derived one for a copy): an erasure run by a build
-    that writes ClickHouse alone deleted the twin and left the row, since a build that
-    writes both commits a row only after its ClickHouse insert, and the backfill copies
-    only rows ClickHouse holds. Counted, and with `resume` deleted, each namespace under
-    its suite lock. Refused, as 1, once a build that writes Postgres alone has booted
-    (`pg_only_since`, read under the lock): its rows have no twin. How many are left."""
-    from server.core import pg
-    from server.knowledge.domain.suites import PG_TABLES
-    from server.knowledge.store import pg_suites, suite_copies
-
-    if not pg.enabled() or pg.unstorable(org):
-        return 0
-    names = sorted({scope} if isinstance(scope, str) else set(scope))
-    left = 0
-    for namespace in (n for n in names if not pg.unstorable(n)):
-        async with pg.dedicated(session_class="long") as conn, conn.transaction():
-            await conn.execute(
-                f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
-            )
-            await pg.lock_suites(conn, org, [namespace], exclusive=True)
-            _, pg_only_since = await pg_suites.marker(conn)
-            if pg_only_since is not None:
-                print(
-                    f"    suite rows: refused; a build that writes Postgres alone booted at "
-                    f"{pg_only_since.isoformat()}"
-                )
-                return 1
-            for table, pg_table in PG_TABLES.items():
-                twins = await suite_copies.twin_ids(table, org, namespace, ch=ch)
-                held = await pg_suites.stored_ids(conn, pg_table, org, namespace)
-                orphans = sorted(held - twins)
-                if orphans and resume:
-                    deleted = await pg_suites.delete_ids(conn, pg_table, org, namespace, orphans)
-                    print(f"    {pg_table} in {namespace!r} without a twin: deleted {deleted}")
-                else:
-                    left += len(orphans)
-    print(f"    suite rows without a ClickHouse twin: {left}")
-    return left
 
 
 async def _shared_versions_left(
@@ -949,6 +906,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             # The owners of every table the fresh census, or the ledger's for a store it
             # could not read, found rows in run again, checkpointed or not (`run_saga`).
             last = erasure_census.parse_residue(row.get("residue"))
+            abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
             out = await run_saga(
                 input=input_obj,
                 row=request_row_template(
@@ -963,6 +921,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 requested_at=row["requested_at"],
                 previously_completed=set(done),
                 residue={**last, **census},
+                resumes_abandoned=abandoned,
             )
             touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
             skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))

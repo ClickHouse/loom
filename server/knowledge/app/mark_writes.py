@@ -2,30 +2,48 @@
 
 A wave's plan is computed from rows read under its documents' claims; `write_wave`
 inserts it before those claims are released, one insert per table in a fixed order:
-episode versions, then open marks, then the anchors (with the repositories' write
-stamps), then the parse records with the events. Marks land before anchors: a crash in
-between leaves an anchor the next pass still sees as moved, so its mark is raised again,
-where the other order would leave a changed anchor that never raises.
+episode versions, then open marks, then the anchors and the document links (with the
+repositories' write stamps), then the parse records with the events. Marks land before
+anchors: a crash in between leaves an anchor the next pass still sees as moved, so its
+mark is raised again, where the other order would leave a changed anchor that never
+raises.
 """
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
 
 from server.code.app import memory_links as code
+from server.code.app.repo_scope import repositories_by_id
+from server.code.domain.index import repo_documents
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import source_claims
+from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, version_after
-from server.knowledge.domain.marks import BodyMarks, Mark, iso, open_parts
-from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.domain.marks import BodyMarks, Mark, iso
+from server.knowledge.store import (
+    document_anchors,
+    document_links,
+    document_marks,
+    document_parses,
+)
+from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import (
     DocIdentity,
     DocRow,
@@ -39,6 +57,9 @@ from server.observability.metrics import record_anchor_marks
 CLAIM_WAVE = 50  # not a setting: documents the worker claims together (one path batch)
 STAMP_DEBOUNCE_S = 10  # not a setting: one write stamp per repository per process this often
 WRITTEN_KEY = "doc_anchors_written"  # the state key of a repository's write stamp
+# how long a repository's body_marks option is reused; the anchor pass reflags open
+# marks only once a change is older (`anchor_pass.BODY_MARKS_SETTLE_S`)
+BODY_MARKS_TTL_S = 60  # not a setting: the anchor pass's settle time is derived from it
 
 DocKey = tuple[str, str]  # (namespace, source_uri)
 
@@ -46,6 +67,10 @@ DocKey = tuple[str, str]  # (namespace, source_uri)
 # so a stamp skipped within 10 s of one written is covered by it
 _STAMPED: TtlCache[tuple[str, str], bool] = TtlCache(
     STAMP_DEBOUNCE_S, name="knowledge.anchor_write_stamps", maxsize=4096
+)
+# (org, repo_id) -> the repository's body_marks option
+_BODY_MARKS: TtlCache[tuple[str, str], repo_documents.BodyMarks] = TtlCache(
+    BODY_MARKS_TTL_S, name="knowledge.body_marks", maxsize=4096
 )
 
 
@@ -56,6 +81,7 @@ class _Transition:
     before: Mark | None
     after: Mark
     actor: str
+    body_marks: BodyMarks | None = None  # a reflag's options; None: those read for the wave
 
 
 @dataclass
@@ -72,6 +98,26 @@ class MarkWrites:
         new episode) to `after`, written as `actor`."""
         self.transitions.append(_Transition(org, identity, before, after, actor))
 
+    def reflag(
+        self,
+        org: str,
+        identity: DocIdentity,
+        row: OpenMarkRow,
+        *,
+        actor: str,
+        body_marks: BodyMarks,
+    ) -> bool:
+        """Record a version of the open mark `row` holds with its flags recomputed under
+        `body_marks`, past `row`'s version and with no event; False, recording nothing,
+        when both flags are already those."""
+        mark = document_marks.mark_of(row)
+        demotes = int(marks.demotes(mark, body_marks=body_marks))
+        sorts_last = int(marks.sorts_last(mark, body_marks=body_marks))
+        if (demotes, sorts_last) == (row["demotes"], row["sorts_last"]):
+            return False
+        self.transitions.append(_Transition(org, identity, mark, mark, actor, body_marks))
+        return True
+
     def extend(self, other: MarkWrites) -> None:
         self.transitions += other.transitions
 
@@ -80,21 +126,15 @@ class MarkWrites:
 
     @property
     def raised(self) -> int:
-        """Parts this wave opened."""
-        return sum(len(_opened(t.after)) for t in self.transitions)
+        """Parts this wave opened; a reflag (the same mark before and after) opens none."""
+        return sum(len(_opened(t.after)) for t in self.transitions if t.before != t.after)
 
     @property
     def cleared(self) -> Counter[str]:
         """Parts this wave closed, by how."""
-        out: Counter[str] = Counter()
-        for t in self.transitions:
-            was = {(p["key"], p["opened_at"]) for p in open_parts(t.before)} if t.before else set()
-            out.update(
-                p["how"]
-                for p in t.after.parts
-                if p["closed_at"] is not None and (p["key"], p["opened_at"]) in was
-            )
-        return out
+        return Counter(
+            p["how"] for t in self.transitions for p in marks.closed_parts(t.before, t.after)
+        )
 
 
 def _opened(after: Mark) -> list[str]:
@@ -112,11 +152,13 @@ class WavePlan:
     anchors: list[AnchorRow] = field(default_factory=list)
     parses: list[ParseRow] = field(default_factory=list)
     touched: set[tuple[str, str]] = field(default_factory=set)  # (org, code namespace) to stamp
+    links: list[LinkRow] = field(default_factory=list)
 
     def extend(self, other: WavePlan) -> None:
         self.marks.extend(other.marks)
         self.anchors += other.anchors
         self.parses += other.parses
+        self.links += other.links
         self.touched |= other.touched
 
 
@@ -127,8 +169,32 @@ class _Rows:
     events: list[EventRow] = field(default_factory=list)
 
 
-# no repository chooses how its body changes read: every one demotes
-_BODY_MARKS: BodyMarks = {}
+async def body_marks_of(org: str, repo_ids: Collection[str]) -> BodyMarks:
+    """Each repository's `body_marks` option, from its `repo_documents` state row, reused
+    for BODY_MARKS_TTL_S; a repository without the row reads BODY_MARKS_DEFAULT.
+    RegistryUnread propagates."""
+    out = {rid: v for rid in repo_ids if (v := _BODY_MARKS.get((org, rid))) is not None}
+    missing = [rid for rid in repo_ids if rid not in out]
+    if not missing:
+        return out
+    by_id = repositories_by_id(org)
+    cns = {rid: by_id[rid].code_namespace for rid in missing if rid in by_id}
+    states = await code.index_states([(org, ns) for ns in cns.values()], [repo_documents.STATE_KEY])
+    for rid in missing:
+        entry = states.get((org, cns.get(rid, "")), {}).get(repo_documents.STATE_KEY)
+        options = repo_documents.parse(entry.get("detail")) if entry else None
+        out[rid] = options.body_marks if options else repo_documents.BODY_MARKS_DEFAULT
+        _BODY_MARKS.put((org, rid), out[rid])
+    return out
+
+
+async def _wave_body_marks(writes: MarkWrites) -> dict[str, BodyMarks]:
+    """org -> the options of the repositories the wave's marks name."""
+    named: dict[str, set[str]] = defaultdict(set)
+    for t in writes.transitions:
+        if t.body_marks is None:
+            named[t.org].update(t.after.repo_ids)
+    return {org: await body_marks_of(org, ids) for org, ids in named.items()}
 
 
 OpenKey = tuple[str, ...]  # (org, namespace, source_uri, section_key, cause)
@@ -138,12 +204,12 @@ def _open_key(org: str, m: Mark) -> OpenKey:
     return (org, m.namespace, m.source_uri, m.section_key, m.cause)
 
 
-def _unread_keys(marks: MarkWrites) -> list[OpenKey]:
+def _unread_keys(writes: MarkWrites) -> list[OpenKey]:
     """The open keys a transition writes without having read their open row: a new
     episode, a carried or reopened mark, a relocated mark's new key."""
     return [
         _open_key(t.org, t.after)
-        for t in marks.transitions
+        for t in writes.transitions
         if t.before is None or t.before.section_key != t.after.section_key
     ]
 
@@ -163,7 +229,12 @@ async def _floors(keys: Sequence[OpenKey]) -> dict[OpenKey, int]:
     return out
 
 
-def _rows(marks: MarkWrites, at: datetime, floors: Mapping[OpenKey, int]) -> _Rows:
+def _rows(
+    writes: MarkWrites,
+    options: Mapping[str, BodyMarks],
+    at: datetime,
+    floors: Mapping[OpenKey, int],
+) -> _Rows:
     """The rows of every transition: one episode version and one open-state version each
     (the version past the one read, past the open key's newest when its row was not read,
     and past a version this wave already gave the key, as when a write closes a section's
@@ -171,14 +242,15 @@ def _rows(marks: MarkWrites, at: datetime, floors: Mapping[OpenKey, int]) -> _Ro
     and the events."""
     out = _Rows()
     given: dict[OpenKey, int] = {}
-    for t in marks.transitions:
+    for t in writes.transitions:
         key = _open_key(t.org, t.after)
         floor = max(floors.get(key, 0), given.get(key, 0))
         version = version_after(
             max(t.before.version if t.before else 0, t.after.version, floor), at
         )
         given[key] = version
-        whose = DocRow(t.org, t.identity, t.actor, _BODY_MARKS, version)
+        body_marks = t.body_marks if t.body_marks is not None else options.get(t.org, {})
+        whose = DocRow(t.org, t.identity, t.actor, body_marks, version)
         out.episodes.append(document_marks.mark_row(t.after, whose))
         out.open_rows.append(document_marks.open_row(t.after, whose))
         if t.before is not None and t.before.section_key != t.after.section_key:
@@ -212,15 +284,18 @@ async def _stamp(stamps: dict[tuple[str, str], tuple[str, str]]) -> None:
 
 async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
     """Insert `plan` under the caller's claims: one insert per non-empty table, in four
-    steps: episode versions; open marks; anchors with the write stamps; parse records with
-    the events. Counts the parts raised and cleared once for the wave."""
+    steps: episode versions; open marks; anchors and edges with the write stamps; parse
+    records with the events. Counts the parts raised and cleared once for the wave."""
     floors = await _floors(_unread_keys(plan.marks)) if plan.marks else {}
-    rows = _rows(plan.marks, at or naive_utc_now_ms(), floors)
+    options = await _wave_body_marks(plan.marks)
+    rows = _rows(plan.marks, options, at or naive_utc_now_ms(), floors)
     await document_marks.insert(document_marks.EPISODES, rows.episodes)
     await document_marks.insert(document_marks.OPEN, rows.open_rows)
     stamps = _stamps(plan)
     await gather_or_cancel(
-        document_anchors.insert(plan.anchors), *([_stamp(stamps)] if stamps else [])
+        document_anchors.insert(plan.anchors),
+        document_links.insert(plan.links),
+        *([_stamp(stamps)] if stamps else []),
     )
     await gather_or_cancel(
         document_parses.insert(plan.parses),

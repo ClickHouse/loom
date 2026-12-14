@@ -30,7 +30,7 @@ def world(monkeypatch):
         assert (org, namespaces) == ("acme", ["code-kj"])
         return source_access.ReadPlan(org, marked=state.marked, unread=state.unread)
 
-    async def run(request, plan):
+    async def run(request, plan, *, living):
         state.phases.append("list")
         assert request.namespaces == ("code-kj",) and plan.org == "acme"
         title = "Ordinary title" if not state.marked else "Current private title"
@@ -167,7 +167,7 @@ async def test_permission_expiry_during_timeout_cleanup_returns_the_complete_ord
     proof = ListProofs(plan, False, (item,))
     results = []
 
-    async def run(request, actual_plan):
+    async def run(request, actual_plan, *, living):
         assert actual_plan is plan
         await proof.check()
         renderer = document_reads._ListRenderer(request)

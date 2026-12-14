@@ -161,10 +161,15 @@ async def _placed(
         return None
 
 
-async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp: Any) -> Source:
+async def resolve_source(
+    repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp: Any, *, clone: bool = True
+) -> Source:
+    """The PR's files and diff, from the ledger, the caller's input or the mirror. With
+    `clone` false a host without the mirror starts no clone, and the rules that need the
+    diff answer unknown."""
     src = Source(pr_number=int(inp.pr_number or 0), head_sha=(inp.head_sha or "").strip().lower())
     max_bytes = int(settings.code_conventions_diff_max_bytes)
-    git_dir, gap = await history_dir(cfg)
+    git_dir, gap = await history_dir(cfg, clone=clone)
     branch = cfg.git_branch if cfg is not None else ""  # no entry: no branch of its own
     if src.pr_number:
         row = await repo.pr_facts(org, ns, src.pr_number)
@@ -485,8 +490,10 @@ async def _gather(
     src: Source,
     wanted: set[str],
     has_diff_input: bool,
+    *,
+    clone: bool = True,
 ) -> Reads:
-    git_dir = (await history_dir(cfg))[0]
+    git_dir = (await history_dir(cfg, clone=clone))[0]
     branch = cfg.git_branch if cfg is not None else ""  # no entry: no branch of its own
     rd = Reads(diff_known=bool(src.diff.files) or has_diff_input)
     if branch and src.target_branch and src.target_branch != branch:
@@ -641,7 +648,10 @@ def _error_code_rule(rd: Reads, diff: cv.Diff) -> cv.RuleResult:
     return r
 
 
-async def handle_code_conventions(input: Any) -> Any:
+async def handle_code_conventions(input: Any, *, clone: bool = True) -> Any:
+    """code.conventions. `clone=False` (a stored review brief's read in call order, which
+    serves without the mirror) takes the mirror as it stands: a host without it starts no
+    clone, and the rules that need the diff answer unknown."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -652,8 +662,8 @@ async def handle_code_conventions(input: Any) -> Any:
     cfg = repo_for_namespace(org, ns)
     wanted = _wanted(input)
     with code_span("conventions.source", seeds=1):
-        src = await resolve_source(repo, org, ns, cfg, input)
-    rd = await _gather(repo, org, ns, cfg, src, wanted, bool(input.diff))
+        src = await resolve_source(repo, org, ns, cfg, input, clone=clone)
+    rd = await _gather(repo, org, ns, cfg, src, wanted, bool(input.diff), clone=clone)
     rules = _evaluate(src, rd, wanted)
     summ = cv.summary(rules)
     verdict = (

@@ -59,7 +59,7 @@ def test_the_lifespan_freezes_once_its_workers_are_built_and_before_they_run() -
         "supervisor.start_all",
         "boot.freeze_startup_heap",
         "boot.start_lease_loop",
-        "boot.provider_report",
+        "boot.probe_providers",
     ]
     assert [c for c in lifespan_calls() if c in wanted] == wanted
     # start_all() only creates the workers' tasks, which first run at the lifespan's next

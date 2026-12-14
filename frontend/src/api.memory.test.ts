@@ -316,6 +316,32 @@ describe("the inspector's section reads", () => {
       else expect(body).not.toHaveProperty("user_id");
     }
   });
+
+  // A server that does not read `cursor` answers the newest versions again: appended as a
+  // next page they would be a second copy of the rows already shown.
+  it("memoryHistory fails a read whose cursor the server did not read", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const newest = [
+      { version: 2, value: "b" },
+      { version: 1, value: "a" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ rows: newest, ignored_args: ["cursor"] }), { status: 200 })),
+    );
+    const { memoryHistory } = await import("./api");
+    const id = { org: "dev", namespace: "team", agent: "loom-ui" };
+    await expect(memoryHistory(id, "k", 20, { cursor: "c1" })).rejects.toThrow(/cursor/);
+    // The same answer to a read that sent no cursor names nothing the read asked for.
+    await expect(memoryHistory(id, "k", 20)).resolves.toMatchObject({ rows: newest });
+  });
 });
 
 describe("copyMemoryTo", () => {

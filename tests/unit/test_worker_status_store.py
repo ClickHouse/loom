@@ -794,3 +794,140 @@ def test_a_failed_pass_records_the_error_class_as_its_kind_never_its_message() -
         raise NotFoundError("namespace other-org/secret is not configured")
     got = wstatus.get_registry().snapshot()["kind_probe"]
     assert got["last_error_kind"] == "NotFoundError"
+
+
+# --------------------------------------------------------------------------- state and counts
+
+_NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+
+
+def _ran(seconds_ago: float, **row: Any) -> dict[str, Any]:
+    """A merged row of a switched-on worker whose last pass ended `seconds_ago`."""
+    last = (_NOW - timedelta(seconds=seconds_ago)).isoformat()
+    return {"effective": True, "consecutive_failures": 0, "last_run_at": last, **row}
+
+
+@pytest.mark.parametrize(
+    ("row", "state"),
+    [
+        # Off wins over a failure streak.
+        ({"effective": False, "consecutive_failures": 4, "last_pass_status": "failed"}, "disabled"),
+        ({"consecutive_failures": 0}, "disabled"),
+        # A streak, or a last pass that failed, timed out or lost a leg.
+        (_ran(5, consecutive_failures=1, last_pass_status="ok", interval_seconds=60), "degraded"),
+        (_ran(5, last_pass_status="failed", interval_seconds=60), "degraded"),
+        (_ran(5, last_pass_status="timeout", interval_seconds=60), "degraded"),
+        (_ran(5, last_pass_status="partial", interval_seconds=60), "degraded"),
+        (_ran(5, last_pass_status="cancelled", interval_seconds=60), "healthy"),
+        (_ran(5, last_pass_status="idle", interval_seconds=60), "healthy"),
+        # No pass reported.
+        ({"effective": True, "interval_seconds": 60}, "waiting"),
+        ({"effective": True, "interval_seconds": 60, "last_run_at": None}, "waiting"),
+        ({"effective": True, "interval_seconds": 60, "last_run_at": ""}, "waiting"),
+        # A worker that runs back to back is judged by its idle interval.
+        (_ran(30, interval_seconds=0, idle_interval_seconds=15), "healthy"),
+        (_ran(60, interval_seconds=0, idle_interval_seconds=15), "stalled"),
+        # Past three waits, inside one wait and one whole pass.
+        (_ran(300, interval_seconds=60, max_pass_seconds=600), "healthy"),
+        (_ran(240, interval_seconds=60, max_pass_seconds=240), "healthy"),
+        # Past one wait and one whole pass.
+        (
+            _ran(1000, interval_seconds=0, idle_interval_seconds=15, max_pass_seconds=900),
+            "stalled",
+        ),
+        # A pass bound under twice the interval changes nothing: three intervals decide.
+        (_ran(11_000, interval_seconds=3600, max_pass_seconds=900), "stalled"),
+        # Exactly at the bound is not stalled.
+        (_ran(180, interval_seconds=60, max_pass_seconds=None), "healthy"),
+        (_ran(181, interval_seconds=60, max_pass_seconds=None), "stalled"),
+        # Neither wait known: never stalled.
+        (_ran(10 * 86400, interval_seconds=None, idle_interval_seconds=None), "healthy"),
+    ],
+)
+def test_worker_state_names_each_state(row: dict[str, Any], state: str) -> None:
+    """Fails when the server's state differs from the rule the health page applies to the
+    same row: the order of the five checks, the statuses that degrade, or the stall bound
+    (three waits, or one wait and one whole pass when that is longer)."""
+    assert store.worker_state(row, _NOW) == state
+
+
+def test_worker_states_are_the_five_words() -> None:
+    """Fails when a state is renamed or added: the command and the health page read them."""
+    assert store.WORKER_STATES == ("healthy", "degraded", "stalled", "disabled", "waiting")
+    assert "worker_state" in store.__all__ and "WORKER_STATES" in store.__all__
+
+
+def test_merge_passes_the_pass_counts_of_the_stored_row() -> None:
+    """Fails when the merge drops a count the status statement reads, gives a registry
+    report the counts of an older stored pass, or gives a worker only the store names a
+    description."""
+    now = datetime.now(UTC)
+    base = {
+        name: {"enabled": True, "effective": True, "interval_seconds": 60, "description": "x"}
+        for name in ("counted", "bare", "own")
+    }
+    base["own"] |= {"last_run_at": now.isoformat(), "last_error": None, "consecutive_failures": 0}
+    counts = {"items_planned": 40, "llm_calls": 3, "spent_usd": 0.0021, "partial_failures": 1}
+    rows = [
+        _store_row("counted", "deploy:workers:green", now - timedelta(seconds=5), **counts),
+        _store_row("bare", "deploy:workers:green", now - timedelta(seconds=5)),
+        _store_row("own", "deploy:workers:green", now - timedelta(minutes=5), **counts),
+        _store_row("stored_only", "deploy:workers:green", now - timedelta(seconds=5)),
+    ]
+    out = store.merge_status(base, rows)
+    names = ("items_planned", "llm_calls", "spent_usd", "partial_failures")
+    assert [out["counted"][k] for k in names] == [40, 3, 0.0021, 1]
+    assert [type(out["counted"][k]) for k in names] == [int, int, float, int]
+    assert [out["bare"][k] for k in names] == [0, 0, 0.0, 0]
+    assert [type(out["bare"][k]) for k in names] == [int, int, float, int]
+    # This process's report is the fresher: none of the six counts.
+    assert out["own"]["source"] == "registry"
+    assert not {*names, "items_done", "rows_written"} & set(out["own"])
+    assert out["counted"]["description"] == "x"
+    assert out["stored_only"]["source"] == "store" and out["stored_only"]["description"] is None
+
+
+async def test_admin_workers_status_answers_a_state_and_a_description_for_every_worker(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row of the route lacks its state or its description, when the state is
+    not the one `worker_state` gives the merged row, or when a description is not the
+    registry's sentence."""
+    from server.insights.app import admin_routes as admin
+    from server.settings import settings
+    from server.workers import registry
+
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    monkeypatch.setattr(settings, "embedding_worker_enabled", True)
+    monkeypatch.setattr(settings, "audit_verifier_enabled", True)
+    monkeypatch.setattr(settings, "adoption_telemetry_enabled", False)
+    now = datetime.now(UTC)
+    label = "deploy:workers:green"
+    ch.latest = [
+        _store_row("embedding_worker", label, now - timedelta(seconds=1), status="idle"),
+        _store_row(
+            "audit_verifier",
+            label,
+            now - timedelta(seconds=1),
+            status="failed",
+            error="boom",
+            consecutive_failures=2,
+        ),
+        # A 60 s worker with no idle interval whose last pass ended an hour ago.
+        _store_row("knowledge_source_requests", label, now - timedelta(hours=1), deadline_s=60.0),
+        _store_row("brand_new_worker", label, now - timedelta(seconds=1)),
+    ]
+    w = (await admin.admin_workers_status()).workers
+    assert w["embedding_worker"]["state"] == "healthy"
+    assert w["audit_verifier"]["state"] == "degraded"
+    assert w["knowledge_source_requests"]["idle_interval_seconds"] is None
+    assert w["knowledge_source_requests"]["state"] == "stalled"
+    assert w["adoption_telemetry"]["state"] == "disabled"
+    assert w["knowledge_source_sync"]["state"] == "waiting"
+    # A worker only the store names: a state, and no sentence in this build.
+    assert w["brand_new_worker"]["state"] == "healthy"
+    assert w["brand_new_worker"]["description"] is None
+    assert all(row["state"] in store.WORKER_STATES for row in w.values())
+    described = registry.worker_descriptions()
+    assert w["embedding_worker"]["description"] == described["embedding_worker"] != ""
+    assert all(w[name]["description"] == text for name, text in described.items())

@@ -114,11 +114,11 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         return "", url, "", ""
 
     monkeypatch.setattr(webhooks, "pinned_target", public)
-    org_connections._ROWS_CACHE.clear()
-    org_connections._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+    org_connections._STORE.cache.clear()
+    org_connections._STORE.index._reset_for_tests(None, read_age_s=None, due_in_s=0)
     yield t
-    org_connections._ROWS_CACHE.clear()
-    org_connections._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+    org_connections._STORE.cache.clear()
+    org_connections._STORE.index._reset_for_tests(None, read_age_s=None, due_in_s=0)
 
 
 def _set(**kw: Any) -> OrgSsoSetInput:
@@ -335,7 +335,9 @@ async def test_an_index_older_than_its_bound_refuses_rather_than_reopening(
 
     monkeypatch.setattr(pg, "fetch", down)
     ttl = settings.org_identity_cache_s
-    org_connections._INDEX._reset_for_tests(frozenset({"acme"}), read_age_s=ttl + 1, due_in_s=0)
+    org_connections._STORE.index._reset_for_tests(
+        frozenset({"acme"}), read_age_s=ttl + 1, due_in_s=0
+    )
     with pytest.raises(BackendUnavailableError):
         await org_connections.sso_only("acme")
 

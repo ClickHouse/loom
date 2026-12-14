@@ -411,6 +411,13 @@ Session search's word statistics (`loom.session_term_freq`) carry no user either
 namespace and month, hashed terms and turn counts, no words; an erased user's turns stop
 counting once `loom lexical-stats-rebuild` rebuilds the namespace.
 
+A run's row (`loom.agent_runs`) leaves with a `user_id` erasure of the user id it is
+filed under. A run filed under no user, as a coding plugin's are, stays with its goal,
+change summary and requirements, and a `session` erasure deletes no run row; a
+`namespace` erasure removes it. A summary filled from a session brief filed under the
+user can therefore stay after the erasure deletes the brief
+([change summary and requirements](../runs.md#change-summary-and-requirements)).
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
@@ -648,6 +655,25 @@ flowchart TD
   census counts such unsupported candidates across the org, not only the erased user's,
   so a saga can fail on a candidate that another erasure in the org left mid-step; its
   reopened step cleans it.
+- **Entity names and identity decisions.** The alias map (`loom.entity_canonical_map`)
+  holds names taken from memories; a namespace erasure deletes its rows. A user
+  erasure's `entity_names.prune` step runs before the user's graph links and memory rows
+  go. It reads the names those rows hold and keeps the ones another writer's row or a
+  person's identity decision still names. A row of a user whose own erasure will still
+  run holds no name, so two users erased at once do not keep the names only they shared.
+  It points each mention mapped onto a removed name back at itself, and deletes every map
+  row, of any version, that names one, with the one-time upgrade pass's entries for it.
+  It then counts those names in the map and fails while one is left: the census counts
+  the map by namespace only, as it counts `entity_edges`, so this check stands in for a
+  user count. A mention the user wrote that older storage replaced by its canonical name
+  cannot be traced to them and stays; a mention whose only other holder is another
+  writer's older row storing its canonical name is removed, and the next write naming it
+  maps it again. The identity decisions people make about names (`loom.entity_decisions`)
+  outlive a user erasure, so which decisions are in force does not change:
+  `entity_decisions.scrub` sets the principal that made or revoked a decision to
+  `<erased>` and empties its words, matched by the user's spellings case-folded as for
+  usage labels, and the census counts what is left across the org. A namespace erasure
+  deletes the namespace's decisions.
 
 ### The federated cascade
 
@@ -803,6 +829,11 @@ After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
 then escalate. An attempt that found a namespace's credit-retraction claim held by
 another erasure's step is not counted; one that found it held by a credit retraction is.
+An attempt whose `memory.refusals` drain met a write fence left to expire is not counted
+either: that fence expires within one lease TTL, about 142 s at the defaults, and the next
+run takes it over. The server log's
+`erasure <id> failed at step memory.refusals (transient, will retry, attempt not counted)`
+line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed

@@ -1,6 +1,10 @@
-"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
-namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
-principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
+"""`loom knowledge source list|inspect|check|add|update|sync-now|assign|exclude|push|remove`
+and its `worker-*` commands: a namespace's document sources over a running server's
+`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
+and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
+starts, confirms and ends the change notifications a source's provider sends; its
+commands are in `server.cli.knowledge_source_push`. Items are
+given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts; `list` names on stderr each source whose turn held a
@@ -37,15 +41,15 @@ from typing import Any
 from urllib.parse import urljoin
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
+    NOT_SIGNED_IN,
     UNDECLARED_HINT,
+    add_client_options,
+    connect,
     declares,
-    default_base_url,
     detail_line,
     jwt_claims,
     post_op,
     refused_for_agent,
-    resolve_token,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -57,9 +61,7 @@ _NO_MINING = "Do not mine decisions from this source's documents."
 def register_knowledge_source_cli(ksub: Any) -> None:
     p = ksub.add_parser("source", help="A namespace's document sources, over a running server.")
     ssub = p.add_subparsers(dest="source_command", required=True)
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
-    _common(p_list)
-    p_list.set_defaults(func=_cmd_list)
+    _register_reads(ssub)
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
@@ -170,6 +172,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     )
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
+    _register_push(ssub)
     _register_worker_setup(ssub)
     _register_worker_resources(ssub)
     _register_worker_capabilities(ssub)
@@ -178,12 +181,23 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_search(ssub)
 
 
+def _register_reads(ssub: Any) -> None:
+    """`list`, then `inspect` and `check`."""
+    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    _common(p_list)
+    p_list.set_defaults(func=_cmd_list)
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
+
+    register_knowledge_source_inspect_cli(ssub)
+
+
 def _register_exclude(ssub: Any) -> None:
     text = (
         "Keep documents of this source out of search: each copy is retired, and the source's "
         "turns store the document no more. --id is a "
-        "document's address, its source_uri as knowledge.source.inspect and a search hit "
-        "show it. With --remove the documents return at the next full turn "
+        "document's address, its source_uri as `loom knowledge source inspect` and a search "
+        "hit show it. With --remove the documents return at the next full turn "
         "(knowledge.source.exclude)."
     )
     p_exclude = ssub.add_parser("exclude", help=text, description=text)
@@ -200,6 +214,13 @@ def _register_exclude(ssub: Any) -> None:
         "--remove", action="store_true", help="Let the named documents back into the source"
     )
     p_exclude.set_defaults(func=_cmd_exclude)
+
+
+def _register_push(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_push import register_knowledge_source_push_cli
+
+    register_knowledge_source_push_cli(ssub)
 
 
 def _register_update(ssub: Any) -> None:
@@ -439,12 +460,7 @@ def _common(
 ) -> None:
     p.add_argument("--namespace", required=True, help=namespace_help)
     p.add_argument("--org", default="", help="Default: the token's org")
-    p.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
-    )
-    p.add_argument("--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)")
+    add_client_options(p)
 
 
 def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> None:
@@ -585,6 +601,19 @@ def _json_file(path: str, flag: str, kind: type, wrong: str) -> Any:
     return value
 
 
+def _text_file(path: str, flag: str) -> str | None:
+    """The file's text with the space around it stripped, standard input's for `-`, or
+    None with the reason printed: the file's read error, or that it is not UTF-8 text.
+    The one reader of a file that holds a secret."""
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        why = "not UTF-8 text" if isinstance(e, UnicodeDecodeError) else e.strerror
+        print(f"{flag}: cannot read {path} ({why})", file=sys.stderr)
+        return None
+    return text.strip()
+
+
 def _phrase(status: int) -> str:
     try:
         return HTTPStatus(status).phrase
@@ -593,12 +622,16 @@ def _phrase(status: int) -> str:
 
 
 def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
-    """The token and the org a command calls with, or None once it has printed why it
-    has none: an agent with no token, or a token that names no org and no `--org`."""
-    token, source = resolve_token(args.token)
+    """The token and the org a command calls with, on the server `connect` resolved, or
+    None once it has printed why it has none: an agent with no token, or no `--org` and
+    no token or one that names no org."""
+    token, source = connect(args)
     if refused_for_agent(source):
         return None
     org = args.org or str(jwt_claims(token).get("org") or "")
+    if not org and not token:
+        print(f"{NOT_SIGNED_IN}, or pass --org", file=sys.stderr)
+        return None
     if not org:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
         return None
@@ -620,7 +653,8 @@ def _call(
     makes of it, or through `show` for a command that words it, with one line on stderr
     when the answer shown carries the server's mark of private source text (the JSON
     holds the mark itself). A refusal prints one line, or what `refused` makes of that line
-    and the refusal's code. A `denied` or `unavailable` status of a call that declared
+    and the refusal's code, and a 401 to a call sent without a token is followed by
+    `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that declared
     no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
     `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not serve `op`
     prints that sentence and exits 2."""
@@ -651,6 +685,8 @@ def _call(
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", code)
         if code == "SESSION_PROTECTION_REQUIRED" and not declares():
             lines.append(UNDECLARED_HINT)
+        if status == 401 and not token:
+            lines.append(NOT_SIGNED_IN)
         print("\n".join(lines), file=sys.stderr)
         return 1
     if show is None:
@@ -745,17 +781,13 @@ def _cmd_add(args: argparse.Namespace) -> int:
     items = _item_objects(args.item_json)
     if items is None:
         return 2
-    path = args.credential_file
-    try:
-        credential = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        why = "not UTF-8 text" if isinstance(e, UnicodeDecodeError) else e.strerror
-        print(f"--credential-file: cannot read {path} ({why})", file=sys.stderr)
+    credential = _text_file(args.credential_file, "--credential-file")
+    if credential is None:
         return 2
     body: dict[str, Any] = {
         "name": args.name,
         "kind": args.kind,
-        "credential": credential.strip(),
+        "credential": credential,
         "dry_run": args.dry_run,
     }
     if items:

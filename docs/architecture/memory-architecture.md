@@ -191,7 +191,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
     `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
     Each peer statement selects the stage with its SQL twin
-    (`UNDECIDED_SQL AS undecided`; a Postgres admission reads it from the committed row),
+    (`UNDECIDED_SQL AS undecided`; under Postgres a set reads it from each peer's head, and
+    from each gap row its commit absorbs),
     and the conflict and the resolver's mark read only the decided peers
     (`_disputed_verdict`). An idea is
     no rule to contradict, whoever floated it: flagging a decision against it would put
@@ -293,12 +294,12 @@ other text keeps it until its key is written again or `memory.reindex` runs with
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
 batch; `memory.reindex` re-embeds it from its stored value. A key the provider refuses (a
-401 outside the bearer mode, or Gemini's 400 `API_KEY_INVALID`) is no row's failure: after
-one call, the identity's rows (the org's, with no identity header set) are held for
-`LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt spent, and the pass records a
-failed leg naming the org, with the status and error code, never the provider's message,
-which can quote part of the key. A 403 stays each row's failure, stored the same short
-way. Every vector leg filters `embedding_dim > 0`.
+401 outside the bearer mode, or Gemini's 400 for a bad key, from its own API or its
+OpenAI-compatible endpoint) is no row's failure: after one call, the identity's rows (the
+org's, with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS`
+with no attempt spent, and the pass records a failed leg naming the org, with the status and
+error code, never the provider's message, which can quote part of the key. A 403 stays each
+row's failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -690,7 +691,17 @@ A request may reorder or skip steps, or name steps an operator registered
 The prompt names keys by subject and attribute, never by value
 (`memory/domain/extraction_prompts.py`), so a later statement of the same attribute
 supersedes the earlier row. A "forget this" request in the transcript retires the
-matching rows (`_retire_forgotten`).
+matching rows (`_retire_forgotten`). A request that declares a `source_class` retires
+only the rows its own session stored under that class (`_retire_own_session_rows`): its
+turns are imported history, said after what the session's earlier windows stored but
+before the rows other sessions stored since, and Loom deletes only what its writer asked
+to delete. Such a request also extracts no message whose `msg_id` names a turn its
+caller wrote and removed from the session's thread under its agent
+(`_without_removed_turns`, on the request path and again on a replay, with the writer
+list of the owner the payload carries): an importer queues a window before it writes the
+window's turns, so a turn an undo removed reads to it as one not stored yet, and it sends
+that turn again. Another writer's removed turn is not read, since msg ids are hashes of a
+turn's text and the answer would confirm what that writer's turn said.
 
 ### Same key, another session
 
@@ -1597,17 +1608,27 @@ and shared duplicate selection by phrase completion.
    window reads name their chunks, so they read only those chunks' parents from `memory`,
    by key; the candidate read names none and reads the namespace's rows.
 
+   Under the Postgres authority the chunk statements read no `memory`. The leg reads the
+   candidates' parent heads after stage 1, by the same identity and in both anonymous
+   spellings, and drops the chunks of a parent the read would not serve. While fewer than
+   stage 1's LIMIT remain, stage 1 runs again at double its last LIMIT, reading only the new
+   parents' heads, until a run comes back short or LIMIT reaches 8 times the first. The
+   window rows' new parents are read once, after the last window read. The same read dates
+   a chunk whose session has no digest, so stage 2 joins no parent dates: a chunk takes the
+   newest `temporal_anchor` and `valid_at` over the live heads of its parent's key under
+   any identity, as the ClickHouse statement takes them over the key's rows.
+
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
-   then keyed reads of their values over `memory`, a form field at a time, only when a
-   private-scope pool holds such a chunk. A chunk none of those rows' values cuts is
-   dropped, and so is every chunk of the pool when the read fails. Under shared scope
-   (`fold_shared_set_chunks`) a chunk folds onto a pooled fact of its key, or becomes the
-   hit of the key's promoted row `(_shared, -, -)`. The match recomputes a row's chunks
-   with the running build's chunker (`set_chunks.py`): a change to its geometry leaves
-   stored chunks unmatched until their keys are re-set, and lowering the chunk cap leaves
-   the chunks past the new cap unmatched.
+   then keyed reads of their values over `memory` (the rows' heads under the Postgres
+   authority), a form field at a time, only when a private-scope pool holds such a chunk. A
+   chunk none of those rows' values cuts is dropped, and so is every chunk of the pool when
+   the read fails. Under shared scope (`fold_shared_set_chunks`) a chunk folds onto a pooled
+   fact of its key, or becomes the hit of the key's promoted row `(_shared, -, -)`. The
+   match recomputes a row's chunks with the running build's chunker (`set_chunks.py`): a
+   change to its geometry leaves stored chunks unmatched until their keys are re-set, and
+   lowering the chunk cap leaves the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
    (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts
@@ -2712,7 +2733,13 @@ through `guidance_heads`, which reads Postgres heads there.
   the per-org probe; a sync drops its replica's cache at once, and another replica serves
   the old answer for at most a minute. A failed read serves every memory and notes a
   partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
-  every memory.
+  every memory. `memory.for_file`'s documents (`include_documents`) read the same
+  `X-Loom-Client`: no section of a repository file the client loads by itself is offered,
+  by the table of those files in `server/memory/domain/instruction_lines.py`
+  (`HOST_LOADED`), which the plugins copy in `lib/doc-context.mjs` with the same cases
+  checked on both sides. A request with no `X-Loom-Client` offers none that either client
+  loads, so a plugin asks for documents only as a client the table names (Claude Code,
+  Codex).
 - **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
   [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
   writes nothing: it returns line edits of the instruction file the client sent, which the

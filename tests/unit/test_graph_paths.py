@@ -123,7 +123,7 @@ def _no_graph_marks(monkeypatch: pytest.MonkeyPatch) -> None:
     facts.reset_traverse_cache()
 
     async def _never_written(org: str, ns: str, *, wait_s: float) -> graph_write_marks.LastWrite:
-        return graph_write_marks.LastWrite(keeper_written=None, started=datetime.now(UTC))
+        return graph_write_marks.LastWrite(written=None, started=datetime.now(UTC))
 
     monkeypatch.setattr(graph_write_marks, "last_write", _never_written)
 
@@ -205,6 +205,8 @@ def test_graph_via_path_only_in_graph_mode() -> None:
     ctx = SimpleNamespace(
         input=SimpleNamespace(search_mode="graph"),
         effective_entity_filter=["alice"],
+        entity_filter_by_ns={},
+        identity_by_ns={},
         graph_paths_by_ns={"n": {"carol": ["alice", "acme", "carol"]}},
     )
     assert _graph_via_path(ctx, "n", hit) == ["alice", "acme", "carol"]

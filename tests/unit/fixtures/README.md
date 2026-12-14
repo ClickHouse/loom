@@ -33,3 +33,10 @@ valid and invalid TOML, Markdown and HTML. They are inputs, not golden outputs: 
 statement kind the test asserts was read off the file by hand, so a parser change that moves a locator fails the test.
 The formatters (Prettier, Taplo) skip the directory, since they would rewrite the bytes the locators point into. The
 table above covers the JSON files at the top level only.
+
+## The hidden-text reader scan
+
+`hidden_readers/` is a small `server/` tree for `test_hidden_text_readers.py`: a store module with a reader of the
+Postgres head row's text and a reader of the columns its caller names, and an app module calling each without saying
+how its text is served. The scan must find both readers and report both calls, so a pattern it stops seeing fails the
+test. Edit it only with the scan.

@@ -19,6 +19,9 @@ export type CardOp =
 export interface CardArgs {
   /** The audit's and the mentor's ledger window. */
   windowSeconds?: number;
+  /** The audit's Over time window in days; unset is the op's default, and a stored value
+   *  the card does not offer reads as unset. */
+  overTimeDays?: number;
   /** The mentor's agent; empty for the namespace's most active writer. */
   agent?: string;
   /** The tune card also drafts entity types (a model call). */

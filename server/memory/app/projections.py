@@ -478,9 +478,10 @@ async def write_entity_triples(
 ) -> None:
     """Insert the write's (subject, relation, object) triples and repair the intervals
     they contradict. A failed insert raises `TriplesInsertFailed`; its replay passes
-    `arrived_at` to date the triples as the write did. A failed repair raises
-    `TriplesRepairFailed`; its replay passes `inserted_at`, `repaired` and `entity_map`
-    and only finishes the repair. Both are recorded by every caller for replay."""
+    `arrived_at` to date the triples as the write did, and their key links are seen when
+    the replay lands them. A failed repair raises `TriplesRepairFailed`; its replay
+    passes `inserted_at`, `repaired` and `entity_map` and only finishes the repair. Both
+    are recorded by every caller for replay."""
     from server.memory.app.entity_resolution import apply_entity_resolution
     from server.memory.domain.graph_quality import (
         canonical_entity_text,
@@ -523,6 +524,9 @@ async def write_entity_triples(
 
     from server.memory.domain import triple_provenance as _tp
 
+    # A key link is seen when it lands, a replay's too: the relink worker's later sweeps
+    # read the key links seen since the sweep before began (`graph_relink`).
+    linked_at = naive_utc_now().replace(microsecond=0)
     for entry, result in zip(input.entries, results, strict=True):
         rels = list(entry.relations or [])
         entry_files = [str(p) for p in (getattr(entry, "files", None) or []) if str(p).strip()]
@@ -602,7 +606,7 @@ async def write_entity_triples(
                     "relation": v,
                     "object": o,
                     "memory_key": _mk,
-                    "seen_at": now,
+                    "seen_at": linked_at,
                     "confidence": conf,
                     "adapter_name": _adapter,
                 }

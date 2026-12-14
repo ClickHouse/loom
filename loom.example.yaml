@@ -584,8 +584,8 @@ settings:
   # Seconds a background job leaves the work of an identity the gateway refused (an
   # answer listed under "refused") before it calls for it again; 0 calls again at once.
   # The memory embedding worker leaves an identity's memories as long when the embedding
-  # provider refuses the key (a 401 outside the bearer mode, or Gemini's 400
-  # API_KEY_INVALID), with no embedding attempt spent. [restart]
+  # provider refuses the key (a 401 outside the bearer mode, or Gemini's 400 for a bad
+  # key), with no embedding attempt spent. [restart]
   # inference_refusal_cooldown_seconds: 600.0
 
   # Seconds between each process's reads of the orgs whose model calls are switched off
@@ -810,21 +810,22 @@ settings:
 
   # Seconds one call to an identity provider may take: OIDC discovery, the token,
   # revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery,
-  # and an end-user issuer's JWKS fetch, for the deployment's own sign-in and an org's
-  # sign-in connection. [live]
+  # and an end-user issuer's JWKS fetch, for the deployment's own sign-in and issuers
+  # and an org's own. [live]
   # identity_provider_timeout_s: 10.0
 
   # Seconds an issuer's signing keys keep verifying after their last successful fetch
   # while its JWKS cannot be fetched; past it that issuer's tokens answer 503. [live]
   # identity_provider_keys_stale_s: 86400.0
 
-  # Seconds a process keeps an org's sign-in connection rows, and the set of orgs that
-  # have an enabled one, before it reads them again (Postgres authority only). [live]
+  # Seconds a process keeps an org's sign-in connection rows and token issuer rows, and
+  # the sets of orgs that have an enabled one, before it reads them again (Postgres
+  # authority only); a change made anywhere takes effect everywhere within it. [live]
   # org_identity_cache_s: 30.0
 
-  # Orgs whose sign-in connection rows a process keeps at once, none included; also how
-  # many identity providers' discovery documents and signing key sets it keeps.
-  # [restart]
+  # Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process
+  # keeps at once, none included; also how many identity providers' discovery documents
+  # and signing key sets it keeps. [restart]
   # org_identity_cache_orgs: 10000
 
   # Seconds between re-reads of loom.signing_keys in every process (at least 1); `loom
@@ -1069,9 +1070,11 @@ settings:
   # names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again
   # past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only
   # its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed
-  # `org`, an optional `agent: agent:<id>`), never any other token. Empty: no end-user
-  # tokens. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched
-  # symmetric key, or RSA key under 2048 bits, is dropped. [restart]
+  # `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres
+  # authority an org's admin also registers the org's own issuers with org.issuers.set.
+  # Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses
+  # an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048
+  # bits, is dropped. [restart]
   # jwt_end_user_issuers_json: ""
 
   # The longest an end-user token may live, from its `iat` to its `exp`. [restart]
@@ -1999,8 +2002,8 @@ settings:
 
   # The pending scan reads above a version watermark; once per this many seconds it
   # scans from version 0 to catch late rows. 0 = always from 0. Also the longest an org
-  # whose key the provider refused (401, Gemini's 400 API_KEY_INVALID) waits before it
-  # is asked again (its default when this is 0). [restart]
+  # whose key the provider refused (401, Gemini's 400 for a bad key) waits before it is
+  # asked again (its default when this is 0). [restart]
   # code_embed_recovery_full_scan_seconds: 1800
 
   # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
@@ -2894,9 +2897,10 @@ settings:
   # [live]
   # erasure_export_conversation_max_bytes: 67108864
 
-  # Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the
-  # oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
-  # ledger reads). [live]
+  # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres
+  # authority: the oldest backup's age plus the longest an erasure runs (at most 89, as
+  # ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90
+  # days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. [live]
   # erasure_ledger_days: 89
 
   # --- org deletion ---
@@ -2955,6 +2959,11 @@ settings:
   # request can only turn it off. Turn on once every replica's build erases
   # loom.learnings_supporters. [live]
   # memory_extract_agent_learnings: false
+
+  # Whether memory.set_from_messages takes a declared `source_class` downgrade
+  # (`imported`); false refuses it. Turn on once every replica and worker runs a build
+  # that takes it. [live]
+  # memory_extract_declared_source_class: false
 
   # Whether a model reads a coding plugin's session capture (a `source:` tag). false:
   # such a capture makes no model call, so no model extracts a fact from its turns (the
@@ -4056,13 +4065,14 @@ settings:
   # projection_repair_max_failures_per_pass: 25
 
   # Fold loom.memory_usage_totals onto the search reinforcement boost and, under the
-  # Postgres authority, the usage counter rows, which memory.get and memory.bulk_get
-  # serve; off, those freeze at their last fold. Other reads of the usage counters take
-  # the totals. [restart]
+  # Postgres authority, the usage counter rows, which memory.get, memory.bulk_get and
+  # memory.list by score serve; off, those freeze at their last fold. Other reads of the
+  # usage counters take the totals. [restart]
   # usage_fold_enabled: true
 
-  # Seconds between usage-fold passes; under the Postgres authority, how far
-  # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
+  # Seconds between usage-fold passes; under the Postgres authority, how far the usage
+  # counters of memory.get, memory.bulk_get and memory.list by score can lag the totals.
+  # [restart]
   # usage_fold_interval_seconds: 300
 
   # Seconds between usage-fold passes while the last one stopped at its time budget with
@@ -5085,8 +5095,10 @@ settings:
   # search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
-  # Places a search hit moves down within the served results when its linked code
-  # changed, was not found again or is gone (0 moves nothing). [live]
+  # Places a memory or knowledge search hit moves down within the served results when
+  # its linked code (or a knowledge hit's section's described code) changed, was not
+  # found again or is gone, and a memory hit when a memory it rests on changed after it
+  # was written or last confirmed (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
@@ -5281,8 +5293,23 @@ settings:
   # memory_search_private_first_stop_similarity: 0.3
 
   # An org's requests scanning memory vectors past which a new one answers 429, across
-  # the deployment (each process takes its share). 0 = no cap. [live]
+  # the deployment (each process takes its share). Under the Postgres authority, the
+  # org's own scan slots, counted across the cell, which every statement of its searches
+  # holds (server/core/scan_slots.py). 0 = no cap. [live]
   # memory_search_org_vector_slots: 128
+
+  # Under the Postgres authority, the cell's pool of scan slots that an org claims once
+  # its own are all held. 0 = no pool. [live]
+  # memory_search_cell_pool_slots: 0
+
+  # Under the Postgres authority, milliseconds a request keeps its scan slot after its
+  # last statement ends, so a statement that starts meanwhile sends no claim. 0 = none.
+  # [live]
+  # memory_search_slot_linger_ms: 25
+
+  # Under the Postgres authority, statements of one request that run at once under its
+  # scan slot. 0 = no limit. [live]
+  # memory_search_slot_statements: 0
 
   # Tier waterfall stop: a per-tier best similarity at or above this stops the search
   # before lower-priority tiers. A control cutoff, not a return filter
@@ -5416,10 +5443,10 @@ settings:
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
 
-  # `max_threads` pin on the main fact statement; 0 = no pin (threads follow the marks);
-  # 4 bounds each statement to four threads. Unpinned costs more CPU and peak memory per
-  # statement. [live]
-  # memory_search_fact_leg_max_threads: 0
+  # `max_threads` of the main fact statement and, under the Postgres authority, of every
+  # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
+  # more CPU and peak memory per statement. [live]
+  # memory_search_scan_max_threads: 0
 
   # --- timeouts, budgets and caches ---
 
@@ -5767,8 +5794,10 @@ settings:
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
-  # for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't
-  # fire on baseline RTT. [restart]
+  # for local CH) at the comparison site, and sets the entity identity read's timeout
+  # (50 ms times this; past it a read matches names as written and lists
+  # identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
+  # RTT and name-matching reads keep their clusters. [restart]
   # latency_budget_multiplier: 1.0
 
   # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
@@ -5932,6 +5961,12 @@ settings:
   # every 2 s while held. Past it a long-poll waits as a request and a stream gets 429
   # RATE_LIMITED. 0 = no cap. [live]
   # tenant_max_concurrent_held: 256
+
+  # Share of each per-process pool (request and held slots, body bytes, uploads,
+  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
+  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+  # [live]
+  # tenant_pool_reserve: 0.0
 
   # ===== Process shape, deployment, event stream and cost budgets =====
 
@@ -6390,17 +6425,20 @@ settings:
   # ClickHouse send, an intake check, a shared-row write, the digest) or a
   # `memory.redact` waits for any one lock before answering a retryable 503, so a long
   # knowledge erasure, a forget or a slow commit does not hold every pooled connection
-  # it blocks. A memory write does not wait for its organization's or namespace's
-  # refusal lock: an erasure holding one answers it 503 at once. It is also how long a
-  # read that judges a head once it settles (a write whose commit answer was lost, a
-  # sensitivity relabel's close of its owed facts, by the sweep or the projection
-  # repair) waits on each head's lock. [restart]
+  # it blocks. A memory write does not wait for its namespace's refusal lock or its
+  # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
+  # long a read that judges a head once it settles (a write whose commit answer was
+  # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
+  # projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
   # writes commit in its namespace (each round adds only those writes) before answering
   # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
-  # [restart]
+  # Its wait to measure the gap on ClickHouse's copy ends there too (503
+  # PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin,
+  # merge or background writer) also judges and writes again within it while other
+  # commits land in its namespaces, then answers 503 ADMISSION_CONTENDED. [restart]
   # pg_admission_deadline_ms: 3000
 
   # Revisions committed in a write's namespace during its check that its commit reads to
@@ -6420,9 +6458,10 @@ settings:
   # publishing them; the delivery worker publishes the rest. [restart]
   # pg_admission_help_rows: 20
 
-  # Milliseconds an admission waits for earlier commits in its scope to reach search
-  # before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then
-  # reads on and names `projection` in `skipped`. [restart]
+  # Milliseconds a read or a check waits for earlier commits in its scope to reach
+  # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
+  # then reads on and names `projection` in `skipped`. A write's wait to measure its gap
+  # on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead. [restart]
   # pg_projection_wait_ms: 2000
 
   # The most deliveries one backlog reading counts per source (`loom.pg.backlog`,
@@ -6476,11 +6515,6 @@ settings:
   # Seconds between payload clearing passes. [restart]
   # pg_payload_clear_interval_seconds: 60
 
-  # Seconds between passes of the suites_backfill worker, which copies the regression
-  # suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse.
-  # [restart]
-  # suites_backfill_interval_seconds: 300
-
   # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
   # never under it plus 60. [live]
   # ch_backup_interval_minutes: 1440
@@ -6515,11 +6549,11 @@ settings:
   # pg_erasure_evidence_page_rows: 10000
 
   # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
-  # holds the scope's refusal locks, and a user erasure the organization's, so a page
-  # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
-  # migration's ALTER waits. A memory with more revisions is a page of its own, and a
-  # user page also scans the consolidated heads of the namespaces it removes rows from.
-  # [live]
+  # holds the scope's refusal locks, and a user page those of the namespaces it removes
+  # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
+  # commit queued behind a migration's ALTER waits. A memory with more revisions is a
+  # page of its own, and a user page also scans the consolidated heads of those
+  # namespaces. [live]
   # pg_erasure_page_rows: 2000
 
   # --- timeouts, budgets and caches ---

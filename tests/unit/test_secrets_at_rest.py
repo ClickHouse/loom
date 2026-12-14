@@ -144,7 +144,7 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
     for path in Path("schemas/pg_migrations").glob("*.sql"):
         sql = path.read_text(encoding="utf-8")
         for table, body in re.findall(
-            r"CREATE TABLE IF NOT EXISTS (\S+)\s*\((.*?)\n\);", sql, re.S
+            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (\S+)\s*\((.*?)\n\);", sql, re.S
         ):
             found |= {(table, c) for c in re.findall(r"^\s+(\w+_sealed)\s", body, re.M)}
         for table, column in re.findall(

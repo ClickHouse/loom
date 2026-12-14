@@ -76,6 +76,7 @@ from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
+from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
@@ -168,7 +169,7 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
         and (
             f.confidence_lte is None or float32(row.confidence or 0.0) <= float32(f.confidence_lte)
         )
-        and (not f.source_trace or row.source_trace == f.source_trace)
+        and (not f.source_trace or trace_body(row.source_trace) == f.source_trace)
         and (f.pinned is None or marks["pinned"] is f.pinned)
         and (f.verified is None or marks["verified"] is f.verified)
         and (f.has_files is None or marks["has_files"] is f.has_files)
@@ -251,7 +252,7 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
             where.append("confidence <= {cl:Float32}")
             params["cl"] = float(f.confidence_lte)
         if f.source_trace:
-            where.append("source_trace = {st:String}")
+            where.append(f"{TRACE_BODY_SQL} = {{st:String}}")
             params["st"] = f.source_trace
         where += _mark_clauses(f)
         from server.core.ch import get_client
@@ -331,6 +332,15 @@ def _clamp(v: float, floor: float) -> float:
     return round(max(floor, min(1.0, v)), 4)
 
 
+def _demoted(row: Any, spec: ApplyDemote) -> tuple[float, float]:
+    """The confidence of `row` as read and the confidence the demotion leaves it. The
+    preview, the write and the answer share this one computation."""
+    conf = float(getattr(row, "confidence", 1.0) or 0.0)
+    if spec.confidence_delta is not None:
+        return conf, _clamp(conf + spec.confidence_delta, spec.floor)
+    return conf, _clamp(conf * float(spec.confidence_factor or 1.0), spec.floor)
+
+
 async def _label(row: Any, spec: ApplyLabel, *, reason: str) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -358,11 +368,7 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
 
-    conf = float(getattr(row, "confidence", 1.0) or 0.0)
-    if spec.confidence_delta is not None:
-        new_conf = _clamp(conf + spec.confidence_delta, spec.floor)
-    else:
-        new_conf = _clamp(conf * float(spec.confidence_factor or 1.0), spec.floor)
+    conf, new_conf = _demoted(row, spec)
     if abs(new_conf - conf) < 1e-6:
         return 0
     version = memory_repo.version_over(row)
@@ -479,8 +485,14 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
             status="refused",
             detail=f"locked {mode}: {row.lock_reason or 'no reason recorded'}",
         )
+    # A demote row that would be written, is written or needs no change states the
+    # confidence before and after; every other row states neither.
+    stated: dict[str, Any] = {}
+    if input.action == "demote":
+        before, after = _demoted(row, input.demote)
+        stated = {"confidence": round(before, 4), "confidence_after": after}
     if input.dry_run:
-        return ApplyRow(**base, status="would_apply")
+        return ApplyRow(**base, **stated, status="would_apply")
     try:
         if input.action == "delete":
             return await _delete(row, ident, base)
@@ -516,8 +528,8 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         else:
             v = await _demote(row, input.demote, reason=input.reason)
         if v:
-            return ApplyRow(**{**base, "version": v}, status="applied")
-        return ApplyRow(**base, status="noop")
+            return ApplyRow(**{**base, "version": v}, **stated, status="applied")
+        return ApplyRow(**base, **stated, status="noop")
     except HTTPException as e:
         detail = e.detail if isinstance(e.detail, dict) else {"message": str(e.detail)}
         code = str(detail.get("code", e.status_code))

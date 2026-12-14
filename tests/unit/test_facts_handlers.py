@@ -6,21 +6,24 @@ from typing import Any
 import pytest
 
 from server.memory.domain.graph_quality import entity_spellings
+from tests.unit.ch_fake import identity_answers_nothing
 
 
 @pytest.fixture(autouse=True)
 def _fresh_walk_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     """A walk is remembered for a minute; each test
-    walks afresh. The graph-write marks read as no write and nothing in flight."""
+    walks afresh. The graph-write marks read as no write and nothing in flight, and the
+    namespace's identity joins no name."""
     from server.memory.app import facts as _facts
     from server.memory.app import graph_write_marks
 
     _facts.reset_traverse_cache()
 
     async def _never_written(org: str, ns: str, *, wait_s: float) -> graph_write_marks.LastWrite:
-        return graph_write_marks.LastWrite(keeper_written=None, started=datetime.now(UTC))
+        return graph_write_marks.LastWrite(written=None, started=datetime.now(UTC))
 
     monkeypatch.setattr(graph_write_marks, "last_write", _never_written)
+    identity_answers_nothing(monkeypatch)
 
 
 class StubCH:

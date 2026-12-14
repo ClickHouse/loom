@@ -10,7 +10,7 @@ import os
 import sqlite3
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -39,9 +39,13 @@ _CLIENT_ENV = (
     "LOOM_NAMESPACE",
     "LOOM_PROJECT_SCOPE",
     "LOOM_PROJECT_NAME",
+    "LOOM_AGENT",
+    "LOOM_REPO_REMOTE",
     "LOOM_CONFIG_FILE",
+    "LOOM_CAPTURE_REVIEW",
     "LOOM_API_KEY",
     "LOOM_API_KEY_FILE",
+    "LOOM_PROFILE",
     "LOOM_CLIENT_ID",
     "LOOM_WORKLOAD_TOKEN",
     "LOOM_WORKLOAD_TOKEN_FILE",
@@ -89,7 +93,9 @@ def write_claude_session(
     cwd: str = "/work/app",
     start: datetime | None = None,
     config_dir: Path | None = None,
+    meta: Collection[int] = (),
 ) -> Path:
+    """`meta`: the indexes of the turns the client wrote itself (`isMeta`)."""
     root = (config_dir or home / ".claude") / "projects" / cwd.replace("/", "-")
     records = []
     parent = None
@@ -105,6 +111,7 @@ def write_claude_session(
                 "cwd": cwd,
                 "timestamp": iso(at),
                 "message": {"role": role, "content": content},
+                **({"isMeta": True} if i in meta else {}),
             }
         )
         parent = uid

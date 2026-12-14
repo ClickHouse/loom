@@ -155,6 +155,30 @@ First step: the process's `loom_ch_pool_in_use_ratio` against its pool size, and
 ([query attribution](monitoring.md#logs-traces-and-query-attribution)). Slow statements
 hold the slots; otherwise the traffic is past the pool, and more web replicas spread it.
 
+## LoomSearchScanPoolHeld
+
+Under the Postgres authority, at least 80% of the cell's pool of search scan slots
+(`LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS`) has been held for 5 minutes. An org claims the pool
+only once its own slots (`LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS`) are all held, so one or a
+few orgs search well past their own share; once the pool is full their searches wait for a
+slot or answer 429 `RATE_LIMITED`, while orgs within their own slots are not refused
+([search cost per tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+
+First step: the orgs holding the pool, from the cell's Postgres:
+
+```sql
+SELECT holder_org, count(*) AS held
+FROM loom.org_scan_slots
+WHERE org = '' AND held_until > clock_timestamp()
+GROUP BY holder_org ORDER BY held DESC;
+```
+
+An org that holds most of the pool for long searches past what the cell was sized for: hold
+it to its own request cap ([set one org's request
+cap](cell-administration.md#set-one-orgs-request-cap)), or place it on a cell with room. A
+pool held by many orgs at once means the cell as a whole is past its peak ([scan
+slots](cell-administration.md#size-a-cells-search-scan-slots)).
+
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the

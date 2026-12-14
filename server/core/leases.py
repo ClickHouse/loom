@@ -12,7 +12,7 @@ arbitration without one.
 Expiry is judged on the ClickHouse server's clock. A holder renews every sixth of
 the TTL (a twelfth after a failed renewal), gives each attempt at most a twelfth of
 the TTL, and counts the lease lost half the TTL after the last renewal it saw land,
-before another process can take it over. There are no fencing tokens: a statement
+before another process can take it over. A key has no fencing token: a statement
 already sent still lands.
 
 `cluster_lease` holds a name for a block and cancels the block once the lease is
@@ -22,6 +22,11 @@ code's "not consumed yet") runs under it, so two replicas inside ClickHouse's
 visibility lag cannot both pass the check. The boot migrator and the
 supervisor's lease thread block, and use `server.core.schema.migrate_lease`, which
 runs the same statements on a synchronous client.
+
+In Postgres mode a caller that passes `row=True` to `take`, `cluster_lease`,
+`cluster_leases`, `holding`, `held_by` or `has_live_holder` holds or reads a `RowLease`,
+a row of `loom.leases` with a fencing token. ClickHouse-only uses the KeeperMap key
+whatever the caller asks for.
 """
 
 from __future__ import annotations
@@ -39,7 +44,9 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import pg
 from server.core.background import TaskSet
+from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.core.shielded import finish_cleanup
@@ -96,6 +103,23 @@ LOCK_RELEASE_WAVE = (
     f"ALTER TABLE {LOCK_TABLE} DELETE "
     f"WHERE name IN {{names:Array(String)}} AND holder = {{me:String}} {_STRICT}"
 )
+# Every held name among `names` with what a verdict on it needs, as durations on the
+# store's clock, so no client or replica clock enters the verdict. `stale` is the test
+# LOCK_TAKEOVER makes. `idle_ms` counts from renewed_at, never from acquired_at:
+# LOCK_INSERT evaluates its two now64(3) apart, so the two can differ by milliseconds.
+LOCK_HELD = (
+    f"SELECT name, {_STALE} AS stale, "
+    "dateDiff('millisecond', renewed_at, now64(3)) AS idle_ms, "
+    "dateDiff('millisecond', now64(3), renewed_at + toIntervalSecond(ttl_s)) AS left_ms, "
+    f"ttl_s FROM {LOCK_TABLE} WHERE name IN {{names:Array(String)}}"
+)
+
+# A name not renewed for its block deadline (`_WORK_SHARE` of its TTL) plus this margin
+# was left to expire, or its holder died: it frees only at its TTL.
+_EXPIRING_MARGIN_S = 5.0  # not a setting: covers a release statement's latency
+# A deletion that waits out a name left to expire wakes up to this much later, so
+# deletions that waited for one expiry do not all take it again at once.
+_EXPIRY_RETRY_S = 1.0  # not a setting: spreads the takes after one expiry
 
 
 class LeaseBusy(Exception):
@@ -114,6 +138,52 @@ class LeaseLost(Exception):
 
 class LeaseUnavailable(BackendUnavailableError):
     """The lease store did not answer: a lease nobody could confirm is not held."""
+
+
+class Gated(LeaseBusy):
+    """A deletion holds the gate of a scope the take needs."""
+
+
+class LeaseLeftToExpire(LeaseBusy):
+    """A name the take must wait for was left to expire: not renewed past its holder's
+    block deadline, so an uncertain send or a dead holder left it. It frees only at its
+    TTL, `until_s` seconds from now on the store's clock."""
+
+    def __init__(self, name: str, until_s: float) -> None:
+        super().__init__(name)
+        self.until_s = until_s
+
+
+class _Capped(LeaseBusy):
+    """The cap ended a pass of an ordered take while its wait still had time."""
+
+
+@dataclass(frozen=True)
+class SlotGroup:
+    """One scope's stripes: a publisher takes any one free stripe while `gate` is not
+    held live; a deletion takes `gate` and every stripe, or one free stripe of a scope it
+    does not cover whole."""
+
+    gate: str
+    slots: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Held:
+    """A held name as `LOCK_HELD` reads it, in exactly one of three states that follow
+    each other: live, then `expiring` (left to expire: not renewed for its block deadline
+    plus `_EXPIRING_MARGIN_S`, so its holder left it to expire or died; it frees only at
+    its TTL), then `stale` (past its TTL: a take may take it over). Never expiring and
+    stale at once. `left_s`: seconds until it is stale, on the store's clock (0 once
+    stale)."""
+
+    stale: bool
+    expiring: bool
+    left_s: float
+
+    @property
+    def live(self) -> bool:
+        return not self.stale and not self.expiring
 
 
 def default_holder() -> str:
@@ -143,8 +213,10 @@ def _client(ch: Any) -> Any:
 
 
 class Lease:
-    """One holder's lease on `name`, a Keeper key. `may_take_over(holder)` is asked
-    before an expired key is taken from `holder`."""
+    """One holder's lease on `name`, a KeeperMap key: the take, renewal and release timing
+    here is shared with `RowLease`, which overrides the three store calls (`_try_take`,
+    `_try_renew`, `_delete`). `may_take_over(holder)` is asked before an expired key is
+    taken from `holder`."""
 
     def __init__(
         self,
@@ -163,6 +235,8 @@ class Lease:
         self.may_take_over = may_take_over
         self.expect_free = expect_free
         self.lost = False
+        # A row lease's fencing token (`RowLease`); a KeeperMap key has none.
+        self.token: int | None = None
         # Who held the key when the last attempt that failed read it.
         self.blocker: str | None = None
         # When the last attempt or renewal that landed was sent (monotonic).
@@ -188,7 +262,7 @@ class Lease:
     async def attempt(self) -> bool:
         """One try at taking the lease."""
         sent = time.monotonic()
-        won = await self._keeper_attempt()
+        won = await self._try_take()
         if won:
             self._renewed = sent
         return won
@@ -196,7 +270,7 @@ class Lease:
     async def renew(self) -> bool:
         """Re-stamp the lease; False once another holder has it or it expired."""
         sent = time.monotonic()
-        ours = await self._keeper_renew()
+        ours = await self._try_renew()
         if ours:
             self._renewed = sent
         return ours
@@ -211,7 +285,7 @@ class Lease:
         if not self._sent:
             return
         try:
-            await self.ch.execute(LOCK_RELEASE, params=self._params())
+            await self._delete()
             self._sent = False
         except Exception as e:  # noqa: BLE001 — the lease expires by its TTL
             log.warning(
@@ -295,7 +369,7 @@ class Lease:
         row = await self.ch.query_one(LOCK_HOLDER, {"name": self.name})
         return None if row is None else (str(row["holder"]), bool(row["stale"]))
 
-    async def _keeper_attempt(self) -> bool:
+    async def _try_take(self) -> bool:
         row = None if self.expect_free else await self._holder_row()
         if row is None:
             self._sent = True
@@ -312,7 +386,7 @@ class Lease:
                 return False
         holder, stale = row
         if holder == self.holder:  # an insert that landed, or renewals that lapsed
-            return await self._keeper_renew()
+            return await self._try_renew()
         self.blocker = holder
         if not stale or (self.may_take_over is not None and not await self.may_take_over(holder)):
             return False
@@ -335,9 +409,99 @@ class Lease:
             )
         return won
 
-    async def _keeper_renew(self) -> bool:
+    async def _try_renew(self) -> bool:
         await self.ch.execute(LOCK_RENEW, params=self._params())
         return await self._holder_row() == (self.holder, False)
+
+    async def _delete(self) -> None:
+        await self.ch.execute(LOCK_RELEASE, params=self._params())
+
+
+# -- Lease rows (Postgres mode) --------------------------------------------------------
+
+# A take whose snapshot holds a live row writes nothing: it draws no token and locks no
+# row. Otherwise ON CONFLICT decides a race with another take. `holder` is the snapshot's:
+# who keeps a live row, the previous holder of a row taken over, or None.
+ROW_TAKE = """
+WITH taken AS (
+    INSERT INTO loom.leases AS l (name, holder, nonce, token, acquired_at, renewed_at, ttl_s)
+    SELECT $1, $2, $3, nextval('loom.lease_tokens'), now(), now(), $4
+    WHERE NOT EXISTS (
+        SELECT FROM loom.leases
+        WHERE name = $1 AND renewed_at + make_interval(secs => ttl_s) >= now()
+    )
+    ON CONFLICT (name) DO UPDATE
+    SET holder = excluded.holder, nonce = excluded.nonce, token = excluded.token,
+        acquired_at = excluded.acquired_at, renewed_at = excluded.renewed_at,
+        ttl_s = excluded.ttl_s
+    WHERE l.renewed_at + make_interval(secs => l.ttl_s) < now()
+    RETURNING token
+)
+SELECT (SELECT token FROM taken) AS token,
+       (SELECT holder FROM loom.leases WHERE name = $1) AS holder
+"""
+ROW_RENEW = "UPDATE loom.leases SET renewed_at = now() WHERE name = $1 AND nonce = $2 RETURNING 1"
+ROW_RELEASE = "DELETE FROM loom.leases WHERE name = $1 AND nonce = $2"
+ROW_HOLDER = (
+    "SELECT holder FROM loom.leases "
+    "WHERE name = $1 AND renewed_at + make_interval(secs => ttl_s) >= now()"
+)
+ROW_SWEEP = (
+    "DELETE FROM loom.leases "
+    "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour'"
+)
+ROW_TOKENS_PAST_RESTORE = (
+    "SELECT setval('loom.lease_tokens', GREATEST(last_value, "
+    "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)) FROM loom.lease_tokens"
+)
+
+
+class RowLease(Lease):
+    """A lease as a row of `loom.leases`, in Postgres mode, judged on the Postgres clock.
+
+    A take inserts the row, or replaces one past its expiry, in one statement that draws
+    `token` from the `loom.lease_tokens` sequence: tokens grow in the order takes land, so a
+    later holder of a name has a larger one. The take also writes this lease's random
+    `nonce`, and a renewal and a release find the row by it. A renewal keeps the token and
+    finds nothing once another take replaced the row: the lease is lost. A release reaches
+    the row even when the take's answer was lost, and never a later take's, the same
+    holder's included. The keeper sweep deletes rows an hour past their expiry. After a
+    Postgres restore, `forget_rows_after_restore` empties the table and moves the sequence
+    up to the microseconds since the epoch: above every token drawn before the restore,
+    since takes draw fewer than one a microsecond."""
+
+    def __init__(self, name: str, *, ttl_s: float, holder: str | None = None) -> None:
+        super().__init__(name, ttl_s=ttl_s, holder=holder)
+        self.nonce = uuid.uuid4()
+
+    async def _try_take(self) -> bool:
+        self._sent = True  # it may land even when its answer is lost
+        row = await pg.fetchrow(ROW_TAKE, self.name, self.holder, self.nonce, self.ttl_s)
+        if row["token"] is None:
+            self._sent = False
+            self.blocker = row["holder"]
+            return False
+        if row["holder"] is not None:
+            log.info(
+                "lease %s: took over from %s (stopped renewing)",
+                log_value(self.name),
+                log_value(row["holder"]),
+            )
+        self.token = int(row["token"])
+        return True
+
+    async def _try_renew(self) -> bool:
+        return await pg.fetchrow(ROW_RENEW, self.name, self.nonce) is not None
+
+    async def _delete(self) -> None:
+        await pg.execute(ROW_RELEASE, self.name, self.nonce)
+
+
+async def forget_rows_after_restore() -> None:
+    """Empty `loom.leases` and move its token sequence past the restore (`RowLease`)."""
+    async with pg.transaction() as conn:
+        await conn.execute("DELETE FROM loom.leases")
+        await conn.execute(ROW_TOKENS_PAST_RESTORE)
 
 
 async def take(
@@ -355,25 +519,32 @@ async def take(
     raise_busy: bool = False,
     on_wait: Callable[[str], None] | None = None,
     jitter: bool = False,
+    row: bool = False,
 ) -> Lease | None:
     """The lease on `name`, or None while another holder keeps it past `wait_s`
     (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
     renewed until `release`. `on_wait` hears each new holder an attempt finds, once;
     it must not raise. Each pause between attempts grows from `poll_s` by half up to
-    `poll_max_s`; `jitter` draws it from its upper half. Raises LeaseUnavailable when
-    the store cannot answer."""
+    `poll_max_s`; `jitter` draws it from its upper half. `row`: in Postgres mode a
+    `RowLease`, whose take cannot ask `may_take_over`. Raises LeaseUnavailable when the
+    store cannot answer."""
+    if row and may_take_over is not None:
+        raise ValueError("a row lease takes an expired row over in one statement")
     until = time.monotonic() + wait_s
     lease: Lease | None = None
     announced: str | None = None
     try:
-        lease = Lease(
-            name,
-            ttl_s=ttl_s,
-            ch=ch,
-            holder=holder,
-            may_take_over=may_take_over,
-            expect_free=expect_free,
-        )
+        if row and pg.enabled():
+            lease = RowLease(name, ttl_s=ttl_s, holder=holder)
+        else:
+            lease = Lease(
+                name,
+                ttl_s=ttl_s,
+                ch=ch,
+                holder=holder,
+                may_take_over=may_take_over,
+                expect_free=expect_free,
+            )
         # No attempt starts after the wait, however late we woke; 0 is one attempt.
         won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
         while not won:
@@ -414,7 +585,6 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
     `release` of one releases them all. Raises LeaseUnavailable when the store cannot
     answer."""
     client = _client(ch)
-    holder = default_holder()
     try:
         row = await client.query_one(LOCK_ANY_HELD, {"names": names})
     except Exception as e:
@@ -423,23 +593,33 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
         if not row["stale"]:
             raise LeaseBusy(str(row["name"]))
         return None
+    return await _insert_wave(names, ttl_s, client, default_holder())
+
+
+async def _insert_wave(
+    names: Sequence[str], ttl_s: float, client: Any, holder: str
+) -> list[Lease] | None:
+    """`names` taken by `holder` in one strict insert, which lands every key or none.
+    None when a key was taken since the caller read it free (the insert found it,
+    "Node exists"). LeaseUnavailable when the store cannot answer; what the insert may
+    have landed is released first."""
     wave = [Lease(n, ttl_s=ttl_s, ch=client, holder=holder) for n in names]
     try:
         sent = time.monotonic()
         for lease in wave:
             lease._sent = True
         try:
-            params = {"names": names, "me": holder, "ttl": math.ceil(ttl_s), "commit": ""}
+            params = {"names": list(names), "me": holder, "ttl": math.ceil(ttl_s), "commit": ""}
             await client.execute(LOCK_INSERT_WAVE, params=params)
         except Exception as e:
             if not key_exists(e):
                 raise
             # A retry of an insert that landed reads as taken too: delete what is ours
-            await finish_cleanup(release_wave(wave), name="lease.take_free.release")
+            await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
             return None
     except BaseException as e:
         # A failed insert may have landed; caller cancellation waits for this release.
-        await finish_cleanup(release_wave(wave), name="lease.take_free.release")
+        await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
         if isinstance(e, Exception):
             raise LeaseUnavailable("the lease store did not answer", operation=names[0]) from e
         raise
@@ -509,17 +689,21 @@ async def cluster_leases(
             raise
 
 
-async def _live_holder_name(name: str, ch: Any) -> str | None:
+async def _live_holder_name(name: str, ch: Any, row: bool) -> str | None:
     """Who holds `name` with a renewal that has not lapsed, on the store's clock."""
-    row = await _client(ch).query_one(LOCK_HOLDER, {"name": name})
-    return None if row is None or row["stale"] else str(row["holder"])
+    if row and pg.enabled():
+        holder = await pg.fetchval(ROW_HOLDER, name)
+        return None if holder is None else str(holder)
+    found = await _client(ch).query_one(LOCK_HOLDER, {"name": name})
+    return None if found is None or found["stale"] else str(found["holder"])
 
 
-async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
+async def held_by(name: str, holder: str, *, ch: Any = None, row: bool = False) -> bool:
     """Whether `holder` holds `name` now, on the store's clock: a third party's
-    fence for work a holder hands off. LeaseUnavailable when the store cannot answer."""
+    fence for work a holder hands off. `row` as for `take`. LeaseUnavailable when the
+    store cannot answer."""
     try:
-        live = await _live_holder_name(name, ch)
+        live = await _live_holder_name(name, ch, row)
     except Exception as e:
         # The driver's text can carry a statement or the server's address: logged only.
         log.warning("lease %s: the holder read failed: %s: %s", name, type(e).__name__, e)
@@ -527,10 +711,11 @@ async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
     return live == holder
 
 
-async def has_live_holder(name: str, *, ch: Any = None) -> bool:
+async def has_live_holder(name: str, *, ch: Any = None, row: bool = False) -> bool:
     """Whether some holder keeps `name` with a renewal that has not lapsed, on
-    the store's clock. The driver's error goes to the caller, which logs it."""
-    return await _live_holder_name(name, ch) is not None
+    the store's clock. `row` as for `take`. The driver's error goes to the caller,
+    which logs it."""
+    return await _live_holder_name(name, ch, row) is not None
 
 
 # Releases run under a shield, kept referenced until they finish.
@@ -578,18 +763,19 @@ async def holding(
     wait_s: float = 0.0,
     ch: Any = None,
     settle_writes: bool = False,
+    row: bool = False,
 ) -> AsyncIterator[bool]:
     """Claim `name` for the block, waiting up to `wait_s`: yields True when this
     caller has it, False when another holder keeps it. LeaseUnavailable when the
     store cannot answer, ClaimExpired when a held block runs past `_WORK_SHARE` of
-    the TTL.
+    the TTL. `row` as for `take`.
 
     With `settle_writes`, every INSERT must end before the claim's server-side TTL, and
     an unanswered fenced write keeps the key until safe expiry: a client cancellation or
     lost reply cannot release it early, so the next holder cannot scrub raw history
     before an older send has ended.
     """
-    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch)
+    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch, row=row)
     if lease is None:
         yield False
         return
@@ -758,6 +944,265 @@ async def _claim_block(
         await _release_held(held)
 
 
+# -- Refusal fences: a gate and stripes per scope ------------------------------------
+#
+# A scope's refusal fence is a gate and a set of stripes (`SlotGroup`). A deletion holds
+# the gate and every stripe of each scope it covers (`take_ordered`); a write holds one
+# stripe of each scope it is in. So a deletion and a write of one scope always share a
+# key, and a strict insert lets only one of them hold it.
+
+
+async def _held(client: Any, names: Sequence[str]) -> dict[str, Held]:
+    """The held names among `names`, each in its state, read with `LOCK_HELD` (in
+    parameters of at most 64 KiB). LeaseUnavailable when the store cannot answer."""
+    held: dict[str, Held] = {}
+    try:
+        for part in chunks(names):
+            for row in await client.query_all(LOCK_HELD, {"names": part}):
+                stale = bool(row["stale"])
+                # Idle past its holder's block deadline (its own TTL's) and the margin: no
+                # live holder works under it any more. A stale name never reads so.
+                block_s = float(row["ttl_s"]) * _WORK_SHARE + _EXPIRING_MARGIN_S
+                expiring = not stale and float(row["idle_ms"]) / 1000 > block_s
+                left_s = max(0.0, float(row["left_ms"]) / 1000)
+                held[str(row["name"])] = Held(stale=stale, expiring=expiring, left_s=left_s)
+    except Exception as e:
+        raise LeaseUnavailable("the lease store did not answer", operation=names[0]) from e
+    return held
+
+
+async def take_one_of_each(
+    groups: Sequence[SlotGroup],
+    *,
+    ttl_s: float,
+    fixed: Sequence[str] = (),
+    ch: Any = None,
+    defer_to_gates: bool = True,
+) -> list[Lease] | None:
+    """Every name of `fixed` and one stripe of each group, taken by one holder: the free
+    ones (a random free stripe of each group) in one strict insert, then each stale one
+    (a stale fixed name, or a stale stripe of a group with none free) taken over key by
+    key. Gated when `defer_to_gates` and a group's gate is held live; LeaseBusy when a
+    fixed name is held and not stale, or every stripe of a group is; None only when the
+    insert or a takeover raced another holder (the caller takes again after a pause).
+    Never waits and never renews; releasing one lease of the insert releases them all.
+    LeaseUnavailable when the store cannot answer."""
+    client = _client(ch)
+    gates = [group.gate for group in groups] if defer_to_gates else []
+    stripes = [stripe for group in groups for stripe in group.slots]
+    held = await _held(client, [*fixed, *gates, *stripes])
+    for name in fixed:
+        if name in held and not held[name].stale:
+            raise LeaseBusy(name)
+    for gate in gates:
+        if gate in held and held[gate].live:
+            raise Gated(gate)
+    free = [name for name in fixed if name not in held]
+    stale = [name for name in fixed if name in held]  # held and stale, by the loop above
+    for group in groups:
+        if unheld := [stripe for stripe in group.slots if stripe not in held]:
+            free.append(random.choice(unheld))  # at random, so takers rarely pick alike
+        elif old := [stripe for stripe in group.slots if held[stripe].stale]:
+            stale.append(random.choice(old))
+        else:
+            raise LeaseBusy(group.slots[0])
+    wave = await _insert_wave(free, ttl_s, client, default_holder()) if free else []
+    if wave is None:
+        return None
+    # A copy: the insert's leases share `wave` as the names their one release deletes, and
+    # a key taken over below has a holder of its own and is released alone.
+    taken = list(wave)
+    try:
+        for name in stale:  # rare: a key a dead or uncertain holder left past its TTL
+            lease = await take(name, ttl_s=ttl_s, ch=client)  # no wait: one attempt
+            if lease is None:  # another holder took it over first
+                await _release_held(taken)
+                return None
+            taken.append(lease)
+    except BaseException:
+        await finish_cleanup(_release_held(taken), name="leases.take_one_of_each.release")
+        raise
+    return taken
+
+
+async def take_ordered(
+    steps: Sequence[str | SlotGroup],
+    *,
+    ttl_s: float,
+    wait_s: float,
+    ch: Any = None,
+    wave_max: int = 16,
+    poll_s: float = 0.05,
+    poll_max_s: float = 1.0,
+    restarts: list[tuple[str, str, float]] | None = None,
+    waited_for: list[str] | None = None,
+) -> list[Lease]:
+    """Every name of `steps`, and one free stripe of each SlotGroup step, taken in the
+    order given and held while a later one is waited for: takers that list shared names
+    in one global order never wait on each other in a cycle.
+
+    Consecutive names are read `wave_max` at a time and the free run before the first
+    held one is inserted at once; a held name is waited for alone, with growing,
+    jittered pauses (from `poll_s` up to `poll_max_s`), and a stale one is taken over at
+    once. A SlotGroup step takes any free stripe of its group without deferring to its
+    gate, and waits while all are held.
+
+    A pass ends once the earliest held lease has used half its work time
+    (`_WORK_SHARE`), so the caller's block keeps the other half: the take releases
+    everything and, while `wait_s` has time left, starts again. A held name left to
+    expire (idle past its block deadline, not yet stale) makes the take release
+    everything; when it expires within the wait, the take sleeps until then and starts
+    again, otherwise it raises LeaseLeftToExpire. LeaseBusy when `wait_s` ends;
+    ValueError when `wait_s <= 0` (a take that may not wait cannot take a name it meets
+    held, and no deletion runs without a wait); LeaseUnavailable when the store cannot
+    answer. Before any raise, every lease taken is released. Each restart is appended to
+    `restarts` when given, as (cause, name, seconds slept before the next pass): cause
+    "left_to_expire" or "cap", the name that caused it. Each pause for a held name (a
+    group's first stripe while every stripe is held), and each sleep until a name left to
+    expire expires, appends that name to `waited_for` when given."""
+    if wait_s <= 0:
+        raise ValueError("an ordered take needs a positive wait_s")
+    client = _client(ch)
+    until = time.monotonic() + wait_s
+    while True:
+        one_pass = _OrderedPass(ttl_s, until, client, poll_s, poll_max_s, waited_for)
+        try:
+            return await one_pass.run(steps, wave_max)
+        except LeaseLeftToExpire as e:  # the pass released everything it held
+            if time.monotonic() + e.until_s + _EXPIRY_RETRY_S >= until:
+                raise
+            nap = e.until_s + random.uniform(0.1, _EXPIRY_RETRY_S)
+            if restarts is not None:
+                restarts.append(("left_to_expire", e.name, nap))
+            if waited_for is not None:
+                waited_for.append(e.name)
+            await asyncio.sleep(nap)
+        except _Capped as e:  # released everything, and the wait has time left
+            if restarts is not None:
+                restarts.append(("cap", e.name, 0.0))
+
+
+class _OrderedPass:
+    """One pass of `take_ordered`: the leases it holds, taken by one holder."""
+
+    def __init__(
+        self,
+        ttl_s: float,
+        until: float,
+        client: Any,
+        poll_s: float,
+        poll_max_s: float,
+        waited_for: list[str] | None,
+    ) -> None:
+        self.ttl_s = ttl_s
+        self.until = until  # when the whole take's wait ends (monotonic)
+        self.client = client
+        self.poll_s = poll_s
+        self.poll_max_s = poll_max_s
+        self.waited_for = waited_for  # the take's caller's list: each name paused for
+        self.holder = default_holder()
+        self.held: list[Lease] = []
+
+    async def run(self, steps: Sequence[str | SlotGroup], wave_max: int) -> list[Lease]:
+        try:
+            i = 0
+            while i < len(steps):
+                step = steps[i]
+                if time.monotonic() >= self.end():
+                    raise self.stop(step.slots[0] if isinstance(step, SlotGroup) else step)
+                if isinstance(step, SlotGroup):
+                    self.held += await self._one_stripe(step)
+                    i += 1
+                    continue
+                wave: list[str] = []
+                for later in steps[i : i + wave_max]:
+                    if not isinstance(later, str):
+                        break
+                    wave.append(later)
+                held = await _held(self.client, wave)
+                free_run = next((k for k, name in enumerate(wave) if name in held), len(wave))
+                if free_run:  # the free run before the first held name, in one insert
+                    got = await _insert_wave(wave[:free_run], self.ttl_s, self.client, self.holder)
+                    if got is None:
+                        # Raced: a name was taken since the read. Waiting for the first
+                        # one alone either takes it or pauses, so the pass cannot spin.
+                        free_run = 0
+                    else:
+                        self.held += got
+                        i += free_run
+                if free_run < len(wave):  # the first held name, waited for alone
+                    self.held.append(await self._wait_for(wave[free_run]))
+                    i += 1
+            return self.held
+        except BaseException:
+            await finish_cleanup(_release_held(self.held), name="leases.take_ordered.release")
+            raise
+
+    def end(self) -> float:
+        """When the pass stops waiting (monotonic): when the take's wait ends, and no
+        later than when the earliest lease it holds, the first it took, has used half its
+        work time (`work_left`), so the caller's block keeps the other half."""
+        if not self.held:
+            return self.until
+        return min(self.until, self.held[0].renewed_at + self.ttl_s * _WORK_SHARE / 2)
+
+    def stop(self, name: str) -> LeaseBusy:
+        """What ends a pass at its end: LeaseBusy once the take's wait ran out, `_Capped`
+        when only the cap ended it."""
+        return LeaseBusy(name) if time.monotonic() >= self.until else _Capped(name)
+
+    async def _pause(self, seconds: float, name: str) -> None:
+        """A jittered pause of up to `seconds`, cut at the pass's end, where the next
+        pause stops the pass."""
+        now, end = time.monotonic(), self.end()
+        if now >= end:
+            raise self.stop(name)
+        if self.waited_for is not None:
+            self.waited_for.append(name)
+        await asyncio.sleep(min(_pause(seconds, jitter=True), end - now))
+
+    async def _wait_for(self, name: str) -> Lease:
+        """`name` alone: taken when it reads free, taken over when stale, and polled with
+        growing pauses while another holder keeps it live. LeaseLeftToExpire when it
+        reads left to expire."""
+        pause = self.poll_s
+        while True:
+            state = (await _held(self.client, [name])).get(name)
+            if state is not None and state.expiring:
+                raise LeaseLeftToExpire(name, until_s=state.left_s)
+            if state is None or state.stale:
+                # One attempt: an insert of a free name, or a takeover of a stale one
+                # (LOCK_HOLDER, LOCK_TAKEOVER, LOCK_HOLDER). None when another holder won.
+                lease = await take(
+                    name,
+                    ttl_s=self.ttl_s,
+                    ch=self.client,
+                    holder=self.holder,
+                    expect_free=state is None,
+                )
+                if lease is not None:
+                    return lease
+            await self._pause(pause, name)
+            pause = min(pause * 1.5, self.poll_max_s)
+
+    async def _one_stripe(self, group: SlotGroup) -> list[Lease]:
+        """Any free stripe of `group`, not deferring to its gate: a deletion holding its
+        own gates would otherwise wait on another deletion's in a cycle. Polled with
+        growing pauses while every stripe is held."""
+        pause = self.poll_s
+        while True:
+            try:
+                got = await take_one_of_each(
+                    [group], ttl_s=self.ttl_s, ch=self.client, defer_to_gates=False
+                )
+            except LeaseBusy:  # every stripe held, none stale
+                got = None
+            if got is not None:
+                return got
+            await self._pause(pause, group.slots[0])
+            pause = min(pause * 1.5, self.poll_max_s)
+
+
 # KeeperMap keys their writer deletes, unless it died first: per table, the delete of
 # the dead ones.
 DEAD_KEYS = {
@@ -775,23 +1220,32 @@ DEAD_KEYS = {
 
 
 async def sweep_dead_keys(ch: Any = None) -> int:
-    """Delete the dead keys of every KeeperMap table in `DEAD_KEYS`; the number of
-    tables swept. A key written meanwhile fails the delete ("Bad version"): the next
-    sweep retries."""
+    """Delete the dead keys of every KeeperMap table in `DEAD_KEYS`, and in Postgres mode
+    the dead lease rows (`ROW_SWEEP`); the number of tables swept. A key written meanwhile
+    fails the delete ("Bad version"): the next sweep retries."""
     ch = _client(ch)
     for sql in DEAD_KEYS.values():
         await ch.execute(sql)
-    return len(DEAD_KEYS)
+    if not pg.enabled():
+        return len(DEAD_KEYS)
+    await pg.execute(ROW_SWEEP)
+    return len(DEAD_KEYS) + 1
 
 
 __all__ = [
     "LOCK_TABLE",
+    "Gated",
+    "Held",
     "Lease",
     "LeaseBusy",
+    "LeaseLeftToExpire",
     "LeaseLost",
     "LeaseUnavailable",
+    "RowLease",
+    "SlotGroup",
     "cluster_lease",
     "default_holder",
+    "forget_rows_after_restore",
     "has_live_holder",
     "held_by",
     "holding",
@@ -800,4 +1254,6 @@ __all__ = [
     "lost_race",
     "sweep_dead_keys",
     "take",
+    "take_one_of_each",
+    "take_ordered",
 ]

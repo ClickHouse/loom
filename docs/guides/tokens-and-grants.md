@@ -199,9 +199,10 @@ covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
-no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …) and ops
-addressed by a row id: those pass on the token's best namespace role, inside the token's
-own org only. A scoped token's `namespaces` order is the search order across tiers.
+no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
+addressed by a row id, and the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
+token's own org only. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 
@@ -824,6 +825,29 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
 - An end-user token reads everything its user reads. When a reply goes to more people
   than the user, name the collections each search may read:
   [Choose retrieval scope from the audience](audience-scoped-retrieval.md).
+
+### An org's own issuer
+
+Under the Postgres memory authority an org's admin registers the org's own end-user issuer
+with `org.issuers.set`, with no deployment setting: its `issuer`, the https `jwks_url` its
+keys are fetched from, the `audiences` its tokens may carry (`LOOM_JWT_AUDIENCE` when it
+names none) and whether it is `enabled`. Its tokens are the end-user tokens above, for that
+org alone, and every replica takes a change within `LOOM_ORG_IDENTITY_CACHE_S`. A later
+`org.issuers.set` of the same issuer changes only the fields it names; `org.issuers.get`
+lists the org's issuers and `org.issuers.delete` removes one.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example \
+  jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
+```
+
+An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
+an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not
+https at a public address; each key fetch is vetted again. With ClickHouse alone the ops
+answer 409, and end-user issuers are the deployment's alone. Behind a router, an end user's
+token goes to the cell of the org it names, so one issuer serves orgs on every cell
+([cells](../architecture/cells.md#the-router)). The rules are in
+[security](../architecture/security.md#an-orgs-own-end-user-issuers).
 
 ## Revoke and rotate
 

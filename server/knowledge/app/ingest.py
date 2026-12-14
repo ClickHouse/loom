@@ -17,7 +17,7 @@ from typing import Any
 
 from server.core import org_quota
 from server.core.document_formats import DEFAULT_FORMAT, KNOWN_FORMATS, legacy_extensions, names_of
-from server.core.errors import NotFoundError, PreconditionFailedError
+from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormat,
     KnowledgeFormatsInput,
@@ -29,9 +29,11 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput,
 )
-from server.knowledge.app import ingest_jobs
+from server.knowledge.app import document_rules, hidden_visible, ingest_jobs
 from server.knowledge.app.extractors import format_availability
+from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store import ingestions
 from server.settings import settings
 
@@ -43,9 +45,87 @@ def _uuid(value: str) -> str | None:
         return None
 
 
+# What a recheck takes: the document's address and the caller's identity. The other fields
+# describe an upload, and a recheck keeps the live document's (`upload_id` is refused apart).
+_RECHECK_FIELDS = frozenset(
+    {"org", "namespace", "source_uri", "recheck_hidden", "upload_id", "agent", "session_id"}
+)
+
+
+def _queued(row: dict[str, Any]) -> KnowledgeIngestOutput:
+    return KnowledgeIngestOutput(
+        ingestion_id=row["ingestion_id"],
+        state="pending",
+        source_uri=row["source_uri"],
+        namespace=row["namespace"],
+    )
+
+
+async def _recheck(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
+    """A job that re-extracts the live document from its stored original to check it for
+    hidden text (`ingest_run._run_recheck`). It carries the document's identity tuple and
+    actor, not the caller's: it writes no text of the caller's, and a synced document
+    stays its sync's. A field that describes an upload is refused (422 `recheck_fields`)."""
+    # not served: a write's prior row; the write serves no text
+    from server.knowledge.store import documents as documents_repo
+
+    if sent := sorted(input.model_fields_set - _RECHECK_FIELDS):
+        raise ValidationError(
+            mark_notes.refusal_text("recheck_fields", fields=", ".join(sent)),
+            reason="recheck_fields",
+            fields=sent,
+        )
+    await hidden_visible.require_fleet()  # an older worker would publish a new revision
+    live = await documents_repo.get_one(
+        input.org, input.namespace, input.source_uri, own_write=True
+    )
+    if live is None:
+        raise NotFoundError("no live document at this source_uri")
+    metadata = json_object(live.metadata)
+    rendering = hidden_text.rendering_of(live.format, metadata)
+    if rendering is None:
+        raise ValidationError(mark_notes.refusal_text("not_extracted"), reason="not_extracted")
+    if not documents_repo.serves_original(live):
+        raise PreconditionFailedError(mark_notes.refusal_text("no_original"), reason="no_original")
+    fmt = live.format or str(metadata["ingested_format"])
+    row = ingestions.ingestion_row(
+        org=input.org,
+        namespace=input.namespace,
+        ingestion_id=str(uuid.uuid4()),
+        source_uri=input.source_uri,
+        upload_id="",
+        sha256=live.blob_path,
+        filename=live.original_filename,
+        content_type=live.blob_content_type,
+        title=live.title,
+        description=live.description,
+        tags=list(live.tags),
+        metadata=live.metadata,
+        options=json.dumps({"format": fmt, "recheck_hidden": True, "rendering": rendering}),
+        expected_revision=live.revision,
+        allow_partial=True,
+        state="pending",
+        agent=live.agent,
+        user_id=live.user_id,
+        session_id=live.session_id,
+        actor=live.actor,
+        source_class=live.source_class,
+    )
+    await ingest_jobs.submit(row)
+    return _queued(row)
+
+
 async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
+    # not served: a write's prior row; the write serves no text
     from server.knowledge.app.writes import authorship, folded_metadata
     from server.knowledge.store import documents as documents_repo
+
+    if bool(input.upload_id) == input.recheck_hidden:
+        raise ValidationError(
+            mark_notes.refusal_text("upload_or_recheck"), reason="upload_or_recheck"
+        )
+    if input.recheck_hidden:
+        return await _recheck(input)
 
     # A link or a date the document cannot store is refused here, before the job is queued.
     input = input.model_copy(update={"metadata": folded_metadata(input)})
@@ -55,13 +135,23 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     documents_repo.check_storable(
         [{"org": input.org, "namespace": input.namespace, "source_uri": input.source_uri, **author}]
     )
+    prior = await documents_repo.get_one(
+        input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    # New text on a repository's document is refused before the job is queued (423); the
+    # publish judges again under the source's claim.
+    document_rules.judge(
+        "knowledge.ingest",
+        org=input.org,
+        uri=input.source_uri,
+        actor=author["actor"],
+        prior=prior,
+        write_tags=input.tags,
+    )
     room = await org_quota.room(input.org, org_quota.DOCUMENTS)
     if room is not None and room <= 0:
         # A new source of an org at its documents limit is refused before the job is
         # queued; a new version of a live one is not.
-        prior = await documents_repo.get_one(
-            input.org, input.namespace, input.source_uri, include_superseded=True
-        )
         new = documents_repo.new_source(prior)
         org_quota.refuse_past_room(input.org, org_quota.DOCUMENTS, new, room)
     upload_id = _uuid(input.upload_id)
@@ -93,12 +183,7 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         state="pending",
     )
     await ingest_jobs.submit(row)
-    return KnowledgeIngestOutput(
-        ingestion_id=row["ingestion_id"],
-        state="pending",
-        source_uri=input.source_uri,
-        namespace=input.namespace,
-    )
+    return _queued(row)
 
 
 def _retrieval(state: str) -> str:

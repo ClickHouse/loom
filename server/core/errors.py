@@ -45,9 +45,9 @@ class ValidationError(LoomServerError):
 
 
 class VectorInputTooLargeError(ValidationError):
-    """422 — an entity filter exceeds 64 raw names, or its canonical aliases or
-    summary seeds exceed 256 distinct names. Narrow the query or filter; entity
-    names are never truncated."""
+    """422 — an entity filter exceeds 64 raw names, or its summary seeds exceed 256
+    distinct names. Narrow the query or filter; the names asked are never truncated
+    (a name's cluster above 256 names is cut, noted `identity_capped`)."""
 
     code = "VECTOR_INPUT_TOO_LARGE"
     status_code = 422
@@ -246,6 +246,17 @@ class UnknownBranchError(LoomServerError):
         super().__init__(message, repository=repository, branch=branch, branches=branches or [])
 
 
+class DocumentLockedError(LoomServerError):
+    """423 — nothing was stored because what the call changes is locked: a memory under a
+    lock (only its user unlocks it), or a document mirrored from a repository file (edit
+    that file and commit). This class raises the document's refusal, with `reason:
+    mirrored_from_repository`, `repo` and `repo_path`; `server.memory.domain.lock` raises
+    the memory's."""
+
+    code = "LOCKED"
+    status_code = 423
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
     `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
@@ -301,7 +312,14 @@ class PreconditionFailedError(LoomServerError):
     and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second
-    connection with an issuer the org has or a second enabled one: the message says which."""
+    connection with an issuer the org has or a second enabled one: the message says which.
+    `memory.link` answers it to a `reaffirm` with a `successor_key` that is not what
+    replaced the rows at `to_key` now, with `reason: "successor_changed"` and the live
+    replacements in `successors`: send one of their keys; and with `reason:
+    "no_successor"` and empty `successors` when no live row replaced them: send
+    `reaffirm` without `successor_key`.
+    Any other op that answers it names the precondition in its own description, and the
+    message says which one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -317,6 +335,34 @@ class PreconditionFailedError(LoomServerError):
         super().__init__(message, current_sha256=current_sha256, **extra)
         if peer_current_sha256 is not None:
             self.extra["peer_current_sha256"] = peer_current_sha256
+
+
+class DependsOnNotLinkedError(LoomServerError):
+    """500, or the failed write's own server status (503 when ClickHouse did not answer or
+    timed out) — `decision.record` recorded the decision, and the edges to some of its
+    `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
+    decision and `depends_on_failed` the keys: call `decision.record` again with the same
+    fields, which restates the decision and writes them, or add them with `memory.link`."""
+
+    code = "DEPENDS_ON_NOT_LINKED"
+    status_code = 500
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status: int = 500,
+        memory_key: str = "",
+        record_id: str = "",
+        depends_on_failed: list[str] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            memory_key=memory_key,
+            record_id=record_id,
+            depends_on_failed=depends_on_failed or [],
+        )
+        self.status_code = status
 
 
 class ChecksRequiredError(LoomServerError):
@@ -917,13 +963,15 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), or a credit retraction's mutation check or a session-protection
-    proof that was not read asks for 5 s. A knowledge report or a correction answers it
-    when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call. A list at another time answers
-    it when each of its three readings of a page met an erasure the reading before it
-    lacked: resend once the erasures have landed. `cost.summary` answers it when the
-    cost rollup refreshed between its two reads three times running: resend the call.
+    60 s either way), a credit retraction's mutation check or a session-protection proof
+    that was not read asks for 5 s, or a memory deletion met a write fence left to
+    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report
+    or a correction answers it when the directory that names the token's person could not
+    be read, or when its write fence stayed contended: resend the same call. A list at
+    another time answers it when each of its three readings of a page met an erasure the
+    reading before it lacked: resend once the erasures have landed. `cost.summary` answers
+    it when the cost rollup refreshed between its two reads three times running: resend
+    the call.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
@@ -1184,6 +1232,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
     "PUBLICATION_PENDING": ("dependency", False),
+    # The decision is recorded; the same call again restates it and writes the edges.
+    "DEPENDS_ON_NOT_LINKED": ("dependency", True),
     # Only an operator's fix ends these; resending changes nothing.
     "SESSION_PROTECTION_REQUIRED": ("configuration", False),
     "SCHEMA_PENDING": ("configuration", False),

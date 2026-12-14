@@ -108,6 +108,37 @@ def test_a_file_blocks_rows_are_not_repeated_beside_its_rendered_text() -> None:
     assert out["namespaces_skipped"] == ["team-d"]
 
 
+def test_a_file_blocks_documents_fields_are_not_repeated_beside_its_rendered_text() -> None:
+    """The documents fields are the plugins' material for their own block: a model that
+    calls the op reads the documents part at the end of `rendered`, once."""
+    part = "Docs covering a.py (Loom):\n  - docs/a.md › A (covers this file)"
+    result = {
+        "path": "a.py",
+        "total": 0,
+        "hits": [],
+        "rendered": part,
+        "documents": [{"line": "  - docs/a.md › A (covers this file)"}],
+        "documents_header": "Docs covering a.py (Loom):",
+        "documents_more": "  1 more covering section: loom_op knowledge.covering {...}",
+        "documents_rendered": part,
+        "documents_tokens_estimate": 16,
+        "document_marks": [{"line": "x"}],
+        "document_marks_header": "Marked sections in a.py (Loom):",
+        "document_marks_more": "  1 more marked section: loom_op knowledge.outline {...}",
+        "anchored_symbols": [{"symbol": "A"}],
+        "anchored_more": {"one": "x", "many": "y"},
+        "repository_documents": {"notice": "n"},
+    }
+    out = mcp_op_result("memory.for_file", copy.deepcopy(result), {}, None)
+    assert out == {
+        "path": "a.py",
+        "total": 0,
+        "hits": [],
+        "rendered": part,
+        "documents_tokens_estimate": 16,
+    }
+
+
 def test_another_ops_result_is_only_leaned() -> None:
     out = mcp_op_result("memory.get", {"found": True, "value": "v", "session_id": "-"}, {}, None)
     assert out == {"found": True, "value": "v"}

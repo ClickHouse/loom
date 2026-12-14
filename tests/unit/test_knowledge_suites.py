@@ -957,10 +957,7 @@ def test_suite_modules_import_no_model_client() -> None:
         banned = ("server.llm", "server.embedding", "server.clients", "server.memory.app.write")
         assert not [name for name in imported if name and name.startswith(banned)], layer
     allowed = {"__future__", "typing", "server.core.repo_base", "server.knowledge.domain.suites"}
-    stores = {
-        "suites": {"datetime"},
-        "suite_drafts": {"collections.abc", "datetime", "server.knowledge.store.suites"},
-    }
+    stores = {"suites": set[str](), "suite_drafts": {"collections.abc"}}
     for store, more in stores.items():
         tree = ast.parse((ROOT / f"server/knowledge/store/{store}.py").read_text())
         names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}

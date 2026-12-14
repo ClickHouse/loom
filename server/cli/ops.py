@@ -64,6 +64,7 @@ async def rechunk_namespace(
     (sections + breadcrumb) and embedder replace the chunks, old chunks are
     superseded, and the term-frequency views see the new rows. Blobs are
     carried forward by upsert. Returns counts; `dry_run` only lists."""
+    # not served: re-chunks the stored text, whose hidden marks the same text keeps
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
@@ -127,6 +128,7 @@ async def rechunk_namespace(
                 ),
                 # A write of the source since the read refuses this one.
                 read_version=row.version,
+                review_route="internal:rechunk",
             )
         except PublicationPending:
             # Committed: the delivery worker publishes the row, and the answer carries
@@ -209,6 +211,7 @@ def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
     )
 
     async def _run(ch: Any) -> int:
+        # not served: term counts only
         deleted = await term_freq_repo.rebuild(
             ch, org=args.org, namespace=args.namespace, planes=planes
         )

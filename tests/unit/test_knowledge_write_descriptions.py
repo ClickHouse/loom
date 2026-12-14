@@ -24,3 +24,12 @@ def test_the_upsert_description_says_what_a_conflict_stored() -> None:
     text = TOOL_DESCRIPTIONS["knowledge.upsert"]
     assert "`outcome: conflict`" in text and "stores nothing" in text
     assert "Read `outcome` in every answer." in text
+
+
+def test_the_upsert_description_names_derived_from() -> None:
+    """Fails when the upsert description stops naming `derived_from`, or names a field the
+    op does not take: an agent then stores a page built from other documents that no
+    change of a source ever marks."""
+    assert "derived_from" in OPERATIONS_BY_NAME["knowledge.upsert"].input_model.model_fields
+    text = TOOL_DESCRIPTIONS["knowledge.upsert"]
+    assert "`derived_from`" in text and "`cited_chunks`" in text

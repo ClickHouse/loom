@@ -47,6 +47,7 @@ ALLOW: dict[str, str] = {
     "_apply_mention_boost": "re-reads keys already in the scoped pool to count mentions; serves no new row",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
+    "_unserved_parent_pred": "builds the chunk leg's unserved-parent exclusion for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
     # Statement builders: the predicates arrive as `where_sql`
     # from `_anchor_pool_where` / `_digest_descent_where`, which carry the run.
     "anchor_pool_sql": "renders the anchor pool's statement over a where_sql built by _anchor_pool_where (run predicate there)",
@@ -135,4 +136,4 @@ def test_every_merge_verdict_consults_the_run() -> None:
         for n, seg in functions
         if n.name != "merge_or_run_duplicate" and "merge_or_run_duplicate(" in seg
     ]
-    assert {"check_on_commit"} <= set(callers), callers
+    assert {"_verdict_on"} <= set(callers), callers

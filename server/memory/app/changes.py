@@ -76,6 +76,7 @@ from server.memory.app.past_time import (
     _history_start,
     _window,
 )
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
 from server.memory.store import past_time as store
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, KeyId
@@ -277,7 +278,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
         actor=row.actor,
         source_class=row.source_class,
-        source_trace=row.source_trace,
+        source_trace=trace_body(row.source_trace),
         text_changed=row.text_changed,
         versions_in_window=row.versions_in_window,
     )

@@ -43,6 +43,7 @@ import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
+import { typedText } from "./session-switches.mjs";
 import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
@@ -354,6 +355,13 @@ export function tokenLookup() {
 
 export function resolveToken() {
   return tokenLookup().token;
+}
+
+/** Where a `tokenLookup` kind found the token, in words. */
+export function tokenSourceName(kind) {
+  if (kind === "config") return loomConfigPath();
+  if (kind === "file") return loomTokenPath();
+  return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
 }
 
 // --- an agent with no Loom token of its own ------------------------------------
@@ -999,16 +1007,34 @@ export function blockText(b) {
   return "";
 }
 
+/** A message's content as text: a string read whole, an array as its blocks'
+ *  text joined by newlines (image placeholders included), where `read` reads
+ *  a string and each text block. */
+function readContent(content, read) {
+  if (typeof content === "string") return read(content);
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((b) => (b?.type === "text" && typeof b.text === "string" ? read(b.text) : blockText(b)).trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+const asWritten = (text) => text;
+
 /** The readable text of a message's content: a string as-is, an array as its
  *  blocks' text joined by newlines (image placeholders included). */
 export function contentText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map(blockText)
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .join("\n");
+  return readContent(content, asWritten);
+}
+
+/** A Claude Code user row's text, trimmed. A prompt the person typed reads
+ *  each text without the client blocks that open it (`typedText`), so an
+ *  IDE's open-file or selection block or a system reminder before the prompt
+ *  neither hides the prompt nor joins it. A row the client wrote (`isMeta`)
+ *  reads as written: one that opens with a tag still opens with it, and the
+ *  readers pass it over. */
+export function userRowText(o) {
+  return readContent(o?.message?.content, o?.isMeta ? asWritten : typedText).trim();
 }
 
 /** Image blocks carried inside tool_result blocks — a Read of a PNG, a

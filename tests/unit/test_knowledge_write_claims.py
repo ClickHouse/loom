@@ -362,7 +362,7 @@ def test_reindex_refused_when_an_ingest_publishes_before_the_claim(
     async def an_ingest_publishes(edited: Any, row: Any) -> Any:
         held = store.documents[URI]
         if not held.ingestion_id:  # once, after the edit's first read
-            ingested = {"version": held.version + 100, "ingestion_id": "job-1"}
+            ingested = {"version": held.version + 100, "ingestion_id": "job-1", "format": "sql"}
             store.documents[URI] = held.model_copy(update=ingested)
         return await admission(edited, row)
 

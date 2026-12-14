@@ -1,6 +1,6 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
-to its admins, and the corrections that stopped or whose change plan waits for review,
-to its writers."""
+to its admins, the corrections that stopped or whose change plan waits for review, to
+its writers, and the document sections that may be stale, to every reader."""
 
 from __future__ import annotations
 
@@ -9,13 +9,16 @@ from typing import Any
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.report_counts import open_report_counts
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
+from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
+from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.store import corrections as corrections_store
+from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import is_pipeline_actor
-from server.memory.domain.worklist import LISTING_ROLES, Caller, Entry
+from server.memory.domain.worklist import LISTING_ROLES, STALE_SECTION, Caller, Entry
 
 
 def _target(row: dict[str, Any], known: set[str]) -> tuple[str, str]:
@@ -129,3 +132,53 @@ async def corrections_waiting(
         for row in rows[:limit]
     ]
     return (int(rows[0]["total"]) if rows else 0), False, entries
+
+
+# The stale sections one count reads; past it the count is capped.
+# not a setting: like the curator's drafts, a namespace past it shows "1000+"
+STALE_COUNT_CAP = 1000
+# The longest section address an entry's label holds.
+LABEL_CHARS = 120
+WHOLE_DOCUMENT = "(whole document)"
+
+
+async def stale_sections(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's document sections with an open mark that alarms (one whose open
+    parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
+    at most `limit` of them, the oldest alarm first. Every reader of the namespace is
+    answered the same. An entry holds the document's address, the mark's id and worst
+    state, and the section's address; no commit, author, path or name of the code. A
+    withheld copy's sections are neither counted nor listed: both statements leave them
+    out, so they take no place of the count or the page."""
+    held = await copy_freshness.withheld(org, [namespace])
+    counted = await document_marks.open_count(org, namespace, STALE_COUNT_CAP + 1, exclude=held.sql)
+    total, capped = min(counted, STALE_COUNT_CAP), counted > STALE_COUNT_CAP
+    if limit == 0:
+        return total, capped, []
+    rows = await document_marks.open_oldest(org, namespace, limit, exclude=held.sql)
+    keys = sorted({(namespace, str(r["source_uri"])) for r in rows})
+    indexes = await document_parses.section_index(org, keys)
+    lookups = {k[1]: SectionLookup(from_record(r["sections"])) for k, r in indexes.items()}
+    entries = [
+        Entry(
+            kind=STALE_SECTION,
+            target_kind="document",
+            target_key=str(r["source_uri"]),
+            agent="-",
+            # The mark the settling confirm names.
+            ref=str(r["mark_id"]),
+            revision=None,
+            state=str(r["worst_state"]),
+            label=_section_label(lookups.get(str(r["source_uri"])), r),
+            waiting_since=r["since"],
+        )
+        for r in rows
+    ]
+    return total, capped, entries
+
+
+def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> str:
+    address = section_address(str(row["section_key"]), row["section_path"], lookup)
+    return address[:LABEL_CHARS] if address else WHOLE_DOCUMENT

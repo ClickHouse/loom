@@ -284,6 +284,7 @@ class RunClient:
         metadata: dict[str, Any] | None = None,
         budget_usd: float = 0.0,
         budget_seconds: int = 0,
+        requirements: Sequence[Mapping[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Open a run. Returns {run_id, status, started_at, next}. Pass the
         run_id on writes (memory.set, memory.update, observe.record); on
@@ -293,7 +294,10 @@ class RunClient:
         reflection `role:<role>` so a same-role memory.search(role=...)
         prefers it. `budget_usd` / `budget_seconds` (0 = none) set a budget
         that `get` reports as `over_budget` once the run goes past it;
-        `budget_usd` needs `session_id`, whose turns are the run's spend."""
+        `budget_usd` needs `session_id`, whose turns are the run's spend.
+        `requirements` = what the run must achieve, at most 20
+        `{"id", "text"}` items with unique ids; a begin sent again without
+        them keeps the stored ones."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -317,6 +321,8 @@ class RunClient:
             payload["session_id"] = session_id
         if user_id is not None:
             payload["user_id"] = user_id
+        if requirements:
+            payload["requirements"] = [dict(r) for r in requirements]
         return await self._agent.transport.post("/v1/run.begin", payload)
 
     async def complete(
@@ -336,6 +342,7 @@ class RunClient:
         reflection: dict[str, Any] | None = None,
         retain: Literal["", "keep", "demote", "expire"] = "",
         used_versions: list[int | str] | None = None,
+        summary: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Close a run once. `memories_used` = memory_keys you relied on;
         `used_versions` = the version of each of them, in the same order (as
@@ -349,7 +356,9 @@ class RunClient:
         `reflection` = {what_worked, what_failed, assumptions, lessons,
         improvements: list[str], confidence} — process learning stored as a
         `reflection` memory, excluded from plain recall (search it with
-        memory_type="reflection"). Returns {run_id, status, duration_ms,
+        memory_type="reflection"). `summary` = {"done": what the run did,
+        "dropped": [what it set out to do and dropped]}, stored on the run;
+        omitted keeps the stored one. Returns {run_id, status, duration_ms,
         used_applied, evidence_applied, undelivered, memories_written,
         recalled, observations, reflection_key}."""
         payload: dict[str, Any] = {
@@ -378,6 +387,8 @@ class RunClient:
         if used_versions is not None:
             # Decimal text: a client that parses JSON numbers as doubles rounds a version.
             payload["used_versions"] = [str(v) for v in used_versions]
+        if summary is not None:
+            payload["summary"] = dict(summary)
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -672,7 +683,8 @@ class RunScope:
     `completed` (or `run.status` when the block set it), `failed` on an
     exception or `cancelled` on a cancellation (either propagates after the
     ledger row is written), and outcome `positive` when memories were used on
-    a clean exit, `negative` on failure, unless set explicitly. Inside the block,
+    a clean exit, `negative` on failure, unless set explicitly, and
+    `run.summary` when the block set it. Inside the block,
     writes without a run_id carry the run's, typed or through `Agent.call`
     (Session, AgentTools), and every call is labelled with it (`scope_label`).
     The ledger write is best-effort: a failed complete() never masks the
@@ -697,6 +709,8 @@ class RunScope:
         # How a block that ends without an exception closes the run.
         self.status: Literal["completed", "failed", "cancelled"] = "completed"
         self.metadata: dict[str, Any] = {}
+        # What the run did and dropped ({"done", "dropped"}), sent with the close.
+        self.summary: dict[str, Any] | None = None
         self.completed: dict[str, Any] | None = None
         self._token: Any = None
         self._t0: float = 0.0
@@ -824,6 +838,7 @@ class RunScope:
                 duration_ms=int((time.perf_counter() - self._t0) * 1000),
                 metadata=self.metadata or None,
                 used_versions=versions if any(v != "0" for v in versions) else None,
+                summary=self.summary,
             )
         except Exception:  # noqa: BLE001 — the ledger never masks the block's outcome
             self.completed = None

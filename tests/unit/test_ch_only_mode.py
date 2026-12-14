@@ -228,6 +228,8 @@ def test_workers_status_marks_disabled_by_setting(
     assert fold["effective"] is False
     assert fold["disabled_reason"] == "disabled_by_setting"
     assert fold["disabled_detail"] == "A setting turned this worker off, or the plane it needs."
+    # Off by its setting, in its mode: the row names no mode.
+    assert fold["outside_mode"] is None
 
 
 def test_workers_status_names_the_mode_a_worker_runs_under(
@@ -249,6 +251,7 @@ def test_workers_status_names_the_mode_a_worker_runs_under(
         "Runs only under the Postgres memory authority; "
         "this deployment runs under the ClickHouse memory authority."
     )
+    assert delivery["outside_mode"] == "postgres"
 
 
 def test_workers_status_says_a_cell_worker_needs_a_cell(
@@ -267,6 +270,7 @@ def test_workers_status_says_a_cell_worker_needs_a_cell(
     assert sync["disabled_detail"] == (
         "Runs only with LOOM_CELL set; this process is not on a cell."
     )
+    assert sync["outside_mode"] == "cell"
 
 
 def test_workers_status_includes_keepers(

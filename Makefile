@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -463,6 +463,21 @@ bench-code-legs:
 			--compare-extra "$$arm" --track-misses || rc=1; \
 	done; exit $$rc
 
+# Living documents release replay (bench/living_docs/README.md): the history replay of at
+# least three repositories on a private ClickHouse, then the top-3 search replay on its final
+# state. It indexes for hours, so it runs only on request; with the fake embedder and LLM in
+# the env file it calls no provider. A killed run continues where it stopped. The labels and
+# their score follow by hand (bench/living_docs_label.py):
+#   make bench-living-docs REPOS="mono=<url> lib=<url> svc=<url>" LOOM_ENV_FILE=<its .env>
+bench-living-docs:
+	@test -n "$(LOOM_ENV_FILE)" || (echo "LOOM_ENV_FILE must name the private ClickHouse's env file"; exit 1)
+	@$(BENCH_PYTHON) bench/living_docs_replay.py --env-file $(LOOM_ENV_FILE) \
+		--out $(or $(OUT),/tmp/loom_living_docs) --work $(or $(WORK),/tmp/loom_living_docs_work) \
+		$(foreach r,$(REPOS),--repo $(r))
+	@$(BENCH_PYTHON) bench/living_docs_search_replay.py \
+		--env-file $(LOOM_ENV_FILE) --replay $(or $(OUT),/tmp/loom_living_docs) \
+		--seed $(or $(SEED),7) $(if $(CAPTURED),--captured $(CAPTURED))
+
 bench-clickgap-replay:
 	@$(BENCH_PYTHON) bench/clickgap_code_replay.py \
 		--data $(or $(REPLAY_DATA),/tmp/bench/clickgap_prs.jsonl) \
@@ -472,10 +487,11 @@ bench-clickgap-replay:
 		--max-mean-tokens $(or $(MAX_MEAN_TOKENS),4000)
 
 # Hygiene: the CI lint job's checks, minus formatting and types (format-check,
-# typecheck). Every generated file with a --check (SDK tables, Codex plugin
-# copies, the served skills, the configuration and docs/reference tables, the reach
-# manifest, the plugin eval's tool definitions) must match its source; regenerate
-# with the script named in the failure.
+# typecheck). Every generated file with a --check (SDK tables, the SDK's copy of the
+# section split, Codex plugin copies, the served skills, the configuration and
+# docs/reference tables, the reach manifest, the plugin eval's tool definitions, the
+# invisible-character fixture) must match its source; regenerate with the script
+# named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -483,6 +499,7 @@ lint:
 	$(PYTHON) scripts/codegen/sdk_py_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_py_client_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_py_admin_gen.py --check
+	$(PYTHON) scripts/codegen/sdk_section_split.py --check
 	$(PYTHON) scripts/codegen/sdk_ts_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rb_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --check
@@ -497,6 +514,7 @@ lint:
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
+	$(PYTHON) scripts/codegen/invisible_chars.py --check
 	$(BIOME) lint frontend/src
 
 # Formatting: ruff (Python), Biome (JS/TS/JSON/CSS), Prettier (Markdown/YAML),

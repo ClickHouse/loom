@@ -164,7 +164,7 @@ A skill's text tells an agent which operations to call. `operations` lists the n
 | `toolsets`      | The toolsets whose listing carries it, as [`ops.capabilities`](../reference/operations/ops.md#opscapabilities) answers them                                                                                                                                      |
 | `path`, `line`  | The first mention: `SKILL.md` first, then the other files by path                                                                                                                                                                                                |
 
-An unknown name has `known=false` and the other fields empty. `mcp` is a fact of the build, not of a session: which tools a connection lists also depends on its toolset. `memory.search` and `knowledge.search` are `tool` with `toolsets: ["assistant"]`: only that toolset lists them, and the other listings carry `loom_search` in their place.
+An unknown name has `known=false` and the other fields empty. `mcp` is a fact of the build, not of a session: which tools a connection lists also depends on its toolset. `memory.search` is `tool` with `toolsets: ["assistant"]`: only that toolset lists it, and the other listings carry `loom_search` in its place. `knowledge.search` is `tool` with `toolsets: ["all", "assistant"]`.
 
 `operations` is empty for a package over its byte or file limit.
 
@@ -223,17 +223,17 @@ Nothing else is a call, and each of these reports nothing: another head, a mappi
 | `.claude/skills/loom-file-issue`                                  | 3              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/improve-loom-for-my-repo` | 4              | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-code`                | 22             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-memory`              | 40             | 1             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-memory`              | 41             | 1             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-mentor`              | 71             | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-optimize`            | 14             | 0             | 0      | 0          |
-| `integrations/claude-code-plugin/skills/loom-setup`               | 1              | 0             | 0      | 0          |
+| `integrations/claude-code-plugin/skills/loom-setup`               | 2              | 0             | 0      | 0          |
 | `integrations/claude-code-plugin/skills/loom-status`              | 1              | 0             | 0      | 0          |
-| `server/transport/served_skills/loom-memory`                      | 39             | 1             | 0      | 0          |
+| `server/transport/served_skills/loom-memory`                      | 40             | 1             | 0      | 0          |
 | `skills/loom`                                                     | 123            | 0             | 0      | 0          |
 | `skills/loom-code`                                                | 24             | 0             | 0      | 0          |
-| `skills/loom-memory`                                              | 41             | 1             | 0      | 0          |
+| `skills/loom-memory`                                              | 42             | 1             | 0      | 0          |
 | `skills/loom-status`                                              | 5              | 0             | 0      | 0          |
-| Total                                                             | 391            | 4             | 0      | 0          |
+| Total                                                             | 395            | 4             | 0      | 0          |
 
 28 skill texts are measured; 13 of them name no operation and have no row. 11 more folders are copies that answer the same names as a text above and are counted once.
 

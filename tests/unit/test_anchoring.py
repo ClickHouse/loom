@@ -1,6 +1,7 @@
 """`anchoring`: resolving a revision's declarations on the code index, the warnings the
-writer is answered, and the fast path that plans nothing. The registry, the code index
-and the two stores are in-memory fakes."""
+writer is answered, the fast path that plans nothing but a record whose link warnings
+changed, and no mark opening on a document another one replaces. The registry, the code
+index and the stores are in-memory fakes."""
 
 from __future__ import annotations
 
@@ -20,12 +21,27 @@ from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.knowledge.app import anchor_views, anchoring
-from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning
+from server.knowledge.app.document_rules import NamespaceAnchorRules
+from server.knowledge.domain import hidden_text
+from server.knowledge.domain.anchor_grammar import (
+    PARSE_VERSION,
+    WARNINGS_MAX,
+    AnchorWarning,
+    AutoPolicy,
+)
 from server.knowledge.domain.anchor_rows import AnchorRow
+from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark
+from server.knowledge.domain.md_links import LINKS_MAX
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store import (
+    document_anchors,
+    document_links,
+    document_marks,
+    document_parses,
+)
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
@@ -61,9 +77,13 @@ class _World:
         self.files = {"src/billing.py", "src/refund.py", "src/a.py", "src/b.py"}
         self.indexed = {BILLING.code_namespace}  # the code namespaces holding defs and files
         self.only: dict[str, str] = {}  # path -> the one indexed code namespace holding it
+        self.private_defs: list[Definition] = []  # what PRIVATE's index defines
         self.records: dict[str, ParseRow] = {}
         self.rows: list[AnchorRow] = []
         self.marks: list[Mark] = []  # the open marks
+        self.namespace_rules = NamespaceAnchorRules()
+        self.tips: dict[str, str] = {}  # the fetched tip, when the index trails it
+        self.options: dict[str, repo_documents.Options] = {}
 
     def holds(self, code_namespace: str, path: str) -> bool:
         return (
@@ -89,13 +109,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def targets(org: str, ids: Sequence[str]) -> dict[str, AnchorTarget]:
         return {
-            rid: AnchorTarget(w.repos[rid], w.heads.get(rid, ""), "", repo_documents.Options())
+            rid: AnchorTarget(
+                w.repos[rid],
+                w.heads.get(rid, ""),
+                w.tips.get(rid, ""),
+                w.options.get(rid, repo_documents.Options()),
+            )
             for rid in dict.fromkeys(ids)
             if rid in w.repos
         }
 
     async def candidates(org: str, ns: str, *, names: list[str]) -> list[Definition]:
-        return [d for d in w.defs if d.name in names and w.holds(ns, d.path)]
+        private = w.private_defs if ns == PRIVATE.code_namespace else []
+        held = [d for d in w.defs if w.holds(ns, d.path)]
+        return [d for d in [*held, *private] if d.name in names]
 
     async def present(org: str, ns: str, paths: Sequence[str]) -> set[str]:
         return {p for p in set(paths) & w.files if w.holds(ns, p)}
@@ -134,10 +161,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     def trunk(org: str, ns: str) -> str:
         return ns if ns == BILLING.code_namespace else ""
 
+    async def namespace_rules(org: str, ns: str) -> NamespaceAnchorRules:
+        return w.namespace_rules
+
+    async def unreplaced(org: str, docs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        return set()  # no live document replaces any of them
+
     monkeypatch.setattr(anchoring, "repositories_by_id", lambda org: dict(w.repos))
     monkeypatch.setattr(anchoring, "resolve_repository", resolve)
     monkeypatch.setattr(anchoring, "anchor_targets", targets)
     monkeypatch.setattr(anchoring, "trunk_namespace_of", trunk)
+    monkeypatch.setattr(anchoring, "anchor_rules_of", namespace_rules)
     monkeypatch.setattr(anchoring, "namespace_repo_tag", lambda org, ns: f"repo:{BILLING.repo_id}")
     monkeypatch.setattr(memory_links, "candidates", candidates)
     monkeypatch.setattr(memory_links, "present_paths", present)
@@ -145,6 +179,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(document_parses, "records", records)
     monkeypatch.setattr(document_anchors, "for_documents", for_documents)
     monkeypatch.setattr(document_marks, "open_of_documents", open_marks)
+    monkeypatch.setattr(document_links, "replaced", unreplaced)
     return w
 
 
@@ -155,11 +190,12 @@ def _doc(
     version: int = 1,
     tags: Sequence[str] = (),
     actor: str = "ada",
+    source_uri: str = "doc://guide.md",
 ) -> DocumentRow:
     return DocumentRow(
         org=ORG,
         namespace=namespace,
-        source_uri="doc://guide.md",
+        source_uri=source_uri,
         doc_id="d1",
         content=text,
         **_titled("Guide", text),
@@ -196,7 +232,19 @@ async def _plan(
         writer="ada",
         writer_reads=_reads(BILLING.code_namespace) if reads is None else reads,
         at=at,
+        close=anchoring.close_of(row, "ada", at, channel="http"),
         prior=prior,
+    )
+
+
+async def _reconciled(row: DocumentRow, at: datetime) -> anchoring.RevisionPlan:
+    """The reconcile leg's plan of `row`: written by no principal, through the worker."""
+    return await anchoring.plan_revision(
+        row,
+        writer="ada",
+        writer_reads=None,
+        at=at,
+        close=anchoring.close_of(row, "ada", at, channel="worker"),
     )
 
 
@@ -206,6 +254,19 @@ def _unknown_tag(repo_id: str) -> AnchorWarning:
 
 def _by_declared(plan: anchoring.RevisionPlan) -> dict[str, AnchorRow]:
     return {r["declared"]: r for r in plan.anchors if r["tombstoned_at"] is None}
+
+
+def _counted_mark_reads(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[tuple[str, str]]]:
+    """The documents of each open-marks read from here on, answered by the world's fake."""
+    reads: list[Sequence[tuple[str, str]]] = []
+    open_of_documents = document_marks.open_of_documents
+
+    async def counted(org: str, docs: Sequence[tuple[str, str]]) -> Any:
+        reads.append(docs)
+        return await open_of_documents(org, docs)
+
+    monkeypatch.setattr(document_marks, "open_of_documents", counted)
+    return reads
 
 
 GUIDE = (
@@ -242,11 +303,62 @@ async def test_declarations_resolve_on_the_index_at_its_head(world: _World) -> N
     assert plan.parse["explicit_anchors"] == 3
 
 
-async def test_a_file_anchor_tracks_the_names_its_section_cites_that_it_defines(
+# `memory_links.candidates` itself: the fixture replaces it
+_index_candidates = memory_links.candidates
+
+
+class _Overloads:
+    """The code index: `charge` overloaded in src/billing.py (lines 12-20, then 3-9) and
+    defined once in src/b.py."""
+
+    async def parser_definitions(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        spans = (("src/billing.py", 12, 20), ("src/billing.py", 3, 9), ("src/b.py", 1, 2))
+        return [
+            {
+                "path": path,
+                "qualified_name": "charge",
+                "name": "charge",
+                "symbol_id": f"{path}:{start}",
+                "start_line": start,
+                "end_line": end,
+            }
+            for path, start, end in spans
+        ]
+
+
+async def test_the_overloads_of_a_name_in_a_file_are_one_candidate_spanning_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a name's overloads in one file answer one of them, not the first start
+    to the last end, or when a definition in another file joins them."""
+    monkeypatch.setattr(memory_links, "CodeRepo", _Overloads)
+    found = await _index_candidates(ORG, BILLING.code_namespace, names=["charge"])
+    assert sorted((d.path, d.start_line, d.end_line) for d in found) == [
+        ("src/b.py", 1, 2),
+        ("src/billing.py", 3, 20),
+    ]
+
+
+async def test_an_anchor_on_an_overloaded_name_spans_its_overloads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a symbol anchor on an overloaded name stores the lines of one overload:
+    a change to any of them is a change to the code the section describes."""
+    monkeypatch.setattr(memory_links, "candidates", _index_candidates)
+    monkeypatch.setattr(memory_links, "CodeRepo", _Overloads)
+    symbol = _by_declared(await _plan(_doc(GUIDE)))["src/billing.py#charge"]
+    assert (symbol["path"], symbol["start_line"], symbol["end_line"]) == ("src/billing.py", 3, 20)
+
+
+async def test_a_file_anchor_tracks_the_cited_names_no_anchor_of_its_section_takes(
     world: _World,
 ) -> None:
-    # `charge` is defined in two files; each file anchor tracks the names of its own file
-    world.defs.append(Definition("src/b.py", "charge", "charge", start_line=1, end_line=2))
+    # billing.py defines `charge` twice, so no automatic anchor takes it there; b.py once,
+    # so the Twin section's automatic anchor takes it from b.py's file anchor
+    world.defs += [
+        Definition("src/billing.py", "Invoice.charge", "charge", start_line=30, end_line=31),
+        Definition("src/b.py", "charge", "charge", start_line=1, end_line=2),
+    ]
     text = (
         "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nSee `charge` and `refund`.\n"
         "## Twin\n\n<!-- loom:covers src/b.py -->\n\nSee `charge` and `total`.\n"
@@ -256,7 +368,8 @@ async def test_a_file_anchor_tracks_the_names_its_section_cites_that_it_defines(
         ["charge"],
         1,
     )
-    assert (rows["src/b.py"]["cited_names"], rows["src/b.py"]["tracks"]) == (["charge"], 1)
+    assert (rows["src/b.py"]["cited_names"], rows["src/b.py"]["tracks"]) == ([], 0)
+    assert (rows["charge"]["channel"], rows["charge"]["path"]) == ("automatic", "src/b.py")
 
 
 async def test_a_container_symbol_follows_the_names_its_section_cites(world: _World) -> None:
@@ -352,7 +465,7 @@ async def test_unknown_and_unreadable_loom_repo_names_answer_alike(world: _World
         plan = await _plan(_doc(text, namespace="docs"))
         assert plan.parse is not None
         where = SectionLookup(from_record(plan.parse["sections"]))
-        served = anchor_views.served(plan.anchors, where, readable=set())
+        served = anchor_views.served(plan.anchors, where, readable=set(), auto_seen=False)
         return plan.outcome.warnings, [a.model_dump() for a in served], plan.anchors
 
     world.repos.pop(PRIVATE.repo_id)
@@ -588,47 +701,57 @@ def test_only_a_repository_document_names_the_commit_its_close_records() -> None
     meta = json.dumps({"repo_commit_changed": "c" * 40, "repo_commit_author": "eve"})
     person = _doc("# Guide\n").model_copy(update={"metadata": meta})
     mirrored = person.model_copy(update={"actor": REPO_DOCUMENTS_ACTOR})
-    closes = [anchoring.close_of(row, row.actor, T0) for row in (person, mirrored)]
+    closes = [anchoring.close_of(row, row.actor, T0, channel="http") for row in (person, mirrored)]
     assert [(c.commit, c.commit_author) for c in closes] == [("", ""), ("c" * 40, "eve")]
 
 
 async def test_a_document_without_anchors_reads_no_stored_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its record says it holds none and its text declares none, and neither its write nor
-    its delete reads its rows or its open marks; once the text declares one, the stored
-    rows are read, since a tombstone may hold the key, and no open mark, which only a
-    record holding anchors can have."""
+    """Outside every repository scope, its record says it holds none and its text
+    declares none, and neither a write of its text or of its tags alone nor its delete
+    reads its rows; once the text declares one, the stored rows are read, since a
+    tombstone may hold the key. A document in a repository scope may hold automatic
+    anchors, so its delete reads them. Each plan reads the open marks once, with the
+    record: a page built from sources holds its source mark without any anchor."""
     reads: list[Sequence[str]] = []
-    mark_reads: list[Sequence[tuple[str, str]]] = []
     for_documents = document_anchors.for_documents
-    open_of_documents = document_marks.open_of_documents
 
     async def counted(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
         reads.append(uris)
         return await for_documents(org, ns, uris, **kw)
 
-    async def marks_counted(org: str, docs: Sequence[tuple[str, str]]) -> Any:
-        mark_reads.append(docs)
-        return await open_of_documents(org, docs)
-
     monkeypatch.setattr(document_anchors, "for_documents", counted)
-    monkeypatch.setattr(document_marks, "open_of_documents", marks_counted)
-    first = _doc("# Guide\n\nPlain.\n")
+    mark_reads = _counted_mark_reads(monkeypatch)
+    first = _doc("# Guide\n\nPlain.\n", namespace="docs")
     world.store(await _plan(first))
-    plain = _doc("# Guide\n\nStill plain.\n", version=2)
+    plain = _doc("# Guide\n\nStill plain.\n", namespace="docs", version=2)
     plan = await _plan(plain, prior=first, at=T0 + timedelta(minutes=1))
     assert plan.parse is not None and plan.anchors == []
     world.store(plan)
     at = T0 + timedelta(minutes=2)
+    tagged = plain.model_copy(update={"version": 3, "tags": ["team:billing"]})
+    assert (await _plan(tagged, prior=plain, at=at)).parse is None
     gone = await anchoring.delete_plan(
-        ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at
+        ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at, channel="http"
     )
     assert gone.anchors == [] and gone.parse is not None
-    assert reads == [] and mark_reads == []
-    anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", version=3)
-    plan = await _plan(anchored, prior=plain, at=at)
-    assert len(reads) == 1 and len(plan.anchors) == 1 and mark_reads == []
+    assert reads == [] and mark_reads == [[("docs", "doc://guide.md")]] * 4
+    anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", namespace="docs", version=4)
+    plan = await _plan(anchored, prior=tagged, at=at)
+    assert len(reads) == 1 and len(plan.anchors) == 1 and len(mark_reads) == 5
+    scoped = _doc("# Guide\n\nPlain.\n", source_uri="doc://scoped.md")
+    world.store(await _plan(scoped))
+    await anchoring.delete_plan(
+        ORG,
+        scoped.namespace,
+        scoped.source_uri,
+        writer="ada",
+        identity=_ANON,
+        at=at,
+        channel="http",
+    )
+    assert len(reads) == 2 and len(mark_reads) == 7
 
 
 async def test_only_a_large_frontmatter_is_read_off_the_event_loop(
@@ -704,7 +827,7 @@ async def test_the_fast_path_parses_again_when_an_input_changed(
     if change == "indexed_now":
         world.heads[BILLING.repo_id] = HEAD
     if change == "parse_version":
-        monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", 2)
+        monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", anchoring.grammar.PARSE_VERSION + 1)
     again = await _plan(first.model_copy(update=update), prior=first, at=T0 + timedelta(minutes=1))
     assert again.parse is not None
 
@@ -729,6 +852,88 @@ async def test_a_same_text_write_after_the_first_index_resolves_what_waited(
     world.store(again)
     third = first.model_copy(update={"version": 3})
     assert (await _plan(third, prior=second, at=T0 + timedelta(minutes=2))).parse is None
+
+
+async def test_a_re_parse_at_a_raised_parse_version_writes_the_record_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a parse version raised for new record facts writes an anchor row or
+    opens or closes a mark for unchanged text."""
+    first = _doc(GUIDE)
+    world.store(await _plan(first))
+    monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", anchoring.grammar.PARSE_VERSION + 1)
+    again = await _plan(first.model_copy(update={"version": 2}), prior=first, at=T0)
+    assert again.parse is not None
+    assert again.parse["parse_version"] == anchoring.grammar.PARSE_VERSION
+    assert again.anchors == [] and again.marks.transitions == []
+
+
+async def test_the_record_holds_the_links_the_document_check_follows(world: _World) -> None:
+    """Fails when a parse stores an external link, or a page's link without its section,
+    line or both addresses it may hold at."""
+    text = "# Guide\n\n## Setup\n\nSee [setup](setup.md), [site](https://example.com).\n"
+    plan = await _plan(_doc(text, namespace="docs", source_uri="guide/intro.md"))
+    assert plan.parse is not None
+    sections = from_record(plan.parse["sections"])
+    setup = next(s.key for s in sections if s.path == ("Guide", "Setup"))
+    assert plan.parse["md_links"] == [(setup, 5, "setup.md", "", "guide/setup.md", "setup.md")]
+    assert plan.parse["md_links_cut"] == 0
+
+
+async def test_a_text_with_more_links_than_the_record_keeps_says_so(world: _World) -> None:
+    text = "# Guide\n\n" + "".join(f"[l{i}](p{i}.md)\n" for i in range(LINKS_MAX + 1))
+    plan = await _plan(_doc(text, namespace="docs", source_uri="guide/intro.md"))
+    assert plan.parse is not None
+    assert (len(plan.parse["md_links"]), plan.parse["md_links_cut"]) == (LINKS_MAX, 1)
+
+
+async def test_the_record_leaves_out_a_link_in_a_passage_the_original_hid(
+    world: _World,
+) -> None:
+    """Fails when a link in a hidden passage is stored for the document check: an agent is
+    never shown it, so the check must not name it either."""
+    r = hidden_text.join_parts(
+        [Part("# Guide"), Part("[gone](gone.md)", "vanish"), Part("[setup](setup.md)")]
+    )
+    row = _doc(r.content, namespace="docs", source_uri="guide/intro.md")
+    hidden_json = hidden_text.spans_json(r.spans, checked=True)
+    plan = await _plan(row.model_copy(update={"hidden_json": hidden_json}))
+    assert plan.parse is not None
+    assert [link[2] for link in plan.parse["md_links"]] == ["setup.md"]
+
+
+async def test_a_kept_record_is_written_again_only_when_its_link_warnings_changed(
+    world: _World,
+) -> None:
+    """A same-text save keeps the record, but the writer's grant can link an entry the
+    record lists as not linked: the record is then written again with the new warnings."""
+    entry = "knowledge:team/kb/old.md"
+    first = _doc(f"---\nreplaces: {entry}\n---\n# Guide\n", namespace="docs")
+    unverified = LinkWarning("replaces_unknown", "replaces", entry, UNVERIFIED)
+    stored = (await _plan(first)).with_link_warnings([unverified]).parse
+    assert stored is not None
+    world.records[first.source_uri] = stored
+    later = T0 + timedelta(minutes=1)
+    again = await _plan(first.model_copy(update={"version": 2}), prior=first, at=later)
+    assert again.parse is None and again.with_link_warnings([unverified]).parse is None
+    rewritten = again.with_link_warnings([]).parse
+    assert rewritten is not None and rewritten["link_warnings"] == "[]"
+    assert rewritten["version"] > stored["version"]
+    kept = {k: v for k, v in rewritten.items() if k not in ("link_warnings", "version")}
+    assert kept == {k: v for k, v in stored.items() if k not in ("link_warnings", "version")}
+
+
+async def test_a_text_over_an_older_parse_versions_record_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older build kept no frontmatter edge in step with the text its record holds."""
+    first = _doc("# Guide\n")
+    world.store(await _plan(first))
+    edited = _doc("# Guide\n\nMore.\n", version=2)
+    later = T0 + timedelta(minutes=1)
+    assert not (await _plan(edited, prior=first, at=later)).older_record
+    monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", anchoring.grammar.PARSE_VERSION + 1)
+    assert (await _plan(edited, prior=first, at=later)).older_record
 
 
 async def test_a_refused_repository_the_writer_reads_now_parses_again(world: _World) -> None:
@@ -763,7 +968,13 @@ async def test_the_same_text_written_after_a_delete_takes_its_new_revision(
     at = T0 + timedelta(minutes=1)
     world.store(
         await anchoring.delete_plan(
-            ORG, first.namespace, first.source_uri, writer="ada", identity=_ANON, at=at
+            ORG,
+            first.namespace,
+            first.source_uri,
+            writer="ada",
+            identity=_ANON,
+            at=at,
+            channel="http",
         )
     )
     back = first.model_copy(update={"version": 3, "revision": 3})
@@ -816,7 +1027,12 @@ async def test_a_waves_plans_read_records_once_a_namespace_and_targets_once_a_sc
     plans = await asyncio.gather(
         *(
             anchoring.plan_revision(
-                d, writer="ada", writer_reads=_reads(BILLING.code_namespace), at=T0, wave=wave
+                d,
+                writer="ada",
+                writer_reads=_reads(BILLING.code_namespace),
+                at=T0,
+                close=anchoring.close_of(d, "ada", T0, channel="http"),
+                wave=wave,
             )
             for d in docs
         )
@@ -836,14 +1052,657 @@ async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(
     at = T0 + timedelta(minutes=1)
     uri = "doc://guide.md"
     plan = await anchoring.delete_plan(
-        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at
+        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at, channel="http"
     )
-    assert len(plan.anchors) == 3
+    live = [r for r in world.rows if r["tombstoned_at"] is None]
+    assert len(plan.anchors) == len(live) == 4  # three declarations and `refund`
     assert {(r["tombstoned_at"], r["actor"]) for r in plan.anchors} == {(at, "bob")}
     assert plan.parse is not None
     assert (plan.parse["tombstoned_at"], plan.parse["actor"]) == (at, "bob")
     world.store(plan)
     again = await anchoring.delete_plan(
-        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at
+        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at, channel="http"
     )
     assert again.anchors == [] and again.parse is None
+
+
+def _automatic_rows(plan: anchoring.RevisionPlan) -> list[AnchorRow]:
+    return [r for r in plan.anchors if r["channel"] == "automatic" and r["tombstoned_at"] is None]
+
+
+async def test_a_section_keeps_the_first_sixteen_names_that_resolve(world: _World) -> None:
+    """The bound draws a warning, which the record keeps while another section changes."""
+    names = [f"fn{i:02}" for i in range(20)]
+    world.defs += [
+        Definition("src/many.py", n, n, start_line=i, end_line=i) for i, n in enumerate(names)
+    ]
+    text = "# Guide\n\n" + " ".join(f"`{n}`" for n in names) + "\n\n## Other\n\nIntro.\n"
+    first = _doc(text)
+    plan = await _plan(first)
+    rows = _automatic_rows(plan)
+    assert sorted(r["declared"] for r in rows) == names[:16]
+    assert all(r["state"] == "fresh" and r["path"] == "src/many.py" for r in rows)
+    bound = AnchorWarning("limit_exceeded", "", "automatic", "Guide", "automatic:16/20")
+    assert plan.outcome.warnings == [bound]
+    world.store(plan)
+    edited = _doc(text.replace("Intro.", "Intro, edited."), version=2)
+    again = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert _automatic_rows(again) == []
+    assert again.outcome.warnings == [bound]
+    assert again.parse is not None
+    assert anchoring.decode_warnings(again.parse["anchor_warnings"]) == [bound]
+
+
+async def test_past_the_row_bound_the_record_and_the_answer_say_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record keeps the bound while a section is not found again: the rows it left
+    out stay out until their section is."""
+    from server.knowledge.domain import anchor_grammar, anchor_plan
+
+    monkeypatch.setattr(anchor_plan, "ANCHOR_ROWS_MAX", 1)
+    monkeypatch.setattr(anchor_grammar, "ANCHOR_ROWS_MAX", 1)
+    text = "# Guide\n\nCall `charge` and `refund`.\n\n## Other\n\nIntro.\n"
+    first = _doc(text)
+    plan = await _plan(first)
+    assert [r["declared"] for r in _automatic_rows(plan)] == ["charge"]
+    bound = AnchorWarning("limit_exceeded", detail="anchor_rows:1")
+    assert plan.outcome.warnings == [bound]
+    assert plan.parse is not None
+    assert anchoring.decode_warnings(plan.parse["anchor_warnings"]) == [bound]
+    world.store(plan)
+    other = _doc(text.replace("Intro.", "Intro, edited."), version=2)
+    again = await _plan(other, prior=first, at=T0 + timedelta(minutes=1))
+    assert _automatic_rows(again) == []
+    assert again.outcome.warnings == [bound]
+    assert again.parse is not None
+    assert anchoring.decode_warnings(again.parse["anchor_warnings"]) == [bound]
+    world.store(again)
+    both = _doc(text.replace(" and `refund`", "").replace("Intro.", "Intro, again."), version=3)
+    fits = await _plan(both, prior=other, at=T0 + timedelta(minutes=2))
+    assert fits.outcome.warnings == []
+
+
+async def test_a_marker_added_alone_turns_its_section_off_and_removed_turns_it_on(
+    world: _World,
+) -> None:
+    """The marker line is outside the section's hash; the write that adds or removes it
+    still finds the section again, reading the previous markers from the text it
+    replaced."""
+    text = "# Guide\n\n## Pay\n\nCall `refund`.\n"
+    first = _doc(text)
+    world.store(await _plan(first))
+    marked = _doc(text.replace("## Pay\n", "## Pay\n\n<!-- loom:auto-anchors off -->\n"), version=2)
+    off = await _plan(marked, prior=first, at=T0 + timedelta(minutes=1))
+    assert _automatic_rows(off) == []
+    assert [r["declared"] for r in off.anchors if r["tombstoned_at"]] == ["refund"]
+    world.store(off)
+    unmarked = _doc(text, version=3)
+    on = await _plan(unmarked, prior=marked, at=T0 + timedelta(minutes=2))
+    assert [r["declared"] for r in _automatic_rows(on)] == ["refund"]
+
+
+async def test_a_marker_in_a_hidden_passage_never_turned_its_section_off(
+    world: _World,
+) -> None:
+    """Fails when the sections a marker turned off at the live record are read from the
+    replaced row's stored text: the parse never read a marker in a passage the original
+    hid, so a write that changes only another section finds nothing again."""
+
+    def written(intro: str, version: int) -> DocumentRow:
+        r = hidden_text.join_parts(
+            [
+                Part("# Guide"),
+                Part(intro),
+                Part("## Pay"),
+                Part("<!-- loom:auto-anchors off -->", "vanish"),
+                Part("Call `refund`."),
+            ]
+        )
+        hidden_json = hidden_text.spans_json(r.spans, checked=True)
+        return _doc(r.content, version=version).model_copy(update={"hidden_json": hidden_json})
+
+    first = written("Intro.", 1)
+    plan = await _plan(first)
+    assert [r["declared"] for r in _automatic_rows(plan)] == ["refund"]
+    world.store(plan)
+    again = await _plan(written("Intro, again.", 2), prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is not None and not again.read_index
+
+
+async def test_a_followed_automatic_anchor_whose_definition_went_is_judged_in_its_repository(
+    world: _World,
+) -> None:
+    """A followed name the changed section still names, with no one definition left, is
+    judged in the repository it was followed in, at that repository's commit: `missing`
+    when nothing there defines it, `unresolved` when several definitions do. A writer who
+    cannot read that repository keeps its row as it is."""
+    world.heads[PRIVATE.repo_id] = "e" * 40
+    world.private_defs = [Definition("lib/settle.py", "settle", "settle", start_line=1, end_line=4)]
+    text = "# Guide\n\n## Pay\n\nCall `settle`.\n"
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    first = _doc(text, namespace="docs", tags=tags)
+    both = _reads(BILLING.code_namespace, PRIVATE.code_namespace)
+    written = await _plan(first, reads=both)
+    (followed,) = _automatic_rows(written)
+    assert (followed["code_namespace"], followed["state"]) == (PRIVATE.code_namespace, "fresh")
+    world.store(written)
+    edited = _doc(
+        text.replace("`settle`.", "`settle` twice."), namespace="docs", tags=tags, version=2
+    )
+    at = T0 + timedelta(minutes=1)
+
+    async def edit(reads: anchoring.WriterReads) -> tuple[list[AnchorRow], anchoring.RevisionPlan]:
+        plan = await _plan(edited, reads=reads, prior=first, at=at)
+        return [r for r in plan.anchors if r["declared"] == "settle"], plan
+
+    partial, plan = await edit(_reads(BILLING.code_namespace))
+    assert [(r["code_namespace"], r["state"], r["tombstoned_at"]) for r in partial] == [
+        (PRIVATE.code_namespace, "fresh", None)
+    ]
+    assert plan.marks.transitions == []
+    world.private_defs = []
+    (gone,), plan = await edit(both)
+    assert (gone["code_namespace"], gone["path"], gone["tombstoned_at"]) == (
+        PRIVATE.code_namespace,
+        "lib/settle.py",
+        None,
+    )
+    assert (gone["state"], gone["reason"]) == ("missing", "not_found")
+    assert (gone["checked_commit"], gone["changed_since"]) == ("e" * 40, "e" * 40)
+    ((part,),) = [t.after.parts for t in plan.marks.transitions]
+    assert (part["key"], part["state"]) == (gone["anchor_key"], "missing")
+    world.private_defs = [
+        Definition("lib/a.py", "settle", "settle", start_line=1, end_line=2),
+        Definition("lib/b.py", "settle", "settle", start_line=1, end_line=2),
+    ]
+    (ambiguous,), _ = await edit(both)
+    assert (ambiguous["state"], ambiguous["reason"], ambiguous["changed_since"]) == (
+        "unresolved",
+        "ambiguous",
+        "",
+    )
+
+
+async def test_a_writer_who_cannot_read_a_repository_keeps_its_automatic_anchors(
+    world: _World,
+) -> None:
+    """A writer who reads one scope repository changes a section that names a name followed
+    in the other: the row stays while the section names it, so it is there when a reader
+    then sends the same text (the record says it all), and goes once the section no longer
+    names it."""
+    world.private_defs = [Definition("lib/settle.py", "settle", "settle", start_line=1, end_line=4)]
+    text = "# Guide\n\n## Pay\n\nCall `settle`.\n"
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    both, billing = (
+        _reads(BILLING.code_namespace, PRIVATE.code_namespace),
+        _reads(BILLING.code_namespace),
+    )
+    first = _doc(text, namespace="docs", tags=tags)
+    world.store(await _plan(first, reads=both))
+    edited = _doc(
+        text.replace("`settle`.", "`settle` twice."), namespace="docs", tags=tags, version=2
+    )
+    world.store(await _plan(edited, reads=billing, prior=first, at=T0 + timedelta(minutes=1)))
+    live = [r for r in world.rows if r["tombstoned_at"] is None]
+    assert [(r["declared"], r["code_namespace"], r["state"]) for r in live] == [
+        ("settle", PRIVATE.code_namespace, "fresh")
+    ]
+    same = edited.model_copy(update={"version": 3})
+    again = await _plan(same, reads=both, prior=edited, at=T0 + timedelta(minutes=2))
+    assert again.anchors == [] and again.parse is None
+    dropped = _doc(text.replace("`settle`", "it"), namespace="docs", tags=tags, version=3)
+    gone = await _plan(dropped, reads=billing, prior=edited, at=T0 + timedelta(minutes=2))
+    assert [(r["declared"], r["tombstoned_at"] is not None) for r in gone.anchors] == [
+        ("settle", True)
+    ]
+
+
+async def test_a_name_waits_while_the_index_trails_the_fetched_tip(world: _World) -> None:
+    """A name two definitions in the repository match is ambiguous, not waiting."""
+    text = "# Guide\n\nCall `settle` and `dup`.\n"
+    assert _automatic_rows(await _plan(_doc(text))) == []
+    world.tips[BILLING.repo_id] = "f" * 40
+    (row,) = _automatic_rows(await _plan(_doc(text)))
+    assert (row["declared"], row["state"], row["qualified_name"], row["pending_since"]) == (
+        "settle",
+        "pending",
+        "*",
+        T0,
+    )
+
+
+async def test_an_excluded_document_keeps_its_explicit_anchors_and_follows_no_names(
+    world: _World,
+) -> None:
+    world.options[BILLING.repo_id] = repo_documents.Options(auto_anchor_exclude=("**/adr/**",))
+    text = "# Decision\n\n<!-- loom:covers src/billing.py -->\n\nWe call `charge` and `refund`.\n"
+    uri = f"repo-doc:{BILLING.repo_id}:docs/adr/0001.md"
+    plan = await _plan(_doc(text, tags=[repo_documents.KIND_TAG], source_uri=uri))
+    assert _automatic_rows(plan) == []
+    file = _by_declared(plan)["src/billing.py"]
+    assert (file["state"], file["tracks"], file["cited_names"]) == ("fresh", 0, [])
+    assert plan.parse is not None and plan.parse["auto_anchors"] == 0
+
+
+async def test_the_namespace_switch_removes_automatic_anchors_in_its_setters_name(
+    world: _World,
+) -> None:
+    text = "# Guide\n\nCall `refund`.\n"
+    first = await _plan(_doc(text))
+    (row,) = _automatic_rows(first)
+    world.store(first)
+    world.namespace_rules = NamespaceAnchorRules(auto_anchors=False, set_by="human:bea")
+    again = await _plan(_doc(text, version=2), prior=_doc(text), at=T0 + timedelta(minutes=1))
+    assert _automatic_rows(again) == []
+    assert [r["anchor_key"] for r in again.anchors if r["tombstoned_at"]] == [row["anchor_key"]]
+    close = anchoring.close_of(_doc(text), "ada", T0, channel="http")
+    policy = AutoPolicy(False, "namespace")
+    auto = anchoring._auto_close(policy, world.namespace_rules, {}, close, switched=True)
+    assert (auto.how, auto.by, auto.by_kind) == ("auto_anchors_off", "human:bea", "person")
+
+
+async def test_unknown_and_unreadable_default_repositories_answer_alike(world: _World) -> None:
+    """A namespace's default repository the writer cannot read answers as one the
+    registry lacks: the same warnings and no automatic anchor in it."""
+    text = "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nCall `charge`.\n"
+
+    async def answer() -> tuple[list[AnchorWarning], list[AnchorRow]]:
+        plan = await _plan(_doc(text, namespace="docs"), reads=_reads())
+        return plan.outcome.warnings, _automatic_rows(plan)
+
+    world.namespace_rules = NamespaceAnchorRules(
+        document_repo=PRIVATE.repo_id, document_repo_ref="acme/private"
+    )
+    unreadable = await answer()
+    world.repos.pop(PRIVATE.repo_id)
+    unknown = await answer()
+    assert unknown == unreadable
+    assert unknown[0] == [AnchorWarning("repository_unknown", "acme/private", detail="default")]
+
+
+def _open_mark_on(row: AnchorRow) -> Mark:
+    """A mark whose one open part is `row`'s, raised by a body change."""
+    from server.knowledge.domain import marks
+
+    change = marks.PartChange(
+        key=row["anchor_key"],
+        kind=row["kind"],
+        channel=row["channel"],
+        declared=row["declared"],
+        state="changed",
+        change_kind="body",
+        commit="d" * 40,
+        author="bea",
+        place=None,
+        was=None,
+        repo_id=row["repo_id"],
+        code_namespace=row["code_namespace"],
+        row_version=row["version"],
+    )
+    mark = marks.raise_parts(
+        None,
+        [change],
+        namespace=row["namespace"],
+        source_uri=row["source_uri"],
+        cause="code",
+        section_key=row["section_key"],
+        section_path=tuple(row["section_path"]),
+        section_sha256=row["section_sha256"],
+        at=T0,
+        mark_id="m1",
+    )
+    assert mark is not None
+    return mark
+
+
+async def test_a_switch_keeps_the_file_anchors_of_a_repository_the_worker_cannot_read(
+    world: _World,
+) -> None:
+    """The reconcile leg plans as a worker, which reads no repository a `loom-repo:` key
+    names: a switch then refuses none of the document's file anchors. Turned off, they
+    stop tracking where they were checked; turned on again, they stay as they are."""
+    world.defs.append(
+        Definition("src/billing.py", "Invoice.charge", "charge", start_line=30, end_line=31)
+    )
+    text = (
+        "---\nloom-repo: acme/billing\n---\n# Guide\n\n"
+        "<!-- loom:covers src/billing.py -->\n\nSee `charge`.\n"
+    )
+    doc = _doc(text, namespace="docs")
+    first = await _plan(doc)
+    world.store(first)
+    tracked = _by_declared(first)["src/billing.py"]
+    assert (tracked["cited_names"], tracked["tracks"]) == (["charge"], 1)
+
+    async def reconcile(at: datetime) -> anchoring.RevisionPlan:
+        plan = await _reconciled(doc, at)
+        world.store(plan)
+        return plan
+
+    world.namespace_rules = NamespaceAnchorRules(auto_anchors=False, set_by="human:bea")
+    off = await reconcile(T0 + timedelta(minutes=1))
+    file = _by_declared(off)["src/billing.py"]
+    assert (file["resolvable"], file["reason"], file["state"]) == (1, "", "fresh")
+    assert (file["tracks"], file["cited_names"], file["anchored_commit"]) == (0, [], HEAD)
+    assert off.parse is not None and json.loads(off.parse["anchor_warnings"]) == []
+    world.namespace_rules = NamespaceAnchorRules()
+    on = await reconcile(T0 + timedelta(minutes=2))
+    assert on.anchors == []
+    assert [r for r in world.rows if r["resolvable"] == 0] == []
+
+
+async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
+    world: _World,
+) -> None:
+    """D-07: the reparse after the bump adds the automatic anchors and narrows the names
+    a file anchor tracks without closing its open part or raising a mark."""
+    text = "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nCall `charge`.\n"
+    doc = _doc(text)
+    now = await _plan(doc)
+    file = _by_declared(now)["src/billing.py"]
+    # what parse version 1 stored: no automatic anchor, the file tracking `charge`
+    v1_file: AnchorRow = {**file, "cited_names": ["charge"], "tracks": 1, "mark_id": "m1"}  # type: ignore[typeddict-item]
+    assert now.parse is not None
+    world.records[doc.source_uri] = {**now.parse, "parse_version": 1, "auto_anchors": 0}  # type: ignore[typeddict-item]
+    world.rows = [v1_file]
+    world.marks = [_open_mark_on(v1_file)]
+    again = await _reconciled(doc, T0 + timedelta(minutes=1))
+    assert [r["declared"] for r in _automatic_rows(again)] == ["charge"]
+    narrowed = _by_declared(again)["src/billing.py"]
+    assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
+    assert again.marks.transitions == []
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
+
+
+async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:
+    """A qualified name no definition names waits in the first scope repository; while a
+    repository's index trails its fetched tip, a name waits there, where catching up may
+    define it. A bare name nothing defines stores nothing."""
+    text = "# Guide\n\nCall `settle` and `billing.payout`.\n"
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    doc = _doc(text, namespace="docs", tags=tags)
+    reads = _reads(BILLING.code_namespace, PRIVATE.code_namespace)
+
+    async def waiting() -> dict[str, tuple[str, str]]:
+        rows = _automatic_rows(await _plan(doc, reads=reads))
+        return {r["declared"]: (r["state"], r["code_namespace"]) for r in rows}
+
+    assert await waiting() == {"billing.payout": ("pending", BILLING.code_namespace)}
+    world.tips[PRIVATE.repo_id] = "f" * 40
+    assert await waiting() == {
+        "settle": ("pending", PRIVATE.code_namespace),
+        "billing.payout": ("pending", PRIVATE.code_namespace),
+    }
+
+
+async def test_a_file_anchor_added_alone_in_frontmatter_gets_a_row_in_each_citing_section(
+    world: _World,
+) -> None:
+    """Frontmatter is outside every section's hash, so a write that only adds `paths:`
+    finds no section again; the new document-level file anchor still gets a row in each
+    section that cites a name its file defines."""
+    # billing.py defines `charge` twice, so no automatic anchor takes it from the file
+    world.defs.append(
+        Definition("src/billing.py", "Invoice.charge", "charge", start_line=30, end_line=31)
+    )
+    body = "# Guide\n\n## Pay\n\nCall `charge`.\n\n## Refunds\n\nCall `refund`.\n"
+    first = _doc(body)
+    world.store(await _plan(first))
+    added = _doc(f"---\npaths: [src/billing.py]\n---\n{body}", version=2)
+    plan = await _plan(added, prior=first, at=T0 + timedelta(minutes=1))
+    rows = [
+        r for r in plan.anchors if r["tombstoned_at"] is None and r["declared"] == "src/billing.py"
+    ]
+    assert {tuple(r["section_path"]): (r["cited_names"], r["tracks"]) for r in rows} == {
+        (): ([], 0),
+        ("Guide", "Pay"): (["charge"], 1),
+    }
+
+
+async def test_a_repositorys_first_index_finds_the_automatic_anchors_that_waited(
+    world: _World,
+) -> None:
+    """Before its first index a repository holds no automatic anchor of the documents it
+    scopes. The reconcile after the index finds every section again; where the worker
+    reads no scope repository (a `loom-repo:` key), the next write of a reader does."""
+    world.heads[BILLING.repo_id] = ""
+    world.namespace_rules = NamespaceAnchorRules(
+        document_repo=BILLING.repo_id, document_repo_ref="acme/billing"
+    )
+    text = "# Guide\n\n## Pay\n\nCall `refund`.\n\n## Other\n\nIntro.\n"
+    default = _doc(text, namespace="docs")
+    named = _doc(f"---\nloom-repo: acme/billing\n---\n{text}", namespace="docs", source_uri="r")
+    for doc in (default, named):
+        written = await _plan(doc)
+        assert _automatic_rows(written) == []
+        world.store(written)
+    world.heads[BILLING.repo_id] = HEAD
+
+    async def reconcile(doc: DocumentRow) -> anchoring.RevisionPlan:
+        plan = await _reconciled(doc, T0 + timedelta(minutes=1))
+        world.store(plan)
+        return plan
+
+    assert [r["declared"] for r in _automatic_rows(await reconcile(default))] == ["refund"]
+    assert _automatic_rows(await reconcile(named)) == []
+    edited = named.content.replace("Intro.", "Intro, edited.")
+    later = _doc(edited, namespace="docs", source_uri="r", version=2)
+    plan = await _plan(later, prior=named, at=T0 + timedelta(minutes=2))
+    assert [r["declared"] for r in _automatic_rows(plan)] == ["refund"]
+
+
+@pytest.mark.parametrize("level", ["namespace", "repository"])
+async def test_turning_automatic_anchors_off_closes_their_parts_in_the_setters_name(
+    world: _World, level: str
+) -> None:
+    """The re-parse after a namespace's or a repository's switch closes the open part on
+    an automatic anchor `auto_anchors_off`, by whom and through what the switch was
+    stored, not the document's last writer."""
+    doc = _doc("# Guide\n\nCall `refund`.\n")
+    first = await _plan(doc)
+    world.store(first)
+    (row,) = _automatic_rows(first)
+    world.marks = [_open_mark_on(row)]
+    if level == "namespace":
+        world.namespace_rules = NamespaceAnchorRules(
+            auto_anchors=False, set_by="human:bea", channel="dashboard"
+        )
+    else:
+        world.options[BILLING.repo_id] = repo_documents.Options(
+            auto_anchors=False, auto_anchors_set_by="human:bea", auto_anchors_channel="dashboard"
+        )
+    off = await _reconciled(doc, T0 + timedelta(minutes=1))
+    assert _automatic_rows(off) == []
+    (closed,) = off.marks.transitions
+    after = closed.after
+    assert (after.open, after.closed_how, after.closed_by, after.closed_channel) == (
+        False,
+        "auto_anchors_off",
+        "human:bea",
+        "dashboard",
+    )
+
+
+async def test_a_move_into_a_repository_whose_switch_is_off_closes_in_the_writers_name(
+    world: _World,
+) -> None:
+    """A write that moves the document into a repository whose switch is off turns its
+    automatic anchors off by the writer's own act: the open part closes in the writer's
+    name, not in the name of who set that switch."""
+    world.namespace_rules = NamespaceAnchorRules(
+        document_repo=BILLING.repo_id, document_repo_ref="acme/billing"
+    )
+    text = "# Guide\n\nCall `refund`.\n"
+    doc = _doc(text, namespace="docs")
+    first = await _plan(doc)
+    world.store(first)
+    (row,) = _automatic_rows(first)
+    world.marks = [_open_mark_on(row)]
+    world.options[PRIVATE.repo_id] = repo_documents.Options(
+        auto_anchors=False, auto_anchors_set_by="human:bea", auto_anchors_channel="dashboard"
+    )
+    moved = _doc(f"---\nloom-repo: acme/private\n---\n{text}", namespace="docs", version=2)
+    plan = await _plan(
+        moved,
+        reads=_reads(BILLING.code_namespace, PRIVATE.code_namespace),
+        prior=doc,
+        at=T0 + timedelta(minutes=1),
+    )
+    assert plan.parse is not None and plan.parse["repo_ids"] == [PRIVATE.repo_id]
+    assert [r["anchor_key"] for r in plan.anchors if r["tombstoned_at"]] == [row["anchor_key"]]
+    (closed,) = plan.marks.transitions
+    assert (closed.after.open, closed.after.closed_how, closed.after.closed_by) == (
+        False,
+        "auto_anchors_off",
+        "ada",
+    )
+
+
+async def test_a_write_answers_the_marks_it_cleared_and_those_left_open(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-28: a metadata write reads the open marks once and lists the one it left; a
+    write that changes the marked section's text names the mark and the anchor it closed,
+    and leaves none open."""
+    first = _doc(GUIDE)
+    plan = await _plan(first)
+    world.store(plan)
+    world.marks = [_open_mark_on(_by_declared(plan)["src/billing.py#charge"])]
+    mark_reads = _counted_mark_reads(monkeypatch)
+    tagged = first.model_copy(update={"version": 2, "tags": ["team:billing"]})
+    kept = await _plan(tagged, prior=first, at=T0 + timedelta(minutes=1))
+    assert kept.parse is None and kept.outcome.marks_cleared == []
+    assert mark_reads == [[(BILLING.code_namespace, "doc://guide.md")]]
+    assert [(m.mark_id, m.section, m.cause, m.parts) for m in kept.outcome.marks_open] == [
+        ("m1", "Billing", "code", ["src/billing.py#charge"])
+    ]
+    edited = _doc(GUIDE.replace("Call `charge`", "Charge with `charge`"), version=3)
+    fixed = await _plan(edited, prior=tagged, at=T0 + timedelta(minutes=2))
+    assert [(m.mark_id, m.section, m.parts) for m in fixed.outcome.marks_cleared] == [
+        ("m1", "Billing", ["src/billing.py#charge"])
+    ]
+    assert fixed.outcome.marks_open == []
+
+
+def _source_mark(doc: DocumentRow) -> Mark:
+    """`doc`'s source mark, one open part for the source behind its edge `e1`."""
+    from server.knowledge.domain import marks
+
+    change = marks.PartChange(
+        key="e1",
+        kind="derived_from",
+        channel="",
+        declared="",
+        state="revised",
+        change_kind="",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        revision_used=3,
+        revision_now=4,
+    )
+    mark = marks.raise_parts(
+        None,
+        [change],
+        namespace=doc.namespace,
+        source_uri=doc.source_uri,
+        cause="source",
+        section_key="",
+        section_path=(),
+        section_sha256="",
+        at=T0,
+        mark_id="m-source",
+    )
+    assert mark is not None
+    return mark
+
+
+async def test_a_write_of_a_page_without_anchors_answers_its_open_source_mark(
+    world: _World,
+) -> None:
+    """A page built from sources holds its source mark without any anchor: a write that
+    sends no derived_from (its text, then its tags alone) lists it open and leaves it as
+    it is, which only the links plan changes."""
+    first = _doc("# Guide\n\nPlain.\n", namespace="docs")
+    world.store(await _plan(first))
+    world.marks = [_source_mark(first)]
+    edited = _doc("# Guide\n\nStill plain.\n", namespace="docs", version=2)
+    plan = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert plan.parse is not None and plan.parse["explicit_anchors"] == 0
+    world.store(plan)
+    tagged = edited.model_copy(update={"version": 3, "tags": ["team:billing"]})
+    kept = await _plan(tagged, prior=edited, at=T0 + timedelta(minutes=2))
+    assert kept.parse is None
+    for p in (plan, kept):
+        assert p.marks.transitions == [] and p.outcome.marks_cleared == []
+        assert [(m.mark_id, m.section, m.cause, m.parts) for m in p.outcome.marks_open] == [
+            ("m-source", "", "source", ["e1"])
+        ]
+
+
+async def test_a_delete_closes_the_source_mark_of_a_page_without_anchors(world: _World) -> None:
+    """The delete closes a page's source mark `document_deleted` though its record holds
+    no anchor, so no open mark is left on the deleted page."""
+    page = _doc("# Guide\n\nPlain.\n", namespace="docs")
+    world.store(await _plan(page))
+    world.marks = [_source_mark(page)]
+    gone = await anchoring.delete_plan(
+        ORG, page.namespace, page.source_uri, writer="ada", identity=_ANON, at=T0, channel="http"
+    )
+    assert gone.anchors == [] and gone.parse is not None
+    assert [(m.mark_id, m.cause, m.parts) for m in gone.outcome.marks_cleared] == [
+        ("m-source", "source", ["e1"])
+    ]
+    (t,) = gone.marks.transitions
+    assert t.after.mark_id == "m-source" and not t.after.open
+    assert [(p["key"], p["how"], p["by"]) for p in t.after.parts] == [
+        ("e1", "document_deleted", "ada")
+    ]
+
+
+async def test_a_delete_answers_every_mark_it_closed(world: _World) -> None:
+    """The delete closes the marks `document_deleted` in the deleter's name, not the
+    author's, through the delete's channel."""
+    plan = await _plan(_doc(GUIDE))
+    world.store(plan)
+    world.marks = [_open_mark_on(_by_declared(plan)["src/billing.py#charge"])]
+    gone = await anchoring.delete_plan(
+        ORG,
+        BILLING.code_namespace,
+        "doc://guide.md",
+        writer="agent:bot",
+        identity=_ANON,
+        at=T0,
+        channel="worker",
+    )
+    assert [(m.mark_id, m.section) for m in gone.outcome.marks_cleared] == [("m1", "Billing")]
+    (t,) = gone.marks.transitions
+    assert {(p["how"], p["by"], p["by_kind"], p["by_channel"]) for p in t.after.parts} == {
+        ("document_deleted", "agent:bot", "agent", "worker")
+    }
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_a_write_opens_no_mark_on_a_document_another_one_replaces(
+    world: _World, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """A text change that still cites a definition the code lost opens a part, unless a
+    live document replaces the document: then its rows are planned and no mark opens."""
+    reads: list[Any] = []
+
+    async def replacing(org: str, docs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        reads.append(list(docs))
+        return set(docs) if replaced else set()
+
+    monkeypatch.setattr(document_links, "replaced", replacing)
+    first = _doc(GUIDE)
+    world.store(await _plan(first))
+    world.defs = [d for d in world.defs if d.name != "charge"]
+    edited = _doc(GUIDE.replace("Call `charge`", "Charge with `charge`"), version=2)
+    plan = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert _by_declared(plan)["src/billing.py#charge"]["state"] == "missing"
+    opened = [t.after for t in plan.marks.transitions if t.before is None]
+    assert [m.cause for m in opened] == ([] if replaced else ["code"])
+    assert reads == [[(BILLING.code_namespace, "doc://guide.md")]]

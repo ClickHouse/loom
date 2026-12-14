@@ -1406,6 +1406,51 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 | `previous_head` | `str` | The fast-tier watermark before the move; '' when it was unset. |
 | `new_head` | `str` | The watermark now set; the ingest worker re-walks from it. |
 
+## `code.rename_plan`
+
+Rename a symbol: a git-apply diff of every reference the index binds, plus what it could not bind.
+
+`POST /v1/code.rename_plan` · MCP `loom_code_rename_plan` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `name` | `str` | `''` | Definition name, or path:line of its own line. |
+| `symbol_id` | `str` | `''` | an index symbol id; wins over name |
+| `new_name` | `str` | required | The definition's new name; a name its language or scope does not allow is refused. |
+| `changed_paths` | `list[str]` | *(computed)* | Paths you changed since as_of; never edited. |
+| `include_mentions` | `bool` | `False` | List the comments, strings and other files that name the definition. |
+| `offset` | `int` | `0` | next_offset of the previous page. |
+| `format` | `Literal['json', 'patch']` | `'json'` | `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `verdict` | `Literal['complete', 'review_unresolved', 'capped', 'invalid_identifier', 'shadowing', 'ambiguous', 'unavailable']` |  |
+| `epistemic` | `Literal['exact', 'lower_bound']` |  |
+| `causes` | `list[str]` |  |
+| `next_steps` | `dict[str, str]` |  |
+| `as_of` | `str` |  |
+| `target` | `RenameTarget \| None` |  |
+| `files_count` | `int` |  |
+| `edits_count` | `int` |  |
+| `unresolved_count` | `int` |  |
+| `mentions_count` | `int` |  |
+| `unresolved` | `list[RenameUnresolved]` | complete on page 1, empty on later pages |
+| `mentions` | `list[str]` | page 1 with include_mentions |
+| `candidates` | `list[RenameCandidate]` | ambiguous only |
+| `files` | `list[RenameFile]` | this page's files |
+| `diff` | `str` |  |
+| `next_offset` | `int \| None` |  |
+| `plan_id` | `str` |  |
+| `trace_run_id` | `str` |  |
+| `patch_command` | `str` |  |
+| `apply` | `str` |  |
+| `local_check` | `str` |  |
+
 ## `code.repo.add`
 
 Add a repository's branch as a new read-only index.
@@ -1567,6 +1612,9 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
 | `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every file whose name ends in `.md`. |
 | `link_template` | `str` | `''` | The template of each document's link to the code host, an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link. |
+| `auto_anchors` | `bool \| None` | `None` | Whether names written as code in the documents this repository scopes become anchors, in its own documents and in every namespace's; None keeps the stored value. |
+| `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
+| `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1578,6 +1626,12 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_enabled` | `bool` | The option before this call; the defaults when it was never set. |
 | `previous_paths` | `list[str]` | The globs before this call; the default when the option was never set. |
 | `previous_link_template` | `str` | The link template before this call; '' when the option was never set. |
+| `auto_anchors` | `bool` | The automatic-anchor switch as stored, and before this call. |
+| `previous_auto_anchors` | `bool` |  |
+| `auto_anchor_exclude` | `list[str]` | The exclusion globs as stored, and before this call. |
+| `previous_auto_anchor_exclude` | `list[str]` |  |
+| `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
+| `previous_body_marks` | `Literal['demote', 'label']` |  |
 
 ## `code.repo.set_source`
 
@@ -1696,10 +1750,11 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `merge_sha` | `str` | `''` | The PR's merge commit (hex, up to 40 chars); '' = find it by `pr_number`. |
 | `sections` | `list[Literal['paths', 'symbols', 'tests', 'settings', 'history', 'blame', 'qa', 'risk', 'do_not_flag', 'rationale']]` | *(computed)* | Serve only these of the tier's sections; empty = every section the tier carries. |
 | `tier` | `Literal['trivial', 'standard', 'full']` | `'standard'` | Which sections: trivial (paths, symbols), standard (+ tests, settings, history, risk, rationale) or full (+ blame, qa). |
-| `token_budget` | `int` | `0` | Estimated-token cap on served sections; 0 (default) is unlimited. |
+| `token_budget` | `int` | `0` | Estimated-token cap on served sections, the reading order's steps included; 0 (default) is unlimited. |
 | `store` | `bool` | `True` | Whether a brief this call builds on a miss is stored for the next reader (the default), and whether a stored brief of an older payload version is rebuilt: a read that does not store serves it as stored. |
 | `open` | `bool` | `False` | The PR is OPEN — brief its head (`refs/pull/N/head` on the mirror) diffed against its merge-base with the indexed branch, with the post-image overlay on the impact read (added functions are seeds). |
 | `history_at_merge` | `bool` | `False` | Build an unstored brief whose `history` reads the record as it stood at the PR's merge in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside the indexed head; false by default, not with `open`. |
+| `order` | `Literal['stored', 'reading']` | `'stored'` | `stored` (default) serves the symbols section as built; `reading` adds its rows as `sections.symbols.steps` in call order, then the PR's test files, each file's first step with up to 3 decisions and 3 conventions. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1725,6 +1780,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `decisions` | `dict[str, bool]` | one-bit answers read off the section verdicts: test_only, symbol_with_regressions, uncovered_symbol, randomized_setting, deleted_lines_blamed |
 | `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, or the PR's diff when the brief… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+| `order` | `Literal['stored', 'reading']` | The order the symbols section was served in: `reading` when the request asked for it and the section was served (its `steps`), else `stored`, which is left off the wire. |
 
 ## `code.scip_ingest`
 

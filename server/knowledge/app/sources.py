@@ -43,6 +43,7 @@ from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
+from server.code.domain.index.remote import written_ref
 from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -99,6 +100,7 @@ from server.knowledge.app import (
     source_titles,
     sources_queue,
 )
+from server.knowledge.app.code_readers import readable_repo
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
@@ -135,6 +137,7 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 _ITEMS_MIGRATION = 96
 # Unreadable links a BAD_LINK message names, at most; the rest are counted.
 _LINKS_NAMED = 10  # not a setting: a bound on one message
+_MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
 
 
 def _iso(value: Any) -> str:
@@ -913,6 +916,7 @@ async def handle_knowledge_source_list(
                     selection=assignment.selection if assignment else "",
                 ),
                 mine_decisions=domain.mines(s),
+                repo=s.repo,
                 worker=registration.worker,
                 excluded=len(excluded or ()),
             )
@@ -979,6 +983,7 @@ async def handle_knowledge_source_inspect(
                 selection=assignment.selection if assignment else "",
             ),
             mine_decisions=domain.mines(src),
+            repo=src.repo,
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
@@ -1042,6 +1047,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     _require_kind(kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
+    if input.repo.strip() and input.credential_mode != "shared":
+        raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -1056,6 +1063,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
     await _require_source_namespace(input.org, input.namespace)
+    repo = await _source_repo(input.org, input.repo)
     await _require_no_erasure(input.org, input.namespace)
     await _require_free(input.org, input.namespace, name)
     # A deployment that cannot store the credential says so before the probe.
@@ -1079,6 +1087,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         config=config,
         items=items,
         mine_decisions=input.mine_decisions,
+        repo=repo,
         created_by=subject,
     )
     src = _with_credential(src, input.credential)
@@ -1092,6 +1101,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         probe=probe,
         dry_run=input.dry_run,
         access_rule=_access_rule(src, items_shown=True),
+        repo=src.repo,
     )
     if input.dry_run:
         return out
@@ -1356,6 +1366,8 @@ async def handle_knowledge_source_update(
         return await _set_paused(src, input, input.paused)
     _require_mined(src, input.mine_decisions)
     _require_native(src)
+    if input.repo is not None and not domain.served(src):
+        raise BadConfigError(_MIRRORED_REPO)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import update
 
@@ -1369,18 +1381,25 @@ async def handle_knowledge_source_update(
     await _require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
+    repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     plan = None
-    # The switch alone changes no item, so it is set on a source that has none.
-    if input.mine_decisions is None or _names_items(input):
+    # A switch alone changes no item, so it is set on a source that has none.
+    switches = input.mine_decisions is not None or repo is not None
+    if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
         plan = await _update_plan(src, input)
-    if plan is None and input.mine_decisions in (None, src.mine_decisions):
+    if (
+        plan is None
+        and input.mine_decisions in (None, src.mine_decisions)
+        and repo in (None, src.repo)
+    ):
         return KnowledgeSourceUpdateOutput(
             name=src.name,
             items=src.items,
             include=_answered_include(src),
             config=domain.id_list_config(src) or {},
+            repo=src.repo,
         )
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
@@ -1407,6 +1426,8 @@ async def handle_knowledge_source_update(
         updated = change.source
         if input.mine_decisions is not None:
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
+        if repo is not None:
+            updated = dataclasses.replace(updated, repo=repo)
         # The probe can name an added folder as a drive the source already holds.
         if updated.items != fresh.items or (plan is not None and plan.include is not None):
             from server.knowledge.app.source_push import retire
@@ -1418,9 +1439,9 @@ async def handle_knowledge_source_update(
             state = await _read_state(updated)
             await _update_state(updated, state, _asked(full=True))
             await start_soon(updated, state)
-        elif updated.mine_decisions != fresh.mine_decisions:
-            # Only the switch changes: every other column is carried forward, and
-            # nothing is listed again.
+        elif (updated.mine_decisions, updated.repo) != (fresh.mine_decisions, fresh.repo):
+            # Only a switch changes: every other column is carried forward, and nothing is
+            # listed again; the sync turns retag the documents of a changed repository.
             await store.insert_source(updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
@@ -1430,7 +1451,22 @@ async def handle_knowledge_source_update(
         added=change.added,
         removed=change.removed,
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
+        repo=updated.repo,
     )
+
+
+async def _source_repo(org: str, ref: str) -> str:
+    """The id of the repository a source's `repo` names, '' for none; one the caller cannot
+    read is refused as an unknown one is."""
+    if not ref.strip():
+        return ""
+    found = await readable_repo(org, ref)
+    if found is None:
+        raise BadConfigError(
+            f"repo: {written_ref(ref)} is unknown to this server, or you cannot read it",
+            reason="repository_unknown",
+        )
+    return found.repo_id
 
 
 def _names_items(input: KnowledgeSourceUpdateInput) -> bool:
@@ -1451,7 +1487,7 @@ async def _set_paused(
     what the call does to the stored copies."""
     if not domain.is_worker_source(src):
         raise BadConfigError("paused: only a worker source is paused")
-    other = (input.crawl_options, input.mine_decisions)
+    other = (input.crawl_options, input.mine_decisions, input.repo)
     if _names_items(input) or any(change is not None for change in other):
         _require_native(src)
     if domain.is_assigned(src):

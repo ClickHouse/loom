@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from server.core.schema.partition_layout import TENANT_PARTITIONED
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -272,8 +273,16 @@ def test_the_journal_files() -> None:
         "221_knowledge_suite_ids.sql",
         "222_document_marks.sql",
         "223_oauth_state_connection.sql",
-        "224_code_repo_embed_exclude.sql",
-        "225_code_repo_indexing_fields.sql",
+        "224_document_rules.sql",
+        "225_documents_auto_anchors_off.sql",
+        "226_agent_runs_summary.sql",
+        "227_hidden_text_marks.sql",
+        "228_entity_decisions.sql",
+        "229_document_links.sql",
+        "230_document_parses_links.sql",
+        "231_hidden_text_review.sql",
+        "235_code_repo_embed_exclude.sql",
+        "236_code_repo_indexing_fields.sql",
     ]
 
 
@@ -338,31 +347,6 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
         f"census tables with a TTL not declared transient: {sorted(expiring - set(TRANSIENT_TABLES))}; "
         f"declared transient without a TTL: {sorted(set(TRANSIENT_TABLES) - expiring)}"
     )
-
-
-# Tables partitioned per tenant, one partition per org or namespace. At thousands of
-# tenants each holds parts no merge joins, every mutation walks them all, and one insert
-# block spans at most 100 partitions. Each is rebuilt without the tenant key or moved to
-# Postgres by its storage-layout wave, and leaves this map; no other table joins it.
-# The index tables are the exception: a graph is per part, so a read set shares a graph
-# with no other tenant's rows only in a partition of its own (one model and, for memory,
-# one scope). They hold rows only for the namespaces an index worker selected, at most a
-# cap per org, and their inserts are split into blocks of at most 100 partitions.
-TENANT_PARTITIONED = {
-    "chunk_vectors": "(org, namespace, embedding_model)",
-    "memory_vectors": "(org, namespace, embedding_model, scope)",
-    "entity_canonical_map": "org",
-    "namespace_grants": "org",
-    "namespace_ontology": "org",
-    "namespace_snapshots": "org",
-    "namespace_types": "org",
-    "namespace_visits": "org",
-    "namespaces": "org",
-    "service_accounts": "org",
-    "shared": "(org, namespace)",
-    "user_state": "org",
-    "working_memory": "(org, namespace)",
-}
 
 
 # Tables partitioned by a hash of the tenant modulo a constant: that many partitions

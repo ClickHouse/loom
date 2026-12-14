@@ -52,25 +52,35 @@ INDEX_INSERT_SETTINGS: dict[str, Any] = {
 _INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
 # Rows of another model, or of another width than the index's, get no index row: a
 # partition holds one model, and a part that holds a vector of another width cannot be
-# merged into a part with a graph.
-_INDEXABLE = (
+# merged into a part with a graph. A hidden chunk gets none either: the candidate read
+# filters nothing after the graph, so it would take a slot a default search then drops.
+_OF_MODEL = (
     "embedding_model = {model:String} AND embedding_dim = {dim:UInt16} "
     "AND length(embedding) = {dim:UInt16}"
 )
+_INDEXABLE = f"{_OF_MODEL} AND hidden = 0"
+
 
 # The index rows of the chunks `chunks.copy_revision` copies, under the key the copy
 # gives them. One row per key: a key is in a partition once. The copy gives every live
 # ingestion of the revision the same version, so a chunk two of them hold (two writes
 # of the source that raced, until the overtaken one is retired) is one key: its row is
 # the newer ingestion's, the one that stays live where the chunks came from.
-COPY_REVISION = (
-    f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
-    "SELECT org, {to_ns:String}, embedding_model, source_uri, chunk_idx, {to_v:UInt64}, "
-    "agent, user_id, session_id, embedding FROM loom.chunks "
-    "WHERE org = {org:String} AND source_uri = {uri:String} AND namespace = {ns:String} "
-    f"AND {SERVED_SQL} AND {_INDEXABLE} "
-    "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx"
-)
+def _copy_revision(indexable: str) -> str:
+    return (
+        f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
+        "SELECT org, {to_ns:String}, embedding_model, source_uri, chunk_idx, {to_v:UInt64}, "
+        "agent, user_id, session_id, embedding FROM loom.chunks "
+        "WHERE org = {org:String} AND source_uri = {uri:String} AND namespace = {ns:String} "
+        f"AND {SERVED_SQL} AND {indexable} "
+        "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx"
+    )
+
+
+COPY_REVISION = _copy_revision(_INDEXABLE)
+# A re-flagged copy (`chunks.copy_revision` with flags): the chunks its flags leave
+# visible, whatever the copied rows held.
+COPY_REVISION_SHOWN = _copy_revision(f"{_OF_MODEL} AND has({{shown:Array(UInt32)}}, chunk_idx)")
 
 # The index rows of a document's ingestions that hold none yet: a version retired
 # before its namespace took the method has no row, and one written under it kept its
@@ -163,8 +173,9 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)}"
 )
-# The namespace's live chunk rows of the serving model: what an index of it would hold.
-LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE}"
+# The namespace's live visible chunk rows of the serving model: what an index of it
+# would hold.
+LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND hidden = 0"
 _SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
 # The key of one stored vector, and of a spread of them.
 SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"
@@ -260,13 +271,17 @@ async def copy_revision_rows(
     to_version: int,
     model: str,
     dim: int,
+    shown: Sequence[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The index rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
-    `to_version`, inside ClickHouse: no vector passes through the process."""
+    `to_version`, inside ClickHouse: no vector passes through the process. `shown`: the
+    chunks a re-flagged copy leaves visible, in place of the copied rows' own flag."""
+    flagged = {} if shown is None else {"shown": list(shown)}
     await (ch or _default_client()).execute(
-        COPY_REVISION,
-        params={
+        COPY_REVISION if shown is None else COPY_REVISION_SHOWN,
+        params=flagged
+        | {
             "org": org,
             "ns": namespace,
             "uri": source_uri,

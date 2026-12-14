@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, Protocol, TypedDict, cast, get_args
 
-from server.knowledge.domain.section_split import EMPTY_BODY_SHA256
-from server.knowledge.domain.sections import DocSection
+from server.code.domain.index.repo_documents import BODY_MARKS_DEFAULT
+from server.code.domain.index.repo_documents import BodyMarks as BodyMarksOption
+from server.knowledge.domain.section_split import EMPTY_BODY_SHA256, SEPARATOR
+from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
 from server.memory.domain.review_policy import is_person
+from server.memory.domain.use_guidance import CodeState
 
 Cause = Literal["code", "source"]
 PartState = Literal[
@@ -45,6 +48,8 @@ Closer = Literal["mirror", "person", "agent", "worker"]
 ClientChannel = Literal["dashboard", "cli", "cli_unattended", "http", "mcp", "worker"]
 DEMOTING = frozenset({"changed", "unresolved", "missing", "revised", "deleted", "gone"})
 WORKER_ACTOR = "worker:code-doc-anchors"  # what the anchor worker's versions are written as
+# how history serves an episode the open table no longer holds; served only, never stored
+INTERRUPTED = "interrupted"
 # best to worst, per cause
 CODE_ORDER: tuple[PartState, ...] = ("returned", "moved", "changed", "unresolved", "missing")
 SOURCE_ORDER: tuple[PartState, ...] = ("revised", "deleted", "gone")
@@ -63,8 +68,7 @@ CLOSE_ORDER: tuple[CloseHow, ...] = (
     "rebuilt",
     "source_dropped",
 )
-BodyMarks = Mapping[str, Literal["demote", "label"]]  # repo_id -> that repository's option
-BODY_MARKS_DEFAULT: Literal["demote", "label"] = "demote"
+BodyMarks = Mapping[str, BodyMarksOption]  # repo_id -> that repository's option
 # the namespace episode ids are derived in (uuid5); never changed: ids would stop matching
 MARK_NAMESPACE = uuid.UUID("e2268817-d1f8-47b4-a36d-7df66c829863")
 
@@ -196,16 +200,19 @@ def actor_kind(actor: str) -> ActorKind:
     return "person" if is_person(actor) else "agent"
 
 
-def write_channel(actor: str) -> ClientChannel | Literal[""]:
-    """The channel a write's closes record: `worker` for a worker's write, else '' (no
-    client channel is told apart yet)."""
-    return "worker" if actor_kind(actor) == "worker" else ""
+def stored_channel(text: str) -> ClientChannel | Literal[""]:
+    """A channel read back from a row: '' for a value this build does not know."""
+    return cast(ClientChannel, text) if text in get_args(ClientChannel) else ""
 
 
-def closer_of(actor: str) -> Closer:
+def closer_of(actor: str, channel: str) -> Closer:
     """Who closed a part, as precision splits it: the repository mirror, another worker, a
-    person or an agent."""
-    return "mirror" if actor == REPO_DOCUMENTS_ACTOR else actor_kind(actor)
+    person or an agent. A person acting through the CLI without a terminal counts as an
+    agent: nobody may have read what was confirmed."""
+    if actor == REPO_DOCUMENTS_ACTOR:
+        return "mirror"
+    kind = actor_kind(actor)
+    return "agent" if kind == "person" and channel == "cli_unattended" else kind
 
 
 def opened_by(change: PartChange) -> str:
@@ -292,7 +299,9 @@ def _applied(p: Part | None, c: PartChange, at: datetime) -> Part | None:
     if c.state == "returned":
         if p is None or p["state"] == "returned":
             return None
-        return cast(Part, {**p, "state": "returned", "returned_at": iso(at)})
+        # a returned source's revision now is the one a confirm names
+        returned = {"state": "returned", "returned_at": iso(at), "revision_now": c.revision_now}
+        return cast(Part, {**p, **returned})
     if p is None:
         return _new_part(c, at)
     new = cast(
@@ -418,6 +427,66 @@ def close_parts(mark: Mark, keys: Collection[str], close: Close) -> Mark | None:
     )
 
 
+def interrupted(mark: Mark) -> Mark:
+    """An episode history reads open while the open table holds no such `mark_id` (a write
+    cut off between the two inserts, then a later state of the section; an erasure of the
+    open key), as served: closed `interrupted` when it last changed, naming no one."""
+    fields: dict[str, Any] = {
+        **_CLOSE_FIELDS,
+        "closed_at": iso(mark.changed_at),
+        "how": INTERRUPTED,
+        "format_only": False,
+    }
+    parts = tuple(cast(Part, {**p, **fields}) if p["closed_at"] is None else p for p in mark.parts)
+    repo_ids, cnss = repositories(parts, open_only=False)
+    return replace(
+        mark,
+        parts=parts,
+        repo_ids=repo_ids,
+        code_namespaces=cnss,
+        open=False,
+        closed_at=mark.changed_at,
+        closed_how=INTERRUPTED,
+        closed_by="",
+        closed_channel="",
+    )
+
+
+def section_address(
+    section_key: str, section_path: Sequence[str], lookup: SectionLookup | None
+) -> str:
+    """How a person names a marked section: '' for the document level, its address in
+    `lookup` (the document's sections) when that holds the key, else the mark's stored
+    heading path joined with " > "."""
+    if section_key == DOCUMENT_KEY:
+        return ""
+    if lookup is not None and (address := lookup.address(section_key)):
+        return address
+    return SEPARATOR.join(section_path)
+
+
+class SectionMark(Protocol):
+    """What text order reads of a mark: a stored one or one as a reader is told it."""
+
+    @property
+    def section_key(self) -> str: ...
+    @property
+    def section_path(self) -> tuple[str, ...]: ...
+    @property
+    def cause(self) -> str: ...
+
+
+def text_order(order: Mapping[str, int], m: SectionMark) -> tuple[int, int, str, str]:
+    """Where `m` sorts among its document's marks: the document level first, then sections
+    in text order (`order`: section key -> its place in the record), then sections the
+    record does not hold, by path; marks of one section by cause."""
+    if m.section_key == DOCUMENT_KEY:
+        return (0, 0, "", m.cause)
+    if m.section_key in order:
+        return (1, order[m.section_key], "", m.cause)
+    return (2, 0, SEPARATOR.join(m.section_path), m.cause)
+
+
 def refreshed(
     mark: Mark, *, section_path: tuple[str, ...], section_sha256: str, at: datetime
 ) -> Mark | None:
@@ -510,6 +579,30 @@ def open_parts(mark: Mark) -> list[Part]:
     return [p for p in mark.parts if p["closed_at"] is None]
 
 
+def closed_parts(before: Mark | None, after: Mark) -> list[Part]:
+    """The parts of `after` that were open in `before` and are closed: what the change
+    from `before` (None for a new episode) to `after` closed."""
+    if before is None:
+        return []
+    was = {(p["key"], p["opened_at"]) for p in open_parts(before)}
+    return [
+        p for p in after.parts if p["closed_at"] is not None and (p["key"], p["opened_at"]) in was
+    ]
+
+
+def confirm_conflict(mark: Mark, seen_commit: str) -> str:
+    """'' when `seen_commit` (a full sha or a prefix of 7+ hex) names the mark's latest
+    commit, else that latest commit."""
+    seen = seen_commit.strip().lower()
+    hexed = len(seen) >= 7 and all(c in "0123456789abcdef" for c in seen)
+    return "" if hexed and mark.latest_commit.startswith(seen) else mark.latest_commit
+
+
+def open_source_parts(ms: Iterable[Mark]) -> dict[str, Part]:
+    """The open source parts of a document's marks, by edge id."""
+    return {p["key"]: p for m in ms if m.cause == "source" for p in open_parts(m)}
+
+
 def worst_state(mark: Mark) -> PartState:
     """The worst open part's state; of a closed mark, the worst among the parts its last
     close closed."""
@@ -552,6 +645,35 @@ def oldest_alarm_at(mark: Mark) -> datetime | None:
     """The earliest opening of an open part that is not `returned`."""
     times = [p["opened_at"] for p in open_parts(mark) if p["state"] != "returned"]
     return parsed_at(min(times)) if times else None
+
+
+class AnchorView(Protocol):
+    """What a section's code state reads of an anchor row."""
+
+    @property
+    def kind(self) -> str: ...
+    @property
+    def tracks(self) -> int: ...
+    @property
+    def state(self) -> str: ...
+    @property
+    def muted_at(self) -> datetime | None: ...
+
+
+def code_state_of(
+    anchors: Sequence[AnchorView], states: Sequence[str], *, checked: bool
+) -> CodeState:
+    """A section's code state: `unknown` when the repository is not checked; else the
+    worst of `states` (the open code parts that apply to the section), a `returned`
+    part reading `fresh`; else `fresh` when a tracking anchor exists; else
+    `not_applicable`."""
+    if not checked:
+        return "unknown"
+    if states:
+        worst = max(states, key=lambda s: CODE_ORDER.index(s) if s in CODE_ORDER else 0)
+        return "fresh" if worst == "returned" else cast(CodeState, worst)
+    tracking = any((a.kind == "symbol" or a.tracks) and a.muted_at is None for a in anchors)
+    return "fresh" if tracking else "not_applicable"
 
 
 # a part's keys left out of its JSON while they hold these (`decode_parts` restores them)

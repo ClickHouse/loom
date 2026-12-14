@@ -1559,11 +1559,11 @@ through parked refusal fences. A send treats any error after it passed its fence
 that may have started the insert, including a refusal known to precede the send, so it
 leaves its fences to expire, 142 s at the defaults. Here ClickHouse refused the insert short
 of disk space (code 243), it started too late for the start guard after the host stalled, or
-`rmt_carry` refused it before sending. A flush that meets one of those stripes waits at it
-up to the 60 s write limit, and its process, which sends one flush at a time, holds every
-later commit in its queue meanwhile: their 4 s leases run out there (`stage=queued`), and
-the waiting flush ends at the limit (`kind=admission_deadline`, `fence_wait_s=60.01`, naming
-the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
+`rmt_carry` refused it before sending. In these runs a flush that met one of those stripes
+waited at it up to the 60 s write limit, and its process, which sends one flush at a time,
+held every later commit in its queue meanwhile: their 4 s leases ran out there
+(`stage=queued`), and the waiting flush ended at the limit (`kind=admission_deadline`,
+`fence_wait_s=60.01`, naming the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
 and Postgres on tmpfs, five runs each unless noted, at 8 writes a second for 120 s with a
 30 s settle; the counts are the server logs' lines (`pg_batch: left to the delivery worker`,
 by stage and cause, and `lease_writes: fences left to expire`), and the runs are not in the
@@ -1926,9 +1926,9 @@ generation would shorten the one gated wait; it would not change what fails.
 slowed send holding its fence 172 to 183 ms at p50 and 834 ms at most, the slowest
 `memory.bulk_set` at 3.8 to 7.4 s, and 127 to 143 forgets a run. Its writes take no
 namespace-wide lock and reach no verdict again at commit: same-key writes wait on the key's
-fence, and a write takes one stripe of each refusal scope, so the slowed send holds back the
-writes that share a stripe with it. A forget takes every stripe of its user's scope, or of
-its namespace's at user id `'-'` (`refusals.fence_names`), and so waits for every write in
+fence, and in these runs a write took the stripe each row hashed to, so the slowed send held
+back the writes that shared one with it. A forget takes every stripe of its user's scope, or of
+its namespace's at user id `'-'` (`refusals.forget_fence`), and so waits for every write in
 flight there. Two `'-'` runs under `excluded_runs` ran while a `'-'` forget took every
 stripe of the user scope and so waited for every `'-'` write of its org: `memory.delete`
 reached 4,191 and 3,187 ms at p99 there, against 2,417 and 1,717 ms in the table and 2,195
@@ -3112,6 +3112,26 @@ The dose is five cases of one repository. The number is how often the excerpt is
 page the bench would hand to a session. It is not a rate at which an agent avoids acting
 on a stale note.
 
+### Living documents
+
+The [release replay](../../bench/living_docs/README.md) of living documents walks 90 days
+of trunk history of at least three repositories through the real ingest and anchor worker
+on a private ClickHouse. It measures:
+
+- flag precision on a labelled sample of the marks it opened, overall and per channel and
+  change kind, with the decision it makes on body marks and on the marginals to fix;
+- marks per merged pull request by channel, and the changes the quiet rules let through
+  that were real drift;
+- stale sections among the top 3 knowledge hits, with marks served against marks ignored;
+- hidden-text marks a reader of the original can see, on a 1,000-document public corpus.
+
+`make bench-living-docs` runs the replay and the top-3 replay. The labelling, the
+hidden-text corpus and the ledger joins (`bench/living_docs_joins.py`) are run by hand.
+A run commits `score.json`, `search.json` and `hidden_score.json` as
+`bench/results/living_docs_score.json`, `living_docs_search.json` and
+`living_docs_hidden.json`, and adds a subsection here for the embedder and server LLM it
+ran under. This page records no run of it.
+
 ## Reference computations
 
 Deterministic outputs of the scoring code on fixed input, pinned by unit tests. The
@@ -3168,6 +3188,7 @@ printed scores are the ceiling of a perfect synthetic retrieval, not Loom's.
 | `.venv/bin/python bench/acceptance/code_agent.py --dry`       | The acceptance report passes on synthetic retrievals                                                      |
 | `.venv/bin/python -m pytest bench -q`                         | Every harness's scoring core and dataset reader (also run by `make test-unit` and CI)                     |
 | `.venv/bin/python -m pytest tests/unit/test_skill_eval.py -q` | The bad replay fails with the expected finding codes, the good one passes ([skill eval](./skill-eval.md)) |
+| `.venv/bin/python -m pytest tests/unit/test_living_docs_*.py` | The release replay's decision rule in order, its top-ups, a seed's draw and the ledger joins              |
 
 ## What is not committed
 

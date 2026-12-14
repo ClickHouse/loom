@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import pg
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
@@ -26,6 +27,7 @@ from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
+from server.memory.store import pg_memory
 from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
@@ -58,20 +60,28 @@ def _resolve_relative_words(hits: list[Any]) -> None:
             continue
 
 
+def _usage_scope(input: Any) -> dict[str, Any]:
+    """The reader's user (`uid`) and session (`sid`), each when the read is bounded to it."""
+    params: dict[str, Any] = {}
+    if getattr(input, "user_id", None) is not None:
+        params["uid"] = str(input.user_id)
+    if getattr(input, "session_id", None) is not None:
+        params["sid"] = str(input.session_id)
+    return params
+
+
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
-# session-scoped read sums only its own user's (session's) rows.
-def _usage_rows_sql(input: Any) -> tuple[str, dict[str, Any]]:
+# session-scoped read sums only its own user's (session's) rows. Under Postgres the
+# same rows come from the heads (`pg_memory.usage_rows`).
+def _usage_rows_sql(scope_params: dict[str, Any]) -> str:
     scope = ""
-    params: dict[str, Any] = {}
-    if getattr(input, "user_id", None) is not None:
+    if "uid" in scope_params:
         scope += " AND user_id = {uid:String}"
-        params["uid"] = str(input.user_id)
-    if getattr(input, "session_id", None) is not None:
+    if "sid" in scope_params:
         scope += " AND session_id = {sid:String}"
-        params["sid"] = str(input.session_id)
-    sql = f"""
+    return f"""
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
            max(pinned) AS pinned,
@@ -82,7 +92,6 @@ def _usage_rows_sql(input: Any) -> tuple[str, dict[str, Any]]:
       AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scope}
     GROUP BY namespace, memory_key
 """
-    return sql, params
 
 
 # The usage ledger's sums for those ids: a primary-key read on
@@ -153,10 +162,20 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     folded_by_key: dict[tuple[str, str], int] = {}
     try:
         ch = get_client()
-        rows_sql, scope_params = _usage_rows_sql(input)
-        rows = await ch.query_all(
-            rows_sql, {"org": input.org, "nss": nss, "keys": keys, **scope_params}
-        )
+        scope_params = _usage_scope(input)
+        if pg.enabled():
+            rows = await pg_memory.usage_rows(
+                input.org,
+                nss,
+                keys,
+                user_id=scope_params.get("uid"),
+                session_id=scope_params.get("sid"),
+            )
+        else:
+            rows = await ch.query_all(
+                _usage_rows_sql(scope_params),
+                {"org": input.org, "nss": nss, "keys": keys, **scope_params},
+            )
         key_of_mid: dict[tuple[str, str], tuple[str, str]] = {}
         for r in rows:
             ns, key = str(r["namespace"]), str(r["memory_key"])

@@ -11,14 +11,67 @@ TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
 `entries[].<name>` and must name a proof."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`.
-    "knowledge.add": {"expected_revision": "outcome"},
-    "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
+    # A read that asked for the reading order: an older server answers the stored order,
+    # and names `order` in `ignored_args`.
+    "code.review_brief": {"order": ""},
+    # The switches of automatic anchors; a server that stores a namespace's rules answers
+    # them in `document_rules`.
+    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # A server a release behind writes the decision without its depends_on edges.
+    "decision.record": {"depends_on": ""},
+    "namespace.register": {
+        "document_auto_anchors": "document_rules",
+        "document_repo": "document_rules",
+    },
+    "knowledge.source.add": {"repo": ""},
+    "knowledge.source.update": {"repo": ""},
+    # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
+    # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
+    # `replaces_linked`.
+    "knowledge.add": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
+    "knowledge.bulk_add": {
+        "entries[].derived_from": "sources_linked",
+        "entries[].expected_revision": "outcomes",
+        "entries[].replaces": "replaces_linked",
+    },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
-    # `line_count` null whether or not `lines` was applied.
-    "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": "", "property_equals": ""},
-    "knowledge.update_metadata": {"expected_revision": "outcome"},
-    "knowledge.upsert": {"expected_revision": "outcome"},
+    # `line_count` null whether or not `lines` was applied, and a document without
+    # hidden passages answers alike with or without `include_hidden`.
+    "knowledge.get": {"include_hidden": "", "lines": ""},
+    "knowledge.grep": {"include_hidden": ""},
+    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
+    "knowledge.list": {
+        "delimiter": "",
+        "exclude_replaced": "",
+        "hidden_not_checked": "",
+        "holds_hidden_text": "",
+        "mine": "",
+        "property_equals": "",
+        "repo": "",
+        "stale": "",
+    },
+    # A recheck answers a job like an upload's ingest.
+    "knowledge.ingest": {"recheck_hidden": ""},
+    "knowledge.outline": {"include_hidden": ""},
+    "knowledge.search": {"include_hidden": ""},
+    "knowledge.synthesize": {"include_hidden": ""},
+    # A server that confirms answers `confirm_results`.
+    "knowledge.update_metadata": {
+        "auto_anchors": "",
+        "confirm": "confirm_results",
+        "expected_revision": "outcome",
+        "hidden_visible": "hidden_visible",
+        "replaces": "",
+    },
+    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
+    # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
+    "memory.for_file": {"include_documents": ""},
+    # A server a release behind stores the edge as a plain re-link: the call's fields and
+    # the caller as its author, at to_key.
+    "memory.link": {"reaffirm": "", "successor_key": ""},
+    # The answer echoes no class: `ignored_args` alone tells.
+    "memory.set_from_messages": {"source_class": ""},
+    # No answer field proves it was applied: `ignored_args` alone tells.
+    "namespace.worklist": {"upstream_key": ""},
 }

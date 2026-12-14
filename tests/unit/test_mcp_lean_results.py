@@ -264,9 +264,10 @@ def test_a_by_name_search_that_found_nothing_carries_no_request_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a `memory.search` or `knowledge.search` result carries the call's request
-    id. MCP serves the two by name on the assistant toolset alone, which reads an op's
+    id. The assistant toolset, the one listing that serves `memory.search`, reads an op's
     output as HTTP returns it and files no report, so the id would reach no client that
-    can name it."""
+    can name it. A `knowledge.search` called by name on another listing gets the lean
+    shape of every by-name op, which carries none."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import gates, post_rows
 

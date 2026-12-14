@@ -23,7 +23,7 @@ from server.knowledge.store import chunks as chunks_repo
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.erasure_saga_stub import _TraceCH, saga_runner
-from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, _statements
+from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, postings_schema
 
 ROOT = Path(__file__).resolve().parents[2]
 VIEW_SETTING = "deduplicate_blocks_in_dependent_materialized_views"
@@ -196,7 +196,7 @@ class _WrittenAgain(clickhouse_local.KeptCH):
 
 _INSERT_CHUNKS = (
     "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
-    "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at) VALUES "
+    "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at, hidden) VALUES "
 )
 
 
@@ -204,12 +204,10 @@ def _kept(
     tmp_path: Any, *chunks: str, client: type[clickhouse_local.KeptCH] = clickhouse_local.KeptCH
 ) -> Any:
     """The chunk table, the postings table and its view, holding `chunks`."""
-    parts = _statements()
     return client(
         tmp_path,
         _chunks_table(),
-        parts["table"],
-        parts["view"],
+        *postings_schema(),
         _INSERT_CHUNKS + ", ".join(chunks),
     )
 

@@ -12,7 +12,13 @@ import { ApiError } from "../lib/errors";
 import { slugify } from "../lib/docFiles";
 import { axeViolations } from "../test/axe";
 import { repoDocUri } from "../flows/RepoDocDialogs";
-import { FILES_NOT_LISTED, readsPhrase, RepoDocsList, REPO_DOCS_HINT } from "./RepoDocs";
+import { readsPhrase, RepoDocsList, REPO_DOCS_HINT } from "./RepoDocs";
+
+// The panel of the repository's Markdown files reads on its own: its own test covers it.
+vi.mock("./RepoDocumentsPanel", () => ({
+  RepoDocumentsPanel: ({ namespace }: { namespace: string }) => <p>{`The Markdown files of ${namespace}`}</p>,
+}));
+const FILES_PANEL = "The Markdown files of code-kj";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -163,7 +169,7 @@ describe("RepoDocsList", () => {
       // The documents the ingest pass made from the repository's files are left out.
       tagsNone: ["source-kind:repo_file"],
     });
-    expect(screen.queryByText(FILES_NOT_LISTED)).toBeNull();
+    expect(screen.queryByText(FILES_PANEL)).toBeNull();
     expect(vi.mocked(knowledgeReads).mock.calls[0][1]).toMatchObject({
       days: 7,
       source_uris: [DOC.source_uri, OTHER.source_uri],
@@ -172,7 +178,7 @@ describe("RepoDocsList", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("says under the list that the repository's Markdown files are documents it does not list", async () => {
+  it("lists the repository's Markdown files under the list while they are documents", async () => {
     vi.mocked(listKnowledge).mockResolvedValue({ rows: [DOC], next_cursor: null });
     render(
       <main>
@@ -187,19 +193,19 @@ describe("RepoDocsList", () => {
       </main>,
     );
     await screen.findByRole("button", { name: "On-call runbook" });
-    expect(screen.getByText(FILES_NOT_LISTED)).toBeInTheDocument();
+    expect(await screen.findByText(FILES_PANEL)).toBeInTheDocument();
     cleanup();
     // With no attached document too, and never over a refusal.
     vi.mocked(listKnowledge).mockResolvedValue({ rows: [], next_cursor: null });
     const props = { org: "dev", docsNamespace: "code-kj", repo: "Acme/kj", writable: false, busy: false };
     render(<RepoDocsList {...props} filesAreDocuments />);
     await screen.findByText(/No documents yet/);
-    expect(screen.getByText(FILES_NOT_LISTED)).toBeInTheDocument();
+    expect(await screen.findByText(FILES_PANEL)).toBeInTheDocument();
     cleanup();
     vi.mocked(listKnowledge).mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" }));
     render(<RepoDocsList {...props} filesAreDocuments />);
     await screen.findByText("Join the repository to read its documents.");
-    expect(screen.queryByText(FILES_NOT_LISTED)).toBeNull();
+    expect(screen.queryByText(FILES_PANEL)).toBeNull();
   });
 
   // A document's "added" time is the list's one time format, quiet in the row (no tab stop of

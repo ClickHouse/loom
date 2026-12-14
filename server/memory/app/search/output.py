@@ -15,6 +15,7 @@ from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
+from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search import pg_validation, taken_up, term_leg
 from server.memory.app.search.context import SearchContext
@@ -45,10 +46,13 @@ from server.memory.app.search.tiers import (
     _prepend_recent,
 )
 from server.memory.app.search_tag_filter import tagged_row_hit
+from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
+from server.memory.domain.search_types import is_shared_row
+from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -269,6 +273,8 @@ async def _parked_slice(
             stale = [
                 gone or not hit._reviewed for hit, gone in zip(window_hits, stale, strict=True)
             ]
+        # A parked page flags its rows as they are now and keeps their order.
+        await flag_upstream(input, [h for h in refreshed if h is not None], move=False)
         current = await attach_search_guidance(
             input,
             [
@@ -330,11 +336,45 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     return (named & set(mine)) | authorized
 
 
+async def flag_upstream(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], *, move: bool
+) -> None:
+    """Set each served row's upstream state (`upstream.notes_for_rows`), which its use
+    guidance reads, and on a row a memory it rests on changed, `upstream_changed` and its
+    newest change. With `move` such a row nobody holds is marked to move down as a row
+    whose code changed is (`code_change.rank_down`). Rows of other namespaces are checked
+    in their own namespace. A read for another time carries no note."""
+    if input.as_of is not None or input.known_as_of is not None:
+        return
+    refs = {
+        id(h): RowRef(h.namespace or input.namespace, *h._row_identity, h.memory_key)
+        for h in hits
+        if h.source in ("fact", "anchor") and h._row_identity is not None and not is_shared_row(h)
+    }
+    if not refs:
+        return
+    found = await notes_for_rows(input.org, list(refs.values()), scope=request_scope())
+    for h in hits:
+        notes = found.get(refs[id(h)]) if id(h) in refs else None
+        if notes is None:
+            continue
+        h._upstream_flag = notes.state
+        flag = upstream_flag(notes)
+        h.upstream_changed = True if flag else None
+        h.upstream_change = flag
+        h._upstream_ranked_down = move and flag is not None and not notes.held
+
+
 def move_stale(hits: list[Any], input: Any) -> list[Any]:
-    """`hits` with each one whose linked code changed moved down (`code_change.rank_down`),
-    its explanation rewritten with the score it is served with."""
+    """`hits` with each one whose linked code or upstream changed moved down
+    (`code_change.rank_down`), its explanation rewritten with the score it is served with."""
     out = code_change.rank_down(hits, settings.memory_search_code_changed_places)
-    moved = [h for h in out if h.score_components.get("code_changed_places")]
+    moved = [
+        h
+        for h in out
+        if h.score_components.get("code_changed_places")
+        or h.score_components.get("upstream_changed_places")
+    ]
     for h in moved:
         # only fact rows are marked, and their explanation is `_decorate_hits`' own:
         # cleared here, it is written again with the score the row is served with
@@ -371,11 +411,13 @@ async def _select_served_hits(
     ctx.stale_dropped += stale_recent + stale_anchor
     final_hits = _apply_min_body_chars(anchored, input)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
-    # rows: a memory whose code changed is served lower, never left out. A pass another
-    # search merges leaves the move, marks and all, to that search, whatever it reads the
-    # query as. Under chronological intent the search does not move a row whose code
-    # changed: it spends the mark, so no merge moves it either (rows merged in from another
-    # search are its own to move).
+    # rows: a memory whose code or upstream changed is served lower, never left out. Every
+    # pass reads its rows' upstream notes, which their guidance below reads, and marks
+    # them as it marks a row whose code changed. A pass another search merges leaves the
+    # move, marks and all, to that search, whatever it reads the query as. Under
+    # chronological intent the search does not move such a row: it spends the mark, so no
+    # merge moves it either (rows merged in from another search are its own to move).
+    await flag_upstream(input, final_hits, move=True)
     if not getattr(input, "_merged_into_parent", False):
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)
@@ -433,7 +475,68 @@ async def _shape_final_hits(
         actual_work["relative_excerpts_grounded"] = ground_hits(final_hits)
 
     actual_work.update(await _fill_optional_hit_fields(final_hits, input, _namespaces_searched))
+    await _fill_entity_via(ctx, final_hits)
     return _unit_bodies, _namespaces_searched
+
+
+async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> None:
+    """Each served hit's `entity_via`, against its own namespace's identity, when some
+    namespace widened an asked name. A hit's `entities` the legs did not select are
+    point-read once, within the request's read scope, from the row the hit serves
+    (`_row_identity`), or from its key's one row when the hit does not name its writer;
+    a failed read leaves `entity_via` unset."""
+    asked = ctx.effective_entity_filter
+    widened = {
+        ns for ns, identity in ctx.identity_by_ns.items() if any(map(identity.widened, asked))
+    }
+    hits = [h for h in hits if (h.namespace or ctx.input.namespace) in widened]
+    missing = [h for h in hits if not h.entities]
+    held: RowEntities = {}
+    if missing:
+        try:
+            held = await row_entities(
+                get_client(),
+                org=ctx.input.org,
+                namespaces=sorted(widened),
+                keys=[h.memory_key for h in missing],
+                scope=request_scope(),
+            )
+        except Exception as e:  # noqa: BLE001 — `entity_via` explains a hit, never fails it
+            _degradations.partial("memory.search", "entity_via_unread", e)
+            return
+    for h in hits:
+        ns = h.namespace or ctx.input.namespace
+        writers = held.get((ns, h.memory_key), {})
+        if h.entities:
+            entities = h.entities
+        elif h._row_identity is not None:
+            entities = writers.get(h._row_identity, [])
+        else:
+            entities = next(iter(writers.values())) if len(writers) == 1 else []
+        identity = ctx.identity_by_ns[ns]
+        h.entity_via = next(
+            (via for raw in asked if (via := identity.via(raw, entities)) is not None), None
+        )
+
+
+def _identity_block(ctx: SearchContext, hits: Sequence[_MemorySearchHit]) -> list[IdentityEntry]:
+    """The `identity` entries of every searched namespace; under a narrowed read scope
+    each names only the stored names the served hits matched through (`entity_via`)."""
+    several = len(ctx.identity_by_ns) > 1
+    scope = request_scope()
+    return [
+        entry
+        for ns, identity in ctx.identity_by_ns.items()
+        for entry in identity.block(
+            scope=scope,
+            matched={
+                h.entity_via
+                for h in hits
+                if h.entity_via and (h.namespace or ctx.input.namespace) == ns
+            },
+            namespace=ns if several else None,
+        )
+    ]
 
 
 def _build_search_output(
@@ -468,6 +571,7 @@ def _build_search_output(
         bodies_elided=_unit_bodies[1],
         tokens_returned=_unit_bodies[2],
         degraded=_degradations.current(),
+        identity=_identity_block(ctx, final_hits) or None,
         embedding_model=embedder.model_name,
         graph_seeds=run.graph_seeds,
         graph_neighbors_added=run.graph_neighbors,

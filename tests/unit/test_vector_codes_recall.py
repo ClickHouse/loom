@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -1020,6 +1021,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
+        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
         "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
@@ -1182,6 +1184,34 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
     asked = MemorySearchInput(org="o", namespace="n", query="q")
     at_record = Instants(clock=None, record_ns=1)  # type: ignore[arg-type]
     assert past_time._leg_limit(asked, at_record) == _limit("past_time_vector_leg")
+
+    import server.core.ch as ch_mod
+    from server.memory.app.search.anchor_pool import _run_anchor_pool
+
+    pool = _Capture()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: pool)
+    anchored = SimpleNamespace(
+        input=SimpleNamespace(
+            org="o",
+            namespace="n",
+            agent="*",
+            run_id="",
+            tags=[],
+            tags_soft=False,
+            include_duplicates=None,
+            top_k=top_k,
+        ),
+        all_hits=[],
+        actual_work={},
+        namespaces=["n"],
+        effective_entity_filter=["e1"],
+        entity_filter_by_ns={},
+        resolved_dates=[],
+        query_vec=[0.1],
+        embedder=SimpleNamespace(model_name="m"),
+    )
+    asyncio.run(_run_anchor_pool(anchored))
+    assert pool.sent[0]["limit"] == _limit("anchor_pool")
 
     from server.memory.app.retrieval import summaries
 

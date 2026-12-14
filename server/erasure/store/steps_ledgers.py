@@ -33,6 +33,7 @@ from server.erasure.store.predicates import (
     CORRECTION_DECIDED,
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
+    DECISION_REVOKER,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -931,6 +932,36 @@ async def scrub_schema_checks_by_user(
         return count
 
 
+# The user leaves the identity decisions they made or revoked; every decision stays as it
+# is in force. Each principal takes the sentinel and its words are emptied. A mutation
+# reads every assignment from the row before it, so `reason` is tested on the actor it
+# had; no assignment touches `version` or `revoked_at`, which decide what is in force.
+ENTITY_DECISIONS_SCRUB = (
+    f"UPDATE reason = if({LABEL_ACTOR}, '', reason), "
+    f"actor = if({LABEL_ACTOR}, '{ERASED}', actor), "
+    f"revoke_reason = if({DECISION_REVOKER}, '', revoke_reason), "
+    f"revoked_by = if({DECISION_REVOKER}, '{ERASED}', revoked_by)"
+)
+
+
+async def scrub_entity_decisions_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the identity decisions the user made or revoked under any of
+    their spellings, in every namespace of the org: rewritten in place, so a revoke the
+    user made stays the newest version and an erased admin's `different` still binds."""
+    where = f"org = {{org:String}} AND ({LABEL_ACTOR} OR {DECISION_REVOKER})"
+    return await erasure_mutations.count_then_mutate(
+        "loom.entity_decisions",
+        count_where=where,
+        mutation=ENTITY_DECISIONS_SCRUB,
+        mutation_where=where,
+        params={"org": org, "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_skills_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -944,15 +975,6 @@ async def delete_skills_by_namespace(
 # Each ClickHouse suite table and the Postgres table that holds its rows under the
 # Postgres authority.
 _SUITE_TABLES = tuple(PG_TABLES.items())
-# Tries of the suites step; each but the last that finds a live send row waits it out.
-_SUITE_SEND_TRIES = 3
-
-
-class _SendsLive(Exception):
-    """A send row of the namespaces is live for `left_s` more seconds."""
-
-    def __init__(self, left_s: float) -> None:
-        self.left_s = left_s
 
 
 async def delete_knowledge_suites_by_namespace(
@@ -963,10 +985,9 @@ async def delete_knowledge_suites_by_namespace(
     case filed for them, dismissed ones included. Mutations, whose rewrite costs each
     table's size: a suite is a few rows, a result set is one row a run, and a draft is
     one row and one more when dismissed. Under the Postgres authority, Postgres's rows
-    too, under the namespaces' suite locks once no write's insert can still land
-    (`_erase_suites_locked`)."""
+    too, under the namespaces' suite locks (`_erase_suites_locked`)."""
     names = sorted({namespace} if isinstance(namespace, str) else set(namespace))
-    # A name Postgres cannot store has no Postgres row and no Postgres write to wait for.
+    # A name Postgres cannot store has no Postgres row.
     storable = (
         [] if not pg.enabled() or pg.unstorable(org) else [n for n in names if not pg.unstorable(n)]
     )
@@ -980,29 +1001,14 @@ async def delete_knowledge_suites_by_namespace(
             )
     if not storable:
         return total
-    for attempt in range(_SUITE_SEND_TRIES):
-        try:
-            return total + await _erase_suites_locked(org, storable, ch)
-        except _SendsLive as live:
-            if attempt == _SUITE_SEND_TRIES - 1:
-                break
-            # The session is closed while it waits; the saga's reservation keeps the place.
-            log.info(
-                "knowledge_suites.delete: waiting %.0f s for a suite write's insert", live.left_s
-            )
-            await asyncio.sleep(live.left_s)
-    raise BackendUnavailableError(
-        "a regression suite write to the namespace may still land its insert; the step runs again",
-        operation="knowledge_suites.delete",
-    )
+    return total + await _erase_suites_locked(org, storable, ch)
 
 
 async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
-    """One try: under the namespaces' suite locks, `_SendsLive` (nothing deleted) while a
-    send row is live, else the three tables' ClickHouse rows, then their Postgres rows,
-    then the send rows, committed. A write sends its insert only after its send row committed
-    and a statement of its transaction then answered under the lock, so a send row is
-    the only sign of an insert that may still land."""
+    """Under the namespaces' suite locks, the three tables' ClickHouse rows (those a
+    ClickHouse-only deployment wrote before the copy into Postgres), then their Postgres
+    rows, committed. The boot's copy reads and inserts a page under the same lock, so it
+    never brings back a row this deleted."""
     # The saga's reserved long session: no statement timeout. The transaction sends
     # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
     # one after another, so its idle timeout covers all three waits.
@@ -1010,14 +1016,6 @@ async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
         await pg.lock_suites(conn, org, names, exclusive=True)
-        left_s = await conn.fetchval(
-            "SELECT extract(epoch FROM max(until) - clock_timestamp()) FROM loom.suite_sends "
-            "WHERE org = $1 AND namespace = ANY($2::text[]) AND until > clock_timestamp()",
-            org,
-            names,
-        )
-        if left_s is not None:
-            raise _SendsLive(float(left_s))  # rolled back: nothing deleted
         total = 0
         with statement_timeout(write_limit_s()):
             for ch_table, _ in _SUITE_TABLES:
@@ -1031,11 +1029,6 @@ async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None)
                 names,
             )
             total += int(status.split()[-1])
-        await conn.execute(
-            "DELETE FROM loom.suite_sends WHERE org = $1 AND namespace = ANY($2::text[])",
-            org,
-            names,
-        )
     return total
 
 

@@ -30,6 +30,7 @@ import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
 import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole } from "../lib/namespaceRole";
+import { docsText } from "../lib/docsText";
 
 const CollectionBudgetDialog = lazy(() =>
   import("../flows/CollectionBudgetDialog").then((m) => ({ default: m.CollectionBudgetDialog })),
@@ -226,6 +227,8 @@ export function LibraryCollections({
   claimCreateVersion,
   onCreated,
   besideTree = false,
+  takenUp,
+  onTakeUp,
 }: {
   org: string;
   /** The header's namespace, or null when it holds no documents (a code or tracker
@@ -260,6 +263,11 @@ export function LibraryCollections({
   /** The tree beside the page lists the places and makes new ones: the select and its New
    *  collection button step aside, and the path names where the page is. */
   besideTree?: boolean;
+  /** Collections the page took up since the list was read. */
+  takenUp?: ReadonlySet<string>;
+  /** Take the collection up (a visit): the coding plugins' file hook then offers its
+   *  documents. */
+  onTakeUp?: (c: CollectionEntry) => void;
 }) {
   const all = place === ALL_DOCUMENTS;
   const [moving, setMoving] = useState<CollectionEntry | null>(null);
@@ -353,6 +361,9 @@ export function LibraryCollections({
   const collection = current && !current.personal ? current : null;
   const items: RowMenuItem[] = [];
   if (collection) {
+    if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
+      items.push({ label: docsText("ui.sessions.take_up"), icon: "check", onSelect: () => onTakeUp(collection) });
+    }
     items.push({
       label: "Budget…",
       icon: "pie-chart",

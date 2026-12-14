@@ -20,6 +20,7 @@ from loom.errors import (
     CodedWidthMismatch,
     IdempotentConflict,
     IdempotentInProgress,
+    Locked,
     LoomError,
     NotFound,
     Overloaded,
@@ -87,8 +88,32 @@ def test_unregistered_code_falls_back_to_status_class_and_keeps_code() -> None:
 
 
 def test_unregistered_code_on_unmapped_status_stays_generic() -> None:
-    e = from_response({"detail": {"code": "LOCKED", "message": "held"}}, 423)
-    assert type(e) is LoomError and e.code == "LOCKED" and e.status == 423
+    e = from_response({"detail": {"code": "GONE", "message": "gone"}}, 410)
+    assert type(e) is LoomError and e.code == "GONE" and e.status == 410
+
+
+def test_a_locked_refusal_names_what_holds_it() -> None:
+    """Fails when a 423 is not a `Locked` a caller can catch, or drops an extra the server
+    sent: a mirrored document names the file to edit, a memory lock the refused act."""
+    detail = {
+        "code": "LOCKED",
+        "message": "m",
+        "reason": "mirrored_from_repository",
+        "repo": "github.com/acme/billing",
+        "repo_path": "docs/billing.md",
+    }
+    e = from_response({"detail": detail}, 423)
+    assert type(e) is Locked and (e.code, e.status) == ("LOCKED", 423)
+    assert (e.reason, e.repo, e.repo_path) == (
+        "mirrored_from_repository",
+        "github.com/acme/billing",
+        "docs/billing.md",
+    )
+    assert (e.protected_by, e.protected_at, e.prefix, e.refused_action) == ("", "", "", "")
+    held = from_response({"detail": {"code": "LOCKED", "refused_action": "update"}}, 423)
+    assert isinstance(held, Locked) and (held.refused_action, held.repo) == ("update", "")
+    bare = from_response({"detail": "Locked"}, 423)
+    assert type(bare) is Locked and bare.code == "LOCKED" and bare.reason == ""
 
 
 def test_detail_carries_what_the_server_said() -> None:
@@ -143,6 +168,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RESOURCE_NOT_FOUND": NotFound,
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
+    "LOCKED": Locked,
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
     "READS_LLM_FREE": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,
@@ -204,6 +230,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ADMISSION_CONTENDED": BackendUnavailable,
     "PROJECTION_BEHIND": BackendUnavailable,
     "PUBLICATION_PENDING": BackendUnavailable,
+    # decision.record's edges to its depends_on keys were not written: a 5xx
+    "DEPENDS_ON_NOT_LINKED": BackendUnavailable,
     # A retry took over the request's key: a 503 with no SDK class, mapped by status.
     "IDEMPOTENT_TAKEN_OVER": BackendUnavailable,
     # Postgres refused a statement: a 500 with no SDK class, mapped by status.
@@ -252,7 +280,7 @@ def test_a_key_still_running_is_retryable_after_its_retry_after() -> None:
 def test_category_and_retryable_come_from_the_detail() -> None:
     body = {"detail": {"code": "LOCKED", "message": "m", "category": "input", "retryable": True}}
     e = from_response(body, 423)
-    assert (e.category, e.retryable) == ("input", True)
+    assert isinstance(e, Locked) and (e.category, e.retryable) == ("input", True)
 
 
 def test_category_and_retryable_without_a_named_class() -> None:

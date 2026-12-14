@@ -68,12 +68,15 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 ERIN = "erin@example.com"
 OWNER = "owner@example.com"
-# The `waiting` counts of a namespace with no proposal, report, draft or schema check.
+# The `waiting` counts of a namespace with no proposal, report, draft, open mark or
+# schema check.
 NOTHING_ELSE = {
     "proposals_pending": 0,
     "proposals_oldest_days": 0,
     "reports_open": 0,
     "drafts_pending": 0,
+    "stale_sections": 0,
+    "stale_sections_oldest_days": 0,
     "schema_checks_failing": 0,
 }
 _COLUMNS = [
@@ -1086,11 +1089,11 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
     ), done
     brief = await _brief_of(api, main, inbox, next_week)
     assert brief["waiting"] == {
+        **NOTHING_ELSE,
         "proposals_pending": 1,
         "proposals_oldest_days": 15,
         "reports_open": 1,
         "drafts_pending": 1,
-        "schema_checks_failing": 0,
     }
     assert brief["objective"] == (
         f"Waiting in {main}: 1 item unavailable, 1 with nobody to act, "

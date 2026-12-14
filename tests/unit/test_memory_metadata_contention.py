@@ -20,6 +20,13 @@ from tests.unit.test_memory_verify import _row
 from tests.unit.test_procedure_contention import _answered
 
 
+def _one_stripe_of_each_scope(held: set[str], rows_: list[dict[str, Any]]) -> bool:
+    """`held` has exactly one refusal stripe of each scope of `rows_`."""
+    from server.memory.store import refusals
+
+    return all(len(held & set(g.slots)) == 1 for g in refusals.fence_slots(rows_))
+
+
 class Replica:
     """Two clients sharing the same versioned table, without replica lag."""
 
@@ -140,6 +147,7 @@ async def test_value_insert_cannot_enter_the_exact_check_insert_window(
     monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
 ) -> None:
     import asyncio
+    import contextvars
 
     from server.memory.store import write_fence
 
@@ -152,10 +160,12 @@ async def test_value_insert_cannot_enter_the_exact_check_insert_window(
 
     async def competing_write(keys: Any, **kw: Any):
         assert memory_insert_keeper.keys
-        # A separate task and client model another serving process. Both must
-        # take the same Keeper name even for a plain value insert.
+        # A separate task and client model another serving process, which shares no
+        # context with this one. Both must take the same Keeper name even for a plain
+        # value insert.
+        other_process = insert_memory_versions([update], ch=second)
         with pytest.raises(lease_writes.FenceUnavailableError):
-            await asyncio.create_task(insert_memory_versions([update], ch=second))
+            await asyncio.create_task(other_process, context=contextvars.Context())
         return await check(keys, **kw)
 
     monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", competing_write)
@@ -186,16 +196,16 @@ async def test_ordinary_writes_wait_for_the_current_holder(monkeypatch, memory_i
 
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 2.0)
     entered, finish, busy = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    take_all = lease_writes._take_all
+    take = lease_writes._take
 
     async def observe_contention(*args, **kw):
         try:
-            return await take_all(*args, **kw)
+            return await take(*args, **kw)
         except lease_writes.FenceUnavailableError:
             busy.set()
             raise
 
-    monkeypatch.setattr(lease_writes, "_take_all", observe_contention)
+    monkeypatch.setattr(lease_writes, "_take", observe_contention)
     source = _row()
     table = []
 
@@ -226,6 +236,59 @@ async def test_ordinary_writes_wait_for_the_current_holder(monkeypatch, memory_i
     assert not memory_insert_keeper.keys
 
 
+@pytest.mark.asyncio
+async def test_source_publication_takes_its_source_keys_write_fence(
+    memory_insert_keeper: Any,
+) -> None:
+    """Fails when a promotion on the ClickHouse authority checks its source's head under
+    its refusal stripes alone. A value write of the source key, such as a relabel to
+    `high`, holds that key's `memory_insert/` fence. The promotion takes it too, so the
+    write cannot land between the promotion's head check and its shared send, whichever
+    stripes the two take."""
+    from server.memory.store import refusals, write_fence
+
+    source = _row()
+    head = memory_repo.build_memory_version_row(source)
+    key_fence = write_fence.lease_name(rows.identity_key(head))
+    async with refusals.source_publication(Replica([head]), source, "k"):
+        held = set(memory_insert_keeper.keys)
+        assert key_fence in held and len(held) == 4
+        assert _one_stripe_of_each_scope(held, [head])
+    memory_insert_keeper.seed(key_fence, "a-value-writer")
+    with pytest.raises(lease_writes.FenceUnavailableError):
+        async with refusals.source_publication(Replica([head]), source, "k"):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_source_publication_takes_no_key_fence_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> None:
+    """Under Postgres a value writer takes no `memory_insert/` fence, and the promotion's
+    locked read of its source head orders it after them. The promotion holds its refusal
+    stripes alone when it reads that head."""
+    from server.core import pg
+    from server.memory.store import pg_memory, refusals
+
+    class HeadRead(Exception):
+        """The promotion holds its fences and reads its source's durable head."""
+
+    held: set[str] = set()
+
+    async def heads_by_keys(*args: Any, **kw: Any) -> Any:
+        held.update(memory_insert_keeper.keys)
+        raise HeadRead
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    source = _row()
+    head = memory_repo.build_memory_version_row(source)
+    with pytest.raises(HeadRead):
+        async with refusals.source_publication(Replica([head]), source, "k"):
+            pass
+    assert len(held) == 3 and _one_stripe_of_each_scope(held, [head])
+
+
 @pytest.mark.parametrize("change", [{"value": "rejected"}, {"tags": ["revised"]}])
 def test_postgres_exact_check_distinguishes_equal_version_rows(change):
     from server.memory.store import pg_memory
@@ -253,11 +316,10 @@ async def test_uncertain_insert_keeps_every_key_fenced(memory_insert_keeper: Any
 
     with pytest.raises(TimeoutError):
         await insert_memory_versions(batch, ch=LostAnswer(table))
-    from server.memory.store.refusals import fence_names
-
-    assert set(memory_insert_keeper.keys) == (
-        {write_fence.lease_name(rows.identity_key(row)) for row in batch} | set(fence_names(batch))
-    )
+    keys = {write_fence.lease_name(rows.identity_key(row)) for row in batch}
+    held = set(memory_insert_keeper.keys)
+    assert keys <= held and len(held) == len(keys) + 3
+    assert _one_stripe_of_each_scope(held, batch)
     with pytest.raises(lease_writes.FenceUnavailableError):
         await insert_memory_versions(batch[:1], ch=Replica(table))
     assert len(table) == 2
@@ -307,19 +369,30 @@ async def test_supported_batch_reaches_insert_with_live_holders(
     count, latency = (10_000, 0.06) if restore else (1000, 0.03)
     batch = [memory_repo.build_memory_version_row(source, memory_key=f"k{i}") for i in range(count)]
 
-    async def take(name, *, ttl_s, **kw):
+    async def statements(n):
+        """`n` lock statements, one after another; when the first was sent."""
         nonlocal elapsed
         started = elapsed
-        await asyncio.sleep(0)
-        elapsed = max(elapsed, started + latency)
-        read = elapsed
-        await asyncio.sleep(0)
-        elapsed = max(elapsed, read + latency)
-        lease = SimpleNamespace(
-            name=name, acquired=started, ttl=ttl_s, released=False, let_expire=lambda: None
+        for _ in range(n):
+            sent = elapsed
+            await asyncio.sleep(0)
+            elapsed = max(elapsed, sent + latency)
+        return started
+
+    def lease(name, acquired, ttl_s):
+        taken = SimpleNamespace(
+            name=name, acquired=acquired, ttl=ttl_s, released=False, let_expire=lambda: None
         )
-        held.append(lease)
-        return lease
+        held.append(taken)
+        return taken
+
+    async def take(name, *, ttl_s, **kw):
+        return lease(name, await statements(2), ttl_s)  # a read and an insert
+
+    async def take_one_of_each(groups, *, ttl_s, fixed=(), **kw):
+        # The first key fences and a stripe of each scope: one read and one insert.
+        acquired = await statements(2)
+        return [lease(name, acquired, ttl_s) for name in [*fixed, *(g.slots[0] for g in groups)]]
 
     async def release(lease):
         lease.released = True
@@ -337,7 +410,8 @@ async def test_supported_batch_reaches_insert_with_live_holders(
             await super().insert(*args, **kw)
 
     monkeypatch.setattr(lease_writes.leases, "take", take)
-    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
+    monkeypatch.setattr(lease_writes.leases, "take_one_of_each", take_one_of_each)
+    keys_one_by_one(monkeypatch)  # the further key fences' waves go to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(lease_writes.leases, "work_left", work_left)
     table = []
@@ -373,44 +447,39 @@ async def test_memory_insert_respects_its_admission_deadline(
     from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock()
-    attempts = 0
-    lease = SimpleNamespace()
+    taken: list[list[str]] = []
     release = AsyncMock()
     client = SimpleNamespace(insert=AsyncMock(), query_all=AsyncMock(return_value=[]))
 
-    async def take(*args, **kw):
-        nonlocal attempts
-        attempts += 1
-        if stage == "retry" and attempts == 1:
-            return None
+    async def take_one_of_each(groups, *, fixed=(), **kw):
+        taken.append([*fixed, *(g.slots[0] for g in groups)])
+        if stage == "retry" and len(taken) == 1:
+            return None  # raced another holder: the take holds nothing
         if stage == "take":
             clock.advance(advance)
-        return lease
+        return [SimpleNamespace(name=name) for name in taken[-1]]
 
     async def pause(delay):
         clock.advance(advance)
 
     monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(lease_writes.asyncio, "sleep", pause)
-    monkeypatch.setattr(lease_writes.leases, "take", take)
-    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
+    monkeypatch.setattr(lease_writes.leases, "take_one_of_each", take_one_of_each)
     monkeypatch.setattr(lease_writes.leases, "work_left", lambda *args: 24)
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: wait_s)
     row = memory_repo.build_memory_version_row(_row())
-    from server.memory.store import refusals
-
-    names = {write_fence.lease_name(rows.identity_key(row)), *refusals.fence_names([row])}
-    count = len(names)
-    assert count > 1  # Key and consent admission share this deadline.
     if admitted:
         await insert_memory_versions([row], ch=client)
     else:
         with pytest.raises(lease_writes.FenceUnavailableError):
             await insert_memory_versions([row], ch=client)
     assert client.insert.await_count == int(admitted)
-    assert attempts == count * (2 if stage == "retry" and admitted else 1)
-    expected_releases = count if stage == "take" else count - 1 + (count if admitted else 0)
+    # Key and consent admission share this deadline: one take holds the key fence and a
+    # stripe of each refusal scope.
+    assert taken[0][0] == write_fence.lease_name(rows.identity_key(row)) and len(taken[0]) == 4
+    assert len(taken) == (2 if stage == "retry" and admitted else 1)
+    expected_releases = 4 if stage == "take" or admitted else 0
     assert release.await_count == expected_releases
 
 

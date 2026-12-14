@@ -85,15 +85,34 @@ _CODE_LINKS = (
 )
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
-_LIVING_DOCUMENTS = (
+# A namespace's anchor rules go with it; a user erasure rewrites the rules rows, then
+# the repository documents options, that name the user. The edges naming an erased
+# document are scrubbed first (a rewrite), so the stub counts no edge left in scope and
+# only the reverse rows are deleted: a user's by key and by owner, a namespace's by its
+# documents and its targets.
+_LIVING_TABLES = (
+    (L, "loom.document_parses"),
+    (L, "loom.document_anchors"),
+    (L, "loom.document_open_marks"),
+    (L, "loom.document_marks"),
+    (L, "loom.document_mark_events"),
+)
+_LINKS_SCRUB = ("OTHER", "INSERT")
+_LINK_TARGETS = (L, "loom.document_link_targets")
+_LIVING_DOCUMENTS_USER = (
     "living_documents.delete",
     (
-        (L, "loom.document_parses"),
-        (L, "loom.document_anchors"),
-        (L, "loom.document_open_marks"),
-        (L, "loom.document_marks"),
-        (L, "loom.document_mark_events"),
+        *_LIVING_TABLES,
+        _LINKS_SCRUB,
+        _LINK_TARGETS,
+        _LINK_TARGETS,
+        ("OTHER", "INSERT"),
+        ("OTHER", "INSERT"),
     ),
+)
+_LIVING_DOCUMENTS_NS = (
+    "living_documents.delete",
+    (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
 )
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
@@ -127,6 +146,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
+    ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -200,7 +220,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
-    _LIVING_DOCUMENTS,
+    _LIVING_DOCUMENTS_NS,
     (
         "conversations.tombstone",
         (
@@ -354,6 +374,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_vectors.delete", ((L, "loom.entity_vectors"), (L, "loom.entity_vectors"))),
+    ("entity_names.prune", ()),  # the stub's link tables hold no names
     (
         "graph_links.delete",
         (
@@ -453,7 +474,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
-    _LIVING_DOCUMENTS,
+    _LIVING_DOCUMENTS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (
@@ -464,6 +485,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom._migration_lock"),
         ),
     ),
+    ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
     (
         "tasks.reminder_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),

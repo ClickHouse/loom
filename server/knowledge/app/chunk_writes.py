@@ -74,7 +74,8 @@ async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
         if not namespaces:
             continue
         index_rows += vector_index.index_rows(
-            (cast("dict[str, Any]", r) for r in rows if r["org"] == org),
+            # A hidden chunk takes no index row (`vector_index._INDEXABLE`).
+            (cast("dict[str, Any]", r) for r in rows if r["org"] == org and not r.get("hidden")),
             namespaces=namespaces,
             model=get_embedder().model_name,
             width=await index_state.index_width(DOCUMENT_INDEX, org),
@@ -95,12 +96,18 @@ async def copy_revision(
     to_namespace: str,
     to_version: int,
     to_revision: int,
+    flags: chunks_repo.ChunkFlags | None = None,
 ) -> bool:
-    """A move's copy of a document's chunks into `to_namespace`
-    (`chunks.copy_revision`), its index rows first when that namespace's method is
-    `hnsw`. Whether every chunk landed."""
+    """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
+    re-flagged with `flags` (`chunks.copy_revision`), its index rows first when that
+    namespace's method is `hnsw`. Whether every chunk landed."""
     width = await _width_of_index(org, to_namespace)
     if width:
+        shown = (
+            None
+            if flags is None
+            else [i for i, h in zip(flags.idx, flags.hidden, strict=True) if not h]
+        )
         async with _index_write(to_namespace):
             await vector_index_repo.copy_revision_rows(
                 org,
@@ -112,6 +119,7 @@ async def copy_revision(
                 to_version=to_version,
                 model=get_embedder().model_name,
                 dim=width,
+                shown=shown,
             )
     from server.identity.app import retention_stamp
 
@@ -126,6 +134,7 @@ async def copy_revision(
         to_version=to_version,
         to_revision=to_revision,
         stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
+        flags=flags,
     )
 
 

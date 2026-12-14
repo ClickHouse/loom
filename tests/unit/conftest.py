@@ -228,6 +228,38 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     documents.page_documents = before
 
 
+@pytest.fixture(autouse=True)
+def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A read that serves memory rows reads the watched edges out of their keys for
+    upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
+    `memory.backlinks` read the namespace's or a key's (`upstream_worklist`). The unit
+    fakes hold no edges, so each read finds none unless a test is marked `upstream_edges`
+    and answers it. No `monkeypatch`, as above."""
+    from server.memory.store import operator_edges
+
+    names = ("counted_edges", "edges_into", "counted_edge_window", "window_end", "any_counted_edge")
+    before = {name: getattr(operator_edges, name) for name in names}
+    if not request.node.get_closest_marker("upstream_edges"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+        async def _no_window(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _no_edge(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
+        operator_edges.counted_edges = _none  # type: ignore[assignment]
+        operator_edges.edges_into = _none  # type: ignore[assignment]
+        operator_edges.counted_edge_window = _none  # type: ignore[assignment]
+        operator_edges.window_end = _no_window  # type: ignore[assignment]
+        operator_edges.any_counted_edge = _no_edge  # type: ignore[assignment]
+    yield
+    for name, read in before.items():
+        setattr(operator_edges, name, read)
+
+
 class RequestMarkers:
     """The request markers of document sources, in memory: the latest value per (org,
     namespace, source name), with every read and write in order."""
@@ -544,6 +576,8 @@ _SHARED_THREAD_PREFIXES = (
     "loom-object-store",
     "loom-blacklist",
     "loom-overlay-parse",
+    "loom-rename-parse",
+    "loom-rename-pass",
     "loom-mail",
 )
 _THREAD_JOIN_SECONDS = 2.0
@@ -1014,13 +1048,20 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document write records its sections and anchors once its row is in
     (`document_effects.after_publish_many`; a move and a restore first carry them,
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
-    `knowledge.list` read them back (`anchor_views.read`, `document_parses.page_parses`).
-    Unit fakes of the document store hold none of them, so writes record nothing and reads
-    find none unless a test is marked `document_anchors`."""
+    `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
+    `document_parses.page_parses`), and a list row or a get of a deleted address its
+    replacer (`links_read.replacers`). Unit fakes of the document store hold none of them,
+    so writes record nothing and reads find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
-    from server.knowledge.app import anchor_views, anchoring, document_effects
+    from server.knowledge.app import (
+        anchor_views,
+        anchoring,
+        document_effects,
+        document_reads,
+        links_read,
+    )
     from server.knowledge.app.anchoring import AnchorOutcome
     from server.knowledge.store import document_parses
 
@@ -1036,25 +1077,37 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _carried(*_a: object, **_k: object) -> None:
         return None
 
+    async def _unmarked(*_a: object, **_k: object) -> list[object]:
+        return []
+
+    async def _unreplaced(*_a: object, **_k: object) -> dict[tuple[str, str], object]:
+        return {}
+
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
+        document_reads._outline_marks,
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
+        links_read.replacers,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
+    document_reads._outline_marks = _unmarked  # type: ignore[assignment]
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
+    links_read.replacers = _unreplaced  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
         anchor_views.read,
+        document_reads._outline_marks,
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
+        links_read.replacers,
     ) = original  # type: ignore[assignment]
 
 
@@ -1759,6 +1812,21 @@ def _vector_read_state_not_probed() -> Iterator[None]:
     patch_parts.reset()
 
 
+@pytest.fixture
+def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A deployment with the codes switch on whose replicas know the codes setting, so a
+    read of a coded table is codes first. The table readings start empty
+    (`_vector_read_state_not_probed`); a test that wants a patch part or a plain column
+    sets that reading."""
+    from server.core.vectors import quantized_setting
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    quantized_setting.set_quantized_codes_supported(True)
+    yield
+    quantized_setting.set_quantized_codes_supported(None)
+
+
 @pytest.fixture(autouse=True)
 def _revocation_snapshot_loaded() -> Iterator[None]:
     """A unit test models a booted process: the revocation snapshot, the
@@ -1962,4 +2030,6 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
+    # A forget's ordered take refuses a zero wait; uncontended it never waits.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
     return keeper

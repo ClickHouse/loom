@@ -243,7 +243,7 @@ vi.mock("../../../api", async (importOriginal) => {
   };
 });
 vi.mock("../../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
-import { getRevisionRuns, namespaceWorklist } from "../../../api";
+import { getRevisionRuns, listMine, namespaceWorklist } from "../../../api";
 import { listCorrections } from "../../../api/corrections";
 import { ServedRevisions } from "../../../flows/ServedRevisions";
 
@@ -324,6 +324,69 @@ const section = (card: HTMLElement, heading: string) =>
 
 const rowsOf = (card: HTMLElement, heading: string) => within(section(card, heading)).getAllByRole("listitem");
 
+/** The line under a kind's rows that says how many of it show; null for a kind shown whole. */
+const cutLine = (card: HTMLElement, heading: string) =>
+  section(card, heading).querySelector<HTMLElement>("[data-cut] [role=status]");
+
+/** The card's block of notes, by its lead-in; null for an answer that carries none. */
+const MISSING = "Part of this answer is missing:";
+const notesOf = (root: HTMLElement) => within(root).queryByText(MISSING)?.closest<HTMLElement>("[role=status]") ?? null;
+
+const UNREAD_NOTE = "namespace.worklist: kind_unavailable (review)";
+const RUNS_NOTE = "namespace.worklist: runs_unavailable";
+const DISPUTES_NOTE = "memory.definitions.disputes: reports_unread (TimeoutError)";
+
+/** `n` conflicts, each under its own key, from the `from`th. */
+const conflicts = (n: number, from = 0, over: Partial<WorklistItem> = {}): WorklistItem[] =>
+  Array.from({ length: n }, (_, i) =>
+    item({ memory_id: `c${from + i}`, memory_key: `deploy/window-${from + i}`, ...over }),
+  );
+
+/** The card's first answer for a kind that holds more than it lists: ten conflicts of
+ *  `total`, and the one proposal. */
+const cut = (total = 12, over: Partial<NamespaceWorklist> = {}): NamespaceWorklist => ({
+  ...WORKLIST,
+  kinds: [
+    kind("conflict", total, { truncated: true, reason: "The row contradicts another live row." }),
+    WORKLIST.kinds[1],
+  ],
+  items: [...conflicts(10), WORKLIST.items[2]],
+  ...over,
+});
+
+/** The answer to List all: every kind is counted, and only the conflicts are listed. */
+const whole = (
+  items: WorklistItem[],
+  kindOver: Partial<WorklistKind> = {},
+  over: Partial<NamespaceWorklist> = {},
+): NamespaceWorklist => ({
+  ...WORKLIST,
+  kinds: [
+    kind("conflict", items.length, { reason: "The row contradicts another live row.", ...kindOver }),
+    WORKLIST.kinds[1],
+  ],
+  items,
+  ...over,
+});
+
+/** The keys of a kind's rows, in the order drawn. */
+const keysOf = (card: HTMLElement, heading: string) =>
+  rowsOf(card, heading).map((li) => li.querySelector(".font-mono")?.textContent);
+
+const listAll = (card: HTMLElement, name = "List all: Conflicts") =>
+  within(section(card, "Conflicts")).getByRole("button", { name });
+
+/** A stored conversation whose one turn is a worklist card read with `data`. */
+function restore(data: NamespaceWorklist) {
+  const stored = storedCard({ op: "namespace.worklist", args: {}, data, readAt: 1 });
+  expect(stored.data).toEqual(data);
+  const turn: Turn = { id: "w1", question: STARTER, answer: "", state: "card", card: stored, at: 1 };
+  useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+}
+
+const NARROWED = "Your token is limited to one user or session; the worklist needs a token for the whole namespace.";
+const ROLE_LOADING = "Your role on this namespace is still loading.";
+
 // A signed-in token with these claims; the page reads its scope from them, unverified.
 const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
 const token = (claims: object) => `${b64({ alg: "HS256" })}.${b64({ sub: "ada", ...claims })}.sig`;
@@ -353,8 +416,11 @@ describe("Assistant: the worklist card", () => {
 
   it("lists each kind with its reason and its count", async () => {
     const card = await openWorklist();
-    // The read carries the panel's org and namespace and the op's defaults: no window, no limit.
+    // The read carries the panel's org and namespace and the op's defaults: no window, no
+    // limit and no kinds.
     expect(vi.mocked(namespaceWorklist).mock.calls[0][0]).toEqual({ org: "dev", namespace: "team-alerts" });
+    expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).not.toHaveProperty("limit");
+    expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).not.toHaveProperty("kinds");
     expect(within(card).getByRole("heading", { name: "Worklist" })).toBeInTheDocument();
 
     // A kind with waiting rows is a section, in the answer's order; an empty one is not drawn.
@@ -364,14 +430,18 @@ describe("Assistant: the worklist card", () => {
     expect(headings).toEqual(["Conflicts", "Proposals"]);
     expect(within(card).queryByRole("heading", { name: "Stale verifications" })).toBeNull();
 
-    // More rows wait than are listed: the heading says how many of them show.
+    // More rows wait than are listed: the heading counts all of them, and the line under
+    // the rows says how many show, beside the control that reads the rest.
     const conflicts = section(card, "Conflicts");
-    expect(conflicts).toHaveTextContent("2 of 12 listed");
+    expect(conflicts).toHaveTextContent("12 conflicts");
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 2 of 12$/);
+    expect(within(conflicts).getByRole("button", { name: "List all: Conflicts" })).toHaveTextContent(/^List all$/);
     expect(conflicts).toHaveTextContent("The row contradicts another live row.");
     expect(rowsOf(card, "Conflicts")).toHaveLength(2);
     const proposals = section(card, "Proposals");
     expect(proposals).toHaveTextContent("1 proposals");
-    expect(proposals).not.toHaveTextContent("listed");
+    expect(proposals).not.toHaveTextContent(/listed|Showing/);
+    expect(within(proposals).queryByRole("button", { name: /^List all/ })).toBeNull();
     expect(proposals).toHaveTextContent("The row was written as a proposal.");
 
     // A served key says how often and by how many; an unserved one says so.
@@ -665,12 +735,21 @@ describe("Assistant: the worklist card", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     // A memory and a document that share a key, an agent and a state.
     const same = { target_key: "glossary/sla", label: "glossary/sla", ref: "", agent: "-" };
+    // One row resting on two changed upstreams, and on one of them by two relations.
+    const rests = { kind: "upstream_changed", target_kind: "memory", target_key: "decisions/db", ref: "m-1" };
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("audit_note", 2)],
-      entries: [entry({ ...same, target_kind: "memory" }), entry({ ...same, target_kind: "document" })],
+      kinds: [...WORKLIST.kinds, kind("audit_note", 2), kind("upstream_changed", 3)],
+      entries: [
+        entry({ ...same, target_kind: "memory" }),
+        entry({ ...same, target_kind: "document" }),
+        entry({ ...rests, upstream: { key: "assumption/pg", relation: "depends_on" } }),
+        entry({ ...rests, upstream: { key: "assumption/pg", relation: "derived_from" } }),
+        entry({ ...rests, upstream: { key: "assumption/cache", relation: "depends_on" } }),
+      ],
     });
     expect(rowsOf(card, "Audit note")).toHaveLength(2);
+    expect(rowsOf(card, "Upstream changed")).toHaveLength(3);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
     expect(duplicates).toEqual([]);
@@ -744,7 +823,8 @@ describe("Assistant: the worklist card", () => {
       kinds: [...WORKLIST.kinds, { ...capped, truncated: true }],
       entries: [entry(), entry({ ref: "r-2" })],
     });
-    expect(section(cut, "Audit note")).toHaveTextContent("2 of at least 40 listed");
+    expect(cutLine(cut, "Audit note")).toHaveTextContent(/^Showing 2 of at least 40$/);
+    expect(section(cut, "Audit note")).not.toHaveTextContent("40 audit note");
   });
 
   it("shows five rows of a kind and the rest on request", async () => {
@@ -788,7 +868,7 @@ describe("Assistant: the worklist card", () => {
       .getAllByRole("heading", { level: 4 })
       .map((h) => h.textContent);
     expect(headings).toEqual(["Conflicts", "Proposals"]);
-    expect(section(card, "Conflicts")).toHaveTextContent("2 of 12 listed");
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 2 of 12$/);
     expect(section(card, "Proposals")).toHaveTextContent("1 proposals");
     expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Recalled 12× by 3 agents in the last 30 days");
     expect(card).toHaveTextContent(CLOSING);
@@ -876,6 +956,49 @@ describe("Assistant: the worklist card", () => {
       query: { tab: "stewardship", target_kind: "document", target_key: "runbooks/failover.md", target_agent: "-" },
     });
     expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("opens a possibly stale section's document in the Library at its callout", async () => {
+    const openDocument = vi.fn();
+    useStore.setState({ openDocument });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("stale_section", 2, { settle_op: "knowledge.update_metadata", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "stale_section",
+          target_kind: "document",
+          target_key: "docs/setup.md",
+          agent: "-",
+          ref: "m-cfg",
+          revision: null,
+          state: "missing",
+          label: "Setup > Config",
+        }),
+        entry({
+          kind: "stale_section",
+          target_kind: "document",
+          target_key: "docs/run.md",
+          agent: "-",
+          ref: "m-doc",
+          revision: null,
+          state: "changed",
+          label: "(whole document)",
+        }),
+      ],
+    });
+    const [config, whole] = rowsOf(card, "Possibly stale sections");
+    expect(config).toHaveTextContent("docs/setup.md");
+    expect(config).toHaveTextContent("Missing · waiting since");
+    expect(whole).toHaveTextContent("Changed · waiting since");
+    await userEvent.click(
+      within(config).getByRole("button", { name: "Open Setup > Config of docs/setup.md in the Library" }),
+    );
+    expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", { mark: "m-cfg" });
     expect(await axeViolations(card)).toEqual([]);
   });
 
@@ -1626,6 +1749,312 @@ describe("Assistant: the worklist card", () => {
     expect(card.error).toBe(reason);
     expect(card.data).toBeUndefined();
     expect(card.busy).toBe(false);
+  });
+
+  // Fails when a note of the answer is not drawn, is reworded, sits under a section, or
+  // when a stored card reads again to show it.
+  it("shows the answer's notes under the heading", async () => {
+    const answer = { ...WORKLIST, degraded: [RUNS_NOTE, DISPUTES_NOTE] };
+    const card = await openWorklist(answer);
+    const notes = notesOf(card) as HTMLElement;
+    expect(
+      within(notes)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([RUNS_NOTE, DISPUTES_NOTE]);
+    // Under the card's heading, above the first section.
+    const heading = within(card).getByRole("heading", { name: "Worklist" });
+    expect(heading.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notes.compareDocumentPosition(section(card, "Conflicts")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(card)).toEqual([]);
+    cleanup();
+    resetInsights();
+    vi.clearAllMocks();
+
+    // A card restored from a stored turn shows the notes it was read with, and reads nothing.
+    restore(answer);
+    render(<InsightsHarness />);
+    const restored = await screen.findByTestId("assistant-card");
+    expect(within(notesOf(restored) as HTMLElement).getByText(DISPUTES_NOTE)).toBeInTheDocument();
+    expect(namespaceWorklist).not.toHaveBeenCalled();
+    cleanup();
+    resetInsights();
+
+    // An answer without the key draws no block.
+    const whole = await openWorklist();
+    expect(notesOf(whole)).toBeNull();
+    expect(whole).not.toHaveTextContent(MISSING);
+  });
+
+  // Fails when a kind whose read failed shows as an empty list, or offers List all.
+  it("a kind that could not be read is never an empty list", async () => {
+    const answer = {
+      ...WORKLIST,
+      kinds: WORKLIST.kinds.map((k) => ({ ...k, total: 0, truncated: false })),
+      items: [],
+      not_listed: [unread("review")],
+      degraded: [UNREAD_NOTE],
+    };
+    const card = await openWorklist(answer);
+    expect(within(notesOf(card) as HTMLElement).getByText(UNREAD_NOTE)).toBeInTheDocument();
+    expect(within(card).getByText("Nothing waits in the kinds you can list.")).toHaveAttribute("role", "status");
+    expect(within(card).getByText("Reviews: could not be read.")).toBeInTheDocument();
+    expect(card).not.toHaveTextContent("Nothing waits for a decision in this namespace.");
+    expect(within(card).queryByRole("heading", { name: "Reviews" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^(List all|Retry)/ })).toBeNull();
+    // The unread kind already says so: the live line is the one for an answer without notes.
+    expect(cardLine("namespace.worklist", answer)).toBe(
+      "Worklist: nothing waiting in the kinds you can list; some kinds could not be read.",
+    );
+  });
+
+  // Fails when an answer that lists nothing and carries a note reads as an empty namespace.
+  it("says nothing waits in what was read when a note stands alone", async () => {
+    const answer = {
+      ...WORKLIST,
+      kinds: WORKLIST.kinds.map((k) => ({ ...k, total: 0, truncated: false })),
+      items: [],
+      degraded: [DISPUTES_NOTE],
+    };
+    const card = await openWorklist(answer);
+    expect(within(notesOf(card) as HTMLElement).getByText(DISPUTES_NOTE)).toBeInTheDocument();
+    expect(within(card).getByText("Nothing waits in what was read.")).toHaveAttribute("role", "status");
+    expect(card).not.toHaveTextContent("Nothing waits for a decision in this namespace.");
+    expect(cardLine("namespace.worklist", answer)).toBe("Worklist: nothing waiting; part of the answer is missing.");
+  });
+
+  // Fails when the live line of an answer with a note is the line of a complete one, or
+  // says twice that something is missing.
+  it("the live line says part of the answer is missing once", () => {
+    expect(cardLine("namespace.worklist", { ...WORKLIST, degraded: [RUNS_NOTE, DISPUTES_NOTE] })).toBe(
+      "Worklist: 13 waiting; part of the answer is missing.",
+    );
+    // With a kind that could not be read the line is the one that names the cause.
+    expect(
+      cardLine("namespace.worklist", { ...WORKLIST, not_listed: [unread("review")], degraded: [UNREAD_NOTE] }),
+    ).toBe("Worklist: 13 waiting; some kinds could not be read.");
+    expect(
+      cardLine("namespace.worklist", { ...WORKLIST, not_listed: [withheld("review")], degraded: [RUNS_NOTE] }),
+    ).toBe("Worklist: 13 waiting; some kinds are not shown to your role; part of the answer is missing.");
+    // An empty list of notes, or a field that is not a list, is an answer without notes.
+    expect(cardLine("namespace.worklist", { ...WORKLIST, degraded: [] })).toBe("Worklist: 13 waiting.");
+    expect(cardLine("namespace.worklist", { ...WORKLIST, degraded: "runs" })).toBe("Worklist: 13 waiting.");
+  });
+
+  // Fails when the press reads another scope, another kind or the default limit, sends
+  // twice, drops the focus, keeps a row of the first answer, or stores the long list.
+  it("List all reads the kind again and replaces its rows", async () => {
+    const first = cut();
+    const card = await openWorklist(first);
+    expect(keysOf(card, "Conflicts")).toEqual(conflicts(5).map((c) => c.memory_key));
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 5 of 12$/);
+    // List all is the one control that reaches the rest.
+    expect(within(section(card, "Conflicts")).queryByRole("button", { name: /^Show the other/ })).toBeNull();
+    const proposals = section(card, "Proposals").textContent;
+
+    let land: (answer: NamespaceWorklist) => void = () => {};
+    vi.mocked(namespaceWorklist).mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
+    const button = listAll(card);
+    await userEvent.click(button);
+    expect(namespaceWorklist).toHaveBeenCalledTimes(2);
+    const [scope, opts] = vi.mocked(namespaceWorklist).mock.calls[1];
+    expect(scope).toEqual({ org: "dev", namespace: "team-alerts" });
+    expect(opts).toEqual({ kinds: ["conflict"], limit: 100, signal: expect.any(AbortSignal) });
+    // While the read is held the button is busy, keeps the focus and takes no second press.
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    expect(namespaceWorklist).toHaveBeenCalledTimes(2);
+    expect(rowsOf(card, "Conflicts")).toHaveLength(5);
+
+    // The answer's own order: the two rows the card had not read come sixth and seventh.
+    const twelve = [...conflicts(5), ...conflicts(2, 10), ...conflicts(5, 5)];
+    await act(async () => land(whole(twelve)));
+    expect(keysOf(card, "Conflicts")).toEqual(twelve.map((c) => c.memory_key));
+    expect(cutLine(card, "Conflicts")).toBeNull();
+    expect(
+      within(section(card, "Conflicts")).queryByRole("button", { name: /^(List all|Retry|Show the other)/ }),
+    ).toBeNull();
+    expect(section(card, "Conflicts")).toHaveTextContent("12 conflicts");
+    // The pressed button left: the focus is on the first row the read added.
+    expect(
+      within(rowsOf(card, "Conflicts")[5]).getByRole("button", { name: "Open memory deploy/window-10" }),
+    ).toHaveFocus();
+    // The other sections and the card's stored answer are the first read's.
+    expect(section(card, "Proposals").textContent).toBe(proposals);
+    expect((useChat.getState().turns[0].card as TurnCard).data).toEqual(first);
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a row of the second answer is drawn with a field of the first, or when a
+  // note the card already shows is said again.
+  it("rows of the second read use the second answer", async () => {
+    const recorded = { served_total: 240, runs_evidence: "recorded", graded_covers: GRADED_COVERS };
+    const first = cut(12, {
+      ...recorded,
+      items: [...conflicts(10, 0, { runs: 0 }), WORKLIST.items[2]],
+      degraded: [DISPUTES_NOTE],
+    });
+    const card = await openWorklist(first);
+    expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("no run");
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce(
+      whole(
+        conflicts(12, 0, UNREAD),
+        {},
+        { ...recorded, runs_evidence: "unavailable", window_days: 7, degraded: [DISPUTES_NOTE, RUNS_NOTE] },
+      ),
+    );
+    await userEvent.click(listAll(card));
+    // The section holds a list of notes too: its rows are the items of the list it names.
+    const listed = () =>
+      within(within(section(card, "Conflicts")).getByRole("list", { name: "Conflicts" })).getAllByRole("listitem");
+    await waitFor(() => expect(listed()).toHaveLength(12));
+    for (const li of listed()) {
+      expect(li).toHaveTextContent("runs: not available");
+      expect(li).toHaveTextContent("in the last 7 days");
+    }
+    // The section says what its own answer left out, under its reason and above its rows.
+    const notes = notesOf(section(card, "Conflicts")) as HTMLElement;
+    expect(
+      within(notes)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([RUNS_NOTE]);
+    expect(notes.compareDocumentPosition(listed()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(card).getAllByText(DISPUTES_NOTE)).toHaveLength(1);
+    // The other section keeps the first answer's window.
+    expect(rowsOf(card, "Proposals")[0]).toHaveTextContent("No agent read in the last 30 days");
+  });
+
+  // Fails when a kind listed at the op's largest limit still offers a read that cannot
+  // reach the rest, or reads as listed whole. A kind whose read stopped at a scan cap says
+  // its total as a floor.
+  it.each([
+    ["", false, "250"],
+    [", as a floor for a capped kind", true, "at least 250"],
+  ])(
+    "says when a hundred are listed and more wait%s",
+    async (_form, capped, total) => {
+      const card = await openWorklist(cut(250));
+      expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 5 of 250$/);
+      vi.mocked(namespaceWorklist).mockResolvedValueOnce(
+        whole(conflicts(100), { total: 250, truncated: true, capped }),
+      );
+      await userEvent.click(listAll(card));
+      // A hundred rows are counted by their attribute: a query by role computes every node's.
+      const rows = () => section(card, "Conflicts").querySelectorAll<HTMLElement>("li[data-row]");
+      await waitFor(() => expect(rows()).toHaveLength(100));
+      expect(cutLine(card, "Conflicts")?.textContent).toBe(
+        `Showing the first 100 of ${total}. Settle these to list the rest.`,
+      );
+      expect(section(card, "Conflicts").querySelector("[data-cut] button")).toBeNull();
+      if (capped) expect(section(card, "Conflicts")).toHaveTextContent("at least 250");
+      else expect(section(card, "Conflicts")).toHaveTextContent("250 conflicts");
+      // The button left with the focus on it: the first row the read added takes it.
+      expect(rows()[5]).toContainElement(document.activeElement as HTMLElement);
+      expect(document.activeElement).toHaveAttribute("aria-label", "Open memory deploy/window-5");
+      // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
+    },
+    20_000,
+  );
+
+  // Fails when a failed read empties the section, replaces a row, hides the rows the card
+  // read, drops the focus, or leaves no way to try again.
+  it.each<[string, () => Promise<NamespaceWorklist>]>([
+    ["is rejected", () => Promise.reject(new ApiError({ status: 404, code: "UNKNOWN_OP" }))],
+    [
+      "names the kind as not read",
+      async () => ({ ...whole([]), kinds: [WORKLIST.kinds[1]], not_listed: [unread("conflict")] }),
+    ],
+    ["holds no entry of the kind", async () => ({ ...whole(conflicts(12)), kinds: [WORKLIST.kinds[1]] })],
+  ])("a failed List all keeps the rows and offers Retry: the read %s", async (_how, answered) => {
+    const card = await openWorklist(cut());
+    vi.mocked(namespaceWorklist).mockImplementationOnce(answered);
+    await userEvent.click(listAll(card));
+    const retry = await within(section(card, "Conflicts")).findByRole("button", { name: "Retry: Conflicts" });
+    expect(retry).toHaveTextContent(/^Retry$/);
+    // Nothing else reaches rows six to ten: every row the card read is drawn.
+    expect(keysOf(card, "Conflicts")).toEqual(conflicts(10).map((c) => c.memory_key));
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 10 of 12\. The rest could not be read\.$/);
+    expect(section(card, "Conflicts")).toHaveTextContent("12 conflicts");
+    // The button never left, so it keeps the focus.
+    expect(retry).toHaveFocus();
+    expect(within(card).queryByRole("alert")).toBeNull();
+
+    // Retry sends the same request, and its answer replaces the rows.
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce(whole(conflicts(12)));
+    await userEvent.click(retry);
+    await waitFor(() => expect(rowsOf(card, "Conflicts")).toHaveLength(12));
+    const calls = vi.mocked(namespaceWorklist).mock.calls;
+    expect(calls).toHaveLength(3);
+    expect(calls[2][0]).toEqual(calls[1][0]);
+    expect(calls[2][1]).toEqual({ kinds: ["conflict"], limit: 100, signal: expect.any(AbortSignal) });
+    expect(cutLine(card, "Conflicts")).toBeNull();
+    expect(within(section(card, "Conflicts")).queryByRole("button", { name: /^(List all|Retry)/ })).toBeNull();
+    expect(
+      within(rowsOf(card, "Conflicts")[10]).getByRole("button", { name: "Open memory deploy/window-10" }),
+    ).toHaveFocus();
+  });
+
+  // Fails when a person who cannot read the rest sees five of the ten rows the card holds,
+  // loses the control, or is not told why it does nothing.
+  it("a blocked read shows every row read and List all with its reason", async () => {
+    localStorage.setItem("loom_token_v1", token({ read_user_id: "ada" }));
+    restore(cut());
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    await waitFor(() => expect(rowsOf(card, "Conflicts")).toHaveLength(10));
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 10 of 12$/);
+    const button = listAll(card);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(NARROWED);
+    await userEvent.click(button);
+    expect(namespaceWorklist).not.toHaveBeenCalled();
+    expect(rowsOf(card, "Conflicts")).toHaveLength(10);
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a card restored at page load draws every row while the role is read and
+  // folds back to five when it lands.
+  it("while the role loads the fold stays", async () => {
+    let answer: (rows: MyNamespaceEntry[]) => void = () => {};
+    vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    useStore.setState({ myNamespaces: null });
+    restore(cut());
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    const button = listAll(card);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(ROLE_LOADING);
+    expect(rowsOf(card, "Conflicts")).toHaveLength(5);
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 5 of 12$/);
+
+    await act(async () => answer([row("team-alerts", "admin")]));
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    expect(rowsOf(card, "Conflicts")).toHaveLength(5);
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 5 of 12$/);
+  });
+
+  // Fails when an answer that lands after the card was read again draws its rows over
+  // the new read's, or when the stopped request is left running.
+  it("a List all in flight when the card is read again draws nothing", async () => {
+    const card = await openWorklist(cut());
+    let land: (answer: NamespaceWorklist) => void = () => {};
+    vi.mocked(namespaceWorklist).mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
+    await userEvent.click(listAll(card));
+    expect(namespaceWorklist).toHaveBeenCalledTimes(2);
+    const signal = vi.mocked(namespaceWorklist).mock.calls[1][1]?.signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce(cut());
+    await userEvent.click(within(card).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(namespaceWorklist).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(listAll(card)).not.toHaveAttribute("aria-busy"));
+    expect(signal.aborted).toBe(true);
+    await act(async () => land(whole(conflicts(12))));
+    expect(rowsOf(card, "Conflicts")).toHaveLength(5);
+    expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 5 of 12$/);
+    expect(listAll(card)).not.toHaveAttribute("aria-busy");
   });
 
   // The drawer's read rejects after the link is used. Fails when the card's rows are gone

@@ -402,7 +402,11 @@ same command imports a Claude or ChatGPT `.zip` export, and the sessions Claude 
 Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor (the
 IDE and cursor-agent) keep on this machine with the times they recorded, leaving out the
 turns a person kept off the record. A session import lists what it would send unless
-given `--apply`, and `--undo <batch>` removes what one run wrote.
+given `--apply`, and `--undo <batch>` removes what one run wrote. It skips a Claude Code
+or Codex session the plugin already recorded in the namespace. With `--extract` it also
+queues extraction of Claude Code, Codex and Cursor sessions in the plugins' windows, the
+memories stored with `source_class` `imported`, on a server with
+`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` on.
 Logging has to be on or the turns are not stored. The steps, the re-run that skips
 stored turns, and the 30-day thread list are in
 [import chat history](../guides/import-chat-history.md).
@@ -463,6 +467,12 @@ the same way; decisions, dead ends and done items accumulate. Every revision is 
 `loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
 repeats the previous save's session and `event_cursor` is a retry and writes nothing;
 `if_revision` refuses a save (409) when the stored revision is another one.
+
+**A run's summary.** A save that names a `run_id` adds the done items and dead ends it
+added to the brief to that run's change summary, unless `run.complete` sent the summary
+([change summary and requirements](runs.md#change-summary-and-requirements)). Over MCP
+the session's own run is never stamped into a save, so a save that names no run fills
+none.
 
 **Restoring is the person's choice.** The coding plugins save briefs at compaction and
 session end with zero model tokens on the client, and the session-start primer names

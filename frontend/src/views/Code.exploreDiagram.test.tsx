@@ -25,6 +25,17 @@ vi.mock("../api", async (importOriginal) => {
     codeDiagram: (...a: unknown[]) => codeDiagram(...a),
   };
 });
+// The symbol panel's Docs covering section reads too: no section covers it here.
+vi.mock("../api/knowledgeCovering", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/knowledgeCovering")>()),
+  knowledgeCovering: async () => ({
+    repo: "",
+    code_namespace: "",
+    rows: [],
+    total: 0,
+    checked: { state: "checked", reason: "", note: "" },
+  }),
+}));
 
 // jsdom has no ClipboardItem: this one keeps what it was given, as the browser's would.
 class FakeClipboardItem {

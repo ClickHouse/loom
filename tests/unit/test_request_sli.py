@@ -1343,6 +1343,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A session's turns are served either way; this picks whether its `deletable`
         # flag is set.
         ("server/knowledge/app/conversations.py", "deletable_sessions", never),
+        # A document's anchors are stored and served either way; this picks whether a
+        # repository's code is read for them (`knowledge: code_reader_unverified`).
+        ("server/knowledge/app/code_readers.py", "reads", never),
         # A namespace's user-correction totals are answered either way; this picks whether
         # every author's events are listed with them.
         ("server/memory/app/user_corrections_ops.py", "_shown", never),
@@ -1354,8 +1357,19 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
+        ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
         # (the report queue's role, which decides whose reports are listed)
         ("server/knowledge/app/reports.py", "_administers", never),
+        # A repository's documents-off notice is answered either way; this picks whether
+        # it says the caller may turn the documents on.
+        ("server/knowledge/app/covering.py", "_repository_documents", never),
+        # The namespaces that hold a mark in a repository, with no token: no grant is read,
+        # so no refusal is unverified. A token's check goes through `CachedGate`.
+        ("server/knowledge/app/marks_read.py", "_reach", never),
+        # A linked document a read names is served either way; this picks whether its
+        # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
+        # and a write field's check answers a retryable 503 (`verified`).
+        ("server/knowledge/app/link_targets.py", "_reach", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),

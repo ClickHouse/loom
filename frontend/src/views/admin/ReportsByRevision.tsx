@@ -40,7 +40,7 @@ export interface ReportsByRevisionProps {
   org: string;
   namespace: string;
   /** The filters in force in the list: the fold counts what the list would show. */
-  filters: Pick<ReportFilters, "states" | "kinds" | "targetKey" | "assignedToMe">;
+  filters: Pick<ReportFilters, "states" | "kinds" | "targetKey" | "assignedToMe" | "filedByMe">;
   /** The person set a filter: no row is then "none match", not "none reported". */
   filtered: boolean;
   /** Bumped when "By revision" is chosen again: the fold is read again. */
@@ -78,18 +78,18 @@ export function ReportsByRevision({
   onOpen,
   onClear,
 }: ReportsByRevisionProps) {
-  const { states, kinds, targetKey, assignedToMe } = filters;
+  const { states, kinds, targetKey, assignedToMe, filedByMe } = filters;
   const [fold, setFold] = useState<ReportFold | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState(0);
   // The read asked for and the one the rows answer: a new read keeps the rows, busy.
-  const asked = `${states.join()}/${kinds.join()}/${assignedToMe === true}/${targetKey ?? ""}/${again}/${retry}`;
+  const asked = `${states.join()}/${kinds.join()}/${assignedToMe === true}/${filedByMe === true}/${targetKey ?? ""}/${again}/${retry}`;
   const [answered, setAnswered] = useState<string | null>(null);
 
   useAbortableEffect(
     (signal, live) => {
       setError(null);
-      foldReports({ org, namespace }, { states, kinds, targetKey, assignedToMe, limit: FOLDED, signal })
+      foldReports({ org, namespace }, { states, kinds, targetKey, assignedToMe, filedByMe, limit: FOLDED, signal })
         .then((r) => {
           if (!live()) return;
           setFold(r);

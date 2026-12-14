@@ -98,7 +98,7 @@ def test_anchor_pool_where_carries_the_hard_tag_filter() -> None:
     parts = _anchor_pool_where(_inp(), params)
     assert TAG not in parts and "tags" not in params
     # the statement selects the row's tags so the belt needs no second read
-    assert "e.tags AS tags" in anchor_pool_sql(" AND ".join(parts))
+    assert "e.tags AS tags" in anchor_pool_sql(" AND ".join(parts), 30)
 
 
 def test_key_match_where_carries_the_hard_tag_filter_and_the_statements_select_tags() -> None:

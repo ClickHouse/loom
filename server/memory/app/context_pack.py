@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import bm25, request_work
+from server.core import bm25, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
@@ -46,6 +46,7 @@ from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
@@ -345,7 +346,11 @@ class _PackState:
         if guidance is not None:
             self.item_guidance[name] = [
                 ContextUseGuidance(
-                    section=name, citation=citation, item_index=index, use_guidance=item
+                    section=name,
+                    citation=citation,
+                    item_index=index,
+                    use_guidance=item,
+                    upstream_changed=True if item.freshness.upstream == "changed" else None,
                 )
                 if item is not None
                 else None
@@ -489,9 +494,16 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
-        # A pinned or recent row is decided: only an event or its scope labels it.
+        # A pinned or recent row is decided: only an event, an upstream change or its
+        # scope labels it.
         event = getattr(entry, "event", None)
-        label = served_label.line_label("", "", event, scope=getattr(entry, "_scope_label", ""))
+        label = served_label.line_label(
+            "",
+            "",
+            event,
+            upstream=getattr(entry, "_upstream_change", None),
+            scope=getattr(entry, "_scope_label", ""),
+        )
         labels.append(label)
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
@@ -597,9 +609,10 @@ def _startup_listing(
 
 async def _listed_guidance(
     org: str, rows: list[Any]
-) -> tuple[list[UseGuidance], list[EventFlag | None]]:
-    """The use guidance of each listed row, built on the revision the listing read, and
-    the event flag of each row that is out of date."""
+) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+    """The use guidance of each listed row, built on the revision the listing read, the
+    event flag of each row that is out of date and the newest change of each row a memory
+    it rests on changed."""
     return await recall_guidance_with_events(
         org,
         [
@@ -661,14 +674,18 @@ async def _pack_startup_recall(st: _PackState) -> None:
     for h in hits:
         note_row(h.row)  # the revision this recall read
 
-    guidance, flags = await _listed_guidance(input.org, [h.row for h in hits])
+    guidance, flags, upstream = await _listed_guidance(input.org, [h.row for h in hits])
+    labels = [
+        # No undecided row is listed: a pinned idea prints the option alone, and only an
+        # event, an upstream change or the row's scope labels a row.
+        served_label.line_label("", "", flag, upstream=changed, scope=printed_scope_label(h))
+        for h, flag, changed in zip(hits, flags, upstream, strict=True)
+    ]
     evidence = [
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
-            # No undecided row is listed: a pinned idea prints the option alone, and only
-            # an event or the row's scope labels a row.
-            text=_code_now(h, flag) + memory_stage.decided_value(_value_text(r.value)),
-            served_label=served_label.line_label("", "", flag, scope=printed_scope_label(h)),
+            text=_code_now(h, flag or changed) + memory_stage.decided_value(_value_text(r.value)),
+            served_label=label,
             source="fact",
             group=f"fact:{input.namespace}",
             score=float(r.confidence or 0.0),
@@ -689,7 +706,9 @@ async def _pack_startup_recall(st: _PackState) -> None:
             use_guidance=use_guidance,
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
-        for h, use_guidance, flag in zip(hits, guidance, flags, strict=True)
+        for h, use_guidance, flag, changed, label in zip(
+            hits, guidance, flags, upstream, labels, strict=True
+        )
         for r in [h.row]
     ]
     packed = pack_evidence(
@@ -813,20 +832,22 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
 def _other_pins(
     namespace: str,
     pins: list[Any],
-    guidance: list[UseGuidance],
-    flags: list[EventFlag | None],
+    listed: list[tuple[UseGuidance, EventFlag | None, UpstreamFlag | None]],
     room: int,
 ) -> PackedEvidence:
     """Another namespace's pinned rows as evidence lines of at most `room` characters,
     in the order listed (newest first), each with its use guidance and its label (out of
-    date, or its scope). Every line names its writer: none of them is in the `memories`
-    section, where a line with no `by=` is the reader's own."""
+    date, upstream changed, or its scope), from `listed`. Every line names its writer:
+    none of them is in the `memories` section, where a line with no `by=` is the
+    reader's own."""
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event or its scope labels it.
-            served_label=served_label.line_label("", "", flag, scope=line_scope_label(r.tags)),
+            # A pin is decided: only an event, an upstream change or its scope labels it.
+            served_label=served_label.line_label(
+                "", "", flag, upstream=changed, scope=line_scope_label(r.tags)
+            ),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(
@@ -840,7 +861,7 @@ def _other_pins(
             author=author_label([getattr(r, "actor", "")]),
             use_guidance=use_guidance,
         )
-        for r, use_guidance, flag in zip(pins, guidance, flags, strict=True)
+        for r, (use_guidance, flag, changed) in zip(pins, listed, strict=True)
     ]
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
@@ -887,18 +908,17 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     shown: list[str] = []
     pins_cut: list[str] = []
     # One guidance read for the pins of every namespace served.
-    all_guidance, all_flags = await _listed_guidance(
+    all_guidance, all_flags, all_upstream = await _listed_guidance(
         input.org, [pin for other in served for pin in other.pins]
     )
-    listed = iter(zip(all_guidance, all_flags, strict=True))
+    listed = iter(zip(all_guidance, all_flags, all_upstream, strict=True))
     for other in served:
         guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
-        pairs = [next(listed) for _ in other.pins]
+        listed_pins = [next(listed) for _ in other.pins]
         packed = _other_pins(
             other.namespace,
             other.pins,
-            [use_guidance for use_guidance, _ in pairs],
-            [flag for _, flag in pairs],
+            listed_pins,
             room - (len(guide) + 1 if guide else 0),
         )
         if guide:
@@ -1049,12 +1069,12 @@ def _code_state_and_commit(hit: Any) -> tuple[str, str]:
     )
 
 
-def _code_now(hit: Any, event: EventFlag | None) -> str:
+def _code_now(hit: Any, quiet: Any) -> str:
     """`(code moved: …) ` ahead of the text of a hit whose code is now at another name or
     path than it was written against (`code_moved`); '' otherwise, and on the line of an
-    out-of-date hit (`event`), whose label is its one parenthetical. The line's label
-    carries the state."""
-    if event:
+    out-of-date or upstream-changed hit (`quiet`), whose label is its one parenthetical.
+    The line's label carries the state."""
+    if quiet:
         return ""
     moved = code_change.note("", moved=getattr(hit, "code_moved", None) or [])
     return f"{moved.lstrip()} " if moved else ""
@@ -1191,6 +1211,7 @@ async def _pack_decisions_from_hits(
             str(getattr(h, "said_by", "") or ""),
             event,
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
+            upstream=getattr(h, "upstream_change", None),
             scope=printed_scope_label(h),
         )
         labels.append(label)
@@ -1201,8 +1222,10 @@ async def _pack_decisions_from_hits(
         made = str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}]"
-        # The event's label is the line's one parenthetical: no code note beside it.
-        line += (f" {made}" if made else "") + ("" if event else code_change.hit_note(h))
+        # The event's or upstream label is the line's one parenthetical: no code note
+        # beside it.
+        quiet = event or label.startswith(served_label.UPSTREAM_MARK)
+        line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
         line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
         lines.append(one_item(line))
         citations.append(f"decision:{ns}/{h.memory_key}")
@@ -1262,16 +1285,18 @@ def _hit_evidence(
     served = served_label.text(
         _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
     )
+    label = served_label.line_label(
+        stage,
+        str(getattr(h, "said_by", "") or ""),
+        event,
+        contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
+        upstream=getattr(h, "upstream_change", None),
+        scope=printed_scope_label(h),
+    )
     return EvidenceItem(
         citation=_hit_citation(h, home),
-        text=_code_now(h, event) + served,
-        served_label=served_label.line_label(
-            stage,
-            str(getattr(h, "said_by", "") or ""),
-            event,
-            contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
-            scope=printed_scope_label(h),
-        ),
+        text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
+        served_label=label,
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,
@@ -1402,9 +1427,9 @@ async def _pack_memories(st: _PackState) -> None:
         # session bootstrap gets useful memories without a paid search.
         # Other modes stay query-driven (no query → no memories section). The recall is
         # a listing, which no review check filters: a `reviewed_only` pack leaves the
-        # section out and names it (`_name_left_out`).
+        # section out and names it (`_name_left_out`). A listing takes no scan slot.
         if input.mode == "startup" and not input.reviewed_only:
-            await _pack_startup_recall(st)
+            await _as_listing(_pack_startup_recall(st))
         return
     from server.memory.app.search import handle_memory_search
 
@@ -1700,14 +1725,15 @@ async def _pack_knowledge(
     from server.knowledge.app.knowledge_search import not_noise
     from server.knowledge.app.source_passages import collect
 
-    # The section serves each passage's use guidance: a worker copy's says whether its
-    # source is syncing.
-    return await collect(request, plan, st.input.agent, keep=not_noise(), source_states=True)
+    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`).
+    return await collect(request, plan, st.input.agent, keep=not_noise())
 
 
 def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
     input, default_section_tokens = st.input, st.default_section_tokens
     if results:
+        # The passages come in served order, a stale one already moved below its fresh
+        # peers: the pack sorts by score, so each scores by its place, not its rank score.
         evidence = [
             EvidenceItem(
                 # Cite the section, not just the document, when the chunk
@@ -1716,13 +1742,16 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                     f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
                     + (f"#{h.section}" if getattr(h, "section", "") else "")
                 ),
-                text=h.content,
+                # a section an open mark ranks lower is led by the note a hit carries
+                text=f"{h.stale_note.strip()}\n{h.content}"
+                if h._lowered_by is not None
+                else h.content,
                 source="knowledge",
                 group=h.source_uri,
-                score=float(getattr(h, "score", 0.0) or 0.0),
+                score=float(len(results) - place),
                 use_guidance=getattr(h, "use_guidance", None),
             )
-            for h in results
+            for place, h in enumerate(results)
         ]
         packed = pack_evidence(
             evidence,
@@ -1840,6 +1869,20 @@ async def _pack_runs(st: _PackState) -> None:
     )
     if body:
         st.put("runs", body, source_count=count, extra_meta={"sessions": count})
+
+
+# The sections that search. Under the Postgres authority their reads share the pack's one
+# claim on the org's scan slots (`run_checked_pack`). The others are listings, whose own
+# reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
+# knowledge layer) counts on the pack's claim.
+_SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
+
+
+async def _as_listing[T](work: Awaitable[T]) -> T:
+    """`work` as a listing of the pack: its own reads take no scan slot, and a search it
+    runs counts on the pack's claim."""
+    with scan_slots.listing():
+        return await work
 
 
 async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
@@ -1979,10 +2022,11 @@ async def _gather_sections(
     else:
         work = _section_work(st, request, plan)
     sections: dict[str, Awaitable[Any]] = {
-        name: _optional_section(name, task) for name, task in work.items()
+        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task))
+        for name, task in work.items()
     }
     if not input.reviewed_only:
-        sections[_SCOPED_ENDED] = _pack_scoped_ended(st)
+        sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
     if until is None:
         answers = await gather_or_cancel(*sections.values())
     else:
@@ -2197,6 +2241,14 @@ class CheckedPack:
             proofs.extend(self._stack.publication_proofs())
         return tuple(proofs)
 
+    async def _marked(self, hits: list[_SearchHit]) -> list[_SearchHit]:
+        """The passages with what their documents say: use guidance by the code each
+        section describes and whether a worker copy's source is syncing, and those a mark
+        ranks lower led by its note and moved down."""
+        from server.knowledge.app import hit_marks
+
+        return await hit_marks.mark_passages(self._prefix.input.org, hits, op="context.pack")
+
     def fresh(self) -> bool:
         if self._failed:
             return False
@@ -2219,7 +2271,7 @@ class CheckedPack:
             direct, stack = None, None
             if self._direct is not None:
                 try:
-                    direct = await self._direct.ordinary()
+                    direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
                     self._direct.discard()
@@ -2256,7 +2308,7 @@ class CheckedPack:
                     direct, stack, failed = None, None, False
                     if self._direct is not None:
                         try:
-                            direct = await self._direct.current()
+                            direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
                             self._direct.discard()
@@ -2321,7 +2373,11 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     )
     with private_work() if plan.marked else nullcontext():
         _start_out_of_date(st)
-        stack, direct = await _gather_sections(st, request, plan, until)
+        # Under the Postgres authority the search sections' ClickHouse reads, and those of a
+        # search a listing runs, count on one scan slot claim of the org for the whole pack,
+        # not one a section (`_SEARCHES`).
+        with scan_slots.counting(input.org):
+            stack, direct = await _gather_sections(st, request, plan, until)
         # Resolved once, before any render: the renders run on clones and never wait. The
         # read ran beside the sections, so it is done here in the normal case.
         st.out_of_date_slot = await st.slot_result()

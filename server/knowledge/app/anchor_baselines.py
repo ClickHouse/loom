@@ -9,6 +9,7 @@ head once its baseline is taken.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -24,6 +25,8 @@ from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, tombstones, version_after
 from server.knowledge.store import document_anchors
 
+log = logging.getLogger(__name__)
+
 BASELINE_PAGE = 500  # not a setting: rows one page of owed baselines reads
 _CANDIDATE_FILES_MAX = 16  # not a setting: files a moved definition is looked for in
 
@@ -31,8 +34,8 @@ _CANDIDATE_FILES_MAX = 16  # not a setting: files a moved definition is looked f
 async def settle(subject: DocumentAnchors, org: str, cns: str, head: str, *, until: float) -> bool:
     """Hash every row whose baseline is owed or was taken under other fingerprint rules,
     a page at a time, each page's claim waves written under their claims. Stops at
-    `until`; True when every page was read. A row whose file does not parse stays owed
-    and is named in the pass's errors."""
+    `until`; True when every page was read. A row whose file does not parse stays owed:
+    the pass's errors count it and the log names the file."""
     version = fingerprint_version()
     after: tuple[str, ...] | None = None
     while time.monotonic() < until:
@@ -66,7 +69,9 @@ async def _baseline(subject: DocumentAnchors, r: AnchorRow, head: str, version: 
         else:
             fields = await _rehashed(subject.files, r, at)
     except code.ParseFailed as e:
-        subject.result.errors.append(f"baseline {subject.org}/{subject.cns}: did not parse: {e}")
+        where = f"{subject.org}/{subject.cns}"
+        log.warning("document anchors: baseline %s did not parse: %s", where, e)
+        subject.result.errors.append(f"baseline {where}: did not parse")
         return None
     if fields is None:
         return None

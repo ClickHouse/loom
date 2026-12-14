@@ -88,6 +88,9 @@ HARNESS_FIELDS = frozenset(
 # memory.search at the product defaults of a namespace with no retrieval defaults: every
 # leg and no cap on verbatim chunks.
 SEARCH_LEGS = ["memory", "sessions"]
+# The fields that ask memory.search for another time. Such a read ranks with its own two
+# legs, and the server refuses `legs` beside one (422 PAST_TIME_UNSUPPORTED).
+TIME_FIELDS = ("as_of", "known_as_of")
 
 # Characters of a failed call's body kept in its trace and shown to the model.
 ERROR_EXCERPT_CHARS = 400
@@ -141,7 +144,8 @@ def tools_sha256(tools: Sequence[dict[str, Any]]) -> str:
 
 
 def forced_args(op: str, observation_date: str, *, credit: bool = False) -> dict[str, Any]:
-    """The arguments the harness sends on every call of `op`, over the model's own."""
+    """The arguments the harness sends on every call of `op`, over the model's own (a
+    memory.search at another time goes without `legs`: `HttpDispatcher.call`)."""
     if op == "memory.search":
         forced: dict[str, Any] = {
             **measurement_fields("search", credit=credit),
@@ -189,6 +193,10 @@ class HttpDispatcher:
         if op is None:
             return ToolOutcome(f"Unknown tool: {name}", is_error=True)
         forced = forced_args(op, self.observation_date, credit=self.credit)
+        if any(args.get(f) is not None for f in TIME_FIELDS):
+            # The model never sees `legs`, so it cannot leave it out of a read at another
+            # time: the harness does.
+            forced.pop("legs", None)
         body = {k: v for k, v in args.items() if k not in HARNESS_FIELDS}
         body.update(self.identity)
         body.update(forced)
@@ -236,13 +244,22 @@ def _error_outcome(
     )
 
 
+# The fields a past-time refusal names: "<op> cannot combine a time field with legs, page:
+# ..." (`server.memory.app.past_time.instants_of`).
+PAST_TIME_FIELDS_RE = re.compile(r"cannot combine a time field with ([\w, ]+):")
+
+
 def _refused_fields(response: httpx.Response) -> list[str]:
-    """The body field names of a 422's `loc` entries, in Loom's shape
-    ({"detail": {"errors": [{"loc": [...]}]}}) or FastAPI's ({"detail": [{"loc": [...]}]})."""
+    """The body field names a 422 refused: those a past-time refusal's message names, else
+    those of its `loc` entries, in Loom's shape ({"detail": {"errors": [{"loc": [...]}]}})
+    or FastAPI's ({"detail": [{"loc": [...]}]})."""
     try:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
         return []
+    if isinstance(detail, dict) and detail.get("code") == "PAST_TIME_UNSUPPORTED":
+        named = PAST_TIME_FIELDS_RE.search(str(detail.get("message") or ""))
+        return named.group(1).split(", ") if named else []
     return _loc_fields(detail.get("errors") if isinstance(detail, dict) else detail)
 
 
@@ -592,9 +609,11 @@ class McpDispatcher:
     """Serves a shipped arm's Loom calls over MCP, as Claude Code does. Never raises.
 
     A write is refused before anything is sent: it would land in the item's namespace and
-    change what later arms read. Every op that reads `namespace` or `namespace_scope` gets
-    the item's namespace and `this`, which is what a token whose default namespace is the
-    item's would get, without minting a token per item."""
+    change what later arms read. The session's token is the item's own, whose default
+    namespace is the item's (`raw_sessions.ItemToken`): `loom_search` drops a `namespace`
+    argument and searches the token's default. Every op that reads `namespace` or
+    `namespace_scope` also gets the item's namespace and `this`, so a model that names
+    another namespace still reads the item's."""
 
     def __init__(self, session: McpSession, *, namespace: str) -> None:
         self.session = session

@@ -125,6 +125,9 @@ import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./T
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import { CallsDiagram, ChangeDiagram } from "./code/MermaidSource";
+import { DocsCovering } from "../components/docs/DocsCovering";
+import { SectionHeading } from "../components/ui/SectionHeading";
+import { docsText } from "../lib/docsText";
 import {
   Alert,
   Chip,
@@ -2582,8 +2585,15 @@ function StateValue({ value }: { value: string }) {
 // Explore
 // ---------------------------------------------------------------------------
 
-function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void }) {
+/** Who asks Docs covering and of which repository: the person's own namespace, so the
+ *  answer says whether their coding sessions' hook offers each section, and any code
+ *  namespace of the repository. */
+type CoveringAsk = { identity: { org: string; namespace: string }; repo: string };
+
+function UnitCard({ u, onOpen, covering }: { u: CodeUnit; onOpen: (symbol: string) => void; covering: CoveringAsk }) {
   const [open, setOpen] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
+  const docsId = useId();
   return (
     <div className="p-3.5 rounded-xl border border-border bg-surface">
       <div className="flex items-start justify-between gap-3">
@@ -2644,6 +2654,24 @@ function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void
           )}
         </>
       )}
+      {u.path && (
+        <>
+          <Button
+            type="empty"
+            htmlType="button"
+            iconLeft={docsOpen ? "chevron-down" : "chevron-right"}
+            aria-expanded={docsOpen}
+            aria-controls={docsId}
+            onClick={() => setDocsOpen((v) => !v)}
+            className="mt-2"
+          >
+            {docsText("ui.covering.title_file")}
+          </Button>
+          <div id={docsId} className="mt-1" hidden={!docsOpen}>
+            {docsOpen && <DocsCovering identity={covering.identity} repo={covering.repo} query={{ path: u.path }} />}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -2687,6 +2715,10 @@ function EdgeList({
 }
 
 export function ExploreTab({ id }: { id: CodeId }) {
+  // Docs covering asks as the person's namespace; with none picked, as the repository's own.
+  const own = useStore((s) => s.identity)?.namespace;
+  const covering: CoveringAsk = { identity: { org: id.org, namespace: own || id.namespace }, repo: id.namespace };
+  const symHeading = useId();
   const [q, setQ] = useState("");
   const [prefix, setPrefix] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2795,11 +2827,24 @@ export function ExploreTab({ id }: { id: CodeId }) {
           <div className="space-y-2">
             {sym.defs.map((u) => (
               <div key={u.unit_id || u.path + u.start_line}>
-                <UnitCard u={u} onOpen={openSymbol} />
+                <UnitCard u={u} onOpen={openSymbol} covering={covering} />
                 <CallsDiagram id={id} unit={u} />
               </div>
             ))}
           </div>
+          <section aria-labelledby={symHeading}>
+            <SectionHeading
+              id={symHeading}
+              level={3}
+              label={docsText("ui.covering.title_symbol", { name: sym.name })}
+            />
+            <DocsCovering
+              key={sym.name}
+              identity={covering.identity}
+              repo={covering.repo}
+              query={{ symbol: sym.name }}
+            />
+          </section>
           <div className="grid md:grid-cols-2 gap-4">
             <EdgeList title="Callers" edges={sym.callers} side="from" onOpen={openSymbol} />
             <EdgeList title="Callees" edges={sym.callees} side="to" onOpen={openSymbol} />
@@ -2878,7 +2923,7 @@ export function ExploreTab({ id }: { id: CodeId }) {
             />
           )}
           {res.results.map((u) => (
-            <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} />
+            <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} covering={covering} />
           ))}
         </div>
       )}

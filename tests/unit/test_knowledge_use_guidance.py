@@ -3,7 +3,8 @@ syncing (`use_guidance.freshness.source`), from the sync state the page of hits 
 reads for `synced_from`. Each case starts from a copy that reads `unchanged`, so a value
 built from the provenance class alone fails it. A `context.pack` knowledge item and a
 `memory.stack` knowledge entry carry the object the search hit of the same document
-carries, from one read of the documents of the passages that may be a copy."""
+carries: the pack from the one read of its passages' documents that its marks make, the
+stack from one read of the documents of its passages that may be a copy."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from server.knowledge.domain.mcp_identity import resource_digest, resource_uri
 from server.knowledge.store.sources import AssignedRow
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app import context_pack, stack, stack_knowledge
-from server.memory.domain.use_guidance import UseGuidance
+from server.memory.domain.use_guidance import UseGuidance, document_guidance
 from server.observability import degradations
 from tests.unit.test_knowledge_search_synced_from import (
     MIRROR,
@@ -253,9 +254,16 @@ def _pack_state() -> context_pack._PackState:
     )
 
 
+async def _pack_passages() -> source_passages.CheckedPassages:
+    passages = await context_pack._pack_knowledge(_pack_state(), _request(), ReadPlan(ORG))
+    assert passages is not None
+    return passages
+
+
 async def _packed(passages: source_passages.CheckedPassages) -> dict[str, UseGuidance]:
-    """The use guidance of a pack's knowledge items over `passages`, by address."""
-    out = context_pack._render_checked_pack(_pack_state(), None, await passages.current())
+    """The use guidance of a pack's knowledge items over `passages`, by address, as the
+    pack serves them once their marks are read."""
+    out = await context_pack.CheckedPack(_pack_state(), None, passages, False).current()
     return {
         item.citation.removeprefix("knowledge:team/"): item.use_guidance
         for item in out.use_guidance
@@ -290,21 +298,19 @@ async def test_a_pack_knowledge_item_reads_the_freshness_the_search_hit_reads(
 ) -> None:
     """Fails when a `context.pack` knowledge item of a worker's copy whose source is
     blocked carries another `use_guidance` than the `knowledge.search` hit of that
-    document (`unknown` with `validate_lead` when the passages read no sync state), when
-    a writer's own document differs, and when the passages read a document that is no
-    copy or the state more than once."""
+    document (`unknown` with `validate_lead` when the pack reads no sync state), when a
+    writer's own document differs, and when the pack reads its passages' documents or
+    the state more than once: the documents are read once, for the marks and the state."""
     chunks, rows = _pair()
     store = _Store(rows, _healthy(status="blocked"))
     served = await _searched(monkeypatch, store, chunks)
-    passages = await context_pack._pack_knowledge(_pack_state(), _request(), ReadPlan(ORG))
-    assert passages is not None
-    packed = await _packed(passages)
+    packed = await _packed(await _pack_passages())
     assert packed == served
     assert packed[COPY].freshness.source == "not_syncing"
     assert packed[COPY].next_step == "recheck_source"
     assert packed[COPY].reasons[0] == "source_recheck_needed"
     assert packed[OWN].freshness.source == "not_applicable"
-    assert store.document_reads == [(ORG, [("team", COPY)])]
+    assert store.document_reads == [(ORG, sorted([("team", COPY), ("team", OWN)]))]
     assert store.state_reads == [(ORG, "team", ["notes"])]
 
 
@@ -332,14 +338,14 @@ async def test_a_stack_knowledge_entry_reads_the_freshness_the_search_hit_reads(
     assert served[COPY] is not None and served[COPY].freshness.source == "unchanged"
 
 
-async def test_a_mirrored_worker_copy_reads_its_own_stamp_on_the_stack(
+async def test_a_mirrored_worker_copy_reads_its_own_stamp_on_the_stack_and_in_the_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the stack reads a mirrored copy's document or state at the address it
-    is served under and not at the mirror row under the source's id, or judges an MCP
-    worker source's copies together: of three resources of one source, the one copied an
-    hour ago reads `unchanged`, the one copied two days ago `not_syncing` and the one
-    with no stamp `unknown`."""
+    """Fails when the stack or the pack reads a mirrored copy's document or state at the
+    address it is served under and not at the mirror row under the source's id, or
+    judges an MCP worker source's copies together: of three resources of one source, the
+    one copied an hour ago reads `unchanged`, the one copied two days ago `not_syncing`
+    and the one with no stamp `unknown`."""
     resources = ("doc:one", "doc:two", "doc:three")
     state = _copy_state(**{"doc:one": _ago(3600), "doc:two": _ago(2 * DAY)})
     store = _Store([_worker_copy(r) for r in resources], {MIRROR: {SOURCE_ID: state}})
@@ -355,25 +361,29 @@ async def test_a_mirrored_worker_copy_reads_its_own_stamp_on_the_stack(
     stored = sorted((MIRROR, resource_uri(SOURCE_ID, r)) for r in resources)
     assert store.document_reads == [(ORG, stored)]
     assert store.state_reads == [(ORG, MIRROR, [SOURCE_ID])]
+    assert await _packed(await _pack_passages()) == stacked
+    assert store.document_reads == [(ORG, stored)] * 2
+    assert store.state_reads == [(ORG, MIRROR, [SOURCE_ID])] * 2
 
 
-async def test_passages_with_no_copy_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_passages_with_no_copy_read_no_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the source state read covers the whole page: passages of a writer's
-    own document and of an imported one at an ordinary address read no document and no
-    state, for the pack and for the stack."""
+    own document and of an imported one at an ordinary address read no state, and the
+    stack reads no document; the pack reads their documents once, for their marks."""
     deck = "https://decks.example.com/d/deck-1"
     chunks = [_chunk("team", OWN, "asserted"), _chunk("team", deck)]
     rows = [_row("team", OWN, "Own", {}), _row("team", deck, "Deck", {"source_name": "notes"})]
     store = _Store(rows, _healthy())
     served = await _searched(monkeypatch, store, chunks)
-    passages = await source_passages.collect(_request(), ReadPlan(ORG), "agent", source_states=True)
-    assert await _packed(passages) == served
     assert await _stacked() == served
+    assert store.document_reads == []
+    assert await _packed(await _pack_passages()) == served
     assert {uri: g.freshness.source for uri, g in served.items() if g is not None} == {
         OWN: "not_applicable",
         deck: "unknown",
     }
-    assert store.document_reads == [] and store.state_reads == []
+    assert store.document_reads == [(ORG, sorted([("team", OWN), ("team", deck)]))]
+    assert store.state_reads == []
 
 
 async def test_ask_passages_read_no_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,13 +400,19 @@ async def test_ask_passages_read_no_state(monkeypatch: pytest.MonkeyPatch) -> No
     assert store.document_reads == [] and store.state_reads == []
 
 
-@pytest.mark.parametrize("reader", ["pack", "stack"])
+@pytest.mark.parametrize(
+    "reader,note",
+    [
+        ("pack", "context.pack: marks_unread (RuntimeError)"),
+        ("stack", "knowledge: synced_at_unread (RuntimeError)"),
+    ],
+)
 async def test_a_failed_source_state_read_leaves_unknown_and_serves_the_section(
-    monkeypatch: pytest.MonkeyPatch, reader: str
+    monkeypatch: pytest.MonkeyPatch, reader: str, note: str
 ) -> None:
     """Fails when a document read that fails drops the pack's knowledge section or the
     stack's knowledge entries, fails the read, keeps a value for the copy, or is served
-    with no note."""
+    with no note (the pack's names its marks, read with the same documents)."""
     chunks, rows = _pair()
     store = _Store(rows, _healthy())
     served = await _searched(monkeypatch, store, chunks)
@@ -408,10 +424,7 @@ async def test_a_failed_source_state_read_leaves_unknown_and_serves_the_section(
     monkeypatch.setattr(hit_documents.documents, "page_documents", unreadable)
     degradations.begin()
     if reader == "pack":
-        passages = await source_passages.collect(
-            _request(), ReadPlan(ORG), "agent", source_states=True
-        )
-        read = await _packed(passages)
+        read = await _packed(await _pack_passages())
     else:
         read = {uri: g for uri, g in (await _stacked()).items() if g is not None}
     assert {uri: g.freshness.source for uri, g in read.items()} == {
@@ -420,7 +433,7 @@ async def test_a_failed_source_state_read_leaves_unknown_and_serves_the_section(
     }
     assert read[COPY].next_step == "validate_lead"
     assert store.state_reads == []
-    assert degradations.current() == ["knowledge: synced_at_unread (RuntimeError)"]
+    assert degradations.current() == [note]
 
 
 async def test_silent_has_one_constant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -496,3 +509,21 @@ async def test_knowledge_search_makes_the_same_statements_as_before(
     plain = _Store([], states)
     await _search(monkeypatch, plain, [_chunk("team", "docs/handbook.md", "asserted")])
     assert len(plain.document_reads) == 1 and plain.state_reads == []
+
+
+def test_changed_section_rechecks_source() -> None:
+    for state in ("changed", "unresolved", "missing"):
+        g = document_guidance("asserted", code_state=state)
+        assert (g.next_step, g.freshness.code) == ("recheck_source", state)
+        assert "code_recheck_needed" in g.reasons
+
+
+def test_fresh_section_is_code_unchanged() -> None:
+    for state in ("fresh", "moved"):
+        g = document_guidance("asserted", code_state=state)
+        assert g.freshness.code == state and "code_unchanged" in g.reasons
+
+
+def test_unknown_section_is_freshness_unknown() -> None:
+    g = document_guidance("asserted", code_state="unknown")
+    assert g.freshness.code == "unknown" and "freshness_unknown" in g.reasons

@@ -136,11 +136,11 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
-from server.knowledge.app import extractors, private_sync, suite_checks, writes
+from server.knowledge.app import extractors, private_sync, source_retag, suite_checks, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import access_list, convert, source_fields, transcripts
+from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
@@ -340,6 +340,9 @@ class TurnResult:
     bound: int = 0
     # New files held back past the room.
     held: int = 0
+    # The repository tag every document of the source carries once the turn's retag
+    # finished, else `source_retag.UNFINISHED`; None when the turn ran none.
+    repo_applied: str | None = None
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
@@ -824,6 +827,7 @@ async def _sync_turn(
                     log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
                 turn = TurnResult()
                 turn.fail("failed", type(e).__name__)
+            await _retag(src, state, turn)
             await _write_state(src, state, turn)
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
@@ -1615,6 +1619,7 @@ async def _fetch_and_write(
             original=fetched.original,
             extra_metadata=extra or None,
             permissions=permissions,
+            hidden=fetched.hidden,
         )
     except QuotaExceededError:  # the org reached its limit since the item was checked
         turn.quota_held += 1
@@ -1701,6 +1706,9 @@ class _Fetched:
     original: bytes = b""
     # How much of an uploaded file the extractor read (`convert.coverage_of`).
     coverage: dict[str, Any] = field(default_factory=dict)
+    # The passages an extracted file hid, and whether the extractor checked it; None for
+    # text no extraction checks.
+    hidden: hidden_text.HiddenMarks | None = None
 
 
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
@@ -1747,7 +1755,15 @@ async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
 
     name = f"source.{fmt}" if codes_only() else str(f.get("name") or file_id)
     artifact = await extractors.extract(data, name=name, media_type=mime, declared_format=fmt)
-    return _Fetched(convert.artifact_markdown(artifact), fmt, data, convert.coverage_of(artifact))
+    rendered = convert.artifact_markdown(artifact)
+    checked = artifact.attrs.get("hidden_checked") is True
+    return _Fetched(
+        rendered.content,
+        fmt,
+        data,
+        convert.coverage_of(artifact),
+        hidden_text.HiddenMarks(rendered.spans, checked),
+    )
 
 
 def counted(turn: TurnResult, written: bool) -> str:
@@ -1764,6 +1780,7 @@ def counted(turn: TurnResult, written: bool) -> str:
 async def _free(src: KnowledgeSource, uri: str) -> bool:
     """Whether the live document at `uri`, if any, is this source's: a document
     another writer or another source holds is never overwritten or retired."""
+    # not served: whose the address is
     namespace, _ = home(src)
     doc = await documents.get_one(src.org, namespace, uri, include_superseded=False)
     return doc is None or ours(src, doc)
@@ -1827,6 +1844,30 @@ async def publication_guard(src: KnowledgeSource) -> AsyncIterator[None]:
         yield
 
 
+def source_repo_tag(src: KnowledgeSource) -> str:
+    """The `repo:<id>` tag the source's documents carry: its trunk's, else its `repo`
+    setting's; '' none."""
+    return _repo_tag(src) or (f"repo:{src.repo}" if src.repo else "")
+
+
+async def _retag(src: KnowledgeSource, state: dict[str, str], turn: TurnResult) -> None:
+    """Bring a served source's documents to its repository tag (`source_retag`); what is
+    left waits for the next turn, which reads its candidates whatever the setting says by
+    then. A source never retagged was tagged by its trunk alone."""
+    if not served(src):
+        return
+    wanted = source_repo_tag(src)
+    applied = json_object(state.get("detail", "")).get("repo_applied")
+    turn.repo_applied = source_retag.UNFINISHED
+    try:
+        if await source_retag.retag_repository(
+            src, wanted, _repo_tag(src) if applied is None else str(applied)
+        ):
+            turn.repo_applied = wanted
+    except Exception as e:  # noqa: BLE001 — the retag waits for the next turn; the turn's record stands
+        log.warning("knowledge_source_sync: %s retag failed: %s", _cursor_of(src), e)
+
+
 def _repo_tag(src: KnowledgeSource) -> str:
     """`repo:<id>` for a source on a repository's trunk code namespace, else ""."""
     entries = configured_repos()  # one snapshot for both lookups
@@ -1849,6 +1890,7 @@ async def write_document(
     original: bytes = b"",
     extra_metadata: dict[str, Any] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
+    hidden: hidden_text.HiddenMarks | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
     its `mimeType`) at `uri` in the source's home (`domain.home`) with
@@ -1861,15 +1903,16 @@ async def write_document(
     and source date when a write would store them (`source_fields`); an item whose link
     or revision is not one is written without. False, writing nothing, when another
     writer took the address, or the source's exclusion list came to name it, while the
-    item was fetched: the check before the fetch is seconds old by now.
-    ExclusionsUnreadable as `_may_write`."""
+    item was fetched: the check before the fetch is seconds old by now. `hidden`: the
+    passages an extracted file hid, stored with the text; its description is taken from
+    the text without them. ExclusionsUnreadable as `_may_write`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
         tags.append(tag)  # its `source-id:<id>`, and no repository tag
-    elif repo := _repo_tag(src):
+    elif repo := source_repo_tag(src):
         tags.insert(1, repo)
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
@@ -1890,7 +1933,9 @@ async def write_document(
         source_uri=uri,
         content=content,
         title=str(f.get("name") or ""),
-        description=convert.description_of(content),
+        description=convert.description_of(
+            hidden_text.without_hidden(content, hidden.spans)[0] if hidden else content
+        ),
         tags=tags,
         metadata=metadata,
         source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
@@ -1910,6 +1955,8 @@ async def write_document(
                 else None
             ),
             duplicate_hints=False,  # no caller reads a sync write's answer
+            review_route="internal:source-sync",
+            hidden=hidden,
         )
     return True
 
@@ -1972,6 +2019,8 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason
         detail["cut_at"] = now
+        if turn.repo_applied is not None:
+            detail["repo_applied"] = turn.repo_applied
         stamp = current.get("state_value", "")
         if turn.changed or turn.removed:
             detail.pop("request_idle_at", None)
