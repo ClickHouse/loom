@@ -58,6 +58,7 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
     ),
