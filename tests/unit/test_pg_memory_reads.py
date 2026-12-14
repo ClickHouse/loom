@@ -148,6 +148,8 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     sql, _ = fake.only()
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
+    # Each writer's heads by index, in a probe the planner cannot flatten into a join.
+    assert "CROSS JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) c")
     assert await pg_memory.chunk_heads("o", []) == {}
 
 
@@ -815,6 +817,9 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(fak
     assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256)" in sql
     # The journal still says which revision a document of that version was built from.
     assert "AND r.version <= h.version ORDER BY r.version DESC LIMIT 1" in sql
+    # One head a document, by index, in a probe the planner cannot flatten into a join.
+    assert "CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_current c" in sql
+    assert sql.endswith(" LIMIT 1) c")
     fake.calls.clear()
     assert await pg_memory.live_versions("o", []) == set()
     assert fake.calls == []

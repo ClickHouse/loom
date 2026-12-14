@@ -1657,6 +1657,7 @@ jobs:
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
           tests/integration/test_pg_live_versions_by_ids.py
+          tests/integration/test_pg_validation_probes.py
           tests/integration/test_pg_refusal_twin.py
           tests/integration/test_past_time_list.py::test_list_refused_value_withheld
           tests/integration/test_past_time_list.py::test_list_refused_value_withheld_on_a_page_of_many_users
