@@ -13,7 +13,7 @@ blanked text (the hook's check of the stored slice would fail). CH-free.
 from __future__ import annotations
 
 from server.knowledge.domain import hidden_text
-from server.knowledge.domain.anchor_grammar import parse_document
+from server.knowledge.domain.anchor_grammar import AnchorRules, parse_document
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.hidden_text import Part
@@ -32,6 +32,9 @@ def _sections(text: str, hidden: list[tuple[int, int]]) -> list[tuple[str, ...]]
         tags=(),
         trunk_repo="",
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
         hidden=hidden,
     )
@@ -89,6 +92,9 @@ def test_hashes_come_from_the_stored_text() -> None:
             tags=(),
             trunk_repo="",
             frontmatter_repo_id="",
+            repo_path="",
+            rules=AnchorRules(),
+            document_flag_off=False,
             previous_sections=[],
             hidden=ranges,
         )

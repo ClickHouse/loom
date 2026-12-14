@@ -124,6 +124,25 @@ async def test_section_slice_reads_one_section(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
+async def test_a_copy_withheld_after_the_page_read_prints_its_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section text of a document whose copy is withheld once the page
+    has read it is read or printed: the slice is a second read of the document."""
+    world = hook_world(monkeypatch, marked=False)
+    asked: list[tuple[str, str]] = []
+
+    async def withheld(org: str, namespace: str, source_uri: str) -> bool:
+        asked.append((namespace, source_uri))
+        return True
+
+    monkeypatch.setattr(covering.copy_freshness, "hidden", withheld)
+    got = await _hook()
+    assert asked == [(TRUNK, AUTH)] and world.asked("section_slice") == []
+    assert got.rows[0].text == "" and "Tokens are checked" not in got.rendered
+
+
+@pytest.mark.asyncio
 async def test_an_empty_bodied_heading_shows_its_subsections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

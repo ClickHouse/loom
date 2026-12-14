@@ -21,7 +21,12 @@ from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.app.document_rules import NamespaceAnchorRules
-from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning, AutoPolicy
+from server.knowledge.domain.anchor_grammar import (
+    PARSE_VERSION,
+    WARNINGS_MAX,
+    AnchorWarning,
+    AutoPolicy,
+)
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import SectionLookup, from_record
@@ -1283,7 +1288,7 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
     assert again.marks.transitions == []
-    assert again.parse is not None and again.parse["parse_version"] == 2
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
 
 
 async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:

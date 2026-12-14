@@ -351,11 +351,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if lease_loop is not None:
         track(lease_loop)
 
-    if not get_model_work_gate().closed:
-        await boot.provider_report()
-        await boot.probe_vector_capabilities(ch)
-        await boot.calibrate_similarity_gates()
-
+    await boot.probe_providers(ch)
     track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh"))
     # The hidden-text capability snapshot; with no extractor configured it holds none.
     track(asyncio.create_task(capabilities_refresh_loop(), name="extractor-capabilities"))

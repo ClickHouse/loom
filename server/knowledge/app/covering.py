@@ -53,7 +53,13 @@ from server.knowledge.api.models_covering import (
     KnowledgeCoveringOutput,
     RepositoryDocumentsOut,
 )
-from server.knowledge.app import check_state, code_readers, hidden_reads, marks_read
+from server.knowledge.app import (
+    check_state,
+    code_readers,
+    copy_freshness,
+    hidden_reads,
+    marks_read,
+)
 from server.knowledge.app.hit_documents import page_rows
 from server.knowledge.app.marks_read import Key, ServedDocumentMarks
 from server.knowledge.app.readable import readable_namespaces
@@ -682,12 +688,15 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
 
 async def _section_text(org: str, v: CoveringRowView) -> str:
     """The row's section text as the hook prints it, without the passages its original
-    hid; '' when the document changed between the reads (its hash no longer the row's),
-    so the pointer prints instead. The passages leave after the check: the section's
-    hash covers the stored text, theirs included."""
+    hid; '' when the document changed between the reads (its hash no longer the row's)
+    or its copy is withheld now, so the pointer prints instead. The passages leave after
+    the check: the section's hash covers the stored text, theirs included."""
     # served: hidden_text.served_slice
     start, end = v.body_span
-    got = await documents.section_slice(org, v.out.namespace, v.out.source_uri, start, end)
+    ns, uri = v.out.namespace, v.out.source_uri
+    if await copy_freshness.hidden(org, ns, uri):
+        return ""
+    got = await documents.section_slice(org, ns, uri, start, end)
     if got is None or body_sha256(got.body) != v.out.section_sha256:
         return ""
     body = hidden_reads.served_slice(got.body, got.hidden_json, offset=start, op=_HOOK_OP)
