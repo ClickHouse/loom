@@ -104,8 +104,9 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # would then refuse the namespace's next write. knowledge.inspect,
 # knowledge.schema_checks.list and knowledge.dedup_list stay in knowledge.add: each reads
 # the whole namespace (knowledge.dedup_list groups every live document, and on request
-# every live chunk, by content hash), so the tight bucket bounds it. Every op named here
-# is `read_only` except twelve that change nothing. Nine are idempotent and read above
+# every live chunk, by content hash), so the tight bucket bounds it. knowledge.grep stays
+# there too: it scans the text of the documents of the namespaces it names. Every op named
+# here is `read_only` except twelve that change nothing. Nine are idempotent and read above
 # the viewer floor: the three knowledge.suites reads, knowledge.gaps.list,
 # knowledge.query_history.list and knowledge.source.worker_profiles (admin);
 # knowledge.corrections.get and knowledge.corrections.list (writer); and
