@@ -126,7 +126,6 @@ _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
 _PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
-_KEY_LEASES = ("key writes locked by their Postgres head alone", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
@@ -145,11 +144,6 @@ _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        ("memory.set.if_match", "memory.pin", "memory.delete_version"),
-        ["keeper:memory_key/"],
-        _KEY_LEASES,
-    ),
     # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
     # the gates before the stripes.
     *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),

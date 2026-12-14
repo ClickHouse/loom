@@ -665,7 +665,8 @@ async def _handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
     """memory.set; a conditional write and a pin hold the key's write lock from their read
-    to their insert, as a resolver write does, so a retirement never lands between them."""
+    to their insert, as a resolver write does, so a retirement never lands between them
+    unseen: under Postgres, one on another replica sends the write back at its commit."""
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
     if input.citations:
@@ -677,6 +678,8 @@ async def _handle_memory_set(
         return await _memory_set_phases(input)
     # A pin rewrites the row from its read: a retirement landing between the two would be
     # written over by the pinned copy, active again, so the pin holds the lock across both.
+    # Under Postgres that keeps out this process's retirements; the commit's head recheck
+    # sends the pin back when another replica's landed.
     if not input.if_match_sha256:  # a pin: busy, the answer says what to retry
         async with key_write_lock.key_lock_for(
             input.org,

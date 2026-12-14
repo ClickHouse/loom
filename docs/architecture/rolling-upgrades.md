@@ -2951,24 +2951,24 @@ full stop covers it.
      does not apply. No gate holds the rollout.
 
 151. **A conditional write, a pin and a `memory.delete_version` commit only over the head
-     they read under the Postgres authority** (no migration, no setting): N holds a
-     `memory.set` with `if_match_sha256`, and a pin that changes the value or adds the pin,
-     to the very head they read, checks the hash against the head its guards read, and
-     copies a row back above a delete's tombstone only over that tombstone. N still takes
-     the key's lease for each, as N-1 does, so while both serve the lease orders them and no
-     N-1 write runs inside one of N's. Without it, three N-1 paths would each write over a
-     write that already answered success: its pin, held only to the head's protection; its
-     conditional `memory.set`, which reads the head again for the hash and commits over that
-     second read; and its `memory.delete_version`, which copies a row back with no head
-     check. The release after N takes no lease for them under Postgres: N and that release
-     both compare-and-set at commit, and both send back a `memory.set` whose key a tombstone
-     covered after its read (an `if_match_sha256='absent'` creator and a pin of a key with
-     no live row among them), so in either order the write whose head moved starts over. An
-     N-1 plain `memory.set` or `memory.bulk_set` that found no live row can still land under
-     such a tombstone, as before N. After a rollback every replica takes the lease.
-     `tests/integration/test_pg_authority.py` checks the orders with the lease off,
-     `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
-     gate does not check this rule.
+     they read under the Postgres authority, and no write takes the key's lease there** (no
+     migration, no setting): N holds a `memory.set` with `if_match_sha256`, and a pin that
+     changes the value or adds the pin, to the very head they read, checks the hash against
+     the head its guards read, and copies a row back above a delete's tombstone only over
+     that tombstone; every other write that takes the key's write lock commits only over the
+     heads it read (`pg_memory.heads_unchanged`). So under the Postgres authority N holds
+     the key's write lock in its own process alone and sends Keeper no `memory_key/` lease:
+     the commit's lock on the head orders the writes of two replicas, and the one whose head
+     moved is sent back ([the write path](storage-authority.md#the-write-path)). A build
+     before N orders these writes by the lease alone, and its pin, its conditional
+     `memory.set` and its `memory.delete_version` could each write over a write that already
+     answered success; N is the first release after 1.4, whose upgrade is a full stop, so no
+     such process serves beside it. Under the ClickHouse authority every build takes the
+     lease, as before. A rollback is the full stop's restore.
+     `tests/integration/test_pg_authority.py` checks the orders of two writes, between two
+     replicas and with this process's lock off, `tests/unit/test_memory_key_write_lock.py`
+     that N takes the lease under ClickHouse alone, and the mixed-version gate does not
+     check this rule.
 
 152. **An entry indexed by another Loom instance** (`indexer` on an entry of
      `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
@@ -5492,6 +5492,19 @@ full stop covers it.
      replaces them.
      `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
      the mixed-version gate does not check this rule.
+
+281. **A knowledge job is held by its row's lease** (Postgres migration
+     `049_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
+     authority N's run claims a job Postgres holds by its `lease_until` and `lease_token`
+     alone and takes no KeeperMap lease on the job's id; a job only ClickHouse holds runs
+     under a `loom.leases` row on its id. N-1 takes the KeeperMap lease and raises the
+     token without reading `lease_until`, so an N-1 run and an N run could hold one job at
+     once. N is the first release after 1.4, whose upgrade is a full stop, so no N-1 run
+     is beside it, and the migration leases each processing job for the job lease's TTL
+     from N's first boot, as a stopped N-1 run's KeeperMap key held it. Under the
+     ClickHouse authority nothing changes. A rollback is the full stop's restore: N-1
+     ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
+     leases; the mixed-version gate does not check this rule.
 
 ## What checks them
 
