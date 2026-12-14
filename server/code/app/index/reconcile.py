@@ -553,7 +553,7 @@ async def record_repair_done(repo: Any, org: str, ns: str, head: str, paths: lis
     evidence. A path an earlier repair named has its row replaced at a newer version."""
     if not paths:
         return
-    await repo.set_states(org, ns, {f"{REPAIR_DONE_PREFIX}{p}": head for p in set(paths)})
+    await repo.set_states(org, ns, {f"{REPAIR_DONE_PREFIX}{p}": head for p in sorted(set(paths))})
 
 
 async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:
