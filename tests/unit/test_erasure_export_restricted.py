@@ -692,6 +692,7 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
                 "memory_id": "00000000-0000-0000-0000-000000000001",
                 "memory_key": "k",
                 "version": 7,
+                "content_key": None,
                 "row": {
                     "memory_type": "semantic",
                     "value": '"v"',

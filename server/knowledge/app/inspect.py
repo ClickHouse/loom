@@ -33,6 +33,7 @@ does). Either makes `listed_complete` false. The job rows can trail Postgres's j
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
@@ -75,12 +76,15 @@ from server.knowledge.api.models_inspect import (
 from server.knowledge.app import (
     copy_freshness,
     ingest_jobs,
+    marks_read,
     source_access,
     source_publication,
     source_titles,
 )
+from server.knowledge.app.document_rules import text_owner_of
 from server.knowledge.app.ingest_run import JOB_LEASE_S
 from server.knowledge.domain import chunk_terms as terms
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import documents as documents_repo
@@ -1067,8 +1071,29 @@ class _Inspect:
             extraction=_extraction(r),
             deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
         )
-        await self.revisions([doc])
+        await asyncio.gather(
+            self.revisions([doc]), self.guarded("stale_history", lambda: self.history(doc), None)
+        )
         return [doc]
+
+    async def history(self, doc: InspectDocument) -> None:
+        """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
+        first, at most `HISTORY_MAX`, as the caller may read them."""
+        i = self.inp
+        key = (i.namespace, i.source_uri)
+        page = await marks_read.marks_for(i.org, [key], tracking=False, history=True)
+        served = marks_read.served(page)[key]
+        row = None
+        if any(m.closed is None for m in served.marks):
+            # only an open episode's note names where its text is fixed
+            row = await documents_repo.get_one(
+                i.org, i.namespace, i.source_uri, include_superseded=True
+            )
+        owner = text_owner_of(row, uri=i.source_uri)
+        outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+        outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
+        doc.stale_history = outs[: marks_read.HISTORY_MAX]
+        doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
 
     async def served(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the

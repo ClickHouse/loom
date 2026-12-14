@@ -27,6 +27,7 @@ from server.core.errors import (
 )
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
+from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -46,6 +47,7 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.document_rules import text_owner_of
 from server.knowledge.app.marks_read import PageMarks
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
@@ -453,7 +455,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if doc is not None:
-        listed, anchors = await asyncio.gather(
+        listed, anchors, marks = await asyncio.gather(
             knowledge_repo.list_for_doc(
                 input.org,
                 input.namespace,
@@ -461,11 +463,12 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
                 embedding_model=get_embedder().model_name,
             ),
             anchor_views.read(doc),
+            _outline_marks(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
         output = _outline_output(input, doc.title or "", chunks)
-        return await anchor_views.outline(output, doc, chunks, anchors)
+        return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -495,6 +498,21 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         )
     )
     return output
+
+
+async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
+    """The open marks of the live `doc` as served to the caller, each with its section
+    key; none when the read failed, after a degradation note."""
+    key = (doc.namespace, doc.source_uri)
+    try:
+        page = await marks_read.marks_for(doc.org, [key], tracking=False)
+    except Exception as e:  # noqa: BLE001 — a failed marks read leaves the marks out, never fails the outline
+        degradations.partial("knowledge.outline", "marks_unread", error_summary(e))
+        return []
+    served = marks_read.served(page)[key]
+    owner = text_owner_of(doc, uri=doc.source_uri)
+    outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+    return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
 
 def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:

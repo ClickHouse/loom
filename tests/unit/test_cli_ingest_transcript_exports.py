@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 
 from server.cli import shell
-from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
+from server.cli._transcript_exports import (
+    read_export_zip,
+    redact_head,
+    redact_secrets,
+    sanitize_display_title,
+)
 from tests.unit.transcript_fakes import Server as _Server
 
 
@@ -584,6 +589,15 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
     assert len(dry_lines) == 2
     assert r"\n  2. 2025-01-01\r\t fake row\x1b[31mred" in dry_lines[1]
     assert "\x1b" not in dry_lines[1]
+
+
+def test_titles_show_bidi_controls_escaped() -> None:
+    """A bidi control reorders what follows it on a terminal, so a title could read as
+    another; it is shown escaped, and right-to-left letters stay as they are."""
+    title = "notes\u202egpj.exe \u2066שלום\u2069\u200e\u200f\u061c\u202a\u202d"
+    assert sanitize_display_title(title) == (
+        r"notes\u202egpj.exe \u2066" + "שלום" + r"\u2069\u200e\u200f\u061c\u202a\u202d"
+    )
 
 
 def test_listing_an_archive_needs_no_token_or_namespace(

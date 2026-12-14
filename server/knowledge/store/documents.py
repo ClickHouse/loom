@@ -519,6 +519,42 @@ async def page_documents(
     ]
 
 
+async def section_slice(
+    org: str, namespace: str, source_uri: str, start: int, end: int, *, ch: _CHClient | None = None
+) -> str | None:
+    """The live document's text from code point `start` to `end` (a section's parse
+    offsets), without the rest of its text; None when no document is live. Under the
+    Postgres authority the head's text is sliced, and a source with no head reads as not
+    live."""
+    from server.core import pg
+
+    if pg.enabled():
+        from server.knowledge.store import pg_documents
+
+        heads = await pg_documents.heads(
+            org, namespace, [source_uri], columns=("content", "superseded_at")
+        )
+        head = heads.get(source_uri)
+        if head is None or head.row.get("superseded_at") is not None:
+            return None
+        return str(head.row.get("content") or "")[start:end]
+    # No LIMIT: the key bounds the answer at one live row, as in `page_documents`.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "start": start,
+            "n": max(end - start, 0),
+        },
+    )
+    return str(rows[0]["body"]) if rows else None
+
+
 class StoredCopy(NamedTuple):
     """What a comparison reads of one live document under an address prefix: its
     address, who wrote it, and the revision, link and commit its `metadata` names

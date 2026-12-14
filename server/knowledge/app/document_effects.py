@@ -25,7 +25,7 @@ from server.auth.context import current_auth
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import AnchorWarningOut
-from server.knowledge.app import anchor_views, anchoring
+from server.knowledge.app import anchor_views, anchoring, client_channel
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.source_claims import ClaimNested
@@ -53,14 +53,22 @@ class WriteContext:
     actor: str
     prior: DocumentRow | None  # the source's row the write replaced
     row: DocumentRow | None  # the row it stored; None for a delete
+    # the client channel the request stated (`client_channel.resolve`); None: none stated
+    client_channel: str | None = None
 
     @classmethod
     def stored(
-        cls, row: DocumentInsertRow, *, route: str, actor: str, prior: DocumentRow | None
+        cls,
+        row: DocumentInsertRow,
+        *,
+        route: str,
+        actor: str,
+        prior: DocumentRow | None,
+        client_channel: str | None = None,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         org, ns, uri = row["org"], row["namespace"], row["source_uri"]
-        return cls(org, ns, uri, route, actor, prior, row_of(row))
+        return cls(org, ns, uri, route, actor, prior, row_of(row), client_channel)
 
     @classmethod
     def deleted(cls, prior: DocumentRow, *, route: str, actor: str) -> WriteContext:
@@ -86,6 +94,7 @@ def _writer_reads(org: str) -> WriterReads | None:
 async def _plan(
     ctx: WriteContext, at: datetime, writer_reads: WriterReads | None, wave: WaveReads
 ) -> RevisionPlan:
+    channel = client_channel.resolve(ctx.client_channel, actor=ctx.actor)
     if ctx.row is None:
         prior = ctx.prior
         identity = (
@@ -101,6 +110,7 @@ async def _plan(
             identity=identity,
             at=at,
             wave=wave,
+            channel=channel,
         )
     return await anchoring.plan_revision(
         ctx.row,
@@ -109,6 +119,7 @@ async def _plan(
         at=at,
         prior=ctx.prior,
         wave=wave,
+        close=anchoring.close_of(ctx.row, ctx.actor, at, channel=channel),
     )
 
 
@@ -124,7 +135,7 @@ def _log_deferred(failed: Sequence[tuple[WriteContext, BaseException]]) -> None:
 
 def _deferred(ms: float) -> AnchorOutcome:
     record_document_anchoring(outcome="deferred", ms=ms, rows_written=0)
-    return AnchorOutcome()
+    return AnchorOutcome(deferred=True)
 
 
 def _recorded(ctx: WriteContext, plan: RevisionPlan, ms: float) -> AnchorOutcome:

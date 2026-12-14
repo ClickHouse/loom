@@ -132,6 +132,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
+    "loom.content_keys": "a memory's content key; beside its rows",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
@@ -153,7 +154,8 @@ def _names_a_namespace(column: str) -> bool:
 def _keyed_by_name(sql: str) -> set[str]:
     out: set[str] = set()
     for m in _CREATE.finditer(sql):
-        body = sql[m.end() :].split("\n);", 1)[0].split("\n)\n", 1)[0]
+        # The column list ends at the first line that starts with `)`.
+        body = sql[m.end() :].split("\n)", 1)[0]
         if any(_names_a_namespace(c) for c in re.findall(r"^\s*`?(\w+)`?\s", body, re.M)):
             out.add(m.group(1))
     added = [c for c in _ADD_COLUMN.findall(sql) if _names_a_namespace(c)]

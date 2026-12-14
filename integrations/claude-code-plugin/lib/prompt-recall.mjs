@@ -47,7 +47,7 @@ import path from "node:path";
 
 import { redactHead } from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
-import { gitBeside } from "./session-memory.mjs";
+import { COMMIT_ID, gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 // The memory planes a prompt's recall reads.
 export const MEMORY_SECTIONS = ["memories", "decisions", "procedures"];
@@ -320,8 +320,6 @@ export function acceptedSections(res, minConfidence = 0.5) {
   return accepted;
 }
 
-const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-
 /** The commits the pack lists (section_meta.memories.session_changes) that
  *  HEAD of the checkout at `cwd` has in its history: one `git merge-base
  *  --is-ancestor <commit> HEAD` for each distinct commit, all asked at once
@@ -332,7 +330,7 @@ export async function heldCommits(res, cwd, timeoutMs = 1000) {
   const listed = Object.values(res?.section_meta?.memories?.session_changes || {});
   const commits = [...new Set(listed.map((change) => String(change?.commit || "")))].filter((c) => COMMIT_ID.test(c));
   const answers = await Promise.all(
-    commits.map((commit) => gitBeside(["merge-base", "--is-ancestor", commit, "HEAD"], cwd, timeoutMs)),
+    commits.map((commit) => gitBeside(["merge-base", "--is-ancestor", commit, "HEAD"], cwd, { timeoutMs })),
   );
   // Exit 0 with no output: the commit is in HEAD's history.
   return new Set(commits.filter((_, i) => answers[i] === ""));

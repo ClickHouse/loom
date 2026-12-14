@@ -1,8 +1,10 @@
-// The Memories page's review of a delete or an expiry of the rows ticked on it: a preview
-// of exactly those rows, each read under its own writer, with the pinned, verified and
-// file-rule ones marked, then the write of the rows the preview answered, each at the
-// version it showed, and what happened to each. The server marks and refuses; the dialog
-// shows its answers, in its words, and holds the preview only while it is open.
+// The Memories page's review of a bulk change of the rows ticked on it (a delete, an
+// expiry, a label, a lock or a lowered confidence): a preview of exactly those rows, each
+// read under its own writer, with the pinned, verified and file-rule ones marked, then the
+// write of the rows the preview answered, each at the version it showed, and what happened
+// to each. Opened on a label, a lock or a lowering, it offers the three as one choice. The
+// server marks, computes and refuses; the dialog shows its answers, in its words, and holds
+// the preview only while it is open.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -18,15 +20,20 @@ import { Alert, Unavailable } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
+import { APPLY_NOTHING, CHANGE_WORDS, LOCK_REASON_HINT, applyTo, changeSummary } from "../lib/bulkChangeWords";
 import { displayAgent, fmtInt } from "../lib/format";
 import { randomId } from "../views/assistant/conversations";
+import { ApplyChangeFields, CHANGE_START, changeBlock, changeMissing, isChange } from "./ApplyChangeFields";
 import {
   type ApplyAction,
   type ApplyShown,
   ApplyRowsTable,
+  AtExpiry,
   EXPIRE_IN,
   HOUR,
   NO_VERSIONS,
+  type OnExpire,
+  expireBlock,
   outcomeOf,
 } from "./ApplyRowsTable";
 
@@ -39,7 +46,6 @@ const ROWS_A_CALL = 1000;
 const PREVIEW_GOOD_MS = 10 * 60_000;
 const TOO_MANY = "Select rows of at most ten writers.";
 const STALE = "This preview is more than ten minutes old.";
-const NOTHING = "No selected memory would change.";
 const LISTED_BEFORE = "Changed since it was listed. Close the review, read it and tick it again.";
 /** A row refused because it was written again, or went, after the preview read it. */
 const CHANGED = /^(PRECONDITION_FAILED|NOT_FOUND)/;
@@ -125,13 +131,15 @@ function tally(rows: Iterable<MemoryApplyRow>) {
 
 export function ApplyReview({
   identity,
-  action,
+  action: opened,
   rows: selected,
   unavailable,
   onClose,
 }: {
   /** The page's org and namespace. */
   identity: Pick<Identity, "org" | "namespace">;
+  /** The action the dialog opens on. A label, a lock or a lowering can be changed for
+   *  another of the three; a delete or an expiry stays what it is. */
   action: ApplyAction;
   /** The rows ticked when the dialog opened. */
   rows: ReviewRow[];
@@ -141,10 +149,14 @@ export function ApplyReview({
   onClose: (wrote: boolean) => void;
 }) {
   const id = useId();
-  const words = WORDS[action];
+  const [action, setAction] = useState(opened);
+  // A change's words carry its title; a delete's and an expiry's carry their verb.
+  const words = isChange(action) ? CHANGE_WORDS[action] : WORDS[action];
   // The rows under review: after a write, Preview again keeps the ones not applied.
   const [rows, setRows] = useState(selected);
-  const [form, setForm] = useState({ reason: "", ttl: 24 * HOUR });
+  const [form, setForm] = useState({ reason: "", ttl: 24 * HOUR, onExpire: "" as OnExpire });
+  // The three changes' fields: each keeps what was typed while another is chosen.
+  const [changes, setChanges] = useState(CHANGE_START);
   const [preview, setPreview] = useState<Preview | null>(null);
   // The preview that has outlived PREVIEW_GOOD_MS.
   const [aged, setAged] = useState<Preview | null>(null);
@@ -157,6 +169,7 @@ export function ApplyReview({
   // A write of the preview on screen was sent.
   const [wrote, setWrote] = useState(false);
   const everWrote = useRef(false);
+  const status = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (preview === null) return;
@@ -165,14 +178,17 @@ export function ApplyReview({
   }, [preview]);
 
   const tooMany = useMemo(() => groupsOf(rows).length > MAX_WRITERS, [rows]);
-  const previewReason = unavailable ?? (tooMany ? TOO_MANY : form.reason.trim() ? null : "Enter a reason.");
+  const previewReason =
+    unavailable ??
+    (tooMany ? TOO_MANY : (changeMissing(action, changes) ?? (form.reason.trim() ? null : "Enter a reason.")));
 
   const runPreview = async (over: ReviewRow[]) => {
     if (busy !== null || previewReason !== null) return;
     const stated = {
       action,
       reason: form.reason.trim(),
-      ...(action === "expire" ? { expire: { ttl_seconds: form.ttl } } : {}),
+      ...(action === "expire" ? { expire: expireBlock(form.ttl, form.onExpire) } : {}),
+      ...changeBlock(action, changes),
     };
     setBusy("preview");
     setError(null);
@@ -210,9 +226,11 @@ export function ApplyReview({
             if (rowId === undefined) continue;
             const listed = listedOf.get(row.memory_key);
             // Written again since the page listed it: the person read another version, so
-            // the row is kept out of the write. A row with no version is left to NO_VERSIONS.
+            // the row is kept out of the write, without the confidence a lowering would have
+            // left it. A row with no version is left to NO_VERSIONS.
             if (row.status === "would_apply" && listed && row.version_text && row.version_text !== listed) {
-              answered.set(rowId, { ...row, status: "refused", detail: LISTED_BEFORE });
+              const { confidence: _before, confidence_after: _after, ...read } = row;
+              answered.set(rowId, { ...read, status: "refused", detail: LISTED_BEFORE });
               continue;
             }
             answered.set(rowId, row);
@@ -251,11 +269,15 @@ export function ApplyReview({
     }
   };
 
-  // A changed reason or expiry: the preview was of another request, so it and the write go.
-  const edit = (patch: Partial<typeof form>) => {
-    setForm((was) => ({ ...was, ...patch }));
+  // A changed reason, expiry or change: the preview was of another request, so it and the
+  // write go.
+  const stale = () => {
     setPreview(null);
     setError(null);
+  };
+  const edit = (patch: Partial<typeof form>) => {
+    setForm((was) => ({ ...was, ...patch }));
+    stale();
   };
 
   const counts = useMemo(() => tally(preview?.answered.values() ?? []), [preview]);
@@ -271,7 +293,7 @@ export function ApplyReview({
         : calls === null
           ? NO_VERSIONS
           : counts.would_apply === 0
-            ? NOTHING
+            ? APPLY_NOTHING
             : null);
 
   // Sends the calls not yet answered, one after the other. A call that fails stops the
@@ -329,7 +351,7 @@ export function ApplyReview({
     return lists;
   }, [rows, preview, outcomes, action, identity.namespace]);
 
-  // A new preview of the rows the write did not change, with the reason and expiry kept.
+  // A new preview of the rows the write did not change, with the reason, the expiry and the change kept.
   // A row listed as changed since the preview is reviewed at the version it has now; every
   // other row stays held to the version the page listed.
   const again = () => {
@@ -349,6 +371,11 @@ export function ApplyReview({
     void runPreview(left);
   };
 
+  // The summary of the last write takes the focus once its last call answered.
+  useEffect(() => {
+    if (done) status.current?.focus();
+  }, [done]);
+
   const lines = (() => {
     if (tooMany) return [TOO_MANY];
     if (preview === null) return [];
@@ -356,6 +383,17 @@ export function ApplyReview({
     if (wrote) {
       // What each row shows: a written row's outcome, and the preview's answer for the rest.
       const n = tally(rows.flatMap((r) => outcomes.get(r.id) ?? preview.answered.get(r.id) ?? []));
+      // A change counts what has answered so far: a row whose call is still out reads
+      // `would_apply` and is in no count, and a row the preview did not answer is not changed.
+      if ("title" in words)
+        return [
+          changeSummary(words.did, {
+            applied: n.applied,
+            of: rows.length,
+            not: n.refused + n.failed + rows.filter((r) => !preview.answered.has(r.id)).length,
+            same: n.noop,
+          }),
+        ];
       return [
         `${fmtInt(n.applied)} ${words.did}, ${fmtInt(n.refused)} refused, ${fmtInt(n.noop)} unchanged, ${fmtInt(n.failed)} failed`,
       ];
@@ -376,7 +414,7 @@ export function ApplyReview({
     <Modal
       open
       onOpenChange={(open) => !open && !locked && close()}
-      title={`${words.verb} ${memories(rows.length)}`}
+      title={"title" in words ? words.title(memories(rows.length)) : `${words.verb} ${memories(rows.length)}`}
       className="w-full max-w-[720px]"
     >
       <form
@@ -389,6 +427,22 @@ export function ApplyReview({
       >
         {!wrote && (
           <>
+            {isChange(action) && (
+              <ApplyChangeFields
+                id={id}
+                action={action}
+                form={changes}
+                locked={locked}
+                onAction={(next) => {
+                  setAction(next);
+                  stale();
+                }}
+                onEdit={(patch) => {
+                  setChanges((was) => ({ ...was, ...patch }));
+                  stale();
+                }}
+              />
+            )}
             <div>
               <TextField
                 id={`${id}reason`}
@@ -402,32 +456,44 @@ export function ApplyReview({
               <p id={`${id}reason-hint`} className="mt-1 text-xs text-text-muted">
                 {action === "expire"
                   ? "A reason is needed. It is stored as each memory's expiry reason."
-                  : "A reason is needed."}
+                  : action === "lock"
+                    ? LOCK_REASON_HINT
+                    : "A reason is needed."}
               </p>
             </div>
-            {action === "expire" ? (
-              <Select
-                id={`${id}ttl`}
-                label="Expire in"
-                value={String(form.ttl)}
-                onSelect={(v) => edit({ ttl: Number(v) })}
-                disabled={locked}
-              >
-                {EXPIRE_IN.map((o) => (
-                  <Select.Item key={o.seconds} value={String(o.seconds)}>
-                    {o.label}
-                  </Select.Item>
-                ))}
-              </Select>
-            ) : (
+            {action === "expire" && (
+              <>
+                <Select
+                  id={`${id}ttl`}
+                  label="Expire in"
+                  value={String(form.ttl)}
+                  onSelect={(v) => edit({ ttl: Number(v) })}
+                  disabled={locked}
+                >
+                  {EXPIRE_IN.map((o) => (
+                    <Select.Item key={o.seconds} value={String(o.seconds)}>
+                      {o.label}
+                    </Select.Item>
+                  ))}
+                </Select>
+                <AtExpiry
+                  id={`${id}at-expiry`}
+                  value={form.onExpire}
+                  onSelect={(v) => edit({ onExpire: v })}
+                  disabled={locked}
+                />
+              </>
+            )}
+            {action === "delete" && (
               <p className="m-0 text-sm text-text-muted">
                 Deleted memories can be restored for 14 days from Recently deleted.
               </p>
             )}
           </>
         )}
-        {/* In place before an answer writes into it, so the totals and the result are announced. */}
-        <div role="status" className="space-y-1 text-sm">
+        {/* In place before an answer writes into it, so the totals and the result are announced;
+            it takes the focus when a write is done. */}
+        <div ref={status} tabIndex={-1} role="status" className="space-y-1 text-sm">
           {lines.map((line) => (
             <p key={line} className="m-0">
               {line}
@@ -482,7 +548,11 @@ export function ApplyReview({
                     disabled={busy === "preview"}
                     onClick={() => void write()}
                   >
-                    {wrote && !locked ? "Retry" : `${words.verb} ${memories(counts.would_apply)}`}
+                    {wrote && !locked
+                      ? "Retry"
+                      : "title" in words
+                        ? applyTo(memories(counts.would_apply))
+                        : `${words.verb} ${memories(counts.would_apply)}`}
                   </Button>
                 </Unavailable>
               )}

@@ -511,11 +511,11 @@ def _deleted_row() -> Any:
     )
 
 
-def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker(
+def test_a_deleted_document_is_planned_as_its_last_writers_delete_through_the_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A delete no write's effects saw (an N-1 delete, a crash) closes the document's
-    marks `document_deleted` in its last writer's name, with channel `worker`."""
+    """A delete no write's effects saw (an N-1 delete, a crash) is planned in its last
+    writer's name, with channel `worker`."""
     seen: dict[str, Any] = {}
 
     async def delete_plan(org: str, ns: str, uri: str, **kw: Any) -> str:
@@ -527,15 +527,8 @@ def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker
     assert (
         asyncio.run(anchor_reconcile._plan(_deleted_row(), at, anchoring.WaveReads({}))) == "plan"
     )
-    close = seen["close"]
-    assert seen["address"] == (ORG, "docs", "doc://gone.md") and seen["writer"] == "agent:bot"
-    assert (close.how, close.by, close.by_kind, close.channel, close.at) == (
-        "document_deleted",
-        "agent:bot",
-        "agent",
-        "worker",
-        at,
-    )
+    assert seen["address"] == (ORG, "docs", "doc://gone.md")
+    assert (seen["writer"], seen["at"], seen["channel"]) == ("agent:bot", at, "worker")
 
 
 async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_lives(
