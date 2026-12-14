@@ -34,11 +34,14 @@ const anchor = (over: Partial<AnchorOut> = {}): AnchorOut => ({
 const URI = "loom://docs/setup.md";
 const SWITCH = "Automatic anchors for this document";
 
+const covers = (writeReason: string | null = null, revision = 3, onReload = () => {}) => (
+  <CoversPanel place={PLACE} sourceUri={URI} revision={revision} writeReason={writeReason} onReload={onReload} />
+);
+
 const openCovers = async (writeReason: string | null = null, revision = 3, onReload = () => {}) => {
-  render(
-    <CoversPanel place={PLACE} sourceUri={URI} revision={revision} writeReason={writeReason} onReload={onReload} />,
-  );
+  const view = render(covers(writeReason, revision, onReload));
   await userEvent.click(screen.getByRole("button", { name: /Covers/ }));
+  return view;
 };
 
 describe("CoversPanel", () => {
@@ -94,6 +97,22 @@ describe("CoversPanel", () => {
     expect(toggle).toBeChecked();
     await userEvent.click(toggle);
     expect(setAutoAnchors).toHaveBeenCalledExactlyOnceWith(PLACE, URI, { auto_anchors: false, expected_revision: 3 });
+    await waitFor(() => expect(screen.getByRole("switch", { name: SWITCH })).not.toBeChecked());
+    expect(documentAnchors).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the outline again when the view reads another revision", async () => {
+    vi.mocked(documentAnchors)
+      .mockResolvedValueOnce({ found: true, sections: [], document_anchors: [], automatic: { allowed: true } })
+      .mockResolvedValueOnce({
+        found: true,
+        sections: [],
+        document_anchors: [],
+        automatic: { allowed: false, off_by: "document" },
+      });
+    const { rerender } = await openCovers();
+    expect(await screen.findByRole("switch", { name: SWITCH })).toBeChecked();
+    rerender(covers(null, 4));
     await waitFor(() => expect(screen.getByRole("switch", { name: SWITCH })).not.toBeChecked());
     expect(documentAnchors).toHaveBeenCalledTimes(2);
   });
