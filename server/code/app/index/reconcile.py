@@ -69,6 +69,9 @@ class ReconcileResult:
     # The head tree as measured and the scope predicate the measure used, so a
     # consumer can answer presence and scope questions without re-reading git.
     tree: dict[str, str] = field(default_factory=dict)
+    # True only when `ls-tree` of head succeeded: `gone` and `missing` are measures of that
+    # tree, so a failed read leaves them empty without saying the head holds nothing owed.
+    tree_ok: bool = False
     in_scope: Any = None
     # Paths that already have a row at head, as the missing measure saw them.
     indexed: set[str] = field(default_factory=set)
@@ -108,6 +111,7 @@ async def _judge_by_tree(
         return stale, False, {}
     finally:
         res.tree_ms = int((time.monotonic() - t_tree) * 1000)
+    res.tree_ok = True
     gone: list[str] = []
     for path, blob in with_blob:
         at_head = tree.get(path)

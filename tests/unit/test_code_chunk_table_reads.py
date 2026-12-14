@@ -64,3 +64,16 @@ async def test_every_read_of_an_unmapped_models_chunks_names_the_default_table(m
     reads = await _reads(PLAIN)
     assert len(reads) == 4
     assert all("FROM loom.code_chunks" in q and TABLE not in q for q in reads)
+
+
+@pytest.mark.asyncio
+async def test_the_count_after_the_head_joins_the_repair_evidence_instead_of_probing_a_map() -> (
+    None
+):
+    """A map of the repair rows indexed once per tombstoned row grows with both sides, so
+    the evidence is joined to the rows on their path and read under the prefix asked."""
+    ch = _Recorder()
+    await CodeRepo(ch).rows_after_head("o", "n", "h" * 40, "src/", PLAIN)
+    (count,) = [q for q in ch.sql if "code_files" in q and "code_symbols" in q]
+    assert "cover[" not in count and "mapFromArrays" not in count
+    assert count.count("JOIN") == 3

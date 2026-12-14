@@ -476,8 +476,10 @@ class FilesMixin(CodeRepoBase):
         number of paths evicts no other's evidence. A reconcile pass records `reconcile` with
         the head's first twelve characters in its detail, and covers every path, only when its
         heal failed no file, left no stale path unhealed (its value, `0`), did not truncate
-        its scan and left no path missing (not backfilled) or gone (not tombstoned): a pass
-        whose budget ran out with a path owed repaired nothing for that path. Each is written
+        its scan, read the head's tree (`tree_ok`: a failed `ls-tree` leaves no path missing
+        or gone, which says nothing about the head) and left no path missing (not
+        backfilled) or gone (not tombstoned): a pass whose budget ran out with a path owed
+        repaired nothing for that path. Each is written
         after the rows its repair wrote, so an idle branch settles without a new commit. A
         repair still running, aborted or failed in a file, or none, leaves its tombstones
         counted, as does a tombstone written after the record, a path no record names and a
@@ -493,8 +495,10 @@ class FilesMixin(CodeRepoBase):
         fences the same window by reading again the rows it founded the answer on
         (`definition_capture`) and by asking the head's tree about the live files and the
         deleted ones (`_holds_tree`), which no clock can fake. Two reads: the head's version
-        and the newest settling reconcile's, then one count over the three tables, which
-        reads the per-path repair rows as a map once. `code_files` and
+        and the newest settling reconcile's, then one count over the three tables, each
+        joining the per-path repair rows read under `prefix` once on the row's path, so the
+        work grows with the rows and the evidence together and not with their product.
+        `code_files` and
         `code_chunks` are ranges of their keys. `code_symbols` is ordered (org, namespace,
         tier, qualified_name, symbol_id), so the prefix does not narrow it: the count scans
         the namespace's tree-sitter rows (three columns), once per call and side, and not
@@ -513,40 +517,45 @@ class FilesMixin(CodeRepoBase):
                  AND JSONExtractString(detail, 'head') = {short:String}
                  AND JSONExtractUInt(detail, 'heal_errors') = 0
                  AND JSONExtractBool(detail, 'truncated') = 0
+                 AND JSONExtractBool(detail, 'tree_ok') = 1
                  AND JSONExtractUInt(detail, 'missing') = 0
                  AND JSONExtractUInt(detail, 'gone') <= JSONExtractUInt(detail, 'gone_tombstoned')
               ) AS r
             """,
             {"org": org, "ns": ns, "head": head, "short": head[:12]},
         )
+        # A row's own path decides which evidence settles it: the repair rows are joined on
+        # the path (`d.s` is 0 for a path no repair named), never looked up per row.
         counted = (
-            "version > {v:UInt64} AND ((tombstoned_at IS NULL AND indexed_commit != {head:String})"
-            " OR (tombstoned_at IS NOT NULL AND version > greatest({r:UInt64}, cover[path])))"
+            "t.version > {v:UInt64} AND ((t.tombstoned_at IS NULL"
+            " AND t.indexed_commit != {head:String})"
+            " OR (t.tombstoned_at IS NOT NULL"
+            " AND t.version > greatest({r:UInt64}, ifNull(d.s, 0))))"
         )
+        join = "LEFT JOIN done AS d ON d.p = t.path"
         row = await self._ch.query_one(
             f"""
-            WITH (
-              SELECT mapFromArrays(groupArray(p), groupArray(s)) FROM (
-                SELECT substring(state_key, length({{done_prefix:String}}) + 1) AS p,
-                       version AS s
-                FROM loom.code_index_state FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND startsWith(state_key, {{done_prefix:String}})
-                  AND state_value = {{head:String}})
-            ) AS cover
+            WITH done AS (
+              SELECT substring(state_key, length({{done_prefix:String}}) + 1) AS p,
+                     version AS s
+              FROM loom.code_index_state FINAL
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND startsWith(state_key, {{done_scope:String}})
+                AND state_value = {{head:String}})
             SELECT
-              (SELECT count() FROM loom.code_files
-               WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                 AND startsWith(path, {{prefix:String}})
+              (SELECT count() FROM loom.code_files AS t {join}
+               WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
+                 AND startsWith(t.path, {{prefix:String}})
                  AND {counted})
-              + (SELECT count() FROM loom.code_symbols
-                 WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'treesitter'
-                   AND startsWith(path, {{prefix:String}})
+              + (SELECT count() FROM loom.code_symbols AS t {join}
+                 WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
+                   AND t.tier = 'treesitter'
+                   AND startsWith(t.path, {{prefix:String}})
                    AND {counted})
-              + (SELECT count() FROM {table}
-                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                   AND embedding_model = {{model:String}}
-                   AND startsWith(path, {{prefix:String}})
+              + (SELECT count() FROM {table} AS t {join}
+                 WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
+                   AND t.embedding_model = {{model:String}}
+                   AND startsWith(t.path, {{prefix:String}})
                    AND {counted}) AS n
             """,
             {
@@ -558,6 +567,7 @@ class FilesMixin(CodeRepoBase):
                 "v": int((marks or {}).get("v") or 0),
                 "r": int((marks or {}).get("r") or 0),
                 "done_prefix": REPAIR_DONE_PREFIX,
+                "done_scope": REPAIR_DONE_PREFIX + prefix,
             },
         )
         return bool(row and int(row["n"] or 0))

@@ -1272,7 +1272,7 @@ async def test_a_reconcile_whose_heal_failed_a_file_does_not_settle_a_tombstone(
     detail = json.dumps({"head": head[:12], "heal_errors": 1})
     await repo.set_state(ORG, main, "reconcile", "0", detail=detail)
     assert await repo.rows_after_head(ORG, main, head, "", model)
-    detail = json.dumps({"head": head[:12], "heal_errors": 0})
+    detail = json.dumps({"head": head[:12], "heal_errors": 0, "tree_ok": True})
     await repo.set_state(ORG, main, "reconcile", "0", detail=detail)
     assert not await repo.rows_after_head(ORG, main, head, "", model)
 
@@ -1344,10 +1344,10 @@ async def test_a_reconcile_that_left_stale_paths_or_truncated_does_not_settle_a_
         repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
     )
     for value, extra in (("3", {}), ("0", {"truncated": True})):
-        detail = json.dumps({"head": head[:12], "heal_errors": 0, **extra})
+        detail = json.dumps({"head": head[:12], "heal_errors": 0, "tree_ok": True, **extra})
         await repo.set_state(ORG, main, "reconcile", value, detail=detail)
         assert await repo.rows_after_head(ORG, main, head, "", model)
-    detail = json.dumps({"head": head[:12], "heal_errors": 0, "truncated": False})
+    detail = json.dumps({"head": head[:12], "heal_errors": 0, "truncated": False, "tree_ok": True})
     await repo.set_state(ORG, main, "reconcile", "0", detail=detail)
     assert not await repo.rows_after_head(ORG, main, head, "", model)
 
@@ -1369,8 +1369,13 @@ async def test_a_reconcile_with_an_outstanding_missing_or_gone_path_does_not_set
     await tombstone_file(
         repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
     )
-    whole = {"head": head[:12], "heal_errors": 0, "truncated": False}
-    for owed in ({"missing": 1}, {"gone": 2, "gone_tombstoned": 1}):
+    whole = {"head": head[:12], "heal_errors": 0, "truncated": False, "tree_ok": True}
+    for owed in (
+        {"missing": 1},
+        {"gone": 2, "gone_tombstoned": 1},
+        {"tree_ok": False},
+        {"tree_ok": None},
+    ):
         await repo.set_state(ORG, main, "reconcile", "0", detail=json.dumps({**whole, **owed}))
         assert await repo.rows_after_head(ORG, main, head, "", model)
     done = {"missing": 0, "gone": 2, "gone_tombstoned": 2}
@@ -1446,3 +1451,85 @@ async def test_a_repair_of_more_than_five_hundred_paths_settles_every_tombstone(
         repo, ORG, main, path="src/lib.py", embedding_model=get_embedder().model_name
     )
     assert await repo.rows_after_head(ORG, main, head, "", model)
+
+
+async def test_a_reconcile_that_could_not_read_the_head_tree_does_not_settle(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """When `ls-tree` of the head fails the pass sees no tree, so it finds no missing path
+    and no gone one. That is an unmeasured tree, not a clean one: the row records that the
+    tree was not read and the tombstone of an aborted repair stays counted. A pass that reads
+    the tree settles it."""
+    import json
+
+    from server.code.app import branch_diff
+    from server.code.app.index import gitrepo, ingest_pass
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index import repos as repos_mod
+    from server.embedding.embedder import get_embedder
+
+    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "tree-failed")
+    main, model = ns["main"], branch_diff._chunk_model()
+    await tombstone_file(
+        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
+    )
+    cfg = next(c for c in repos_mod.configured_repos() if c.namespace == main)
+    monkeypatch.setattr(ingest_pass.settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(ingest_pass.settings, "code_reconcile_interval_seconds", 0)
+    real = gitrepo.ls_tree_blobs
+
+    async def broken(git_dir, sha):
+        raise RuntimeError("bad object")
+
+    monkeypatch.setattr(gitrepo, "ls_tree_blobs", broken)
+    await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    detail = json.loads((await repo.all_state(ORG, main))["reconcile"]["detail"])
+    assert detail["tree_ok"] is False
+    assert detail["heal_errors"] == 0 and detail["missing"] == 0 and detail["gone"] == 0
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    monkeypatch.setattr(gitrepo, "ls_tree_blobs", real)
+    await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    detail = json.loads((await repo.all_state(ORG, main))["reconcile"]["detail"])
+    assert detail["tree_ok"] is True
+    assert not await repo.rows_after_head(ORG, main, head, "", model)
+
+
+async def test_each_tombstone_reads_the_evidence_of_its_own_path_among_many(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """Many tombstones after the head and many evidence rows: a tombstone is settled by the
+    row of its own path written after it, not by the row of another path, one written before
+    it, or one of another head."""
+    from server.code.app.branch_diff import _chunk_model
+    from server.code.app.index.reconcile import record_repair_done
+    from server.code.store.index.rows import build_row, version_now
+    from server.core.datetimes import naive_utc_now
+
+    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "many-tombstones")
+    main, model = ns["main"], _chunk_model()
+    paths = [f"gen/{i:04d}.py" for i in range(120)]
+    await repo.insert_rows(
+        "code_files",
+        [
+            build_row(
+                "code_files",
+                org=ORG,
+                namespace=main,
+                path=p,
+                indexed_commit=head,
+                tombstoned_at=naive_utc_now(),
+                version=version_now(),
+            )
+            for p in paths
+        ],
+    )
+    assert await repo.rows_after_head(ORG, main, head, "gen/", model)
+    await record_repair_done(repo, ORG, main, head, paths[:60])
+    await record_repair_done(repo, ORG, main, "f" * 40, paths[60:])
+    await record_repair_done(repo, ORG, main, head, [f"other/{i}.py" for i in range(120)])
+    assert await repo.rows_after_head(ORG, main, head, "gen/", model)
+    await record_repair_done(repo, ORG, main, head, paths[60:119])
+    assert await repo.rows_after_head(ORG, main, head, "gen/", model)
+    await record_repair_done(repo, ORG, main, head, paths[119:])
+    assert not await repo.rows_after_head(ORG, main, head, "gen/", model)

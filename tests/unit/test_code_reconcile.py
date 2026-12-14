@@ -522,6 +522,36 @@ def test_find_stale_paths_falls_back_to_diffs_when_head_cannot_be_listed():
     assert calls == ["c1"] and res.stale == ["src/b.cpp"] and res.by_tree == 0 and res.gone == []
 
 
+def test_the_result_records_whether_the_head_tree_was_read():
+    rows3 = [("src/a.cpp", "c1", "b1")]
+
+    async def broken(git_dir, sha):
+        raise RuntimeError("bad object")
+
+    async def listed(git_dir, sha):
+        return {"src/a.cpp": "b1"}
+
+    async def diff(git_dir, a, b):
+        return []
+
+    def run(ls_tree_blobs):
+        return asyncio.run(
+            find_stale_paths(
+                _RepoWithBlobs(rows3),
+                "/git",
+                "o",
+                "n",
+                HEAD,
+                diff_files=diff,
+                ls_tree_blobs=ls_tree_blobs,
+                in_scope=lambda p: True,
+            )
+        )
+
+    assert run(broken).tree_ok is False
+    assert run(listed).tree_ok is True
+
+
 def test_file_row_records_the_blob_it_parsed():
     from server.code.app.index.ingest import _file_row
     from server.code.domain.git_blob import blob_sha

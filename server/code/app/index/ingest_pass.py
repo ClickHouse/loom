@@ -768,6 +768,7 @@ async def _maybe_reconcile(
                     "truncated": found.truncated,
                     "took_ms": found.took_ms,
                     "by_tree": getattr(found, "by_tree", 0),
+                    "tree_ok": bool(getattr(found, "tree_ok", False)),
                     "gone": len(gone_paths),
                     "gone_tombstoned": len(gone_stats),
                     "tree_ms": getattr(found, "tree_ms", 0),

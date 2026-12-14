@@ -1101,7 +1101,8 @@ moving `git_head`. Those tombstones read as an unfinished publish until the repa
 records that it ran to its end with no failed file, and then the pair settles with no
 new commit. A repair that aborts, or fails a file after it retired a row, records no such
 end, so its tombstones keep the pair unstable. A tombstone written after that record, or
-a record for another head, does not settle it.
+a record for another head, does not settle it. A reconcile pass settles only when it read
+the head's tree: a pass whose `ls-tree` failed records that, and settles nothing.
 
 The git checks compare captured commits with the pinned head and file blobs with its
 tree. The tree check skips a missing mirror or a head it has yet to fetch. A tree
