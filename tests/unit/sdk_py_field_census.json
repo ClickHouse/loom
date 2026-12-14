@@ -275,6 +275,7 @@
   "namespace.register::document_repo": 1,
   "namespace.register::join_policy": 1,
   "namespace.register::kind": 1,
+  "namespace.register::protected_prefixes": 1,
   "namespace.register::requires_approval": 1,
   "namespace.register::traffic_class": 1,
   "namespace.taxonomy::top_n_communities": 1,

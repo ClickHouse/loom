@@ -34,6 +34,11 @@ ErasureStatus = Literal["in_progress", "completed", "failed"]
 # ============================================================
 
 
+# The most namespaces one `namespace_list` erasure names.
+# not a setting: the wire reference states it; code.repo.remove_all's request schema too
+NAMESPACE_LIST_MAX = 500
+
+
 class ErasureRequestInput(BaseModel):
     org: str
     # What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only),
@@ -71,8 +76,10 @@ class ErasureRequestInput(BaseModel):
                 raise ValueError(f"namespace_list scope_value: {e}") from None
             if not names:
                 raise ValueError("namespace_list scope_value names no namespace")
-            if len(names) > 500:
-                raise ValueError("namespace_list scope_value names more than 500 namespaces")
+            if len(names) > NAMESPACE_LIST_MAX:
+                raise ValueError(
+                    f"namespace_list scope_value names more than {NAMESPACE_LIST_MAX} namespaces"
+                )
         elif not self.external:
             raise ValueError("external=false is only allowed for scope_type namespace_list")
         return self

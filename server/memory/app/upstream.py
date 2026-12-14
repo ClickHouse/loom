@@ -10,9 +10,10 @@ scope too: a note can show for the replica lag after a settle, where sequential 
 would make every read that serves a row wait. The reader's read scope bounds every row
 counted or named.
 
-`notes_for_rows` never raises: a read that fails or outruns its slice, a history cut
-below the reference time, or a Postgres head the history does not hold yet answers
-`unknown`, never `changed`, and names `upstream_unavailable` in `degraded`.
+`notes_for_rows` never raises: a read that fails or outruns its slice (`SLICE_S` times
+`latency_budget_multiplier`), a history cut below the reference time, or a Postgres head
+the history does not hold yet answers `unknown`, never `changed`, and names
+`upstream_unavailable` in `degraded`.
 
 `edge_notes`, the worklist's read of many rows at once, reads as its caller reads and
 raises a failed read.
@@ -66,12 +67,14 @@ from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.past_time import KeyId, version_rows
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 # A row whose upstream changed takes three statements one after another (edges, versions,
 # the values whose hashes differ), about 18 ms on a local ClickHouse; a page with no
-# watched edge pays one, about 3 ms.
+# watched edge pays one, about 3 ms. `latency_budget_multiplier` scales it, as it scales
+# op budgets: a ClickHouse across a WAN needs more than a local round trip.
 # not a setting: the most a read waits for its notes
 SLICE_S: Final = 0.05
 # not a setting: the changes memory.get lists, newest first
@@ -139,6 +142,7 @@ async def notes_for_rows(
         return {}
     progress = {ns: Progress() for ns in by_ns}
     out: dict[RowRef, RowNotes] = {}
+    budget = slice_s * settings.latency_budget_multiplier
 
     async def one(namespace: str, refs: list[RowRef]) -> None:
         found = await _namespace_notes(
@@ -147,8 +151,8 @@ async def notes_for_rows(
         out.update(found)
 
     try:
-        with plain_reads(), statement_timeout(slice_s):
-            async with asyncio.timeout(slice_s):
+        with plain_reads(), statement_timeout(budget):
+            async with asyncio.timeout(budget):
                 await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
     except Exception as e:  # noqa: BLE001 — an unread upstream answers unknown, never fails the read
         log.debug("upstream notes unavailable: %s", type(e).__name__)

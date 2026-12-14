@@ -464,6 +464,10 @@
               "body",
               "options"
             ],
+            "rename_plan": [
+              "body",
+              "options"
+            ],
             "repo_add": [
               "body",
               "options"
@@ -489,6 +493,10 @@
               "options"
             ],
             "repo_remove": [
+              "body",
+              "options"
+            ],
+            "repo_remove_all": [
               "body",
               "options"
             ],
@@ -2681,6 +2689,16 @@
           "pr_number",
           "top_k"
         ],
+        "rename_plan": [
+          "name",
+          "new_name",
+          "symbol_id",
+          "changed_paths",
+          "include_mentions",
+          "offset",
+          "format",
+          "namespace"
+        ],
         "repos": [
           "org"
         ],
@@ -2934,7 +2952,8 @@
           "query",
           "category",
           "top_k",
-          "with_outcome_only"
+          "with_outcome_only",
+          "namespaces"
         ],
         "record": [
           "category",
@@ -2955,7 +2974,8 @@
           "valid_at",
           "files",
           "source_resource_id",
-          "source_class"
+          "source_class",
+          "answered_via"
         ]
       }
     },

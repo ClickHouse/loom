@@ -58,6 +58,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     if not os.environ.get("LOOM_CH_HOST"):
         pytest.skip("LOOM_CH_HOST not set")
     async with own_database() as dsn:
+        # A pool an earlier test opened on this loop still points at the shared database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
 
