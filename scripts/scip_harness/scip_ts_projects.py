@@ -310,7 +310,7 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
     own = not subpath or (base / "package.json").is_file()
     candidates: list[Path] = []
     if not own:
-        mapped, final = _versioned(package, subpath, manifest, ranged)
+        mapped, final = _versioned(package, subpath, manifest, ranged, root=manifest)
         if final:
             return mapped
         candidates += mapped
@@ -327,24 +327,32 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
 
 
 def _versioned(
-    directory: Path, module: str, manifest: dict[str, Any], ranged: bool
+    directory: Path,
+    module: str,
+    manifest: dict[str, Any],
+    ranged: bool,
+    *,
+    root: dict[str, Any] | None = None,
 ) -> tuple[list[Path], bool]:
     """The configs the `typesVersions` of `manifest` maps `module` to in `directory`, in the
-    order TypeScript tries them (`_substituted`), and whether they are all it tries: it
-    takes the map of the first version range that holds its own version and in it the key
-    that matches `module` (`_mapped`), and a lookup that finds none of a matched key's
-    targets fails. Only `*` holds every version, and the harness does not test the
-    others: with `ranged`, the targets of each range before it count too, and do not end
-    the lookup."""
+    order TypeScript tries them (`_substituted`, which applies `root` in a target's
+    directory), and whether they are all it tries. TypeScript takes the map of the first
+    version range that holds its own version, reads the path itself when no key of that
+    map matches `module` (`_mapped`), and fails a lookup that finds none of a matched
+    key's targets. Only `*` holds every version, and the harness does not test the
+    others: a range before `*` may hold TypeScript's version, so with `ranged` the targets
+    of every map up to `*` count and none ends the lookup, and without it the first range
+    maps nothing."""
     versions = manifest.get("typesVersions")
     found: list[Path] = []
-    for key, paths in versions.items() if isinstance(versions, dict) else ():
+    for i, (key, paths) in enumerate(versions.items() if isinstance(versions, dict) else ()):
         if key != "*" and not ranged:
-            continue
+            return found, False
         targets = _mapped(paths, module) if isinstance(paths, dict) else None
-        found += [path for target in targets or [] for path in _substituted(directory, target)]
+        for target in targets or []:
+            found += _substituted(directory, target, root, ranged)
         if key == "*":
-            return found, targets is not None
+            return found, i == 0 and targets is not None
     return found, False
 
 
@@ -374,16 +382,26 @@ def _mapped(paths: dict[str, Any], module: str) -> list[str] | None:
     return [t.replace("*", star, 1) if star else t for t in targets if isinstance(t, str)]
 
 
-def _substituted(directory: Path, target: str) -> list[Path]:
+def _substituted(
+    directory: Path, target: str, root: dict[str, Any] | None, ranged: bool
+) -> list[Path]:
     """The files TypeScript tries for one `typesVersions` target in `directory`: the
     target itself when it ends in a file extension (`_EXTENSIONS`), the `.json` file
     beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), the target with `.json`
-    added, and a tsconfig.json in it, without reading a `package.json` there."""
+    added, and in the directory it names, without reading a `package.json` there, the
+    files the `typesVersions` of `root` maps `tsconfig` to (a target of a subpath's map,
+    `_versioned`), then its tsconfig.json."""
     path = Path(os.path.normpath(directory / target))
     files = [path] if path.suffix in _EXTENSIONS else []
     if ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
         files.append(path.with_name(path.name.removesuffix(ending) + ".json"))
-    return [*files, path.with_name(path.name + ".json"), path / "tsconfig.json"]
+    files.append(path.with_name(path.name + ".json"))
+    if root is not None:
+        mapped, final = _versioned(path, "tsconfig", root, ranged)
+        if final:
+            return files + mapped
+        files += mapped
+    return [*files, path / "tsconfig.json"]
 
 
 def _package_name(spec: str) -> tuple[str, str]:

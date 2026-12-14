@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -109,9 +108,6 @@ _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_c
 
 _BATCH = {"detail": "batch-1"}  # a batch's watermark: its detail names the batch
 _MOVED = {"value": "u" * 40}
-# A row a replica whose clock runs an hour ahead wrote: the previous build's next write
-# takes one version past it until ClickHouse's clock passes it.
-_AHEAD = {"version": time.time_ns() + 3_600_000_000_000}
 
 
 @pytest.mark.asyncio
@@ -126,10 +122,9 @@ _AHEAD = {"version": time.time_ns() + 3_600_000_000_000}
         (True, False, None, "go", False),  # it was cleared since
         (True, False, _BATCH, "go", False),  # a Go batch vouches for its modules only
         (True, False, _BATCH, "typescript", True),  # a batch's, its id kept
-        (True, False, _AHEAD, "typescript", False),  # a write could still take its version
     ],
     ids=["target-rows", "nothing-stale", "another-commit", "not-forward", "moved", "gone"]
-    + ["go-batch", "batch", "unsettled"],
+    + ["go-batch", "batch"],
 )
 async def test_a_current_pass_restamps_only_rows_its_target_holds(
     monkeypatch: pytest.MonkeyPatch,
@@ -145,8 +140,7 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
     does a watermark that moved before the pass read it, or that a Go batch wrote. The
     restamp takes no fence: it keeps the entry's detail and writes one version past the
     entry it read, which a batch that publishes since outranks
-    (`test_code_scip_tier_watermark`), once no write can still land at that version: a
-    row ahead of ClickHouse's clock stays as it is."""
+    (`test_code_scip_tier_watermark`)."""
     from server.code.app.index import compiler_tier
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.store.index import base as store_base
@@ -181,6 +175,45 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
         detail = (entry or {}).get("detail", "")
         repo.set_state.assert_awaited_once_with(
             "org", "code", key, target, detail, updated_at=_STAMP, past=41
+        )
+    else:
+        repo.set_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ahead", "written"), [(0, True), (1, False)], ids=["settled", "in-flight"]
+)
+async def test_a_restamp_writes_only_a_version_no_write_can_still_take(
+    monkeypatch: pytest.MonkeyPatch, ahead: int, written: bool
+) -> None:
+    """A write that read the watermark row can still land one version past it until a
+    read and a write have run to their deadlines on a clock up to the margin behind
+    (`settled_at`), as the previous build's move does when ClickHouse's clock is not past
+    the row: the restamp, which writes that version, writes only once it is settled when
+    its read starts, and leaves the stamp as it is until then."""
+    from server.code.app.index import compiler_tier
+    from server.core.past_time import record_bound_ns, settle_seconds
+
+    now = datetime(2026, 12, 1, 12, 0, 0)
+    version = record_bound_ns(now - timedelta(seconds=settle_seconds())) - 1 + ahead
+    target, key = "t" * 40, "scip_commit_ts"
+    repo = _repo(target)
+    old = _STAMP - timedelta(minutes=10)
+    entry = {"value": target, "detail": "", "updated_at": old, "version": version}
+    repo.get_state_entry.side_effect = None
+    repo.get_state_entry.return_value = entry
+
+    async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
+        return [] if other_than else ["a/x.ts"]
+
+    repo.paths_written_after.side_effect = written_after
+    monkeypatch.setattr(compiler_tier, "naive_utc_now", lambda: now)
+    cfg = repo_config(org="org", namespace="code")
+    await compiler_tier.restamp_current(repo, cfg, "typescript", key, target, _STAMP)
+    if written:
+        repo.set_state.assert_awaited_once_with(
+            "org", "code", key, target, "", updated_at=_STAMP, past=version
         )
     else:
         repo.set_state.assert_not_awaited()

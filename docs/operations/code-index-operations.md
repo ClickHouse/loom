@@ -773,15 +773,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   window that changes a `tsconfig*.json` or `jsconfig*.json`, a config one of them extends
   (under any name; for a package `extends`, each file TypeScript can resolve the package's
   `exports` to under the `require`, `types`, `node` or `default` condition, or a
-  `types@<range>` one, as it resolves a config, or, without `exports`, that the package's
-  `typesVersions` maps the entry to under any version range), a package manifest or a
-  lockfile converts the whole index of the project (of each selected member, under an
-  umbrella root; of every member when the changed config is an extended one), since a
-  `paths` alias or a package's `exports` can retarget an import in a file that did not
-  change. A window that
-  deletes a config a tsconfig still extends runs the indexer too, which cannot load that
-  tsconfig: one project's pass fails instead of moving the watermark past the change, and
-  under an umbrella root the member that extends it fails, so its files read stale.
+  `types@<range>` one, as it resolves a config, or, without `exports`, each file the
+  package's `typesVersions` can map the entry to under any version range, and the entry's
+  own path unless `*` maps it first), a package manifest or a lockfile converts the whole
+  index of the project (of each selected member, under an umbrella root; of every member
+  when the changed config is an extended one), since a `paths` alias or a package's
+  `exports` can retarget an import in a file that did not change. A window that deletes a
+  config a tsconfig still extends runs the indexer too, which cannot load that tsconfig:
+  one project's pass fails instead of moving the watermark past the change, and under an
+  umbrella root the member that extends it fails, so its files read stale.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit
@@ -1806,8 +1806,9 @@ past that row: a batch that publishes meanwhile holds a later version and keeps 
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 288); the pass that moves the
-stamp forward waits until no write that read the row can still take its version. The
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 288). The pass that moves
+the stamp forward leaves it as it is until no write that read the row can still take its
+version, and a later pass moves it. The
 Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp the watermark
 two seconds before their last read of the files to mark (below), so on those tiers a file
 the fast tier writes while a build runs can read current against that build when its row

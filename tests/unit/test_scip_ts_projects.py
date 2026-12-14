@@ -868,18 +868,24 @@ def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> N
             "configs/x.json",
             "configs/tsconfig.json",
         ),
+        (
+            "@org/config/node",
+            {"typesVersions": {"*": {"*": ["configs/*"]}}},
+            "configs/node/configs/tsconfig.json",
+            "configs/node/tsconfig.json",
+        ),
     ],
     ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
-    + ["package-tsconfig", "package-field", "directory-tsconfig"],
+    + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"],
 )
 def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
 ) -> None:
     """TypeScript 5.9.3 (`tsc --showConfig`) maps a package `extends` without `exports`
-    through the package's `typesVersions`: the subpath, or in the directory it names the
-    file the `tsconfig` field names or `tsconfig`, by the key that names it or the pattern
-    with the longest part before its star, and reads the first of its targets that exists,
-    never the path itself once a key matches. A window that edits only the path aliases
+    through the package's `typesVersions`: the subpath, or in the directory it or a
+    target names the file the `tsconfig` field names or `tsconfig`, by the key that names
+    it or the pattern with the longest part before its star, and reads the first of its
+    targets that exists, never the path itself once a key matches. A window that edits only the path aliases
     of the file it reads rebuilds every member, and one that edits a file it does not
     read rebuilds none."""
     _versioned_package(tmp_path, spec, manifest)
@@ -910,7 +916,13 @@ def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
         (
             {">=6.0": {"base.json": ["six.json"]}, "*": {"base.json": ["star.json"]}},
             None,
-            {"six.json", "star.json"},
+            {"six.json", "star.json", "base.json"},
+        ),
+        # 5.9.3 takes the range's map, which names no `base.json`, and reads the path
+        (
+            {">=4.0": {"index.d.ts": ["six.json"]}, "*": {"base.json": ["star.json"]}},
+            None,
+            {"star.json", "base.json"},
         ),
         (
             {"*": {"base.json": ["star.json"]}, ">=6.0": {"base.json": ["six.json"]}},
@@ -919,15 +931,16 @@ def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
         ),
         ({">=6.0": {"base.json": ["six.json"]}}, None, {"six.json", "base.json"}),
     ],
-    ids=["ranged-first", "ranged-after", "ranged-alone"],
+    ids=["ranged-first", "ranged-first-maps-nothing", "ranged-after", "ranged-alone"],
 )
 def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
     tmp_path: Path, versions: dict[str, Any], picked: str | None, counted: set[str]
 ) -> None:
     """TypeScript takes the map of the first `typesVersions` range that holds its own
-    version, which the harness does not test: while a range before `*` could map the
-    subpath, the config a project extends is unknown and each counts, and once `*`
-    matches, the path itself is never read."""
+    version, which the harness does not test, and reads the path itself when that map has
+    no key for the subpath: while a range comes before `*`, the config a project extends
+    is unknown and each target and the path count, and once `*`, the first key, matches,
+    the path itself is never read."""
     _versioned_package(tmp_path, "@org/config/base.json", {"typesVersions": versions})
     names = {"six.json", "star.json", "base.json"}
     for name in names:
