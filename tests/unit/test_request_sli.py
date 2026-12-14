@@ -1282,9 +1282,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a repository's branches to retire; a role it cannot verify answers a 503)
         ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
-        # (who may remove a document's protection; an admin check it cannot read answers
-        # a 503)
-        ("server/knowledge/app/protection.py", "_require_remover", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
@@ -1365,6 +1362,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
         ("server/knowledge/app/marks_confirm.py", "_require_readers", never),
+        ("server/knowledge/app/protection.py", "_require_remover", never),
         # (the report queue's role, which decides whose reports are listed)
         ("server/knowledge/app/reports.py", "_administers", never),
         # A repository's documents-off notice is answered either way; this picks whether
