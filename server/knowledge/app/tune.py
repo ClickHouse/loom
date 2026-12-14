@@ -293,6 +293,7 @@ async def _chunking(
     agents: list[str],
     total: int | None,
 ) -> tuple[ChunkingSample | None, TuneProposal | None]:
+    # not served: chunk-size statistics only
     org, ns = inp.org, inp.namespace
     cap = settings.namespace_tune_document_sample
     rows = await guarded(

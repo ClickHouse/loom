@@ -141,7 +141,7 @@ async def _outline(
     doc = doc or _doc()
     chunks = chunk_document(doc.content, size=2_000, stride=2_000)
     query = KnowledgeOutlineInput(org="acme", namespace="docs", source_uri=doc.source_uri)
-    output = _outline_output(query, doc.title, chunks)
+    output = _outline_output(query, doc.title, chunks, {})
     return await anchor_views.outline(output, doc, chunks, found, marks)
 
 

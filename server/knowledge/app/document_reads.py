@@ -1,12 +1,19 @@
 """knowledge.list / get / outline: reads of a namespace's documents (a list also reads
 several), `document_chunks`, a document's served chunks in order (knowledge.synthesize
 and `loom decisions extract` read through it), and `document_heads`, the stored hash of
-each live document (stewardship reads a document target's head through it)."""
+each live document (stewardship reads a document target's head through it).
+
+Every text these reads serve leaves out the passages the original file hid
+(`hidden_text.served` for a document's text, the `hidden` flag for its chunks), unless
+a person asks for them with `include_hidden` (`document_rules.require_person`)."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+from bisect import bisect_right
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -29,6 +36,7 @@ from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import (
+    HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
     KnowledgeListInput,
@@ -42,6 +50,8 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    document_rules,
+    hidden_reads,
     list_living,
     marks_read,
     pg_serving,
@@ -55,7 +65,14 @@ from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import doc_lines, list_filters, list_order, mark_notes, source_fields
+from server.knowledge.domain import (
+    doc_lines,
+    hidden_text,
+    list_filters,
+    list_order,
+    mark_notes,
+    source_fields,
+)
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -308,6 +325,7 @@ async def run_checked_list(
     """The checked list `request` asks for under `plan`. `living` False reads none of the
     rows' living fields (where the text is changed, marks, stewards, `checked`): for an
     in-process caller that serves none of them."""
+    # served: hidden_text.served
     from server.core.ch import own_write_reads
     from server.knowledge.app import source_listing
 
@@ -469,7 +487,9 @@ def list_entries(
             blob_size=int(r.get("blob_size") or 0),
             blob_content_type=r.get("blob_content_type") or "",
             original_filename=r.get("original_filename") or "",
-            content_preview=(r.get("content_preview") or "").strip(),
+            content_preview=hidden_text.preview(
+                r.get("content_preview") or "", r.get("hidden_json") or ""
+            ).strip(),
             source_link=link,
             source_modified_at=date,
             anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
@@ -581,12 +601,16 @@ def _cursor_scope(org: str, namespaces: list[str], order: str, repo_id: str = ""
 
 
 async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOutlineOutput:
-    """A document's current admitted sections, including chunks awaiting embedding."""
+    """A document's current admitted sections, including chunks awaiting embedding; the
+    chunks whose text the original hid are left out unless a person asked for them."""
+    # served: hidden_text.served
     from server.core.ch import own_write_reads
     from server.knowledge.app import source_access, source_documents
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
 
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
     # A withheld copy is not read: the outline goes on as for an address that holds
@@ -606,8 +630,11 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
             _outline_marks(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
-        chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
-        output = _outline_output(input, doc.title or "", chunks)
+        shown = [r for r in rows if input.include_hidden or not r.hidden]
+        chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
+        labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
+        output = _outline_output(input, doc.title or "", chunks, labels)
+        output.hidden_omitted = len(rows) - len(shown)
         return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
@@ -617,17 +644,24 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     admitted = await source_documents.chunks(plan, checked, model=get_embedder().model_name)
     if admitted is None:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
+    kept = [item for item in admitted if input.include_hidden or not item.row["hidden"]]
     chunks = [
         _outline_chunk(
             int(item.admitted.candidate["chunk_idx"]),
             str(item.row["content"] or ""),
             str(item.row["chunk_metadata"] or "{}"),
         )
-        for item in admitted
+        for item in kept
     ]
+    labels = {
+        int(item.admitted.candidate["chunk_idx"]): str(item.row["hidden_reason"])
+        for item in kept
+        if item.row["hidden_reason"]
+    }
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    output = _outline_output(input, checked.row.title or "", chunks)
+    output = _outline_output(input, checked.row.title or "", chunks, labels)
+    output.hidden_omitted = len(admitted) - len(kept)
     source_publication.retain_document(plan, checked)
     source_publication.retain(
         SearchProofs(
@@ -668,8 +702,10 @@ def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
 
 
 def _outline_output(
-    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk]
+    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk], labels: Mapping[int, str]
 ) -> KnowledgeOutlineOutput:
+    """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
+    chunk index -> reason) is led by its label on a line of its own."""
     from server.knowledge.domain.chunking import outline
 
     by_idx = {c.idx: c for c in chunks}
@@ -693,7 +729,12 @@ def _outline_output(
             ):
                 section_idxs.append(c.idx)
         if section_idxs:
-            section_content = "\n\n".join(by_idx[i].text for i in section_idxs)
+            section_content = "\n\n".join(
+                f"{hidden_text.label(labels[i])}\n{by_idx[i].text}"
+                if i in labels
+                else by_idx[i].text
+                for i in section_idxs
+            )
     return KnowledgeOutlineOutput(
         found=True,
         source_uri=input.source_uri,
@@ -712,6 +753,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     recorded then (`past_time.get_past`)."""
     from server.knowledge.app import past_time, source_access, source_documents
 
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     past = input.known_as_of is not None or input.revision is not None
     if input.lines is not None:
         if past:
@@ -734,14 +777,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                     revision=row.revision,
                     doc_version=row.version,
                 )
-            output = _get_output(row, input.source_uri, lines=input.lines)
+            output = _get_output(
+                row, input.source_uri, lines=input.lines, include_hidden=input.include_hidden
+            )
         else:
             checked = await source_documents.get(plan, input.namespace, input.source_uri)
             if checked is not None:
                 source_publication.retain_document(plan, checked)
             row = checked.row if checked else None
             output = _get_output(
-                row, input.source_uri, mirrored=checked is not None, lines=input.lines
+                row,
+                input.source_uri,
+                mirrored=checked is not None,
+                lines=input.lines,
+                include_hidden=input.include_hidden,
             )
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
@@ -797,9 +846,8 @@ def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
         return
     doc = marks_read.served(page)[(row.namespace, row.source_uri)]
     index = doc.trusted(row.content_sha256, row.version)
-    output.stale_sections = marks_read.mark_outs(
-        doc, owner=owner, mode=mode, lines=marks_read.section_lines(row.content, index)
-    )
+    lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
+    output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
 
 
 async def document_copy(
@@ -873,6 +921,7 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
+    # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
@@ -893,18 +942,27 @@ def _get_output(
     *,
     mirrored: bool = False,
     lines: LineRange | None = None,
+    include_hidden: bool = False,
 ) -> KnowledgeGetOutput:
+    """The answer of a read of `row`: the one place a row's text is served, without the
+    passages the original hid unless `include_hidden` (a person's read); `lines` cut
+    and counted on that text."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
-    content = row.content
+    s = hidden_reads.served(
+        row.content, row.hidden_json, op="knowledge.get", include=include_hidden
+    )
+    content = s.text
+    passages = list(s.passages)
     line_count: int | None = None
     if lines is not None:
-        content, line_count = doc_lines.select_lines(row.content, lines.start, lines.end)
+        content, line_count = doc_lines.select_lines(s.text, lines.start, lines.end)
+        passages = _in_lines(s.text, passages, lines.start, lines.end)
     metadata = json_object(row.metadata)
     link, date = source_fields.served(
         metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
     )
-    return KnowledgeGetOutput(
+    output = KnowledgeGetOutput(
         found=True,
         source_uri=source_uri,
         title=row.title,
@@ -924,35 +982,117 @@ def _get_output(
         content_sha256=row.content_sha256 or None,
         source_link=link,
         source_modified_at=date,
+        hidden_omitted=s.omitted,
+        hidden_note=mark_notes.hidden_omitted_note(s.omitted),
+        hidden_passages=[
+            HiddenPassageOut(
+                passage_sha256=p.passage_sha256,
+                reason=p.reason,
+                label=p.label,
+                place=p.place,
+                start=p.start,
+                end=p.end,
+                excluded=p.excluded,
+            )
+            for p in passages
+        ],
     )
+    output._hidden_cuts = s.cuts
+    return output
 
 
-async def document_chunks(org: str, namespace: str, source_uri: str) -> list[CorpusChunk]:
+def _in_lines(
+    text: str, passages: Sequence[hidden_text.ServedPassage], start: int, end: int
+) -> list[hidden_text.ServedPassage]:
+    """The passages of `text` that lie in its lines `start`..`end`, cut to them, offsets
+    into those lines as `doc_lines.select_lines` joins them."""
+    if not passages:
+        return []
+    lines = doc_lines.split_lines(text)
+    first, last = start - 1, min(end, len(lines)) - 1
+    if first > last:
+        return []
+    starts = [0]  # each line's offset in `text`, up to `last`: a line ends in '\n' or '\r\n'
+    for line in lines[:last]:
+        at = starts[-1] + len(line)
+        starts.append(at + 1 + (text[at] == "\r"))
+    base = {}
+    at = 0
+    for k in range(first, last + 1):
+        base[k] = at
+        at += len(lines[k]) + 1
+
+    def joined(p: int) -> int:
+        k = min(max(bisect_right(starts, p) - 1, first), last)
+        return base[k] + min(max(p - starts[k], 0), len(lines[k]))
+
+    lo, hi = starts[first], starts[last] + len(lines[last])
+    out = []
+    for p in passages:
+        if p.end <= lo or p.start >= hi:
+            continue
+        a, b = joined(max(p.start, lo)), joined(min(p.end, hi))
+        if a < b:
+            out.append(dataclasses.replace(p, start=a, end=b))
+    return out
+
+
+async def document_chunks(
+    org: str, namespace: str, source_uri: str, *, include_hidden: bool = False
+) -> list[CorpusChunk]:
+    """`served_chunks`' chunks alone."""
+    return (await served_chunks(org, namespace, source_uri, include_hidden=include_hidden))[0]
+
+
+async def served_chunks(
+    org: str, namespace: str, source_uri: str, *, include_hidden: bool = False
+) -> tuple[list[CorpusChunk], int]:
     """The document's served chunks for the current embedding model, in document order, each
-    with its section path, the revision it was written as and its locator. Empty for a
-    document chunked under another model, until `loom rechunk`, and for a copy of an
-    assigned source nobody verified within the bound."""
+    with its section path, the revision it was written as and its locator; and how many
+    chunks the original hid were left out. A chunk the original hid is read only with
+    `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
+    its label for the model. Empty for a document chunked under another model, until
+    `loom rechunk`, and for a copy of an assigned source nobody verified within the
+    bound."""
+    # served: hidden_text.served
     from server.knowledge.store import chunks as knowledge_repo
-    from server.memory.domain.corpus_synthesis import CorpusChunk
 
     if await copy_freshness.hidden(org, namespace, source_uri):
-        return []
+        return [], 0
 
     listed = await knowledge_repo.list_for_doc(
         org, namespace, source_uri, embedding_model=get_embedder().model_name
     )
     rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
-    out: list[CorpusChunk] = []
-    for r in rows:
-        meta = read_structure(r.chunk_metadata)
-        out.append(
-            CorpusChunk(
-                source_uri=source_uri,
-                idx=int(r.chunk_idx),
-                text=str(r.content or ""),
-                section_path=meta.section_path,
-                revision=meta.revision,
-                locator=meta.locator,
-            )
-        )
-    return out
+    shown = [r for r in rows if include_hidden or not r.hidden]
+    out = [
+        corpus_chunk(source_uri, r.chunk_idx, r.content, r.chunk_metadata, r.hidden_reason)
+        for r in shown
+    ]
+    return out, len(rows) - len(shown)
+
+
+def corpus_chunk(
+    source_uri: str,
+    idx: int,
+    content: object,
+    chunk_metadata: object,
+    hidden_reason: str,
+    *,
+    stored_at: tuple[str, str] | None = None,
+) -> CorpusChunk:
+    """One chunk as a model reads it: its text, led by its hidden-text label when the
+    original hid it. `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
+    from server.memory.domain.corpus_synthesis import CorpusChunk
+
+    meta = read_structure(chunk_metadata)
+    text = str(content or "")
+    return CorpusChunk(
+        source_uri=source_uri,
+        idx=int(idx),
+        text=f"{hidden_text.label(hidden_reason)}\n{text}" if hidden_reason else text,
+        section_path=meta.section_path,
+        revision=meta.revision,
+        locator=meta.locator,
+        stored_at=stored_at,
+    )

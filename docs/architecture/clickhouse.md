@@ -1776,7 +1776,9 @@ rankings hold the same candidates. A query token longer than 128 bytes has no po
 and both rankings drop it. Retired versions are left out by
 `version_id NOT IN (SELECT version_id FROM chunk_supersessions …)` over the namespaces'
 retirements under the request's model, 8 bytes a retired version. `shared_only` is the
-posting's `shared` flag. Any other filter of the request (tags, a source prefix, dates,
+posting's `shared` flag, and a search without `include_hidden` reads only postings whose
+`hidden` flag is 0, so a chunk whose text the original hid takes no place of the ranked
+ids. Any other filter of the request (tags, a source prefix, dates,
 a source whose copies are withheld) is a key set inside the statement:
 `(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
 chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
@@ -1916,7 +1918,8 @@ list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its co
 and text, split and lower-cased as the ranking splits them
 (`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
 carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`) and `shared`, 1 when the chunk's `user_id` is `-`. The chunk row
+any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
 carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
 term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
 user's postings without `chunks`, and says that the chunk's postings exist. The columns

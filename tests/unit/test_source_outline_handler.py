@@ -47,6 +47,8 @@ def world(monkeypatch):
                     "revision": 0,
                 }
             ),
+            "hidden_reason": "",
+            "hidden": 0,
         },
     )
 

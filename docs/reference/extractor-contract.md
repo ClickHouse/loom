@@ -188,13 +188,19 @@ in any encoding.
 ### Hidden text
 
 A service that declares `hidden_text` marks the text a DOCX, HTML or PDF file hides from its reader with these attrs.
-The server keeps them as it keeps any other attr: the rules above do not check them.
+The server refuses an artifact that breaks one of these rules as it refuses any other (`invalid_artifact`, naming the
+field and the rule), whatever the service declares: a mark it could not read would serve hidden text as visible text.
 
-| Field                               | Type    | Meaning                                                                                                                                                                                                                                                                                                |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `attrs.hidden_checked`              | boolean | `true` when the parser checked every unit of the file for hidden text, `false` when part of it could not be checked (and a warning names it); set on every DOCX, HTML and PDF artifact                                                                                                                 |
-| `blocks[].attrs.hidden_text.reason` | string  | why the original hides the block's text from its reader: one of `vanish`, `spec_vanish`, `web_hidden`, `low_contrast`, `tiny_font` (DOCX), `hidden_attribute`, `display_none`, `visibility_hidden`, `font_size_zero`, `opacity_zero`, `color_matches_background` (HTML), `render_mode_invisible` (PDF) |
-| `blocks[].attrs.hidden_text.place`  | string  | where a person finds the text in the original (`paragraph 12`, `table 2`, `footnote 3`, `line 40`, `page 3`), at most 200 characters                                                                                                                                                                   |
+| Field                               | Type    | Rule                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attrs.hidden_checked`              | boolean | optional; `true` when the parser checked every unit of the file for hidden text, `false` when part of it could not be checked (and a warning names it); set on every DOCX, HTML and PDF artifact. Any other value is refused; an artifact without it reads as not checked                                                    |
+| `blocks[].attrs.hidden_text`        | object  | optional; exactly `reason` and `place`, on a block that is not a `heading` (its text would title the sections under it)                                                                                                                                                                                                       |
+| `blocks[].attrs.hidden_text.reason` | string  | why the original hides the block's text from its reader: one of `vanish`, `spec_vanish`, `web_hidden`, `low_contrast`, `tiny_font` (DOCX), `hidden_attribute`, `display_none`, `visibility_hidden`, `font_size_zero`, `opacity_zero`, `color_matches_background` (HTML), `render_mode_invisible` (PDF); any other is refused |
+| `blocks[].attrs.hidden_text.place`  | string  | where a person finds the text in the original (`paragraph 12`, `table 2`, `footnote 3`, `line 40`, `page 3`), at most 200 characters                                                                                                                                                                                          |
+
+The server leaves a marked block's text out of agent reads and serves it to a person who asks
+([hidden text](../features/knowledge.md#hidden-text)). A block with the boolean `hidden` of a hidden slide or sheet is
+served, labelled.
 
 The reference extractor lifts hidden text out of the block it was in into a `paragraph` block of its own right after
 it, so the block before it holds what the file shows, and gives it an `attrs.hidden_text` of its `reason` and `place`.

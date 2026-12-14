@@ -19,7 +19,7 @@ from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
-from server.knowledge.domain import mark_notes
+from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
     MORE_TURNS,
@@ -1179,6 +1179,27 @@ def _conversation_lines(
     return []
 
 
+def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
+    """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
+    the original hid and the age of an imported copy."""
+    uri = h.get("source_uri") or "-"
+    excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
+    guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
+    # The document's title, link and source date, then the passage.
+    shown = " ".join(part for part in (document_part(h), excerpt) if part)
+    # what changed in the code its section describes, before the guidance
+    note = str(h.get("stale_note") or "")
+    lines = [f"  - [{uri}] {shown}".rstrip() + note + guidance]
+    if h.get("hidden"):
+        # The passage was hidden in the original (a hidden slide or sheet).
+        lines.append(f"    {hidden_text.label(str(h['hidden']))}")
+    if synced := h.get("synced_from"):
+        # An imported copy (an assigned source's upload or an MCP worker copy):
+        # how old its text may be, and the id that reads the current document.
+        lines.append(f"    {imported_line(synced, _now())}")
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
@@ -1231,18 +1252,7 @@ def search_answer(
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
         for h in know_hits[:top_k]:
-            uri = h.get("source_uri") or "-"
-            excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
-            guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
-            # The document's title, link and source date, then the passage.
-            shown = " ".join(part for part in (document_part(h), excerpt) if part)
-            # what changed in the code its section describes, before the guidance
-            note = str(h.get("stale_note") or "")
-            lines.append(f"  - [{uri}] {shown}".rstrip() + note + guidance)
-            if synced := h.get("synced_from"):
-                # An imported copy (an assigned source's upload or an MCP worker copy):
-                # how old its text may be, and the id that reads the current document.
-                lines.append(f"    {imported_line(synced, _now())}")
+            lines.extend(_knowledge_hit_lines(h, show_body=show_body))
         once = mark_notes.once_per_reply(know_hits[:top_k])
         if indexed_said:  # said once per reply: the memory section printed it
             once = once.replace(code_change.INDEXED + ".", "").strip()

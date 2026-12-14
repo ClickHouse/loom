@@ -275,8 +275,8 @@ def test_synthesize_names_each_cited_chunks_revision_and_locator(
         ),
     ]
 
-    async def _corpus(input: Any) -> tuple[list[CorpusChunk], int]:
-        return chunks, 1
+    async def _corpus(input: Any) -> tuple[list[CorpusChunk], int, int]:
+        return chunks, 1, 0
 
     async def _not_over(*a: Any, **k: Any) -> bool:
         return False

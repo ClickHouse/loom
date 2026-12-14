@@ -55,6 +55,7 @@ from server.knowledge.app import client_channel, mark_refs
 from server.knowledge.app.document_rules import NamespaceAnchorRules, anchor_rules_of
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import anchor_grammar as grammar
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.anchor_grammar import (
     AnchorRules,
     AnchorWarning,
@@ -263,7 +264,8 @@ def _current(
         return None
     same = (
         rec["parse_version"] >= grammar.PARSE_VERSION
-        and rec["inputs_sha256"] == grammar.row_inputs(row.tags, row.auto_anchors_off)
+        and rec["inputs_sha256"]
+        == grammar.row_inputs(row.tags, row.auto_anchors_off, row.hidden_json)
         and rec["rules_digest"] == rules.digest()
         and list(scope.repo_ids) == list(rec["repo_ids"])
     )
@@ -486,6 +488,7 @@ async def _parse(
         "document_flag_off": bool(row.auto_anchors_off),
         "previous_sections": previous,
         "previous_text": prior.content if same_text and prior is not None else "",
+        "hidden": hidden_text.row_ranges(row),
     }
     if len(row.content) > _PARSE_IN_THREAD_CHARS:
         return await asyncio.to_thread(lambda: grammar.parse_document(**kwargs))
@@ -1438,7 +1441,7 @@ def record_of(
         content_sha256=row.content_sha256,
         parse_version=grammar.PARSE_VERSION,
         rules_digest=rules.digest(),
-        inputs_sha256=grammar.row_inputs(row.tags, row.auto_anchors_off),
+        inputs_sha256=grammar.row_inputs(row.tags, row.auto_anchors_off, row.hidden_json),
         repo_ids=list(parsed.scope.repo_ids),
         scope_via=parsed.scope.via,
         scope_ref=parsed.scope.ref,

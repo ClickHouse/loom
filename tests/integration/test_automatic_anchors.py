@@ -59,7 +59,7 @@ async def test_the_documents_switch_sticks_through_a_later_text_write(
         await a.call("knowledge.upsert", {**body, "content": "# Guide\n\nCall `refund`.\n"})
     assert _latest(ch_client, "loom.documents", ns, uri)["auto_anchors_off"] == 1
     rec = _latest(ch_client, "loom.document_parses", ns, uri)
-    assert (rec["inputs_sha256"], rec["auto_anchors"]) == (row_inputs([], 1), 0)
+    assert (rec["inputs_sha256"], rec["auto_anchors"]) == (row_inputs([], 1, ""), 0)
 
 
 @pytest.mark.asyncio
