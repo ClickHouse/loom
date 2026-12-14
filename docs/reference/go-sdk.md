@@ -183,15 +183,22 @@ func (s conversationStore) Read() (loom.SessionProtectionState, error) {
 }
 
 func (s conversationStore) Mark() error {
-	_, err := s.db.Exec(`UPDATE conversations SET protected = TRUE WHERE id = $1`, s.id)
-	return err
+	result, err := s.db.Exec(`UPDATE conversations SET protected = TRUE WHERE id = $1`, s.id)
+	if err != nil {
+		return err
+	}
+	// A missing row is an error here too: nothing was stored.
+	if rows, err := result.RowsAffected(); err != nil || rows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 ```
 
 What the client does with a store:
 
 - **The header.** With `DeclareSessionProtection` also set, each attempt of every operation call, upload and download carries the header. A store alone sends no header.
-- **Marked answers.** The client checks each answer for `"mirrored": true` before it returns it. A marked answer is returned only after `Mark` returned and `Read` then answered `loom.SessionProtected`.
+- **Marked answers.** The client checks each answer for `"mirrored": true` before it returns it. A marked answer is returned only after `Mark` returned and `Read` then answered `loom.SessionProtected`. The bytes that `Knowledge.Download` saves and `Knowledge.DownloadBytes` returns are a document, not an answer: they carry no mark, the client does not check them and the store stays as it was.
 - **Answers it cannot check.** A body that is not one JSON object (a proxy's page, a body cut short) or a mark that is not a Boolean is withheld. The client marks the store and does not retry the call.
 - **Calls the application sends on its own.** `loom.WithAutomaticCapture(ctx)` marks the calls made with the returned context as sent by the application on its own (a hook, a callback, a background flush), not chosen by an agent. Before each attempt of such a call of a session-content operation or a file route the client reads the store, and it refuses the send once the store reads anything but clean, and always on a client with no store. A call without the mark is sent whatever the store reads, and its answer is still checked.
 

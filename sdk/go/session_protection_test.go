@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // protectionStore is a SessionProtectionStore whose failures a test sets and whose
@@ -129,11 +128,9 @@ func cleanRoutes(_ int, w http.ResponseWriter, r protectionRequest) { answerRout
 
 // protectionClient is a client of srv with a short backoff; a nil store sets no store.
 func protectionClient(srv *protectionServer, store *protectionStore, declare bool) *Client {
-	retry := DefaultRetryPolicy()
-	retry.Backoff, retry.BackoffMax = time.Millisecond, time.Millisecond
 	cfg := Config{
 		BaseURL: srv.URL, APIKey: "tok", Org: "acme", Namespace: "support", Agent: "assistant",
-		Retry: &retry, DeclareSessionProtection: declare,
+		Retry: fastRetry(), DeclareSessionProtection: declare,
 	}
 	if store != nil {
 		cfg.SessionProtection = store
@@ -507,8 +504,8 @@ func TestAutomaticSessionContentCallIsRefusedWhileProtected(t *testing.T) {
 
 func TestAutomaticCallIsRefusedWhenTheStoreCannotBeRead(t *testing.T) {
 	for name, store := range map[string]*protectionStore{
-		"the read fails":           {state: SessionClean, readErr: errors.New("no such row")},
-		"the state is not a known": {state: ""},
+		"the read fails":                {state: SessionClean, readErr: errors.New("no such row")},
+		"the state is neither constant": {state: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := serveProtection(t, cleanRoutes)
