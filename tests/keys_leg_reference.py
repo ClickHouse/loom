@@ -15,6 +15,7 @@ from server.knowledge.app.search import (
     _provenance,
     _structure,
 )
+from server.knowledge.store import source_candidates
 
 
 def statement(q: HybridSearchQuery, *, limit: int) -> tuple[str, dict[str, Any]]:
@@ -29,14 +30,7 @@ def statement(q: HybridSearchQuery, *, limit: int) -> tuple[str, dict[str, Any]]
             source_uri,
             chunk_idx,
             doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
+            {source_candidates.HIT_FIELDS},
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
             arrayIntersect(keys, {{keys:Array(String)}}) AS matched
         FROM loom.chunks
@@ -64,7 +58,7 @@ async def hits(q: HybridSearchQuery, *, ch: Any, limit: int) -> list[ChunkHit]:
             ingested_at=r.get("ingested_at"),
             score=1.0 - float(r["distance"]),
             keys_matched=tuple(str(k) for k in (r.get("matched") or [])),
-            **_structure(r.get("chunk_metadata")),
+            **_structure(r),
             **_provenance(r),
         )
         for r in rows
