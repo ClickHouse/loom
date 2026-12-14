@@ -37,7 +37,7 @@ async def _scip_apply_only(
     apply resumes here without paying the index step again."""
     from server.code.app.index.entry_lock import check_held
     from server.code.app.index.scip_delta import apply_delta
-    from server.code.workers.scip_apply import watermark_key_for
+    from server.code.domain.index.compiler_tiers import watermark_key_for
 
     if delta.commit != git_head:
         print(

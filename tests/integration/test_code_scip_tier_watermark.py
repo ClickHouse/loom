@@ -730,13 +730,16 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     repo = await _repo()
     await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C2)
     _fast_tier_writes(ch_client, org, ns, [path], _ago(60), C2)  # the restamp moves past it
-    batch = await _upload(repo, org, ns, commit, path, producer=tier)
     cfg = repo_config(org=org, namespace=ns, scip_producer=tier)
     read, write = CodeRepo.paths_written_after, CodeRepo.set_state
     published: list[str] = []
+    batch = ""
 
     async def publish(where: str) -> None:
+        # uploaded after the restamp found no batch waiting (`pending_scip_producers`)
+        nonlocal batch
         published.append(where)
+        batch = await _upload(repo, org, ns, commit, path, producer=tier)
         await _publish_batch(repo, org, ns, monkeypatch, batch, commit, build=build, producer=tier)
 
     async def scan(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
@@ -1098,9 +1101,10 @@ async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_be
     batch of `a` lists the file, and its apply ties only the rows no newer than the
     watermark it read: this row is newer. Before the batch moves the watermark, a pass
     that finds the tier current at `b` moves the stamp past the row (`restamp_current`).
-    The move reads the rows from the stamp the apply read, so the row, indexed past `a`
-    with other bytes, reads stale, marked at `a`, instead of current with the edges of
-    `a`."""
+    That pass read the waiting batches before this one was uploaded
+    (`pending_scip_producers`). The move reads the rows from the stamp the batch read
+    before its apply, so the row, indexed past `a` with other bytes, reads stale, marked
+    at `a`, instead of current with the edges of `a`."""
     from server.code.app.index.compiler_tier import restamp_current
 
     key = scip_apply.watermark_key_for(tier)
@@ -1117,7 +1121,10 @@ async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_be
     publish, stamp = scip_apply._publish, _ago(10)
 
     async def restamped_first(*args: Any, **kw: Any) -> bool:
-        await restamp_current(repo, cfg, tier, key, c["b"], stamp)
+        # its read of the waiting batches ran before this one was uploaded
+        with monkeypatch.context() as patch:
+            patch.setattr(repo, "pending_scip_producers", AsyncMock(return_value=set()))
+            await restamp_current(repo, cfg, tier, key, c["b"], stamp)
         entry = await repo.get_state_entry(org, ns, key)
         assert entry is not None and (entry["value"], entry["updated_at"]) == (c["b"], stamp)
         return await publish(*args, **kw)
@@ -1130,15 +1137,18 @@ async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_be
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["rounds", "waiting"])
 @pytest.mark.parametrize("tier", ["go", "typescript"])
-async def test_a_restamp_while_a_batch_applies_leaves_the_rows_it_passed_stale_when_it_waits(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+async def test_a_restamp_while_a_batch_applies_or_waits_leaves_the_rows_it_passes_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, when: str
 ) -> None:
-    """As above, but the pass moves the stamp past the row while the late batch's rounds
-    run, and the batch then waits for its move (`_publish` finds the fence held). The
-    watermark stays at `b`, and the batch applied the edges of `a`: the apply ties the
-    rows up to the stamp it finds after its rounds, so the row, past `a` with other
-    bytes, reads stale, marked at `a`."""
+    """As above, but the late batch then waits for its move (`_publish` finds the fence
+    held), so the watermark stays at `b` with the edges of `a` applied. A pass that read
+    the waiting batches before this one was uploaded moves the stamp past the row while
+    the batch's rounds run: the apply ties the rows up to the stamp it finds after them,
+    so the row, past `a` with other bytes, reads stale, marked at `a`. A pass that finds
+    the batch waiting leaves the stamp as it is (`pending_scip_producers`), and the row
+    reads stale by its age."""
     from server.code.app.index import scip_delta
     from server.code.app.index.compiler_tier import restamp_current
 
@@ -1150,18 +1160,32 @@ async def test_a_restamp_while_a_batch_applies_leaves_the_rows_it_passed_stale_w
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [path], _ago(180), c["b"], blobs["b"])
     await apply_delta(repo, org, ns, ScipDelta(commit=c["b"], files=[_go_file(path)]), tier=tier)
-    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["b"])
+    ran, stamp = _ago(120), _ago(10)
+    await _tiers_ran(repo, org, ns, ran, [key], monkeypatch, commit=c["b"])
     _fast_tier_writes(ch_client, org, ns, [path], _ago(60), c["b"], blobs["b"])
     batch = await _upload(repo, org, ns, c["a"], path, producer=tier)
-    apply_files, stamp = scip_delta._apply_files, _ago(10)
+    apply_files = scip_delta._apply_files
+
+    async def restamp(*, seen: bool) -> None:
+        with monkeypatch.context() as patch:
+            if not seen:
+                patch.setattr(repo, "pending_scip_producers", AsyncMock(return_value=set()))
+            await restamp_current(repo, cfg, tier, key, c["b"], stamp)
 
     async def then_restamped(*args: Any, **kw: Any) -> None:
         await apply_files(*args, **kw)
-        await restamp_current(repo, cfg, tier, key, c["b"], stamp)
+        await restamp(seen=False)
+
+    async def waits(*args: Any, **kw: Any) -> bool:
+        await restamp(seen=True)
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(scip_delta, "_apply_files", then_restamped)
-        patch.setattr(scip_apply, "_publish", AsyncMock(return_value=False))
+        if when == "rounds":
+            patch.setattr(scip_delta, "_apply_files", then_restamped)
+        patch.setattr(
+            scip_apply, "_publish", waits if when == "waiting" else AsyncMock(return_value=False)
+        )
         try:
             await _apply_uploads(org, monkeypatch, None)
         finally:  # no later pass of another test applies the batch left pending
@@ -1169,9 +1193,11 @@ async def test_a_restamp_while_a_batch_applies_leaves_the_rows_it_passed_stale_w
                 org, ns, batch, commit_sha=c["a"], total_parts=1, status="failed", producer=tier
             )
     entry = await repo.get_state_entry(org, ns, key)
-    assert entry is not None and (entry["value"], entry["updated_at"]) == (c["b"], stamp)
+    moved = stamp if when == "rounds" else ran
+    assert entry is not None and (entry["value"], entry["updated_at"]) == (c["b"], moved)
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}
-    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}") == {path}
+    marked = {path} if when == "rounds" else set()
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}") == marked
 
 
 @pytest.mark.asyncio

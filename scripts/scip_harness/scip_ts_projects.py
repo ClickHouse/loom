@@ -316,28 +316,44 @@ def _manifest(package: Path) -> dict[str, Any]:
 def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> list[Path]:
     """The configs the `exports` of the package in `package` maps `subpath` to, in the
     order TypeScript tries them (`_targets`): a JSON target itself, and the `.json` file
-    beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), once the star of a pattern
-    stands for the rest of the subpath; a target of another kind names none. A key that
-    names the subpath wins, then the `*` pattern with the longest part before the star."""
+    beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), once the star of a pattern,
+    or the end of a folder key's target (one ending in `/`), stands for the rest of the
+    subpath; a target of another kind names none. A key that names the subpath wins,
+    then the pattern or folder key with the longest part before the star, or the longest
+    folder key, a pattern before a folder key of that length (`_key_order`)."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
         exports = {".": exports}  # a target, or the conditions of the package's root
-    entry, star = exports.get(key), ""
-    patterns = sorted(
-        (str(p) for p in exports if "*" in str(p)), key=lambda p: (-p.index("*"), -len(p))
+    entry, star, rest = exports.get(key), None, ""
+    expanding = sorted(
+        (str(k) for k in exports if str(k).count("*") == 1 or str(k).endswith("/")),
+        key=_key_order,
     )
-    for pattern in patterns if entry is None else []:
-        head, _, tail = pattern.partition("*")
-        if key.startswith(head) and key.endswith(tail) and len(key) >= len(head) + len(tail):
+    for pattern in expanding if entry is None else []:
+        head, asterisk, tail = pattern.partition("*")
+        if not asterisk and key.startswith(head):  # a folder key: its target, then the rest
+            entry, rest = exports[pattern], key[len(head) :]
+            break
+        fits = key.startswith(head) and key.endswith(tail) and len(key) >= len(head) + len(tail)
+        if asterisk and fits:
             entry, star = exports[pattern], key[len(head) : len(key) - len(tail)]
             break
     configs = []
-    for target in (t.replace("*", star) for t in _targets(entry, ranged)):
+    for target in _targets(entry, ranged):
+        target = target + rest if star is None else target.replace("*", star)
         if target.endswith(".json"):
             configs.append(target)
         elif ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
             configs.append(target.removesuffix(ending) + ".json")
     return [Path(os.path.normpath(package / c)) for c in configs]
+
+
+def _key_order(key: str) -> tuple[int, bool, int]:
+    """TypeScript's order of the `exports` keys that expand (`comparePatternKeys`): the
+    longer part before the star, or the longer folder key, first; a pattern before a
+    folder key of that length; then the longer key."""
+    star = key.find("*")
+    return (-(len(key) if star == -1 else star + 1), star == -1, -len(key))
 
 
 def _targets(entry: object, ranged: bool) -> list[str]:
@@ -623,11 +639,13 @@ def is_project_config_change(relpath: str) -> bool:
 def extended_configs(checkout: Path) -> set[str]:
     """The checkout-relative paths of the configs a tracked `tsconfig*.json` or
     `jsconfig*.json` extends, at any depth: a `paths` alias in one moves an import as one
-    in a tsconfig does, whatever the file is named. Each file an `extends` entry can name
-    counts, whether the checkout holds it or not (`_extends_candidates`): TypeScript reads
-    the first that exists, so a window that adds, changes or deletes any of them can
-    change the config, and each that exists is followed in turn. A config outside the
-    checkout, or one that cannot be read, adds nothing."""
+    in a tsconfig does, whatever the file is named. The files an `extends` entry can name
+    count up to the one TypeScript reads, the first that exists (`_extends_candidates`,
+    `_extended_config`), whether the checkout holds them or not: a window that adds one
+    before it, or changes or deletes it, changes the config. The one it reads is followed
+    in turn. When none exists, or the one read is unknown, each counts and each that
+    exists is followed. A config outside the checkout, or one that cannot be read, adds
+    nothing."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -653,6 +671,8 @@ def extended_configs(checkout: Path) -> set[str]:
             if not isinstance(spec, str):
                 continue
             candidates = _extends_candidates(config, spec)
+            if (base := _extended_config(config, spec)) is not None:
+                candidates = candidates[: candidates.index(base) + 1]
             for path in candidates:
                 found |= _reported_names(path, checkout, root)
             for manifest in _manifests_read(config, spec):

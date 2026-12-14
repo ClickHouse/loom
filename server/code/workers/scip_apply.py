@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import pydantic
 
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, watermark_key_for
 from server.code.domain.index.state import MARKS_PAGE
 from server.core import org_registry
 from server.core.ch import LateSendError
@@ -48,20 +48,6 @@ class CodeScipApplyResult:
     symbols_new: int = 0
     edges_new: int = 0
     errors: list[str] = field(default_factory=list)
-
-
-def watermark_key_for(producer: str) -> str:
-    """scip_commit stays the C++ key (freshness gauge + delta worker read
-    it); python producers advance their own — see the comment at the call
-    site for why sharing one key regresses windows."""
-    low = producer.lower()
-    if "python" in low:
-        return "scip_commit_py"
-    if "typescript" in low:
-        return "scip_commit_ts"
-    if low in ("go", "scip-go") or low.startswith("scip-go"):
-        return "scip_commit_go"
-    return "scip_commit"
 
 
 def tier_for(producer: str) -> str:
@@ -135,13 +121,11 @@ async def _run(result: CodeScipApplyResult) -> None:
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             tier = tier_for(producer)
-            # The apply ties the rows written up to the stamp, the move the rows after it,
-            # though a pass moves the stamp between them (`watermark_stamp`). It can run on
-            # a host without the batch's commit (`uncovered_of`).
+            # the move reads the rows from this stamp, though a pass moves it before the
+            # move (`watermark_stamp`)
             held_to = await watermark_stamp(repo, org, ns, tier)
-            stats = await apply_delta(
-                repo, org, ns, delta, tier=tier, unproven=True, held_to=held_to
-            )
+            # it can run on a host without the batch's commit (`uncovered_of`)
+            stats = await apply_delta(repo, org, ns, delta, tier=tier, unproven=True)
             if not await _publish(repo, batch, delta, tier=tier, held_to=held_to):
                 held.add(watermark)
                 result.batches_held += 1
@@ -195,7 +179,7 @@ async def _publish(
     A native pass that read the watermark before the batch moved it, to build or to
     restamp it, writes one version past what it read (`read_watermark`,
     `restamp_current`), so the batch's move stands. Its reads take the rows from
-    `held_to`, the stamp its apply tied the rows up to, when a restamp moved the stamp
+    `held_to`, the stamp the batch read before its apply, when a restamp moved the stamp
     past it since (`mark_uncovered`). False, the batch left pending, when it
     cannot take the fence or its work in the fence runs past the fence's deadline, before
     or after the watermark moved: each pass applies its delta again until one records it
@@ -275,8 +259,8 @@ async def _mark_unlisted(
     before this batch applied. A delta that applies the file ends the mark, and a mark in
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
-    again since is marked too. With `held_to`, the stamp the batch's apply tied the rows
-    up to, the rows are read from the earlier of it and the watermark's stamp
+    again since is marked too. With `held_to`, the stamp the batch read before its apply,
+    the rows are read from the earlier of it and the watermark's stamp
     (`mark_uncovered`). The paths are read `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.compiler_tiers import SUFFIXES

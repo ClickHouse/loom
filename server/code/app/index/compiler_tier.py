@@ -32,7 +32,7 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, watermark_key_for
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.code.store.index.base import FileRowsHeld
@@ -663,7 +663,9 @@ async def restamp_current(
     last build ran reads current one pass later. A newer row of another commit, from a
     fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark whose stamp is not before `stamp`, or that a Go batch wrote (its detail
-    names the batch, which vouches only for the modules it holds), stays as it is. The
+    names the batch, which vouches only for the modules it holds), stays as it is, and so
+    does one an uploaded batch waits to move (`pending_scip_producers`): it may have
+    applied the edges of its commit to files whose rows the restamp would read current. The
     caller took and gave up the file-rows fence after it chose `stamp`
     (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
     them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
@@ -683,6 +685,9 @@ async def restamp_current(
         if not await repo.paths_written_after(*key, limit=1):
             return
         if await repo.paths_written_after(*key, limit=1, other_than=target):
+            return
+        waiting = await repo.pending_scip_producers(org, ns)
+        if any(watermark_key_for(p) == watermark for p in waiting):
             return
     past = int(entry.get("version") or 0)
     await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp, past=past)

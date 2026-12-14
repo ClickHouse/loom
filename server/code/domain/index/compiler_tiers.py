@@ -1,7 +1,7 @@
 """The compiler tiers a repository's status reports.
 
 Each compiler-tier producer keeps its own watermark in `code_index_state`
-(`watermark_key_for` in code_scip_apply: scip-clang advances `scip_commit`,
+(`watermark_key_for`: scip-clang advances `scip_commit`,
 scip-typescript `scip_commit_ts`, scip-go `scip_commit_go`, scip-python
 `scip_commit_py`). Reading the C++ and Python keys by name would make a TypeScript or Go
 repository report a tier it does not run and hide the one it does. This table is the one
@@ -15,6 +15,20 @@ from datetime import timedelta
 from typing import Any, NamedTuple
 
 from server.code.domain.index.state import IndexState
+
+
+def watermark_key_for(producer: str) -> str:
+    """scip_commit stays the C++ key (freshness gauge + delta worker read
+    it); python producers advance their own — see the comment at the call
+    site for why sharing one key regresses windows."""
+    low = producer.lower()
+    if "python" in low:
+        return "scip_commit_py"
+    if "typescript" in low:
+        return "scip_commit_ts"
+    if low in ("go", "scip-go") or low.startswith("scip-go"):
+        return "scip_commit_go"
+    return "scip_commit"
 
 
 class TierSpec(NamedTuple):

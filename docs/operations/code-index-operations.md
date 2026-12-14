@@ -1729,51 +1729,51 @@ fast tier and the build read one mirror: the fast tier writes a file's row only 
 fetched the commit that changed the file. A later pass that finds the tier current moves
 the stamp forward to its own start when every file row newer than the stamp was indexed at
 the commit the tier built, and those files read current again; a newer row of another
-commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
-builds again. The Go pass leaves a watermark a Go batch wrote as it is. That pass, and
-every native pass's move after its build, writes the watermark one version past the row it
-read: a batch that publishes meanwhile, from this build or the previous one, holds a later
-version on ClickHouse's clock and keeps its commit and its batch id, and the next pass
-builds from it (a Go pass runs every module). The Python and C++ workers, and
-`code_scip_apply` for an uploaded batch, stamp the watermark two seconds before their last
-read of the files to mark (below), so on those tiers a file the fast tier writes while a
-build runs can read current against that build when its row was indexed at a commit the
-build contains.
+commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the
+tier builds again. The Go pass leaves a watermark a Go batch wrote as it is, and each pass
+leaves one an uploaded batch of the tier waits to move, which may have applied its edges
+already. That pass, and every native pass's move after its build, writes the watermark one
+version past the row it read: a batch that publishes meanwhile, from this build or the
+previous one, holds a later version on ClickHouse's clock and keeps its commit and its
+batch id, and the next pass builds from it (a Go pass runs every module). The Python and
+C++ workers, and `code_scip_apply` for an uploaded batch, stamp the watermark two seconds
+before their last read of the files to mark (below), so on those tiers a file the fast
+tier writes while a build runs can read current against that build when its row was
+indexed at a commit the build contains.
 
 A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
-commit can publish after the fast tier indexed a later one, and a native build on a
-mirror that lags another host's reads a branch head the fast tier has passed. So each
-build ties the rows to the commit it built. An apply checks the fast-tier row of each file
-it applied, if the row is no newer than the tier's watermark, and each watermark move, an
-uploaded batch's or a native worker's of any tier, checks the rows newer than the watermark
-it replaces and no newer than the stamp it writes, which the move reads current; a row
-newer than that stamp reads stale by its age, and the next move checks it. An uploaded
-batch reads the watermark's stamp once, before it applies. Its apply checks the rows no
-newer than the later of that stamp and the watermark's after the apply, and its move the
-rows newer than the earlier of that stamp and the watermark's then, so a pass that moves
-the stamp forward while the batch applies (above) leaves no row unchecked, also when the
-batch waits for its move. A row indexed at a commit the build's commit does not contain
-(a later one, another line's, or one this host's mirror does not hold), with a blob other
-than the file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value
-`revision:` and that commit). The mark ends when an apply of the file finds its row covered, or when a later
-move finds the file's row holding the bytes of the mark's commit again (the change was
-reverted). A row indexed at the build's commit or an ancestor reads by its age, as
-before: the fast tier may be behind the build. The check reads the entry's mirror on the
-host that runs the build or the apply. Where that host has no mirror, or one without the
-build's commit (`no mirror here holds` in the log at info, or a warning with git's error
-when the mirror cannot be read), an uploaded batch marks each row it checks that was
-indexed at another commit, as nothing there ties it to the batch's: at its apply, the row
-of each file it applies; at its move, the rows the fast tier wrote since the watermark last
-moved, or every row while it is unset. That covers files whose bytes the batch's commit
-holds unchanged, such as those indexed at an ancestor, so after a batch that applied
-before the mirror fetched its commit most of its files can read stale. Such a file reads
-stale until a later move on a host whose mirror holds the commit finds its row holding
-the commit's bytes, or a later apply there finds it covered, so run `code_scip_apply`
-on the hosts that hold the mirrors of the entries uploads feed: on a tier only uploads
-feed, whose batches all apply where no mirror holds their commits, the marks never end.
-A native pass builds from the entry's mirror, so its checks find it. On an entry another
-Loom instance indexes, or a namespace no configured entry holds, no host here mirrors it,
-nothing can tie a row, and the rows read by their age alone.
+commit can publish after the fast tier indexed a later one, and a native build on a mirror
+that lags another host's reads a branch head the fast tier has passed. So each build ties
+the rows to the commit it built. An apply checks the fast-tier row of each file it
+applied, if the row is no newer than the tier's watermark, and each watermark move, an
+uploaded batch's or a native worker's of any tier, checks the rows newer than the
+watermark it replaces and no newer than the stamp it writes, which the move reads current;
+a row newer than that stamp reads stale by its age, and the next move checks it. An apply
+reads the stamp once, after it applied the files. An uploaded batch also reads it before
+it applies, and its move checks the rows newer than the earlier of that stamp and the
+watermark's then, so a pass that moves the stamp forward between the two (above) leaves no
+row unchecked. A row indexed at a commit the build's commit does not contain (a later one,
+another line's, or one this host's mirror does not hold), with a blob other than the
+file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value
+`revision:` and that commit). The mark ends when an apply of the file finds its row
+covered, or when a later move finds the file's row holding the bytes of the mark's commit
+again (the change was reverted). A row indexed at the build's commit or an ancestor reads
+by its age, as before: the fast tier may be behind the build. The check reads the entry's
+mirror on the host that runs the build or the apply. Where that host has no mirror, or one
+without the build's commit (`no mirror here holds` in the log at info, or a warning with
+git's error when the mirror cannot be read), an uploaded batch marks each row it checks
+that was indexed at another commit, as nothing there ties it to the batch's: at its apply,
+the row of each file it applies; at its move, the rows the fast tier wrote since the
+watermark last moved, or every row while it is unset. That covers files whose bytes the
+batch's commit holds unchanged, such as those indexed at an ancestor, so after a batch
+that applied before the mirror fetched its commit most of its files can read stale. Such a
+file reads stale until a later move on a host whose mirror holds the commit finds its row
+holding the commit's bytes, or a later apply there finds it covered, so run
+`code_scip_apply` on the hosts that hold the mirrors of the entries uploads feed: on a
+tier only uploads feed, whose batches all apply where no mirror holds their commits, the
+marks never end. A native pass builds from the entry's mirror, so its checks find it. On
+an entry another Loom instance indexes, or a namespace no configured entry holds, no host
+here mirrors it, nothing can tie a row, and the rows read by their age alone.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

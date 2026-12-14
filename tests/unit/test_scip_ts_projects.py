@@ -684,8 +684,20 @@ def test_a_workspace_package_an_extends_names_counts_the_config_its_manifest_nam
         # the star brings the subpath's ending, which says whether it names a config
         ("@org/config/base.json", {"./*": "./*"}, "base.json"),
         ("@org/config/base.js", {"./*": "./*"}, "base.json"),
+        # a folder key maps the rest of the subpath under its target
+        ("@org/config/base.json", {"./": "./"}, "base.json"),
+        ("@org/config/c/base.json", {"./c/": "./cfgs/", "./*": "./*"}, "cfgs/base.json"),
     ],
-    ids=["subpath", "conditions", "pattern", "longest-pattern", "star-json", "star-js"],
+    ids=[
+        "subpath",
+        "conditions",
+        "pattern",
+        "longest-pattern",
+        "star-json",
+        "star-js",
+        "folder",
+        "longest-folder",
+    ],
 )
 def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
     tmp_path: Path, spec: str, exports: dict[str, str], config: str
@@ -732,8 +744,10 @@ def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
         ),
         # a JavaScript entry names the config beside it
         ({"browser": "./browser.json", "default": "./index.js"}, "index.json", "browser.json"),
+        # the first that exists is read, and one after it never is
+        ({"require": "./cjs.json", "default": "./d.json"}, "cjs.json", "d.json"),
     ],
-    ids=["require", "missing-target", "beside-a-js-target"],
+    ids=["require", "missing-target", "beside-a-js-target", "first-that-exists"],
 )
 def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resolves(
     tmp_path: Path, exports: dict[str, str], read: str, unread: str
@@ -742,7 +756,7 @@ def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resol
     lookup with types, trying the conditions of `exports` in their order and moving to
     the next when a target does not exist: a window that edits only the path aliases of
     the config it reads rebuilds every member, and one that edits a config it never
-    reads, under `import` or `browser`, rebuilds none."""
+    reads, under `import` or `browser` or after the one it reads, rebuilds none."""
     _write(tmp_path, ".gitignore", "node_modules/\n")
     _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
     manifest = {"name": "@org/config", "exports": {".": exports}}
@@ -763,19 +777,20 @@ def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resol
 
 
 @pytest.mark.parametrize(
-    ("conditions", "picked"),
+    ("conditions", "picked", "counted"),
     [
-        ({"types@<4.0": "./old.json", "default": "./new.json"}, None),
-        ({"default": "./new.json", "types@<4.0": "./old.json"}, "new.json"),
+        ({"types@<4.0": "./old.json", "default": "./new.json"}, None, {"old.json", "new.json"}),
+        ({"default": "./new.json", "types@<4.0": "./old.json"}, "new.json", {"new.json"}),
     ],
     ids=["ranged-first", "ranged-after"],
 )
 def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_never_picked(
-    tmp_path: Path, conditions: dict[str, str], picked: str | None
+    tmp_path: Path, conditions: dict[str, str], picked: str | None, counted: set[str]
 ) -> None:
     """TypeScript reads a `types@<range>` target only when its own version is in the
-    range, which the harness does not test: both configs count, and the one a project
-    extends is unknown while such a target could come first."""
+    range, which the harness does not test: while such a target could come first, the
+    config a project extends is unknown and both count; after the one read, it does
+    not."""
     _write(tmp_path, ".gitignore", "node_modules/\n")
     _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
     manifest = {"name": "@org/config", "exports": {".": conditions}}
@@ -787,7 +802,8 @@ def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_neve
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     extended = _MOD.extended_configs(tmp_path)
-    assert {"packages/config/old.json", "packages/config/new.json"} <= extended
+    names = {"old.json", "new.json"}
+    assert {name for name in names if f"packages/config/{name}" in extended} == counted
     config = tmp_path / "apps/web/tsconfig.json"
     got = _MOD._extended_config(config, "@org/config")
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)

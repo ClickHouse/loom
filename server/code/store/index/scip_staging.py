@@ -154,6 +154,27 @@ class ScipStagingMixin(CodeRepoBase):
         )
         return cast(list[PendingScipBatch], rows)
 
+    async def pending_scip_producers(self, org: str, ns: str) -> set[str]:
+        """The producers of the namespace's pending batches whose every part has arrived:
+        each may have applied its delta already and wait for its move
+        (`scip_apply._publish`)."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT b.producer AS producer
+            FROM loom.code_scip_batches AS b FINAL
+            INNER JOIN (
+                SELECT batch_id, toUInt32(countDistinct(seq)) AS received
+                FROM loom.code_scip_parts
+                WHERE org = {org:String} AND namespace = {ns:String}
+                GROUP BY batch_id
+            ) AS parts ON parts.batch_id = b.batch_id
+            WHERE b.org = {org:String} AND b.namespace = {ns:String}
+              AND b.status = 'pending' AND parts.received >= b.total_parts
+            """,
+            {"org": org, "ns": ns},
+        )
+        return {str(r["producer"]) for r in rows}
+
     async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[ScipPart]:
         """Newest payload per seq (re-uploads supersede by created_at)."""
         rows = await self._ch.query_all(
