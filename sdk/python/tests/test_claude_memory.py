@@ -246,6 +246,10 @@ def test_a_replaced_address_holds_no_file(run: Runner) -> None:
         docs, {"command": "rename", "old_path": "/memories/old.md", "new_path": "/memories/gone.md"}
     ) == ("Successfully renamed /memories/old.md to /memories/gone.md")
     assert run(docs, {"command": "view", "path": "/memories/gone.md"}).endswith("     1\tx")
+    # A replaced address is no file above a new path.
+    assert run(docs, {"command": "create", "path": "/memories/old.md/a.md", "file_text": "y"}) == (
+        "File created successfully at: /memories/old.md/a.md"
+    )
 
 
 def test_delete_a_file_or_a_directory(run: Runner) -> None:
