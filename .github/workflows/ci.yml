@@ -1648,6 +1648,7 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
           tests/integration/test_memory_move_rename.py
+          tests/integration/test_move_edges.py
           tests/integration/test_history_rejection_reason.py
           tests/integration/test_redact_clears_rejection_reason.py
           tests/integration/test_graph_walk_support.py

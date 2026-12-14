@@ -47,6 +47,7 @@ from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
@@ -483,7 +484,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     agent=r.agent or "",
                     user_id=r.user_id or "",
                     session_id=r.session_id or "",
-                    source_trace=r.source_trace,
+                    source_trace=trace_body(r.source_trace),
                     value=pv,
                     value_truncated=pcut,
                     # A short secret's hash can be guessed; a high row's comes with the value.
@@ -801,7 +802,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         agent=r.get("agent") or "",
         user_id=r.get("user_id") or "",
         session_id=r.get("session_id") or "",
-        source_trace=r.get("source_trace") or "",
+        source_trace=trace_body(r.get("source_trace")),
         value=None if high else _decode_value(r.get("value")),
         value_truncated=high or bool(r.get("value_truncated")),
         verified_by=r.get("verified_by") or "",

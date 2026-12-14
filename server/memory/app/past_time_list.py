@@ -42,6 +42,7 @@ from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
 from server.memory.app.served_superseded import served_flags
 from server.memory.domain import memory_stage, trust
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
@@ -212,7 +213,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
             "last_recalled_at": row.last_recalled_at,
             "tags": list(row.tags or []),
             "entities": [] if high else public_entities(row.entities),
-            "source_trace": row.source_trace,
+            "source_trace": trace_body(row.source_trace),
             "value": value,
             "value_truncated": cut,
             "content_sha256": "" if high else sha,

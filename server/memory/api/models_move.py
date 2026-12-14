@@ -39,7 +39,9 @@ class MemoryMoveInput(_Identity):
     where they are: a row resting on the old key keeps resting on the moved row, under
     its new key, and its notes neither appear nor clear. Without a `value` override the
     moved row keeps its notes; a `value` override is a revision, which reads `revised`
-    on the rows resting on it and settles the moved row's own notes.
+    on the rows resting on it and settles the moved row's own notes. A write that merges
+    into a row the store already held writes nothing at `to_key`: no edge moves, and the
+    rows resting on the old key read the source as `retired`.
     """
 
     from_key: str = Field(..., description="The key to rename.")
@@ -111,14 +113,16 @@ class MemoryMoveOutput(BaseModel):
     # Dry run only: the source's sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
     # The `depends_on` and `derived_from` edges out of the old key, each copied to the new
-    # key with its write time and declaring author, or found there already.
+    # key with its write time and declaring author, or found there already. Empty when the
+    # write merged into a row the store already held.
     edges_carried: list[CarriedEdge] = Field(default_factory=list)
-    # The carried edges the new key had removed or written again at or after their own
-    # write time: each is written one second after that, so it reads as a fresh re-link
-    # that settles its notes on every row at the new key.
+    # The carried edges the new key had removed at or after their own write time: each is
+    # written one second after that removal, so it reads as a fresh re-link that settles
+    # its notes on every row at the new key.
     edges_refreshed: list[CarriedEdge] = Field(default_factory=list)
     # True when other live rows remain at the old key, which keeps its edges for them;
     # with none left, the carried edges are removed from the old key.
     old_edges_kept: bool = False
-    # How many other live rows at the new key rest on the carried edges.
+    # How many other live rows at the new key, among those the caller may read, rest on
+    # the carried edges.
     rows_sharing_edges: int = 0

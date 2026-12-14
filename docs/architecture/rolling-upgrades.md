@@ -5397,12 +5397,17 @@ full stop covers it.
      row of its namespace as its source, and N reads that row's history as the forged
      row's own, which changes only the notes of rows resting on the forged row. N-1 does
      not cut the marker from a trace: its exact `source_trace` filter of `memory.list` and
-     `memory.apply` does not match a row N moved with the marker, and a redaction N-1
-     serves does not reach a profile row N moved with it; the same redaction run again on
-     N does. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
+     `memory.apply` does not match a row N moved with the marker, a redaction N-1 serves
+     does not reach a profile row N moved with it (the same redaction run again on N
+     does), and its answers serve the trace with the marker, which N refuses when a
+     client sends it back. N-1's `memory.restore` of the tombstone of a
+     `keep_redirect: false` move keeps its `duplicate_of`: the restored row is live and
+     `memory.get` answers `duplicate_of` naming the moved row and `conflict_verdict:
+"duplicate"` until a `memory.set` writes the row again, or a delete and a restore
+     on N. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
      `rows_sharing_edges`, and a client reads an absent field as not served. A rollback
-     leaves the copied edges, which N-1 reads as plain edges, and the markers; the
-     mixed-version gate does not check this rule.
+     leaves the copied edges, which N-1 reads as plain edges, the markers, and the
+     tombstones' `duplicate_of`; the mixed-version gate does not check this rule.
 
 ## What checks them
 

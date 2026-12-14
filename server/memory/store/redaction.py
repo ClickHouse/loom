@@ -90,6 +90,7 @@ from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     RecordStamp,
@@ -102,7 +103,7 @@ from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
-from server.memory.store.sql import _SEQUENTIAL, TRACE_BODY
+from server.memory.store.sql import _SEQUENTIAL
 
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = """ALTER TABLE loom.memory UPDATE
@@ -145,7 +146,7 @@ _MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
 _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:String}}
   AND memory_type = 'profile'
   AND startsWith(source_trace, 'profile.fold:')
-  AND has(splitByRegexp('[:,]', {TRACE_BODY}), toString({{mid:UUID}}))"""
+  AND has(splitByRegexp('[:,]', {TRACE_BODY_SQL}), toString({{mid:UUID}}))"""
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"

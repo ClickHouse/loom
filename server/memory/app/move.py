@@ -12,11 +12,13 @@ The upstream notes (`server.memory.app.upstream`) read across a move. The watche
 out of the old key, what the moved row rests on, are copied to the new key with their
 write times and declaring authors, and leave the old key only with its last live row. The
 edges into the old key belong to the rows resting on it and stay: the rule follows the
-source's `duplicate_of` to the destination. When either kind of edge exists, or the
-source is itself a marked move's row, the destination's trace ends in the lineage marker
-naming the source row (`delete_marks.move_trace`), so the rule reads the source's history
-as the moved row's own and the move neither raises nor settles a note; a row with none has
-no note to keep.
+source's `duplicate_of` to the destination. When either kind of edge exists, or a marked
+move wrote the source (a later version of it no longer carries the marker), the
+destination's trace ends in the lineage marker naming the source row
+(`delete_marks.move_trace`), so the rule reads the source's history as the moved row's own
+and the move neither raises nor settles a note; a row with none has no note to keep. A
+destination write that merged into a row the store already held stores nothing at the new
+key, so it carries no edge.
 """
 
 from __future__ import annotations
@@ -36,7 +38,8 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError
 from server.core.hashing import served_content_sha256
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput, MemoryMoveOutput
 from server.memory.app import conflicts as _conflicts
@@ -51,9 +54,9 @@ from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import carried_trace, move_trace, moved_from
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.resolved_head import stale_hash_refusal
-from server.memory.domain.upstream import Version, alive, counted
+from server.memory.domain.upstream import counted
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import operator_edges
+from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.rows import version_over
 from server.observability.budget_shape import note_budget_shape
 
@@ -166,21 +169,17 @@ class _EdgeMove:
 
 async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     """The edges' part of the move, read before the destination is written: the counted
-    edges out of and into the old key, then, with edges out of it, the edges the new key
-    stores and the rows of both keys. With no other live row left at the old key, the
-    edges it carries are removed from it."""
+    edges out of the old key and, with them, the edges the new key stores and the rows of
+    both keys. With no other live row left at the old key, the edges it carries are
+    removed from it. With no edge out of it, the destination is marked only to keep a
+    chain the rule follows (`_keeps_chain`)."""
     org, namespace, from_key = source.org, source.namespace, source.memory_key
-    out_rows, into = await asyncio.gather(
-        operator_edges.watched_edge_rows(org, namespace, from_key, ch=ch),
-        operator_edges.edges_into(org, namespace, [from_key], ch=ch),
-    )
+    out_rows = await operator_edges.watched_edge_rows(org, namespace, from_key, ch=ch)
     # In the column order `ops.edge_row` writes: the stored columns are read in it.
     head = {"org": org, "namespace": namespace}
     out = [{**head, **r} for r in out_rows if counted(operator_edges.as_edge(r))]
     if not out:
-        # A row a marked move wrote keeps the chain: the edges into its first key stay there.
-        chained = moved_from(source.source_trace) is not None
-        return _EdgeMove(marked=chained or any(map(counted, into)))
+        return _EdgeMove(marked=await _keeps_chain(source, ch))
     stored, read = await asyncio.gather(
         operator_edges.watched_edge_rows(org, namespace, to_key, ch=ch),
         upstream.read_keys(org, namespace, [from_key, to_key], scope=WHOLE_NAMESPACE),
@@ -188,7 +187,15 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
     copies, carried, refreshed = _copies(out, stored, to_key)
     now = datetime.now(UTC)
     writer = (source.agent, source.user_id, source.session_id)
-    kept = _live_others(read, from_key, writer, now) > 0
+    # An edge belongs to the key pair, so every writer's row at the old key keeps it; the
+    # answer counts only the rows at the new key the caller may read.
+    kept = any(i[:3] != writer for i in upstream.live_identities(read, from_key, now))
+    scope = request_scope()
+    sharing = sum(
+        1
+        for i in upstream.live_identities(read, to_key, now)
+        if i[:3] != writer and row_in_read_scope(scope, i[1], i[2])
+    )
     removed = naive_utc_now()
     removals = [] if kept else [{**r, "created_at": removed, "tombstoned_at": removed} for r in out]
     return _EdgeMove(
@@ -198,7 +205,24 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
         edges_carried=carried,
         edges_refreshed=refreshed,
         old_edges_kept=kept,
-        rows_sharing_edges=_live_others(read, to_key, writer, now),
+        rows_sharing_edges=sharing,
+    )
+
+
+async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
+    """Whether a row with no edge out of its key is moved with the marker: a row rests on
+    the old key, or a marked move wrote the source. The marker is on that move's version
+    alone (a verify or a pin since drops it), so the source's history is read for it."""
+    if moved_from(source.source_trace) is not None:
+        return True
+    org, namespace, key = source.org, source.namespace, source.memory_key
+    into, (versions, _) = await asyncio.gather(
+        operator_edges.edges_into(org, namespace, [key], ch=ch),
+        upstream_reads.ladder_versions(org, namespace, [key], scope=WHOLE_NAMESPACE, ch=ch),
+    )
+    mine = str(source.memory_id)
+    return any(map(counted, into)) or any(
+        v.moved_from for v in versions.get(key, []) if v.memory_id == mine
     )
 
 
@@ -229,21 +253,6 @@ def _copies(
             refreshed.append(edge)
         copies.append({**r, "from_key": to_key, "created_at": written})
     return tuple(copies), tuple(carried), tuple(refreshed)
-
-
-def _live_others(
-    read: upstream.KeysRead, key: str, writer: tuple[str, str, str], now: datetime
-) -> int:
-    """How many identities other than `writer` hold a live row at `key`. One whose
-    Postgres head the history does not hold yet counts as live, so a move never removes
-    an edge from under it."""
-    heads: dict[tuple[str, str, str, str], Version] = {}
-    for v in read.versions.get(key, []):
-        if v.identity not in heads or v.version > heads[v.identity].version:
-            heads[v.identity] = v
-    live = {i for i, v in heads.items() if alive(v, now)}
-    behind = {i for i in upstream.lagging_ids(read.versions, read.heads) if i[3] == key}
-    return sum(1 for i in live | behind if i[:3] != writer)
 
 
 async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any) -> None:
@@ -378,6 +387,10 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         e.mark_value_carried(False)
         raise
     dest_id = await _destination_id(set_out, set_input, source)
+    if set_out.noop:
+        # Merged into a row the store held: nothing stands at the new key to carry the
+        # edges or the marker, so the edges stay and the source reads as departed.
+        edges = _EdgeMove()
     # The copies land before the source is retired and the old key's edges go after it:
     # a move that fails between them leaves the source live and resting on its edges.
     if edges.copies:

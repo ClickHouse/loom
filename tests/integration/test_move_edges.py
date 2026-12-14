@@ -2,7 +2,7 @@
 of the old key are copied to the new key with their write times and authors, and the
 edges into it are followed to the moved row, so the move neither raises nor settles a
 note; a revision at the new key flags the rows resting on it; another writer's row at the
-old key keeps the edges there.
+old key keeps the edges there; a version written between two moves keeps the chain.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -77,6 +77,18 @@ async def _move(namespace: str, from_key: str, to_key: str, agent: str = AGENT, 
     )
 
 
+async def _verify(namespace: str, key: str, agent: str = AGENT) -> None:
+    from server.memory.api.models_crud import MemoryVerifyInput
+    from server.memory.app.verify import handle_memory_verify
+
+    out = await handle_memory_verify(
+        MemoryVerifyInput(
+            org=ORG, namespace=namespace, agent=agent, memory_key=key, actor="process:you"
+        )
+    )
+    assert out.found and out.changed
+
+
 async def _changes(
     namespace: str, key: str = DECISION, agent: str = AGENT
 ) -> list[tuple[str, str]]:
@@ -137,6 +149,21 @@ async def test_without_a_redirect_and_moved_twice_the_row_is_followed(ns: str) -
     await _move(ns, ASSUMPTION, RENAMED, keep_redirect=False)
     last = "assumption/postgres-locks"
     await _move(ns, RENAMED, last)
+    assert await _changes(ns) == []
+    await _set(ns, last, REVISED)
+    assert await _changes(ns) == [(last, "revised")]
+
+
+async def test_a_version_between_two_moves_keeps_the_chain(ns: str) -> None:
+    """A verify of the moved row writes a version without the marker; the second move
+    reads the row's history and still names the row it moves."""
+    await _rested(ns)
+    await _move(ns, ASSUMPTION, RENAMED)
+    await _verify(ns, RENAMED)
+    assert "\nmoved:" not in await _trace(ns, RENAMED)
+    last = "assumption/postgres-locks"
+    await _move(ns, RENAMED, last)
+    assert "\nmoved:" in await _trace(ns, last)
     assert await _changes(ns) == []
     await _set(ns, last, REVISED)
     assert await _changes(ns) == [(last, "revised")]
@@ -249,7 +276,8 @@ async def test_a_row_with_no_watched_edge_moves_without_the_marker(ns: str) -> N
 
 
 async def test_a_marked_row_matches_its_trace_and_its_profile_redaction(ns: str) -> None:
-    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.api.models_crud import MemoryGetInput, MemoryListInput
+    from server.memory.app.handlers import handle_memory_get
     from server.memory.app.query import handle_memory_list
     from server.memory.store import redaction
 
@@ -261,7 +289,14 @@ async def test_a_marked_row_matches_its_trace_and_its_profile_redaction(ns: str)
     listed = await handle_memory_list(
         MemoryListInput(org=ORG, namespace=ns, agent=AGENT, source_trace="observed://runbook")
     )
-    assert [e.memory_key for e in listed.entries] == [RENAMED]
+    assert [(e.memory_key, e.source_trace) for e in listed.entries] == [
+        (RENAMED, "observed://runbook")
+    ]
+    # the answer serves the trace its writer stored, which a write accepts back
+    got = await handle_memory_get(
+        MemoryGetInput(org=ORG, namespace=ns, agent=AGENT, memory_key=RENAMED)
+    )
+    assert got.source_trace == "observed://runbook"
 
     # a profile row built from a memory is found again after a marked move
     built = await _set(ns, "facts/source", "Prefers advisory locks.", agent="-", user_id="u1")

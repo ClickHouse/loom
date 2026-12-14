@@ -76,7 +76,7 @@ from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
-from server.memory.domain.delete_marks import trace_body
+from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
@@ -85,7 +85,6 @@ from server.memory.domain.resolved_head import (
 )
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.sql import TRACE_BODY
 
 log = logging.getLogger(__name__)
 # The statuses a single-row handler refuses with, rather than fails.
@@ -253,7 +252,7 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
             where.append("confidence <= {cl:Float32}")
             params["cl"] = float(f.confidence_lte)
         if f.source_trace:
-            where.append(f"{TRACE_BODY} = {{st:String}}")
+            where.append(f"{TRACE_BODY_SQL} = {{st:String}}")
             params["st"] = f.source_trace
         where += _mark_clauses(f)
         from server.core.ch import get_client

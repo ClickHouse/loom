@@ -25,10 +25,12 @@ one writes an ordinary row.
 
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
-new key when the old key has watched edges. The upstream rule reads the source's history
-through it, so a move neither raises nor settles an upstream note. Every other version
-drops the marker (`carried_trace`), so a row moved twice names only its last source, and
-a reader of the whole trace reads it without the marker (`trace_body`).
+new key when the old key has watched edges or the source is itself a marked move's row.
+The upstream rule reads the source's history through it, so a move neither raises nor
+settles an upstream note. Every other version drops the marker (`carried_trace`), so a
+row moved twice names only its last source, and a reader of the whole trace, a wire
+answer included, reads it without the marker (`trace_body`, `TRACE_BODY_SQL` in a
+statement).
 
 No caller may write any of the four prefixes, nor the move marker anywhere in a trace.
 """
@@ -42,6 +44,8 @@ COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
 MOVE_MARK = "\nmoved:"
+# A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
+TRACE_BODY_SQL = "splitByString('\\nmoved:', source_trace)[1]"
 
 
 def delete_version_trace(version: int) -> str:

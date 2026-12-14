@@ -303,12 +303,8 @@ async def rows_notes(
     `key`), judged on `read`, which holds `key` and the edges' upstream keys. The changes
     name no successor: what a write settles lists only their kinds and times. A row whose
     notes cannot be judged answers unknown, and `op`'s answer says its notes are partial."""
-    heads: dict[KeyId, Version] = {}
-    for v in read.versions.get(key, []):
-        if v.identity not in heads or v.version > heads[v.identity].version:
-            heads[v.identity] = v
-    now = datetime.now(UTC)
-    refs = [RowRef(namespace, *v.identity) for v in heads.values() if alive(v, now)]
+    states, _ = _states({key: read.versions.get(key, [])})
+    refs = _live_rows(namespace, [key], states, datetime.now(UTC))
     if not refs or not edges:
         return {}
     progress = Progress()
@@ -391,6 +387,15 @@ def _live_rows(
             if alive(vs[-1], now)
         )
     )
+
+
+def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
+    """The identities holding a live row at `key` in `read`. Under the Postgres authority
+    one whose head the history does not hold yet counts as live: a first write answers at
+    its commit, before its flush."""
+    states, _ = _states({key: read.versions.get(key, [])})
+    live = {vs[-1].identity for vs in states.get(key, {}).values() if alive(vs[-1], now)}
+    return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
 
 def held_keys(versions: Mapping[str, list[Version]], now: datetime) -> set[str]:

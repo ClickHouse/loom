@@ -870,21 +870,22 @@ def _edge(from_key: str = _FROM, **over: Any) -> dict[str, Any]:
 def _version(key: str, agent: str, **over: Any) -> Any:
     from server.memory.domain.upstream import Version
 
-    return Version(
-        memory_key=key,
-        memory_id=f"id-{agent}-{key}",
-        agent=agent,
-        user_id="-",
-        session_id="-",
-        version=1,
-        stamped_at=_NOW.replace(tzinfo=mv.UTC) - timedelta(days=1),
-        **over,
-    )
+    row: dict[str, Any] = {
+        "memory_key": key,
+        "memory_id": f"id-{agent}-{key}",
+        "agent": agent,
+        "user_id": "-",
+        "session_id": "-",
+        "version": 1,
+        "stamped_at": _NOW.replace(tzinfo=mv.UTC) - timedelta(days=1),
+    }
+    return Version(**(row | over))
 
 
 class _Edges:
     """The edge reads and writes of a move: the stored edges of each key, the edges
-    into the old key, the rows of both keys, and every `link_edge` call in order."""
+    into the old key, the rows of both keys (`read_keys`, and the old key's history
+    `ladder_versions`), and every `link_edge` call in order."""
 
     def __init__(
         self,
@@ -899,6 +900,7 @@ class _Edges:
         from server.memory.app.upstream import KeysRead
 
         self.links: list[list[dict[str, Any]]] = []
+        self.into_reads = 0
         stored = {_FROM: out or [], _TO: at_new or []}
         by_key: dict[str, list[Any]] = {}
         for v in versions or []:
@@ -908,10 +910,14 @@ class _Edges:
             return [dict(r) for r in stored.get(key, [])]
 
         async def _into(*_: Any, **__: Any) -> list[Any]:
+            self.into_reads += 1
             return list(into or [])
 
         async def _read(*_: Any, **__: Any) -> Any:
             return KeysRead(by_key, set(), {})
+
+        async def _ladder(_org: str, _ns: str, keys: list[str], **_: Any) -> Any:
+            return {k: by_key.get(k, []) for k in keys}, set()
 
         async def _link(*rows: dict[str, Any]) -> None:
             # the redirect row written so far tells a copy from a removal by its order
@@ -921,6 +927,7 @@ class _Edges:
         monkeypatch.setattr(mv.operator_edges, "watched_edge_rows", _rows)
         monkeypatch.setattr(mv.operator_edges, "edges_into", _into)
         monkeypatch.setattr(mv.upstream, "read_keys", _read)
+        monkeypatch.setattr(mv.upstream_reads, "ladder_versions", _ladder)
         monkeypatch.setattr(mv._ops, "link_edge", _link)
 
 
@@ -952,6 +959,8 @@ def test_a_move_copies_the_old_keys_edges_and_removes_them_with_its_last_row(
     assert out.edges_carried == [CarriedEdge(from_key=_TO, to_key=_UP, relation="depends_on")]
     assert out.edges_refreshed == [] and out.old_edges_kept is False
     assert out.rows_sharing_edges == 0
+    # with edges out of the old key the destination is marked whatever rests on it
+    assert e.into_reads == 0
 
 
 def test_another_live_row_at_the_old_key_keeps_its_edges(
@@ -962,6 +971,25 @@ def test_another_live_row_at_the_old_key_keeps_its_edges(
     e = _Edges(monkeypatch, h, out=[_edge()], versions=rows)
     out = _move(_inp())
     assert len(e.links) == 1 and e.links[0][0]["from_key"] == _TO
+    assert out.old_edges_kept is True and out.rows_sharing_edges == 1
+
+
+def test_rows_sharing_the_edges_counts_only_rows_the_caller_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old key keeps its edges for a row the caller cannot read; the count of rows
+    at the new key names none of them."""
+    h = _Harness(monkeypatch, source=_source(user_id="ann"))
+    rows = [
+        _version(_FROM, "sre", user_id="ann"),
+        _version(_FROM, "bob", user_id="bea"),
+        _version(_TO, "carol", user_id="ann"),
+        _version(_TO, "dave", user_id="bea"),
+    ]
+    _Edges(monkeypatch, h, out=[_edge()], versions=rows)
+    own_user = ReadFilters(scope="own_user", user_id="ann", session_id=None)
+    monkeypatch.setattr(mv, "request_scope", lambda: own_user)
+    out = _move(_inp(user_id="ann"))
     assert out.old_edges_kept is True and out.rows_sharing_edges == 1
 
 
@@ -1034,6 +1062,39 @@ def test_a_marked_row_moved_again_keeps_the_chain_without_edges_at_its_key(
     _move(_inp())
     assert _marker(h) == f'observed://x\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}'
     assert h.set_inputs[0].source_trace == "observed://x" and e.links == []
+
+
+def test_a_row_a_marked_move_wrote_keeps_the_chain_after_a_later_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A verify or a pin since the first move dropped the marker from the head: the
+    source's history still names the row it came from, so the move marks again. A
+    marker on another row's history at the key does not count."""
+    first = ("44444444-4444-4444-4444-444444444444", "alert_old")
+    h = _Harness(monkeypatch, source=_source())
+    moved = _version(_FROM, "sre", memory_id=_SRC_ID, moved_from=first)
+    _Edges(monkeypatch, h, versions=[moved, _version(_FROM, "sre", memory_id=_SRC_ID)])
+    _move(_inp())
+    assert _marker(h).endswith(f'\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}')
+
+    h = _Harness(monkeypatch, source=_source())
+    _Edges(monkeypatch, h, versions=[_version(_FROM, "bob", moved_from=first)])
+    _move(_inp())
+    assert _marker(h) == ""
+
+
+def test_a_write_merged_into_a_row_the_store_held_carries_no_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is written at the new key: no copy lands there, the old key keeps its
+    edges, and the answer names none."""
+    h = _Harness(monkeypatch, source=_source())
+    third = _source(memory_id=_THIRD_ID, memory_key="replica_lag_runbook", value=_NEW_VALUE)
+    _merging_into(monkeypatch, h, third)
+    e = _Edges(monkeypatch, h, out=[_edge()])
+    out = _move(_inp(value=_NEW_VALUE))
+    assert _redirect_row(h.ch)["duplicate_of"] == _THIRD_ID
+    assert e.links == [] and out.edges_carried == [] and out.old_edges_kept is False
 
 
 def test_a_row_without_counted_edges_moves_without_the_marker(
