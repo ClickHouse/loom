@@ -281,9 +281,9 @@ async def test_the_group_statement_sizes_its_short_list_from_the_leg_s_page(
             sent.append(" ".join(sql.split()))
             return []
 
-    for places, limit in ((3, 20), (20, 20), (1, 300), (4, 4)):
+    for places, page_rows in ((3, 20), (20, 20), (1, 300), (4, 4)):
         await lexical.keys_tie_group(
-            Recorder(), ["org = {org:String}"], {}, matched_n=1, places=places, limit=limit
+            Recorder(), ["org = {org:String}"], {}, matched_n=1, places=places, page_rows=page_rows
         )
     multipliers = [
         float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0])

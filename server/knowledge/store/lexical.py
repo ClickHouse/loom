@@ -177,7 +177,7 @@ async def keys_tie_group(
     *,
     matched_n: int,
     places: int,
-    limit: int,
+    page_rows: int,
 ) -> list[dict[str, Any]]:
     """The `places` nearest chunks under `where` that hold exactly `matched_n` of
     `{query_keys}`: the exact-key leg's tie group at a page's cut, ordered by distance
@@ -185,13 +185,14 @@ async def keys_tie_group(
     same reason.
 
     The compact-code read's short list is `KEYS_GROUP_SHORTLIST` rows for each row of
-    `limit`, the leg's page, whatever part of that page the group fills: a group that
-    fills three places of twenty is cut from the short list a group that fills all
-    twenty is. The order is exact when the group is no larger than the short list."""
+    `page_rows`, the leg's page, whatever part of that page the group fills: a group
+    that fills three places of twenty is cut from the short list a group that fills all
+    twenty is. ClickHouse's largest multiplier caps it at 1,000 rows a place. The order
+    is exact when the group is no larger than the short list."""
     tied = f"{KEYS_MATCHED_N} = {{matched_n:UInt32}}"
     # Half a row over survives ClickHouse's Float32 rounding of the multiplier, and
     # ClickHouse refuses one above 1000.
-    multiplier = min((KEYS_GROUP_SHORTLIST * limit + 0.5) / places, 1000.0)
+    multiplier = min((KEYS_GROUP_SHORTLIST * page_rows + 0.5) / places, 1000.0)
     codes = vector_search_settings(limit=places, fetch_multiplier=multiplier, table="loom.chunks")
     return await ch.query_all(
         f"""

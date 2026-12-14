@@ -303,7 +303,7 @@ async def keys_page(
 
     async def group() -> list[dict[str, Any]]:
         return await lexical.keys_tie_group(
-            ch, where, named, matched_n=plan.bits, places=plan.places, limit=top_k
+            ch, where, named, matched_n=plan.bits, places=plan.places, page_rows=top_k
         )
 
     page = await _page(

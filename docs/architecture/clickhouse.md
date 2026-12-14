@@ -1877,9 +1877,10 @@ copies, by the distance of every pooled hit (`source_ranking.rank`).
   case 3 one statement keeps the chunks that hold exactly the group's count and orders
   them by the bare distance, with `LIMIT` the places the group fills. Its short list
   is 10 rows for each row of the leg's page, whatever part of the page the group
-  fills, and at least the codes-first read's own floor: on 5,000 chunks of one key
-  with vectors of 3,072 dimensions around five centres, the default multiplier of 3
-  kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
+  fills, at least the codes-first read's own floor and at most 1,000 rows for each
+  place the group fills, which is ClickHouse's largest multiplier: on 5,000 chunks of
+  one key with vectors of 3,072 dimensions around five centres, the default
+  multiplier of 3 kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
   (`tests/integration/test_keys_leg_ch.py`).
 
 A search sends one ranking and at most one group statement for the leg, whatever the
