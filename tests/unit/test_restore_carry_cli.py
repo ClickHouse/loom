@@ -2236,10 +2236,10 @@ def test_a_carried_session_erasure_runs_again(
 ) -> None:
     """A session's erasure records no refusal: no scope of the record waits on it. Its
     rerun's ledger rows, which leave 7 days after their request, are written at the
-    apply's time, for a later apply to read. Its run is left to write its own start row,
-    as every run of a session saga does (`run_saga` with `started` unset), and skips no
-    step the copy shows done: the saga fences no write, so the copy holds the turns
-    written after a step ran, which its last run deleted."""
+    apply's time, for a later apply to read. Its run writes its own start row (`run_saga`
+    with `started` unset), as a recovery run does, and skips no step the copy shows done:
+    the saga fences no write, so the copy holds the turns written after a step ran, which
+    its last run deleted."""
     from server.erasure.app.saga_steps import SESSION_STEPS
 
     ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}

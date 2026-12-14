@@ -567,6 +567,35 @@ async def test_a_session_saga_run_again_writes_its_start_before_any_step(
     assert written[-2:] == ["erasure.completed", "completed"]
 
 
+@pytest.mark.parametrize("entry", ["request", "session delete"])
+async def test_a_session_request_writes_one_start(
+    monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """`begin_erasure` writes the request's start row before its checkpoint, and the run
+    that follows writes no second one after it, which could fail a registered request."""
+    from server.auth.context import set_current_auth
+
+    saga_runner(monkeypatch)
+    written: list[str] = []
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    async def rolled_out() -> None:
+        return None
+
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    monkeypatch.setattr(handlers, "require_session_rollout", rolled_out)
+    if entry == "request":
+        set_current_auth(None)  # auth off: the admin gate is skipped
+        out = await handlers.handle_erasure_request(_request(_scope(), purge=True))
+    else:
+        out = await handlers.erase_session(ORG, NS, "s1", requester="r")
+    assert out.status == "completed", out.failure_reason
+    assert written.count("erasure.started") == 1 and written[-1] == "erasure.completed"
+
+
 @pytest.mark.parametrize("scope_type", ["session", "user_id"])
 async def test_a_session_saga_writes_its_started_row_before_its_in_progress_row(
     monkeypatch: pytest.MonkeyPatch, scope_type: str
