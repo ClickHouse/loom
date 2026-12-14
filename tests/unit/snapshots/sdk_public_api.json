@@ -3312,7 +3312,8 @@
           "include_superseded",
           "lines",
           "known_as_of",
-          "revision"
+          "revision",
+          "include_hidden"
         ],
         "grep": [
           "pattern",
@@ -3322,7 +3323,8 @@
           "ignore_case",
           "context",
           "limit",
-          "cursor"
+          "cursor",
+          "include_hidden"
         ],
         "ingest": [
           "upload_id",
@@ -3391,6 +3393,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "search_page": [
@@ -3406,6 +3409,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "synthesize": [
