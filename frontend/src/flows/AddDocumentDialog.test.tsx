@@ -823,16 +823,17 @@ describe("AddDocumentDialog", () => {
     });
   });
 
-  // Fails when a day outside the stored range is sent, where the server refuses it, or a
-  // day the field cannot turn into a time is sent as no date; when the error is not tied
-  // to the field; or when a corrected day stays refused.
+  // Fails when a day outside the stored range is sent, where the server refuses it; when a
+  // day the field cannot turn into a time is sent as no date, or a year below 100 as a day
+  // of the 1900s; when the error is not tied to the field; or when a corrected day stays
+  // refused.
   it("a date outside what the server stores is a field error and nothing is sent", async () => {
     vi.mocked(addKnowledge).mockResolvedValue(STORED);
     const { dialog, onAdded } = mount();
     const user = await paste(dialog);
     const date = within(dialog).getByLabelText("Document date");
     expect(date).toHaveAccessibleDescription("When the source last changed. Search and lists order and filter by it.");
-    for (const day of ["1950-06-01", "2150-06-01", "10000-01-01"]) {
+    for (const day of ["1950-06-01", "2150-06-01", "10000-01-01", "0085-06-01"]) {
       fireEvent.change(date, { target: { value: day } });
       expect(date).toHaveValue(day);
       // A change of the field takes the last press's error away.
@@ -1015,6 +1016,40 @@ describe("AddDocumentDialog", () => {
         "notes/runbook.md",
         "notes/runbook-3.md",
       ]);
+    });
+
+    // Fails when a way past a taken address skips the date check the Add button runs: a day
+    // the field cannot turn into a time is then stored as no date, and one outside the
+    // stored range is sent for the server to refuse.
+    it("a date made wrong after a conflict is a field error, and neither way past it sends", async () => {
+      vi.mocked(addKnowledge).mockResolvedValueOnce(conflict(4)).mockResolvedValue(written);
+      const { dialog, onAdded } = mount();
+      const user = await paste(dialog, "Step 1: page the owner.", "notes/runbook.md");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      const addAs = await within(dialog).findByRole("button", { name: "Add as notes/runbook-2.md" });
+      const date = within(dialog).getByLabelText("Document date");
+      const ways: [string, HTMLElement][] = [
+        ["10000-01-01", addAs],
+        ["1950-06-01", within(dialog).getByRole("button", { name: "Replace it" })],
+      ];
+      for (const [day, way] of ways) {
+        fireEvent.change(date, { target: { value: day } });
+        expect(date).not.toHaveAttribute("aria-invalid");
+        await user.click(way);
+        expect(date).toHaveAttribute("aria-invalid", "true");
+        expect(date).toHaveAccessibleDescription(expect.stringMatching(/ Enter a date from 1970 to 2099\.$/));
+      }
+      expect(addKnowledge).toHaveBeenCalledTimes(1);
+      expect(onAdded).not.toHaveBeenCalled();
+      // The conflict is still said, and its way out sends the corrected day.
+      fireEvent.change(date, { target: { value: "2026-03-01" } });
+      await user.click(within(dialog).getByRole("button", { name: "Add as notes/runbook-2.md" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(addKnowledge).mock.calls[1][1]).toMatchObject({
+        source_uri: "notes/runbook-2.md",
+        source_modified_at: dayBound("2026-03-01"),
+        expected_revision: 0,
+      });
     });
 
     it("an add whose read of a free address fails offers no address, and still says the conflict", async () => {

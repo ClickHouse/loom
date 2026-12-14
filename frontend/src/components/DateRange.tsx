@@ -24,8 +24,9 @@ export function dayBound(day: string, end = false): string {
   return Number.isNaN(at.getTime()) ? "" : at.toISOString();
 }
 
-/** The local day an instant falls on, as `YYYY-MM-DD`: the day `dayBound` starts at that
- *  instant's date. "" for a text that is no time. */
+/** The local day an instant falls on, as `YYYY-MM-DD`, so `dayAt(dayBound(day))` is `day`
+ *  unless `dayBound` read another day (a year below 100 as one of the 1900s). "" for a
+ *  text that is no time. */
 export function dayAt(time: string): string {
   const at = parseChTime(time);
   if (!at) return "";

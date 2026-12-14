@@ -403,11 +403,12 @@ export function AddDocumentDialog({
   };
   // Whether the field holds a day outside the times a write stores. The three texts are
   // `toISOString()` forms of a four-digit year, so their text order is their time order. A
-  // day `dayBound` cannot read is refused too: sent, it would store the document undated.
+  // day `dayBound` cannot read, or reads as another day (a year below 100), is refused too:
+  // sent, it would store the document undated or under a day the field does not show.
   const dateRefused = () => {
     if (!sourceDay || dateAsRead()) return false;
     const at = dayBound(sourceDay);
-    return !at || at < SOURCE_DATE_FIRST || at >= SOURCE_DATE_END;
+    return !at || dayAt(at) !== sourceDay || at < SOURCE_DATE_FIRST || at >= SOURCE_DATE_END;
   };
   const canSubmit =
     sourceUri.trim() !== "" &&
@@ -555,8 +556,11 @@ export function AddDocumentDialog({
     }
   };
 
-  // Each write starts without the last one's hold and conflict, so a second refusal is a new alert.
+  // Every write passes the date check here: the ways past a conflict send without `onSubmit`,
+  // and the field is open again by then. Each write starts without the last one's hold and
+  // conflict, so a second refusal is a new alert.
   const send = (uri: string, guard: RevisionGuard) => {
+    if (dateRefused()) return setDateError(DOCUMENT_DATE_RANGE);
     setHold(null);
     setConflict(null);
     setError(null);
