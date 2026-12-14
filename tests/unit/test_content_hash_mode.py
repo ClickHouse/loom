@@ -144,7 +144,8 @@ def test_live_sha256_complete_hashes_text():
 
 
 def test_row_content_hash_memoryrow_attribute_path():
-    # A MemoryRow carries value_json as an attribute; _row_field uses it.
+    # A MemoryRow carries value_json as an attribute; row_content_hash reads the value
+    # the row was hydrated with, the same served text a listing parses.
     from server.memory.store.rows import MemoryRow
 
     value = {"title": "hello", "note": None}
@@ -281,10 +282,11 @@ def test_projection_dotted_key_token_surfaces_agree():
 def test_projection_row_hash_follows_the_json_column_rendering(raw, rendered, expected):
     row = _row(raw, value_json=rendered)
     assert row_content_hash(row) == served_content_sha256(expected)
-    # The modeled decoded hash can only reproduce the member dropping, so a rendering
-    # ClickHouse normalizes beyond that (dotted keys, numbers) diverges from it; the
-    # row's own value_json is the authoritative text.
-    assert content_sha256_of(json.loads(json.dumps(raw))) != served_content_sha256(expected)
+    # The modeled cast reproduces the column's rendering for the same text — a dotted
+    # key nests, a whole float and a big integer render as integers, an escape
+    # expands — so the decoded-value hash (a fresh write's token) equals the row's
+    # own value_json token: the two never diverge for these renderings.
+    assert content_sha256_of(json.loads(json.dumps(raw))) == served_content_sha256(expected)
 
 
 def test_projection_dotted_trivial_rendering_falls_back_to_full_text():

@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from server.core.hashing import (
+    _dotted_paths_collide,
     _no_repeated_key,
     hash_text,
     native_rendered_value,
@@ -154,27 +155,20 @@ def content_hash_mode() -> str:
 
 def content_sha256_of(value: Any) -> str:
     """The canonical content hash of a decoded memory value under the current mode: the
-    full value under `complete`; under `projection`, the hash the previous build's
-    `SERVED_VALUE` served — the native-rendered object when its rendering is longer than
-    `{}`, else the full value (the previous build's text fallback for a rendering that
-    short). Prefer `row_content_hash` for a row that carries `value_json`, whose
-    rendering is the exact text the previous build served. The decoded-value model
-    reproduces the member dropping only: ClickHouse also nests dotted keys and
-    normalizes numbers and escapes in the JSON column, so for such values this helper
-    and the row's token can differ — hash the row when one is available."""
+    full value under `complete`; under `projection`, the hash of the full cast rendering
+    (`_projection_rendering`) when it is longer than `{}`, else the full value — the
+    previous build's text fallback for a rendering that short. The modeled cast
+    reproduces what the JSON column renders for the same text (dotted keys nest, whole
+    floats become integers, escapes expand), so this helper and `row_content_hash` bind
+    the same token for a value a row was written with: a fresh write records under the
+    hash its committed row will serve. Prefer `row_content_hash` for a stored row,
+    whose served value this hashes from the same model."""
     if content_hash_mode() == "complete":
         return served_content_sha256(value)
-    rendered = native_rendered_value(value)
+    rendered = _projection_rendering(value)
     if len(json.dumps(rendered, default=str)) > 2:
         return served_content_sha256(rendered)
     return served_content_sha256(value)
-
-
-def _row_field(row: Any, name: str) -> Any:
-    """One field of a row: a mapping (raw SQL row) or a MemoryRow attribute."""
-    if isinstance(row, Mapping):
-        return row.get(name)
-    return getattr(row, name, None)
 
 
 def _parse_served(raw: str) -> Any:
@@ -189,16 +183,19 @@ def _parse_served(raw: str) -> Any:
 
 
 def _is_object_text(text: str) -> bool:
-    """Whether `SERVED_VALUE`'s first branch takes the text: valid JSON starting with
-    `{` after whitespace, as ClickHouse's `isValidJSON` accepts it — a repeated key is
-    not valid, where `json.loads` alone would keep the last one."""
+    """Whether `SERVED_VALUE`'s first branch takes the text: a text that starts with `{`
+    after whitespace and casts to the JSON type, mirroring the SQL's
+    `accurateCastOrNull(text, 'JSON') IS NOT NULL` object check. A repeated key fails the
+    cast (the JSON type refuses a duplicated path), where `json.loads` alone would keep
+    the last one, and a dotted path named twice fails it too, so `_no_repeated_key` and
+    `_dotted_paths_collide` reject the same texts here."""
     if not text.lstrip().startswith("{"):
         return False
     try:
-        json.loads(text, object_pairs_hook=_no_repeated_key)
+        parsed = json.loads(text, object_pairs_hook=_no_repeated_key)
     except (ValueError, RecursionError):
         return False
-    return True
+    return isinstance(parsed, dict) and not _dotted_paths_collide(parsed)
 
 
 def _served_object(row: Mapping[str, Any]) -> Any:
@@ -226,28 +223,73 @@ def _row_value(row: Any) -> Any:
     return getattr(row, "value", None)
 
 
+_ESCAPE_RE = re.compile(r"(?<!\\)\\u([0-9a-fA-F]{4})")
+
+
+def _expand_escapes(text: str) -> str:
+    """A string as the JSON type renders it: a `\\uXXXX` escape the JSON parse left as
+    literal characters (one the text itself doubled, `\\\\uXXXX` in the stored JSON) is
+    expanded to its code point, once. The cast decodes it inside the string value; the
+    Python `json.loads` of the stored text keeps the characters, so the model must too."""
+    return _ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def _projection_rendering(value: Any) -> Any:
+    """A decoded value as the ClickHouse JSON column casts it — the rendering the previous
+    build's `SERVED_VALUE` served from a row's `value_json`. The cast drops a null member
+    and an empty object, nests a dotted key at its path, renders a whole float as an
+    integer, expands escapes, and keeps strings as written; array elements (including
+    nulls and empty arrays) are kept. `row_content_hash` models it from the served value
+    itself because the column is only the cast of the text a row was written with: a row
+    stored by a build with other settings (date inference on, for one) holds a column
+    that re-spells the text, so the column would hash a value the row does not serve.
+    This rendering is idempotent, so for a row whose column the same settings cast, the
+    model and the column agree."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            rendered = _projection_rendering(item)
+            if rendered is None or (isinstance(rendered, dict) and not rendered):
+                continue
+            if "." in key:
+                parts = key.split(".")
+                cursor = out
+                for part in parts[:-1]:
+                    nxt = cursor.get(part)
+                    if not isinstance(nxt, dict):
+                        nxt = {}
+                        cursor[part] = nxt
+                    cursor = nxt
+                cursor[parts[-1]] = rendered
+            else:
+                out[key] = rendered
+        return out
+    if isinstance(value, list):
+        return [_projection_rendering(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        return _expand_escapes(value)
+    return value
+
+
 def row_content_hash(row: Any) -> str:
     """The canonical hash of the value a row serves under the current mode — the one a read
     token, verify's precondition and an attestation must agree on. `complete` hashes the
     value the row serves (its `SERVED_VALUE` text parsed, the object a point read
-    hashes); `projection` hashes the row's `value_json`
-    column — the exact
-    text the previous build's `SERVED_VALUE` served (the `len > 2` rule
-    reproduces its text fallback for scalar rows, so those hash their raw text in both
+    hashes); `projection` hashes the full cast rendering of that served value — the exact
+    text the previous build's `SERVED_VALUE` served, modeled from the value rather than
+    the row's `value_json` column, which a row stored with other settings re-spells. When
+    the rendering is not longer than `{}` the full served value is hashed instead, the
+    previous build's text fallback (a scalar row's hash is then its raw text in both
     builds)."""
+    served = _row_value(row)
     if content_hash_mode() == "complete":
-        return served_content_sha256(_row_value(row))
-    raw = _row_field(row, "value_json")
-    if isinstance(raw, dict):
-        raw = json.dumps(raw, sort_keys=True, separators=(",", ":"))
-    if raw and len(str(raw)) > 2:
-        try:
-            native = json.loads(raw) if isinstance(raw, str) else raw
-        except (json.JSONDecodeError, ValueError, TypeError):
-            native = None
-        if native is not None:
-            return served_content_sha256(native)
-    return served_content_sha256(_row_value(row))
+        return served_content_sha256(served)
+    rendered = _projection_rendering(served)
+    if len(json.dumps(rendered, default=str)) > 2:
+        return served_content_sha256(rendered)
+    return served_content_sha256(served)
 
 
 def row_content_sha256(row: Any) -> str:

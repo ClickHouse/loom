@@ -1,9 +1,9 @@
-"""What the JSON column drops is not served: a read serves the column's object.
+"""A read serves the stored object verbatim: every member of the text.
 
-A null member, an empty object or an empty array has no leaf in the JSON column, so the
-value a row serves (`served_row_value`) holds no such member; the stored text only
-re-spells the strings of the column's object. A column that is not the object of its
-text (a restore, a repeated key) serves the text's own object."""
+The JSON column drops a null member, an empty object or an empty array, but `SERVED_VALUE`
+serves the text itself when the JSON type casts it, so the value a row serves holds every
+member as written. The column is served only for a text the cast refuses (a repeated key
+or dotted path, a nested path the parser cannot read) or that is no object."""
 
 import json
 
@@ -13,14 +13,14 @@ from server.core.hashing import served_row_value, sha256_value
 
 
 @pytest.mark.parametrize("omitted", [None, {}, {"empty": {}}])
-def test_a_member_the_json_column_drops_is_not_served(omitted):
-    # The column holds no leaf for a null or empty member, so the row serves the
-    # column's object — the member is gone from the served value and its hash, even
-    # though the stored text still carries it.
+def test_a_member_the_json_column_drops_is_served_verbatim(omitted):
+    # The column holds no leaf for a null or empty member, yet the row serves the text
+    # itself — the member is in the served value and its hash as written, because the
+    # JSON type casts the text and SERVED_VALUE serves it verbatim.
     value = {"keep": 1, "omitted": omitted}
     row = {"value": json.dumps(value), "value_json": '{"keep":1}'}
-    assert served_row_value(row) == {"keep": 1}
-    assert sha256_value(served_row_value(row)) == sha256_value({"keep": 1})
+    assert served_row_value(row) == value
+    assert sha256_value(served_row_value(row)) == sha256_value(value)
 
 
 @pytest.mark.parametrize("raw", ["", '"import summary"', "null"])

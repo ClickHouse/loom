@@ -108,16 +108,16 @@ def served_hash(row: Any) -> str:
     never the stored `content_sha256` column. Under `complete` the full served object,
     null members and whole floats included. Under `projection` a row that carries a
     rendering — a committed head, a version row, a history row or an import — hashes
-    its `value_json` column, the exact token a read, a verify and a proposal bind
-    (`row_content_hash`). A write row carries the caller's serialization in both
-    columns, so its hash is the rendering its committed form will serve, the mode's
-    projection of the served value (`content_sha256_of`): exact when ClickHouse only
-    drops a null member or an empty object, otherwise the as-written spelling the
-    previous build's gate also hashed (a dotted key, a whole float) — the divergence
-    the mode documents. A restating write carries the committed rendering in
-    `value_json`, so both sides hash the column. A held row's `content_sha256` is this
-    hash and a read asks about the same hash, so the set a write recorded is the set
-    the read of that content finds."""
+    the full cast rendering of its served value (`row_content_hash`), the exact token
+    a read, a verify and a proposal bind. A write row carries the caller's
+    serialization in both columns, so its hash is the rendering its committed form
+    will serve (`content_sha256_of` over the served value): the modeled cast
+    reproduces the column's rendering for the same text — a dotted key nests, a whole
+    float becomes an integer — so the fresh-write token and the committed-row token
+    agree, never the raw serialization the write carried. A restating write carries
+    the committed rendering in `value_json`, so both sides hash the column. A held
+    row's `content_sha256` is this hash and a read asks about the same hash, so the
+    set a write recorded is the set the read of that content finds."""
     if row is None:
         return ""
     if content_hash_mode() == "complete":

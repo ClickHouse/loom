@@ -24,6 +24,7 @@ from server.core.vectors.index import state as index_state
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
+from server.memory.domain.trust import _projection_rendering
 from server.memory.domain.vector_index import MEMORY_INDEX
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
@@ -304,13 +305,17 @@ def _readings(row: Mapping[str, Any]) -> list[Any]:
     """The value `row` serves and, where its JSON column alone parses to another value,
     that one too. A build that reads the column alone records a deleted row under the
     digest of the column's object and checks a row by it, so a record holds the digests
-    of both readings and a check inspects both."""
+    of both readings and a check inspects both. The readings collapse only when their
+    digests agree: a column that equals the served value under Python equality but
+    spells it differently, such as `true` for `1`, must still be recorded and checked."""
     served = served_row_value(row)
     encoded = row.get("value_json")
     if not isinstance(row.get("value"), str) or encoded == row["value"]:
         return [served]
     column = served_row_value({"value_json": encoded})
-    return [served] if column is None or column == served else [served, column]
+    if column is None or sha256_value(column) == sha256_value(served):
+        return [served]
+    return [served, column]
 
 
 def _policy(
@@ -1162,13 +1167,18 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
 
 def _holds(head: Mapping[str, Any], digest: str) -> bool:
     """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
-    verification, a restore) or as its text holds it (every write), which differ where
-    the JSON column does not render the object as written. Never the head's stored hash:
-    a redaction keeps it. A text nested past what the parser reads has one form."""
-    if digest == sha256_value(served_row_value(head)):
+    verification, a restore), as its text holds it (every write), or as the projection
+    mode hashes it (the previous build's rendering of the served value). They differ
+    where the JSON column does not render the object as written. Never the head's
+    stored hash: a redaction keeps it. A text nested past what the parser reads has
+    one form."""
+    served = served_row_value(head)
+    if digest == sha256_value(served):
         return True
     try:
-        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+        if digest == sha256_value(served_row_value({"value": head.get("value")})):
+            return True
+        return digest == sha256_value(_projection_rendering(served))
     except RecursionError:
         return False
 

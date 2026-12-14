@@ -346,12 +346,12 @@ async def test_a_row_whose_text_holds_the_other_spelling_is_served_so_until_it_i
     assert "Date" not in types and json.loads(rendered) == WRITTEN, (types, rendered)
 
 
-async def test_what_the_json_column_drops_is_served_as_before(
+async def test_what_the_json_column_drops_is_served_verbatim(
     client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, control_plane_url: str
 ) -> None:
-    """Fails when the read of an object's text changes more than its strings: a row with
-    no date-like string is served as its JSON column renders it (no null member, no empty
-    object, a whole float as an integer), so its hash is the one every build serves."""
+    """Fails when the read of an object's text changes its members: a row with no
+    date-like string is served as its text — a null member and an empty object kept, a
+    whole float as written — never as its JSON column renders them."""
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         authority = str((await c.get("/v1/health")).json().get("storage_authority"))
     if authority == "postgres":
@@ -360,9 +360,8 @@ async def test_what_the_json_column_drops_is_served_as_before(
     await _ok(client, me, "memory.set", memory_key="shape", value=value)
     _, rendered = await asyncio.to_thread(_stored_types, ch_client, me, "shape")
     got = await _ok(client, me, "memory.get", memory_key="shape")
-    assert json.dumps(got["value"], sort_keys=True) == json.dumps(
-        json.loads(rendered), sort_keys=True
-    )
+    assert got["value"] == value
+    assert json.loads(rendered) != value
 
 
 # Objects the JSON column does not render as written: it renders a whole float as an

@@ -14,9 +14,15 @@ from typing import Any
 def _served_value(text: str) -> str:
     """The value memory.get serves, `text` naming the stored `value` column. A valid JSON
     object is the stored text verbatim (null and empty members preserved); an import keeps
-    its object in value_json beside a scalar value; any other value is the stored text."""
+    its object in value_json beside a scalar value; any other value is the stored text.
+    `accurateCastOrNull` to the JSON type is the object check, not `isValidJSON`: a cast
+    rejects a text with a repeated key (the JSON type refuses a duplicated path unless
+    `type_json_skip_duplicated_paths` is on), where `isValidJSON` alone accepts it and
+    serves text the JSON column cannot round-trip; such a text is served as its rendering
+    instead, like any other non-object text."""
     return (
-        f"if(isValidJSON({text}) AND startsWith(trimLeft({text}), '{{'), {text}, "
+        f"if(accurateCastOrNull({text}, 'JSON') IS NOT NULL "
+        f"AND startsWith(trimLeft({text}), '{{'), {text}, "
         f"if(length(toString(value_json)) > 2, toString(value_json), {text}))"
     )
 

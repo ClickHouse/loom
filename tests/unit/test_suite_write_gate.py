@@ -344,12 +344,11 @@ def test_the_gate_pair_is_the_token_a_read_and_a_proposal_bind_in_both_modes(
     # serialization it carries.
     assert gate.served_hash(write_row) == served_content_sha256({"count": 1})
     assert gate.served_hash(write_row) == row_content_hash(served_row)
-    assert gate.served_hash(write_row) != row_content_hash(write_row)
+    assert gate.served_hash(write_row) != served_content_sha256(value)
 
-    # A rendering the projection model cannot reproduce — a dotted key nests, a whole
-    # float becomes an integer — still binds the column for a committed row and any
-    # restate that carries its rendering; a fresh write keeps the as-written spelling,
-    # the token the previous build's gate hashed for the same content.
+    # The modeled cast reproduces the column's rendering for the same text — a dotted
+    # key nests, a whole float becomes an integer — so a fresh write binds the same
+    # token its committed row will serve; the as-written spelling is never the token.
     value = {"term": "Example", "meta.flag": True, "score": 1.0}
     raw = json.dumps(value)
     rendered = '{"meta":{"flag":true},"score":1,"term":"Example"}'
@@ -360,7 +359,7 @@ def test_the_gate_pair_is_the_token_a_read_and_a_proposal_bind_in_both_modes(
         {"meta": {"flag": True}, "score": 1, "term": "Example"}
     )
     assert gate.served_hash(written) == row_content_hash(written)
-    assert gate.served_hash(written) != gate.served_hash(committed)
+    assert gate.served_hash(written) == gate.served_hash(committed)
 
 
 def test_the_suite_check_runs_after_the_review_permit() -> None:

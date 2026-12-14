@@ -1,12 +1,12 @@
 """`served_row_value` reads the value a row serves as `SERVED_VALUE` reads it in SQL.
 
-A row read from `loom.memory` carries its stored text beside its JSON column. The column of
-a row stored with date inference on renders a string that reads as a date in another
-spelling, and a read serves the string as the text holds it. Every other difference
-between the text and the column (a null member, an empty object, a whole float, a float
-past 2**53, the writer's spacing) is served as the column renders it, so the hash of a
-version written without a new value is the hash its head serves. A column that is not the
-object of its text, as a restore can store one, reads as the text's object.
+A row read from `loom.memory` carries its stored text beside its JSON column. A text that
+casts to the JSON object type is served as it was written: a null member, an empty object,
+a whole float, a float past 2**53, a dotted key and a string that reads as a date under
+inference are preserved; only a text the cast refuses (a repeated key, a path named twice,
+a string, unparsed text) serves the column. A version written without a new value is
+therefore read as its head serves, and a column that is not the object of its text, as a
+restore can store one, never reads.
 
 A refusal record and a refusal check read both the served value and the column's object:
 a build that reads the column alone records and checks by the column.
@@ -50,12 +50,12 @@ SHAPES: dict[str, tuple[str, str, str]] = {
         '{"day":"2024-1-1"}',
         '{"day":"2024-01-01"}',
     ),
-    "a whole float": ('{"score": 1.0}', '{"score":1}', '{"score":1}'),
-    "a null member": ('{"note": null, "a": 1}', '{"a":1}', '{"a":1}'),
-    "an empty object": ('{"meta": {}, "a": 1}', '{"a":1}', '{"a":1}'),
+    "a whole float": ('{"score": 1.0}', '{"score":1.0}', '{"score":1}'),
+    "a null member": ('{"note": null, "a": 1}', '{"a":1,"note":null}', '{"a":1}'),
+    "an empty object": ('{"meta": {}, "a": 1}', '{"a":1,"meta":{}}', '{"a":1}'),
     "a float past 2**53": (
         '{"n": 1.8446744073709552e+19}',
-        '{"n":18446744073709552000}',
+        '{"n":1.8446744073709552e+19}',
         '{"n":18446744073709552000}',
     ),
 }
@@ -105,11 +105,11 @@ def test_an_object_is_read_with_its_strings_as_the_stored_text_spells_them() -> 
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_version_written_without_a_new_value_serves_the_hash_its_head_serves(shape: str) -> None:
-    """Fails when a carried version reads another value than its head serves: the column
-    alone differs for a date stored with inference on, and the text alone differs for a
-    whole float, a null member, an empty object and a float past 2**53, which a read
-    serves as the JSON type renders them. A commit check would then judge a pin, a lock
-    or a new expiry as new content."""
+    """Fails when a carried version reads another value than its head serves: the text is
+    served verbatim, so a whole float, a null member, an empty object, a float past 2**53
+    and a date stored with inference on are read as the text spells them, never as the
+    column renders them. A commit check would then judge a pin, a lock or a new expiry as
+    new content."""
     head = _head(*SHAPES[shape])
     carried = build_memory_version_row(head, pinned=1)
     assert (carried["value"], carried["value_json"]) == (SHAPES[shape][0], SHAPES[shape][2])
@@ -121,11 +121,11 @@ def test_a_version_written_without_a_new_value_serves_the_hash_its_head_serves(s
     ("text", "column", "served"),
     [
         # The JSON type names a path by its keys joined with dots.
-        ('{"a.b": "2024-1-1"}', '{"a":{"b":"2024-01-01"}}', {"a": {"b": "2024-1-1"}}),
+        ('{"a.b": "2024-1-1"}', '{"a":{"b":"2024-01-01"}}', {"a.b": "2024-1-1"}),
         (
             '{"days": ["2024-1-1", null], "rows": [{"day": "2024-2-2", "none": null}, {}]}',
             '{"days":["2024-01-01",null],"rows":[{"day":"2024-02-02"},{}]}',
-            {"days": ["2024-1-1", None], "rows": [{"day": "2024-2-2"}, {}]},
+            {"days": ["2024-1-1", None], "rows": [{"day": "2024-2-2", "none": None}, {}]},
         ),
         # A text the JSON type does not parse to an object serves the column as it is.
         ('{"day": "x", "day": "2024-1-1"}', '{"day":"2024-01-01"}', {"day": "2024-01-01"}),
@@ -149,9 +149,10 @@ def test_a_version_written_without_a_new_value_serves_the_hash_its_head_serves(s
 def test_a_string_is_found_by_its_path_and_a_text_that_is_no_object_changes_nothing(
     text: str, column: str, served: Any
 ) -> None:
-    """Fails when a string under a key that holds a dot or inside an array keeps the
-    column's spelling, or when a text `SERVED_VALUE` serves the column for (a repeated
-    key, a path named twice, a string, unparsed text) changes what the column holds."""
+    """Fails when a string under a key that holds a dot or inside an array is read as the
+    column's spelling — a read serves the text verbatim — or when a text `SERVED_VALUE`
+    serves the column for (a repeated key, a path named twice, a string, unparsed text)
+    changes what the column holds."""
     assert _canonical(served_row_value({"value": text, "value_json": column})) == _canonical(served)
 
 
@@ -187,27 +188,31 @@ def test_a_column_that_holds_another_object_reads_as_the_text(text: str, column:
         (
             '{"big": 12345678901234567890123, "day": "2024-1-1"}',
             '{"big":"12345678901234567890123","day":"2024-01-01"}',
-            {"big": "12345678901234567890123", "day": "2024-1-1"},
+            {"big": 12345678901234567890123, "day": "2024-1-1"},
         ),
         (
             '{"flags": [true, "2024-1-1"], "bits": [true, 2]}',
             '{"bits":[1,2],"flags":["true","2024-01-01"]}',
-            {"bits": [1, 2], "flags": ["true", "2024-1-1"]},
+            {"bits": [True, 2], "flags": [True, "2024-1-1"]},
         ),
-        # The column renders the key twice and a parse keeps the last, as the parse of
-        # what a read serves does.
-        ('{"a": 1, "a.b": "2024-1-1"}', '{"a":1,"a":{"b":"2024-01-01"}}', {"a": {"b": "2024-1-1"}}),
+        # The column nests the dotted key under the key that starts it; the read serves
+        # the text with both members.
+        (
+            '{"a": 1, "a.b": "2024-1-1"}',
+            '{"a":1,"a":{"b":"2024-01-01"}}',
+            {"a": 1, "a.b": "2024-1-1"},
+        ),
         # The column holds a float as a double and renders one from 2**53 up as an integer
         # of its shortest digits, and an integer beside a float in an array as a double.
         (
             '{"n": 1.8446744073709552e+19}',
             '{"n":18446744073709552000}',
-            {"n": 18446744073709552000},
+            {"n": 1.8446744073709552e19},
         ),
         (
             '{"mixed": [9007199254740993, 0.5]}',
             '{"mixed":[9007199254740992,0.5]}',
-            {"mixed": [9007199254740992, 0.5]},
+            {"mixed": [9007199254740993, 0.5]},
         ),
     ],
     ids=[
@@ -218,12 +223,13 @@ def test_a_column_that_holds_another_object_reads_as_the_text(text: str, column:
         "an integer past 2**53 beside a float",
     ],
 )
-def test_what_the_column_renders_otherwise_is_still_the_object_of_its_text(
+def test_the_text_object_reads_beside_the_column_rendering(
     text: str, column: str, served: Any
 ) -> None:
-    """Fails when a column ClickHouse parsed from the text is taken for another object
-    because it renders a member that is no date-like string otherwise: the row would read
-    as its text, and a version written without a new value would hash differently from
+    """Fails when the column ClickHouse parsed from the text is taken for the row: a read
+    serves the text verbatim, so the column's rendering — a big integer spelled as a
+    string, a whole float or a big integer rendered as another integer, a dotted key
+    nested — is another object. A version written without a new value hashes the same as
     its head."""
     assert _canonical(served_row_value({"value": text, "value_json": column})) == _canonical(served)
 
@@ -235,9 +241,9 @@ def test_what_the_column_renders_otherwise_is_still_the_object_of_its_text(
             '{"limit": 9000, "note": null, "meta": {}, "score": 1.0, "a.b": "x"}',
             '{"limit":30}',
             {"limit": 9000, "note": None, "meta": {}, "score": 1.0, "a.b": "x"},
-            {"limit": 9000, "score": 1, "a": {"b": "x"}},
+            {"limit": 30},
         ),
-        ('{"a": 1, "tags": []}', '{"a":1}', {"a": 1}, {"a": 1, "tags": []}),
+        ('{"a": 1, "tags": []}', '{"a":1}', {"a": 1, "tags": []}, {"a": 1}),
     ],
     ids=["members the JSON type drops or nests", "an empty array the column lacks"],
 )
@@ -245,11 +251,9 @@ def test_a_column_that_holds_another_object_is_read_within_two_limits(
     text: str, column: str, read: Any, served: Any
 ) -> None:
     """The reading of a row whose `value_json` is not the object of its `value`, which
-    only a restore of a payload that names the two apart stores, where it is not the
-    `served` object `SERVED_VALUE` returns for the row. Fails when either limit moves: the
-    text's object keeps a null member, an empty object, a whole float and a dotted key,
-    which the cast drops, renders as an integer or nests; and an empty array is no leaf,
-    so a column that differs from its text only by one reads as the column."""
+    only a restore of a payload that names the two apart stores: the read serves the
+    text's object — a null member, an empty object, a whole float, a dotted key and an
+    empty array preserved — never the column's. Fails when either limit moves."""
     got = served_row_value({"value": text, "value_json": column})
     assert _canonical(got) == _canonical(read)
     assert _canonical(got) != _canonical(served)

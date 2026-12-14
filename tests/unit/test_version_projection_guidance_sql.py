@@ -43,7 +43,10 @@ def test_procedure_guidance_reads_the_served_value_with_json_fallback() -> None:
     # template, quarantine, run-stats and tag classification working.
     # The served bytes are read through their qualified `memory.value` reference:
     # an earlier `AS value` alias in the same projection would otherwise shadow
-    # the column, binding `isValidJSON` to the alias and losing the stored value.
-    assert "isValidJSON(memory.value)" in _PROCEDURE_BODY
+    # the column, binding the object check to the alias and losing the stored
+    # value. The check is the JSON cast — `isValidJSON` alone would accept a text
+    # with a repeated key, which the cast refuses.
+    assert "accurateCastOrNull(memory.value, 'JSON') IS NOT NULL" in _PROCEDURE_BODY
+    assert "startsWith(trimLeft(memory.value), '{')" in _PROCEDURE_BODY
     assert "toString(value_json)" in PROCEDURE_GUIDANCE_FIELDS
     assert _PROCEDURE_BODY != SERVED_VALUE
