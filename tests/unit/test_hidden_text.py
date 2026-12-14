@@ -131,20 +131,49 @@ def test_no_spans_serve_the_text_as_it_is(stored: str) -> None:
     assert (s.text, s.omitted, s.stale) == ("text", 0, False)
 
 
-def test_served_slice_removes_the_passages_over_the_slice_and_cuts_one_at_its_edge() -> None:
-    """Fails when a slice of the stored text keeps a passage inside it, keeps the part of
-    one crossing its edge, or drops the separator it would drop from the whole text."""
+def test_served_slice_removes_the_passages_inside_it_as_the_whole_text_does() -> None:
+    """Fails when a section's slice of the stored text keeps a passage inside it, counts
+    one outside it, or serves other text than the same section of the served whole."""
     content, spans = _joined(
-        Part("Lead."),
-        Part("Over the edge.", "vanish"),
+        Part("Lead.", "vanish"),
+        Part("# A"),
+        Part("Hidden.", "vanish"),
         Part("A."),
-        Part("H.", "vanish"),
+        Part("# B"),
+        Part("Also hidden.", "low_contrast"),
         Part("B."),
     )
-    start = content.index("edge.")
-    s = hidden_text.served_slice(content[start:], spans, offset=start)
-    assert (s.text, s.omitted, s.stale) == ("A.\n\nB.", 2, False)
-    assert hidden_text.served_slice(content[:4], spans, offset=0).text == "Lead"
+    at = content.index("# B")
+    got = [
+        hidden_text.served_slice(content[start:end], spans, offset=start)
+        for start, end in ((content.index("# A"), at), (at, len(content)))
+    ]
+    assert [(s.text, s.omitted, s.stale) for s in got] == [
+        ("# A\n\nA.\n\n", 1, False),
+        ("# B\n\nB.", 1, False),
+    ]
+    assert "".join(s.text for s in got) == served(content, spans).text
+
+
+_OLD, _OLD_SPANS = _joined(Part("# A"), Part("A."), Part("Hidden passage.", "vanish"))
+_NEW = "# A\n\nA.\n\n# B\n\nB.\n\n# C\n\nC."  # an older build's write over `_OLD`'s spans
+
+
+@pytest.mark.parametrize(
+    ("text", "section"),
+    [
+        pytest.param(_NEW, "# B\n\nB.\n\n", id="over its end"),
+        pytest.param(_NEW, "# C\n\nC.", id="over its start"),
+        pytest.param("# A\n\nA.\n\nHidden", "# A\n\nA.\n\nHidden", id="past the text's end"),
+    ],
+)
+def test_a_span_crossing_the_slice_edge_serves_the_stored_slice(text: str, section: str) -> None:
+    """Fails when a span crossing the slice's edge cuts the slice. No section's edge falls
+    inside a passage, so such a span was computed for another text: the stored slice is
+    served, `stale`, as `served` serves the whole text."""
+    s = hidden_text.served_slice(section, _OLD_SPANS, offset=text.index(section))
+    assert (s.text, s.omitted, s.stale) == (section, 0, True)
+    assert served(text, _OLD_SPANS).stale
 
 
 def test_served_slice_verifies_the_spans_wholly_inside_it() -> None:

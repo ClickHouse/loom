@@ -1314,10 +1314,11 @@ body is empty the slice runs to the end of its subtree, the subsections that are
 text. The slice must hash to the row's `section_sha256`; otherwise the document changed
 between the reads and the pointer prints instead. Only then are the passages the
 original hid removed (`hidden_text.served_slice`): the section's hash covers the stored
-text, theirs included. A passage crossing the slice's edge is cut to it, and only the
-passages wholly inside it are verified by their hash. The hook never asks for hidden
-text. Marker lines are blanked, blank runs collapsed and each line indented
-(`covering_rank.hook_text`).
+text, theirs included. Each span over the slice must verify by position and hash. No
+section's edge falls inside a passage, so a span that crosses one was computed for other
+text; spans that do not verify print the slice as stored, counted in
+`loom.knowledge.hidden_spans_stale`. The hook never asks for hidden text. Marker lines
+are blanked, blank runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit

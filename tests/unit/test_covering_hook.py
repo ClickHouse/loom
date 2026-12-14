@@ -449,7 +449,7 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
         f"{row}, superseded_at) VALUES ('{ORG}', '{SESSION}', 'gone.md', '', [], 2, now())",
     )
 
-    async def cut(uri: str) -> str | None:
+    async def cut(uri: str) -> SectionSlice | None:
         return await documents.section_slice(
             ORG, SESSION, uri, WIDE_SECTION.start, WIDE_SECTION.end, ch=ch
         )

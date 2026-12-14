@@ -21,7 +21,7 @@ from server.knowledge.app import anchor_views, anchoring, code_readers, document
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
-from server.knowledge.domain import anchor_grammar
+from server.knowledge.domain import anchor_grammar, hidden_text
 from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
     AnchorRules,
@@ -31,6 +31,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import PartState
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.store import document_parses
@@ -48,7 +49,7 @@ UNRESOLVED = AnchorWarning(
 )
 
 
-def _doc(text: str = TEXT) -> DocumentRow:
+def _doc(text: str = TEXT, hidden_json: str = "") -> DocumentRow:
     return DocumentRow(
         org="acme",
         namespace="docs",
@@ -59,11 +60,12 @@ def _doc(text: str = TEXT) -> DocumentRow:
         version=1,
         ingested_at=T0,
         content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        hidden_json=hidden_json,
     )
 
 
-def _recorded(text: str = TEXT) -> DocumentAnchors:
-    doc = _doc(text)
+def _recorded(text: str = TEXT, hidden_json: str = "") -> DocumentAnchors:
+    doc = _doc(text, hidden_json)
     parsed = anchor_grammar.parse_document(
         text=doc.content,
         frontmatter=read_frontmatter(doc.content),
@@ -75,6 +77,7 @@ def _recorded(text: str = TEXT) -> DocumentAnchors:
         rules=AnchorRules(),
         document_flag_off=False,
         previous_sections=[],
+        hidden=hidden_text.row_ranges(doc),
     )
     rec = anchoring.record_of(
         doc,
@@ -492,6 +495,24 @@ async def test_a_file_anchor_in_a_section_a_marker_turns_off_reads_auto_off(
     coverage = {a.declared: a.coverage_only for e in out.sections for a in e.anchors}
     assert coverage == {"src/billing.py": "file_no_names", "src/refund.py": "auto_off"}
     assert out.automatic is not None and out.automatic.off_sections == ["Refunds"]
+
+
+async def test_a_marker_in_a_hidden_passage_turns_no_section_off(reads: set[str]) -> None:
+    """Fails when the outline reads markers in the stored text: the parse never read a
+    marker in a passage the original hid, so it turns no section off."""
+    reads.add(BILLING.code_namespace)
+    r = hidden_text.join_parts(
+        [
+            Part("# Guide"),
+            Part("## Refunds"),
+            Part("<!-- loom:auto-anchors off -->", "vanish"),
+            Part("It refunds."),
+        ]
+    )
+    hidden_json = hidden_text.spans_json(r.spans, checked=True)
+    out = await _outline(_recorded(r.content, hidden_json), _doc(r.content, hidden_json))
+    assert out.anchors_current is True
+    assert out.automatic is not None and out.automatic.off_sections == []
 
 
 async def test_marker_sections_are_read_from_the_text_when_the_record_trails_it(

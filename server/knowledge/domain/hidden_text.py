@@ -333,22 +333,22 @@ def served(content: str, hidden_json: str, *, include: bool = False) -> Served:
 
 
 def served_slice(body: str, hidden_json: str, *, offset: int) -> Served:
-    """`served` of `body`, the slice of the stored text from code point `offset`: the
-    excluded spans over it removed, one crossing its edge cut to it. Only a span wholly
-    inside is verified by its passage hash, which for one crossing the edge covers text
-    the slice does not hold."""
+    """`served` of `body`, a section's slice of the stored text from code point
+    `offset`: the excluded spans over it removed, each verified against it. No section's
+    edge falls inside a passage, so a span crossing the slice's edge was computed for
+    other text and does not verify: the stored slice is served, `stale` set."""
     spans = _load(hidden_json)
     if spans is None:
         return Served(body, 0, (), True)
     end = offset + len(body)
-    over = [s for s in spans if s.start < end and s.end > offset]
-    cut = [
-        replace(s, start=max(s.start, offset) - offset, end=min(s.end, end) - offset) for s in over
+    over = [
+        replace(s, start=s.start - offset, end=s.end - offset)
+        for s in spans
+        if s.start < end and s.end > offset
     ]
-    whole = [c for c, s in zip(cut, over, strict=True) if c.end - c.start == s.end - s.start]
-    if not _placed(cut, len(body)) or not verified(body, whole):
+    if not verified(body, over):
         return Served(body, 0, (), True)
-    text, cuts, kept = _without(body, cut)
+    text, cuts, kept = _without(body, over)
     return Served(text, len(cuts), kept, False, cuts)
 
 
