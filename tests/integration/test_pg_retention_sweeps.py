@@ -55,6 +55,8 @@ async def _authority(
 
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # A pool an earlier test opened on this loop still points at the shared database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(pg, "_expected", None)
         for name, value in overrides.items():

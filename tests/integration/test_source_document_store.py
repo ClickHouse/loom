@@ -240,6 +240,12 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
             "source_modified_at": "",
             "source_name": "",
             "repo_path": "",
+            # Its extraction found no hidden passage, and nobody has reviewed one.
+            "hidden_json": "",
+            "hidden_checked": 0,
+            "hidden_visible": [],
+            "hidden_visible_by": "",
+            "hidden_reviewed": [],
         }
         assert await source_documents.list_chunk_count(org, mirror, uri, 0, serving) == 2
         assert (
