@@ -149,6 +149,8 @@ export function SourceDetailsDialog({
   const expired = useStore((s) => s.sessionExpired);
   // The exclusion button whose call is in flight; every other one waits for it.
   const [pending, setPending] = useState<string | null>(null);
+  // Whether the server took a change of the list since the details opened.
+  const [written, setWritten] = useState(false);
   // Where the focus goes once the lists are drawn again after a change: an exclusion
   // button by its key, or the Excluded heading for null.
   const [focusTo, setFocusTo] = useState<{ key: string | null } | null>(null);
@@ -185,8 +187,11 @@ export function SourceDetailsDialog({
   // A mirrored source and a source worker's registration keep no exclusion list, and an
   // older server answers none: no exclusion control is drawn for any of them.
   const exclusions = detail && hasExclusionList(detail) ? detail.exclusions : undefined;
-  // The server answers an unreadable list as an empty one: it is never shown as empty.
-  const unreadable = !!detail && !!exclusions && exclusions.length === 0 && exclusionsUnreadable(detail.sync);
+  // The server answers an unreadable list as an empty one: it is never shown as empty. A
+  // change the server took wrote the list again, so it reads from then on, whatever the
+  // sync block read when the details opened says.
+  const unreadable =
+    !written && !!detail && !!exclusions && exclusions.length === 0 && exclusionsUnreadable(detail.sync);
   // Why this caller's exclusion buttons send nothing; null when they do.
   const reason = detail ? (exclusionRefusal(detail, caller, noun) ?? (expired ? SIGN_IN_TO_EXCLUDE : null)) : null;
   // An assigned source's copies are withheld: its badge says so, as its list row does.
@@ -200,6 +205,7 @@ export function SourceDetailsDialog({
     const done = await sendExclusion({ org, namespace }, name, { source_uri: uri, title }, action);
     setPending(null);
     if (!done) return;
+    setWritten(true);
     // The lists are changed in place, as the server changed them: the dialog reads
     // nothing again. The focus goes to the row that followed, else to the heading.
     const rows = action === "exclude" ? detail.documents : (detail.exclusions ?? []);

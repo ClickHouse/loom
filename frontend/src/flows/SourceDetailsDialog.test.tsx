@@ -1255,6 +1255,34 @@ describe("a source's exclusion list", () => {
     expect(excluded).toHaveTextContent("1 excluded");
   });
 
+  // Fails when a list a change of the details wrote again is shown as unreadable once it
+  // is empty: the sync block read when the details opened still carries the mark.
+  it("a list the details wrote again reads as empty once its last entry is let back in", async () => {
+    const marked = { ...SHARED.sync, status: "failed", error: "exclusions_unreadable" };
+    const letIn = (title: string) => ({
+      title: `Let ${title} back in?`,
+      message: "Loom requests a full sync of decks.",
+      answer: "Let back in",
+    });
+    const { user } = open({ ...SHARED, sync: marked });
+    let excluded = await section("Excluded");
+    await press(user, "Exclude Runbook", excludeAsk("Runbook"));
+    await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
+    await press(user, "Let back in: Runbook", letIn("Runbook"));
+    await waitFor(() => expect(within(excluded).queryByRole("listitem")).toBeNull());
+    expect(excluded).toHaveTextContent("No document is excluded.");
+    expect(excluded).toHaveTextContent("0 excluded");
+    expect(excluded).not.toHaveTextContent(UNREADABLE);
+    cleanup();
+    // The mark beside an entry: letting that entry back in wrote the list too.
+    const second = open({ ...SHARED, exclusions: [entry(1)], sync: marked });
+    excluded = await section("Excluded");
+    await press(second.user, "Let back in: Old 1", letIn("Old 1"));
+    await waitFor(() => expect(within(excluded).queryByRole("listitem")).toBeNull());
+    expect(excluded).toHaveTextContent("No document is excluded.");
+    expect(excluded).not.toHaveTextContent(UNREADABLE);
+  });
+
   // Fails when a document whose address the list holds already is listed twice after it
   // is excluded again: the server keeps the entry it holds.
   it("excluding a document the list already holds adds no second entry", async () => {
