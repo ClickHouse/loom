@@ -2724,6 +2724,24 @@ describe("more pages of proposals", () => {
     );
   });
 
+  it("a review compares the hash it read with the rows Load more appended", async () => {
+    // Fails when a review checks the hash it would send against the first page alone.
+    const sibling = { ...row(3), memory_key: "key_1", content_sha256: "d".repeat(64) };
+    vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
+      id === "m1" ? whole(row(1), { content_sha256: sibling.content_sha256 }) : whole(sibling),
+    );
+    await firstPage([row(1), row(2)], 3, "c1");
+    nextPage([sibling]);
+    await userEvent.click(more());
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "key_1" })).toHaveLength(2));
+    const dialog = await open("key_1");
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const button = within(dialog).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(SAME_TEXT);
+    }
+  });
+
   it("Load more appends the next page", async () => {
     // Fails when the next page replaces the rows, is asked with another cursor or order
     // than the list's, when the count stops saying that more wait, when the button stays

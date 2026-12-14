@@ -896,7 +896,7 @@ export function ProposalsPanel() {
                     count: selected.size,
                     onClear: selection.clear,
                     all: {
-                      total: new Set(batchKeys.values()).size,
+                      total: selection.selectable,
                       checked: selection.allSelected,
                       onToggle: selection.toggleAll,
                     },

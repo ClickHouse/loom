@@ -2422,9 +2422,10 @@ whose full-read hash differs from the hash the list served, such as an object wi
 field, is answered `changed` from its review while another proposal holds its key; the row's
 checkbox rejects it with the listed hash. A batch holds one row of a key: while one proposal
 of a key is selected, the checkbox of another proposal of that key is unavailable and says
-why, and the select-all checkbox takes one row of each key. A link that names such a key
-opens none of its proposals and says how many hold it. While rows are selected the toolbar
-holds **Reject…** and **Accept…**, and each opens a plan before anything is sent:
+why, and the select-all checkbox takes one row of each key. A link that names a key several
+pending proposals hold opens none of them and says how many hold it. While rows are selected
+the toolbar holds **Reject…** and **Accept…**, and each opens a plan before anything is
+sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its

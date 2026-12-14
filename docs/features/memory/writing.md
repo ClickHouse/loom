@@ -820,8 +820,8 @@ namespace it came from with the copy rule and revision that proposed it, the sou
 writer stated and whether it can still be read, the proposer, the
 agent, when the fact was first proposed, its graded runs, which are the runs that started
 after this text was written, with the number of earlier runs set aside, and the advice above the complete
-text, and holds both decisions: the tab supplies the displayed hash with either decision,
-and a rejection can carry a reason. The tab does not undo a rejection:
+text, and holds both decisions: the tab sends the hash of the text it shows with either
+decision, and a rejection can carry a reason. The tab does not undo a rejection:
 `memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
 the proposal back in the queue, waiting again from that moment.
 A call decides one pending row of a key, and the tab decides each of several pending
@@ -1028,7 +1028,8 @@ named by the hash `memory.proposals` lists, so a value whose listed and full-rea
 differ, such as an object with a null field, is rejected with the listed hash, answers
 `changed` to an acceptance, and is accepted once it is the key's only pending proposal.
 A full-read hash that another pending proposal of the key lists names that proposal, so
-compare it with the key's listed hashes before sending it.
+compare it with the key's listed hashes before sending it: on a match, this one is decided
+once that proposal has left the pending set.
 A call whose keys hold more pending proposals than `memory_proposals_scan_cap` is refused
 with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
 text, so it rejects a key only while one pending proposal holds it.

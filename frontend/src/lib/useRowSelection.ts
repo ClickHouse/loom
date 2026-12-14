@@ -4,11 +4,14 @@ import { useKeyboard } from "./hooks";
 export interface RowSelection {
   /** The selected keys among the rows on the page, in no particular order. */
   selected: ReadonlySet<string>;
-  /** Toggle one row; with `range` (a Shift-click), select every row from the last one
-   *  toggled to this one instead, with `groupOf` one of each group. */
+  /** Toggle one row (with `groupOf`, none while another row of its group is selected); with
+   *  `range` (a Shift-click), select every row from the last one toggled to this one
+   *  instead, with `groupOf` one of each group. */
   toggle: (key: string, range?: boolean) => void;
   /** Every row on the page is selected (and there is one); with `groupOf`, one of each group. */
   allSelected: boolean;
+  /** How many rows the select-all checkbox takes: every row, with `groupOf` one of each group. */
+  selectable: number;
   /** Select every row on the page, with `groupOf` one of each group, or clear them all once
    *  they are. */
   toggleAll: () => void;
@@ -98,9 +101,8 @@ export function useRowSelection(
     setPicked((prev) => new Set([...prev].filter((k) => !out.has(k))));
   }, []);
 
-  // The most rows a selection holds: one of each group.
-  const most = useMemo(() => new Set(keys.map(groupOf)).size, [keys, groupOf]);
-  const allSelected = keys.length > 0 && selected.size === most;
+  const selectable = useMemo(() => new Set(keys.map(groupOf)).size, [keys, groupOf]);
+  const allSelected = keys.length > 0 && selected.size === selectable;
   const toggleAll = useCallback(() => {
     anchor.current = null;
     const all = keysRef.current;
@@ -113,5 +115,5 @@ export function useRowSelection(
   const escape = useMemo(() => ({ Escape: clear }), [clear]);
   useKeyboard(escape, enabled && selected.size > 0);
 
-  return { selected, toggle, allSelected, toggleAll, clear, drop };
+  return { selected, toggle, allSelected, selectable, toggleAll, clear, drop };
 }
