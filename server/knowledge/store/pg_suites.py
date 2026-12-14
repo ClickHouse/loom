@@ -236,6 +236,22 @@ async def pending_counts(
     return {str(r["suite"]): int(r["pending"]) for r in rows}
 
 
+async def pending_suites(
+    org: str, namespace: str, lim: int, *, conn: Any | None = None
+) -> list[dict[str, Any]]:
+    """The suites that hold a pending draft, at most `lim`, the one whose oldest pending
+    draft was filed first leading, then by name: each with how many it holds (`pending`),
+    when the oldest was filed (`oldest_at`) and how many such suites there are (`total`)."""
+    inner = _pending_sql(one_suite=False, narrowed=False, columns=", d.drafted_at")
+    sql = (
+        "SELECT s.suite, s.pending, s.oldest_at, count(*) OVER () AS total FROM ("
+        "SELECT p.suite, count(*) AS pending, min(p.drafted_at) AS oldest_at "
+        f"FROM ({inner}) p GROUP BY p.suite) s "
+        f"ORDER BY s.oldest_at, s.suite LIMIT {int(lim)}"
+    )
+    return [dict(r) for r in await _fetch(conn, sql, org, namespace)]
+
+
 # --- writes ---------------------------------------------------------------------------
 
 

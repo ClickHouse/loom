@@ -60,10 +60,10 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace may ask.
   "namespace.audit": "viewer",
   "mentor.brief": "viewer",
-  // The Assistant page's five reads.
+  // The Assistant page's reads; its fifth, `knowledge.inspect`, is in canCall.ts's table,
+  // which the repository card's Check documents reads through `canCallOn`.
   "namespace.inventory": "viewer",
   "memory.inspect": "viewer",
-  "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
   "namespace.worklist": "viewer",
   // The tune card's tick boxes and "Apply selected".

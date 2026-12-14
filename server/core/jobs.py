@@ -1,19 +1,25 @@
 """The cell's jobs under the Postgres authority (`loom.jobs`, with `loom.job_users` and
 `loom.job_memories` indexing the content each job carries): enqueue, claim, a run's fenced
-writes, cancel, the retention sweeps, and the steps erasure and redaction run. The protocol
-is docs/architecture/storage-layout.md, "Jobs". A ClickHouse-only deployment has no such
-tables.
+writes and its renewed lease, cancel, the retention sweeps, and the steps erasure and
+redaction run. The protocol is docs/architecture/storage-layout.md, "Jobs". A
+ClickHouse-only deployment has no such tables.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import logging
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
 from server.core import org_registry, pg, pg_lease
+from server.core.error_summary import error_summary
+
+log = logging.getLogger(__name__)
 
 FINISHED = ("done", "failed", "cancelled")
 
@@ -168,6 +174,16 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     ORDER BY j.finished_at LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING 1)
 SELECT count(*) FROM gone
 """
+# A kind whose payload says when the job expires (`expires_at`) keeps it $3 seconds past
+# that, whatever its state.
+_SWEEP_EXPIRED = f"""
+WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
+    SELECT ctid FROM loom.jobs j WHERE j.kind = $1
+      AND (j.payload->>'expires_at')::timestamptz < now() - make_interval(secs => $3)
+      AND {_QUIET}
+    ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING 1)
+SELECT count(*) FROM gone
+"""
 _SWEEP_ENQUEUED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
@@ -269,6 +285,23 @@ WITH named AS (
 )
 SELECT left_s FROM named
 """
+# The jobs of kind $2 an erasure found by id through what they name elsewhere (an instance
+# transfer, through ClickHouse's org index), locked in id order and cancelled, with the
+# lease each run may still send under, read before the cancel.
+_FENCE_IDS = f"""
+WITH locked AS (
+    SELECT j.id, {_LEFT_S} AS left_s FROM loom.jobs j
+    WHERE j.org = $1 AND j.kind = $2 AND j.id = ANY($3::uuid[]) ORDER BY j.id FOR UPDATE OF j
+), cancelled AS (
+    UPDATE loom.jobs j SET {_CANCEL_SET} FROM locked
+    WHERE j.org = $1 AND j.id = locked.id AND j.state IN ('ready', 'running')
+)
+SELECT left_s FROM locked
+"""
+_DELETE_IDS = (
+    "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = $2 "
+    "AND id = ANY($3::uuid[]) RETURNING 1) SELECT count(*) FROM gone"
+)
 # What an erasure of the namespaces ($2) or the user ($2) still finds.
 NAMESPACE_RESIDUE = (
     "SELECT count(*) FROM loom.jobs j WHERE j.org = $1 AND (j.namespace = ANY($2::text[]) "
@@ -464,6 +497,69 @@ async def renew(job: Job, lease_s: float, *, conn: Any = None) -> Job:
     return dataclasses.replace(job, deadline=pg_lease.lease_deadline(lease_s, started))
 
 
+@dataclasses.dataclass
+class Held:
+    """A claimed job its run holds (`renewed`): `job` is the last renewal's, whose deadline
+    bounds the run's effects outside Postgres. The writer of the job's end calls `stop`
+    first."""
+
+    job: Job
+    lost: bool = False
+    stopped: bool = False
+
+    def stop(self) -> None:
+        """Renew no more. Once the job has ended, a renewal would find it lost and cancel
+        what the run still does after its end."""
+        self.stopped = True
+
+
+@asynccontextmanager
+async def renewed(job: Job, lease_s: float) -> AsyncIterator[Held]:
+    """Run the block with the job leased for `lease_s`, renewed every sixth of it. Once a
+    renewal finds the job lost, or none lands within half the lease, the block is cancelled
+    and JobLost raised: another claim, a cancel or an erasure has the job."""
+    held = Held(job)
+    body = asyncio.current_task()
+    renewer = asyncio.create_task(_keep(held, lease_s, body), name=f"job {job.id}")
+    try:
+        yield held
+    except asyncio.CancelledError:
+        if held.lost and body is not None and body.uncancel() == 0:
+            raise JobLost(f"job {job.id} was lost while its run was under way") from None
+        raise
+    finally:
+        renewer.cancel()
+
+
+def _left(held: Held, lease_s: float) -> float:
+    """How long until the run is given up: half a lease after its last renewal, well before
+    another claim can take the job."""
+    return held.job.deadline - lease_s / 2 - time.monotonic()
+
+
+async def _keep(held: Held, lease_s: float, body: asyncio.Task[Any] | None) -> None:
+    pause = lease_s / 6
+    while not held.stopped:
+        await asyncio.sleep(max(0.0, min(pause, _left(held, lease_s))))
+        left = _left(held, lease_s)  # read again: the run may have renewed the job itself
+        if held.stopped or left <= 0:
+            break
+        try:
+            # One try gets a twelfth of the lease, so a hung call leaves time for more.
+            held.job = await asyncio.wait_for(renew(held.job, lease_s), min(left, lease_s / 12))
+            pause = lease_s / 6
+        except JobLost:
+            break
+        except Exception as e:  # noqa: BLE001 — an outage: try again until the cutoff
+            log.warning("job %s: renewal failed: %s", held.job.id, error_summary(e))
+            pause = lease_s / 12
+    if held.stopped:  # the run ended the job: a renewal that found it ended is no loss
+        return
+    held.lost = True
+    if body is not None:
+        body.cancel()
+
+
 async def save(job: Job, payload: Mapping[str, Any], *, conn: Any = None) -> Job:
     """The run's new payload, its users and memories indexed again."""
     index = _indexed(payload)
@@ -521,6 +617,14 @@ async def sweep_enqueued(kind: str, keep_s: float, *, limit: int) -> int:
     job a run may still send under is left to a later pass."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
     return int(await pg.fetchval(_SWEEP_ENQUEUED, *args) or 0)
+
+
+async def sweep_expired(kind: str, keep_s: float, *, limit: int) -> int:
+    """Delete up to `limit` jobs of `kind` whose payload's `expires_at` passed more than
+    `keep_s` ago, whatever their state, oldest first, except one a run may still send
+    under; returns how many."""
+    args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
+    return int(await pg.fetchval(_SWEEP_EXPIRED, *args) or 0)
 
 
 async def _fence(conn: Any, org: str, locked: Sequence[Any], scrub: str, part: Any) -> Fenced:
@@ -582,3 +686,19 @@ async def scrub_memory(conn: Any, org: str, namespace: str, memory_id: UUID) -> 
     text under."""
     rows = await conn.fetch(_SCRUB_MEMORY, org, namespace, memory_id, str(memory_id))
     return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def fence_ids(org: str, kind: str, ids: Sequence[UUID]) -> list[float]:
+    """An erasure's fence over jobs of `kind` it found by id through what they name
+    elsewhere: each cancelled, its token raised, so no run starts on it and a run in flight
+    writes nothing more. Returns the leases those runs may still send under, which the
+    erasure waits out before it deletes their effects and then the jobs (`delete_ids`)."""
+    async with pg.transaction() as conn:
+        rows = await conn.fetch(_FENCE_IDS, org, kind, list(ids))
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def delete_ids(org: str, kind: str, ids: Sequence[UUID]) -> int:
+    """Delete the jobs of `kind` by id, once `fence_ids` fenced them and their leases
+    passed; returns how many."""
+    return int(await pg.fetchval(_DELETE_IDS, org, kind, list(ids)) or 0)

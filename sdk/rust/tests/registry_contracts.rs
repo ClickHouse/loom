@@ -4818,6 +4818,11 @@ fn knowledge_inspect() {
         "knowledge.inspect:repositories"
     );
     assert_eq!(
+        encoded["check_results"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.inspect:check_results"
+    );
+    assert_eq!(
         encoded["skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:skipped"
