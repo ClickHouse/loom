@@ -56,11 +56,30 @@ const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
 const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
 const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
-// The context a client writes before or around a typed prompt: the IDE's open
-// file and selection, a system reminder, Codex's environment and instructions.
-// The skill's command echo (`<command-name>`) is not context: SKILL_ECHO_RE reads it.
-const INJECTED_CONTEXT_RE =
-  /<(system-reminder|ide_opened_file|ide_selection|ide_context|environment_context|user_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi;
+// The blocks a client writes before, around or in place of a typed prompt, the
+// ones `loom ingest` strips before it reads a switch: the IDE's open file and
+// selection, a system reminder, a local command's output, a shell command typed
+// at the prompt and its output, a notice of an ended background task, subagent
+// or turn, Codex's environment and instructions. The skill's command echo
+// (`<command-name>`, `<command-args>`) is not stripped: SKILL_ECHO_RE reads it.
+const INJECTED_TAGS = [
+  "system-reminder",
+  "environment_context",
+  "local-command-stdout",
+  "local-command-caveat",
+  "user_instructions",
+  "turn_aborted",
+  "ide_opened_file",
+  "ide_selection",
+  "ide_context",
+  "task-notification",
+  "user_shell_command",
+  "subagent_notification",
+  "bash-input",
+  "bash-stdout",
+  "bash-stderr",
+];
+const INJECTED_CONTEXT_RE = new RegExp(`<(${INJECTED_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>`, "gi");
 
 // --- the words the person and the agent read ----------------------------------
 

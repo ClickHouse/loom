@@ -202,9 +202,10 @@ drop a turn timed inside a span or before `inherited_before_ms`, a turn after an
 line and skill echo, and a compaction summary written after the session first went off. A
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
 as far as that span reaches: a bare `on-record` that ended it may leave no row. A
-transcript prompt's switch is read from its text blocks without the context a client writes
-around the prompt, such as an IDE's open file or a system reminder (`promptText`), so neither
-a pasted image nor such a block before the line hides it. A turn with no time is dropped
+transcript prompt's switch is read from its text blocks without the blocks a client writes
+before, around or in place of a prompt, the ones `loom ingest` strips too, such as an IDE's
+open file, a system reminder or a shell command's output (`promptText`), so neither a pasted
+image nor such a block before the line hides it. A turn with no time is dropped
 from a session that ever went off or holds copied history. A switch line found in sent
 turns that no span accounts for (a prompt hook that did not run, such as an untrusted Codex
 hook) becomes a span of the record (`noteLineSpans`). A session brief condenses its whole

@@ -693,15 +693,35 @@ test("promptText reads a prompt's text blocks without the context a client write
     promptText([{ type: "input_text", text: "<environment_context>cwd</environment_context>" }, text("hi")]),
     "hi",
   );
-  // Every block name the reading strips, each before a switch.
-  const reminder = text("<system-reminder>\nThe task list is empty.\n</system-reminder>");
-  assert.equal(promptText([reminder, text("loom: off-record")]), "loom: off-record");
-  assert.equal(promptText([text("<ide_context>a.py</ide_context>\nloom: off-record")]), "loom: off-record");
   const codex = (t) => ({ type: "input_text", text: t });
   assert.equal(
     promptText([codex("<user_instructions>\nUse tabs.\n</user_instructions>"), codex("loom: off-record")]),
     "loom: off-record",
   );
+  // Every block name the reading strips, each before a switch in its own
+  // block and in the switch's block; `loom ingest` strips the same names.
+  for (const tag of [
+    "system-reminder",
+    "environment_context",
+    "local-command-stdout",
+    "local-command-caveat",
+    "user_instructions",
+    "turn_aborted",
+    "ide_opened_file",
+    "ide_selection",
+    "ide_context",
+    "task-notification",
+    "user_shell_command",
+    "subagent_notification",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+  ]) {
+    const block = `<${tag}>\nloom: on-record\n</${tag}>`;
+    assert.equal(promptText([text(block), text("loom: off-record")]), "loom: off-record", tag);
+    assert.equal(promptText([text(`${block}\nloom: off-record`)]), "loom: off-record", tag);
+    assert.equal(promptText([text(block)]), "", tag);
+  }
   // The skill's command echo is no context: it stays, for isSwitchRow to read.
   const echo = "<command-name>/clickhouse-loom:loom-switch</command-name>\n<command-args>off-record</command-args>";
   assert.equal(promptText([text(echo)]), echo);

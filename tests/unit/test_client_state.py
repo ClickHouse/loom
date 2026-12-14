@@ -22,6 +22,7 @@ from server.cli import client_state as cs
 from server.cli._ingest_off_record import OffView, kept_turns
 from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts.claude_code import parse_claude_jsonl
+from server.cli._transcripts.model import _INJECTED_TAG_NAMES
 from tests.unit.transcript_source_fixtures import write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -405,6 +406,17 @@ def test_switch_forms_match_the_plugin() -> None:
     assert body is not None
     pairs = re.findall(r'^\s*(?:"([^"]+)"|(\w+)):\s*"([^"]+)",?$', body.group(1), re.M)
     assert {quoted or bare: kind for quoted, bare, kind in pairs} == cs.SWITCH_FORMS
+
+
+def test_prompt_blocks_match_the_importer() -> None:
+    """Fails when the plugin's `promptText` strips other blocks than an import does before
+    it reads a switch, the skill's command echo (`command-*`) aside: the plugin's
+    `isSwitchRow` reads that echo, so a switch behind a block is seen by both or neither."""
+    src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
+    body = re.search(r"const INJECTED_TAGS = \[(.*?)\];", src, re.S)
+    assert body is not None
+    importer = {t for t in _INJECTED_TAG_NAMES.split("|") if not t.startswith("command-")}
+    assert set(re.findall(r'"([^"]+)"', body.group(1))) == importer
 
 
 REST_CASES = ["", "  ", "fix the login", "  fix\n\tthe   login  ", "naïve café\r\nnext"]
