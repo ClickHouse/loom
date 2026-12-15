@@ -211,6 +211,7 @@ async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
     (statement,) = ch.statements()
     assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
 
+
 # What one run.intent call can read: its 200 paths plus the definition files and callers
 # the code index adds (950 files of 512-byte paths, in the run's repository and a group
 # member), and its declared and touched symbols.

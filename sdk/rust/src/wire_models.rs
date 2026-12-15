@@ -2664,6 +2664,7 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "observe.record",
     "run.begin",
     "run.complete",
+    "run.intent",
     "run.progress",
     "session.brief_save",
     "tracker.duplicate_check",
