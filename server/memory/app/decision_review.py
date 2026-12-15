@@ -55,6 +55,7 @@ from server.memory.domain.review_state import (
 )
 from server.memory.store import decision_reviews as store
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_publish import RecheckRolloutRefused
 from server.memory.store.reads import heads_by_ids
 from server.memory.store.rows import MemoryRow
 from server.observability import audit, degradations
@@ -480,6 +481,9 @@ async def sync_projection(
             version = await write_attestation(
                 row, actor=proj.actor, verified_at=_second(proj.at), sha=facts.current_sha256
             )
+        except RecheckRolloutRefused:
+            # A wait for the rollout, not a moved head: a read again meets it again.
+            raise
         except (HeadMoved, AdmissionContendedError, OverloadedError):
             head, records = await _reread(row.org, row.namespace, str(row.memory_id))
             if head is None:

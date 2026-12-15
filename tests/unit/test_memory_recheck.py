@@ -1198,13 +1198,13 @@ async def test_a_restore_the_rollout_refuses_commits_none_of_its_batches(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first_write", [True, False])
-async def test_memory_update_answers_its_own_rollout_refusal_as_a_retryable_503(
-    monkeypatch: pytest.MonkeyPatch, first_write: bool
+async def test_memory_update_leaves_a_follow_ups_rollout_refusal_unretryable(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when memory.update, which is not idempotent, answers the refusal of its own
-    revision's commit, which stored nothing, as a 503 its caller must not send again, or
-    marks retryable a refusal a follow-up's commit raised once the revision was in."""
+    """Fails when memory.update, which is not idempotent, marks retryable the rollout
+    refusal of a follow-up's commit, raised once its revision was in: a call sent again
+    would write the value a second time. The refusal of the revision's own commit is
+    test_memory_metadata_contention.py's."""
     from server.memory.api.ops_crud import memory_update
     from server.memory.store import pg_publish
     from tests.unit.test_procedure_contention import _answered
@@ -1215,10 +1215,8 @@ async def test_memory_update_answers_its_own_rollout_refusal_as_a_retryable_503(
     async def head(memory_id: str, **kw: Any) -> Any:
         return _row()
 
-    error = pg_publish.RecheckRefusedFirstWrite if first_write else pg_publish.RecheckRolloutRefused
-
     async def refused(*args: Any, **kw: Any) -> Any:
-        raise error("an older process serves", retry_after_s=30)
+        raise pg_publish.RecheckRolloutRefused("an older process serves", retry_after_s=30)
 
     monkeypatch.setattr(mu, "get_client", lambda: None)
     monkeypatch.setattr(mu, "live_rows_for_key", keyed)
@@ -1230,7 +1228,7 @@ async def test_memory_update_answers_its_own_rollout_refusal_as_a_retryable_503(
         await mu.handle_memory_update(update)
     status, body = _answered(raised.value, memory_update)
     assert (status, body["code"], body["retry_after_s"]) == (503, "OVERLOADED", 30)
-    assert body["retryable"] is first_write
+    assert body["retryable"] is False
 
 
 @pytest.mark.asyncio
