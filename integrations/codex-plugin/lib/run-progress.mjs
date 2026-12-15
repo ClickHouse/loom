@@ -14,31 +14,35 @@
 //
 // After a tool call the launcher (or the Codex hook) decides once whether a
 // report is due (`progressDue`): at once when it clears a wait, follows a
-// Stop, ran a check (lib/run-checks.mjs) or made a commit, a push or a pull
-// request (lib/run-code.mjs), else at most once a minute. That decision is on
-// every tool call's host path, so it reads one file and nothing else.
+// Stop, ran a check (lib/run-checks.mjs), made a commit, a push or a pull
+// request (lib/run-code.mjs), or changed files no run.intent recorded yet
+// (lib/run-intent.mjs), else at most once a minute. That decision is on
+// every tool call's host path, so it reads the marker and, for an edit or a
+// `git mv` or `git rm`, the run flags and the intent state, and nothing else.
 
 import os from "node:os";
 import path from "node:path";
 
 import { hookClient } from "./hook-client.mjs";
 import {
+  FILE_TOOLS,
+  checkoutAt,
   extractFiles,
   git,
-  gitToplevel,
   pathUnder,
   planeEnabled,
   postBoundedResult,
   postFireAndForget,
   redactHead,
-  resolveScope,
   resolveServerUrl,
   resolveToken,
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
 import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
-import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, onRecordSince } from "./run-code.mjs";
+import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, movedOperands, movedPaths, onRecordSince } from "./run-code.mjs";
+import { readRunFlags } from "./run-flags.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import { editedFiles, endIntentState, intentDue, pendingIntent } from "./run-intent.mjs";
 import { offView } from "./session-switches.mjs";
 import { commandText, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -58,7 +62,6 @@ export const SIGNAL_EVENTS = new Set([
 ]);
 
 const WAITS = new Set(["", "permission", "asked_in_session"]);
-const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 // Programs whose second word names what they do (`git commit`, `npm test`):
 // any other program's words after its name are arguments, which are never sent.
 const SUBCOMMAND_PROGRAMS = new Set([
@@ -182,16 +185,19 @@ export function jobSignal(payload) {
 
 /** What of a tool call is due a report at once, outside the throttle, or
  *  null for nothing: a check it ran, as its report will carry it
- *  (`ranCheck`; `statusByEvent` as there), and a commit, push or pull request
- *  it made (`codeSignalOf`). Read on every tool call's host path, from the
- *  payload alone. */
-export function signalOf(event, payload, { env = process.env, statusByEvent = false } = {}) {
+ *  (`ranCheck`; `statusByEvent` as there), a commit, push or pull request
+ *  it made (`codeSignalOf`), and files it changed or moved that no run.intent
+ *  recorded (`intentDue`, which reads the run flags and the intent state for
+ *  an edit or a move only). Read on every tool call's host path. */
+export function signalOf(event, payload, { env = process.env, statusByEvent = false, tmp = os.tmpdir() } = {}) {
   const check = ranCheck(event, payload, { env, statusByEvent });
   const code = codeSignalOf(event, payload);
-  return check || code ? { check, code } : null;
+  const intent = intentDue(payload, { moved: movedOperands(event, payload).length > 0, tmp });
+  return check || code || intent ? { check, code, intent } : null;
 }
 
-/** Whether a tool call is due a run.progress: one file read, no git and no
+/** Whether a tool call is due a run.progress: it reads the marker and, for
+ *  an edit or a move, the run flags and the intent state, with no git and no
  *  request, since it runs on every tool call's host path. Never before a
  *  prompt reported; at once to clear a wait (also off the record) or, on a
  *  host that reports turns, after a Stop or interrupt ended the turn; else
@@ -217,7 +223,7 @@ export function progressDue(
   if (turns && m.turn_open === false) return true;
   if (off) return false;
   if (now - m.at >= THROTTLE_MS) return true;
-  return Boolean(signalOf(event, payload, { env, statusByEvent }));
+  return Boolean(signalOf(event, payload, { env, statusByEvent, tmp }));
 }
 
 /** The tool's name past a client's MCP prefix (`mcp__loom__loom_search` →
@@ -235,7 +241,7 @@ const relPath = (root, file) => (root && pathUnder(root, file)) || path.basename
 export function lastActionOf(payload, { root = "" } = {}) {
   const tool = normalizeToolName(payload.tool_name || "");
   let action;
-  if (EDIT_TOOLS.has(tool)) {
+  if (FILE_TOOLS.has(tool)) {
     const files = extractFiles(payload.tool_input);
     action = files.length
       ? `edited ${relPath(root, files[0])}${files.length > 1 ? ` +${files.length - 1}` : ""}`
@@ -309,6 +315,12 @@ async function sendChecks(body, opts) {
   if (again) await postBoundedResult("run.progress", again, opts);
 }
 
+/** Send a run.intent the way sendProgress sends a report with no checks. */
+async function sendIntent(body, { token, serverUrl, wait = false }) {
+  if (wait) await postBoundedResult("run.intent", body, { token, serverUrl });
+  else postFireAndForget("run.intent", body, { token, serverUrl });
+}
+
 /** Send a run.progress. `wait` holds the process for the answer, within
  *  `timeoutMs`, where it would otherwise exit before the request is written
  *  (a Codex hook with a one-second budget) or before a refused report goes
@@ -324,35 +336,25 @@ export async function sendProgress(body, { token, serverUrl, wait = false, timeo
   else postFireAndForget("run.progress", body, opts);
 }
 
-/** The checkout at `cwd`: its root and the scope resolved from it, with one
- *  lookup of the toplevel. */
-export function lookupCheckout(cwd) {
-  const root = gitToplevel(cwd);
-  return { root, scope: resolveScope(cwd, { top: root }) };
-}
-
 /** After a tool call: the run's report, when one is due. A Claude Code copy
  *  sends the snapshot its launcher stamped (none: the launcher decided no
  *  report was due); a Codex hook decides and stamps here, reading the run's
  *  state only for a report that is due. Nothing before the run's begin
  *  answered. The checks the call ran go with the report and into the
  *  session's log, which the close sends again, and so do the commits and the
- *  pull request it made (lib/run-code.mjs). `view`: the session's offView, as
+ *  pull request it made (lib/run-code.mjs). Beside the report, while the
+ *  server serves run.intent, the files the call edited or moved that no
+ *  earlier call recorded (lib/run-intent.mjs). `view`: the session's offView, as
  *  the caller read it: while the session is off it sends no check, commit or
  *  pull request and logs none, and once it went off it sends no range of
  *  commits, which could hold one made while it was off, and reads back only a
  *  commit made after it was last back on (onRecordSince). `checkout`: the
- *  checkout's lookupCheckout, asked only for a report that is sent, which the
- *  caller reuses. */
+ *  session's checkoutAt, whose root and scope are looked up only for a report
+ *  that is sent, which the caller reuses. */
 export async function afterToolProgress(
   event,
   payload,
-  {
-    env = process.env,
-    now = Date.now(),
-    view = offView(payload, { env }),
-    checkout = () => lookupCheckout(payload.cwd),
-  } = {},
+  { env = process.env, now = Date.now(), view = offView(payload, { env }), checkout = checkoutAt(payload.cwd) } = {},
 ) {
   const sid = payload.session_id;
   if (!sid) return;
@@ -368,8 +370,11 @@ export async function afterToolProgress(
   if (!marker) return;
   const token = resolveToken();
   if (!token) return;
-  const { root, scope } = checkout();
+  const serverUrl = resolveServerUrl();
+  const root = checkout.root();
+  const scope = checkout.scope();
   const fields = {};
+  let intent = null;
   if (!off) {
     fields.last_action = lastActionOf(payload, { root });
     const checks = checksOf(event, payload, { env, now, sessionId: sid, statusByEvent: !inHook });
@@ -380,15 +385,19 @@ export async function afterToolProgress(
     const since = onRecordSince(view, run.at);
     const code = { root, scope, startHead: run.start_head, since, ranges: !view.everOff };
     Object.assign(fields, codeFields(event, payload, code));
+    if (readRunFlags(serverUrl, { now }).intent.served) {
+      const files = [...editedFiles(payload), ...movedPaths(event, payload, root)];
+      intent = files.length ? pendingIntent(payload, files, { root, scope, now }) : null;
+    }
   }
-  // Claude Code's copy, which nothing waits on, holds for the answer: its
+  // Claude Code's copy, which nothing waits on, holds for the answers: its
   // process exits a grace after its scripts return (runHooksTogether), which
   // would cut short the resend of a report the run's limit of checks refused.
-  await sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), {
-    token,
-    serverUrl: resolveServerUrl(),
-    wait: !inHook,
-  });
+  const wait = !inHook;
+  await Promise.all([
+    sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), { token, serverUrl, wait }),
+    intent && sendIntent(intent, { token, serverUrl, wait }),
+  ]);
 }
 
 /** The context line that gives a Codex agent its session's run id: Codex's
@@ -396,10 +405,11 @@ export async function afterToolProgress(
  *  run's own ops. Another op reads a `run_id` as a filter or a scope, not as
  *  the session's run, so the line names only these. */
 export function codexRunLine(runId) {
-  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete and run.progress.`;
+  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete, run.progress and run.intent.`;
 }
 
 /** Remove the session's live-state files at its end. */
 export function endRunState(sessionId, { tmp = os.tmpdir() } = {}) {
   removeFile(markerPath(sessionId, tmp));
+  endIntentState(sessionId, { tmp });
 }

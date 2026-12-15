@@ -929,7 +929,7 @@ export interface LinkedRun {
   run_id: string;
   namespace: string;
   pr_number?: number;
-  agent?: string;
+  agent?: string | null;
   client?: string;
   started_by?: string;
   started_at?: string;
@@ -12945,6 +12945,7 @@ export interface MemorySetInput {
   expire_reason?: string;
   valid_at?: string | null;
   valid_to?: string | null;
+  /** Keep a standing fact ('always remember X') over later conflicting writes; default false. */
   pinned?: boolean;
   classify?: boolean;
   if_match_sha256?: string;

@@ -883,16 +883,17 @@ def _emit_mcp_event(
     # impersonated_by; they default to "" — preserves the MCP event shape.
     from server.auth.fail_closed import answered_unverified
     from server.observability.ledger import emit_agent_event
-    from server.transport._common import ledger_identity, sli_columns
+    from server.transport._common import ledger_arguments, ledger_identity, sli_columns
 
     emit_agent_event(
         op_name=op_name,
-        identity=ledger_identity(raw_args),
+        identity=ledger_identity(raw_args, failed=not success),
         request_id=request_id,
         latency_ms=latency_ms,
         success=success,
         error_code=error_code,
-        raw_args=raw_args,
+        # What the row holds of the call beside its identity (`ledger_arguments`).
+        raw_args=ledger_arguments(raw_args, failed=not success),
         result=result,
         error=error,
         server_fault=answered_unverified(),

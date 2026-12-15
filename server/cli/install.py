@@ -9,11 +9,22 @@ import argparse
 import os
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 from server.cli import install_hooks
-from server.cli._client import DEFAULT_BASE_URL, agent_mode, default_base_url, resolve_token
+from server.cli._client import (
+    DEFAULT_BASE_URL,
+    SERVER_PLACEHOLDER,
+    TOKEN_PLACEHOLDER,
+    agent_mode,
+    default_base_url,
+    option,
+    resolve_server_url,
+    resolve_token,
+    server_shown,
+)
 from server.cli._install_common import (
     INSTALL_CLIENTS,
     RecordSessions,
@@ -386,14 +397,16 @@ def _install_jsonc(
     entry: dict[str, Any],
     *,
     dry_run: bool,
+    shown_url: str,
 ) -> bool:
     """Merge the entry under `sections` (Zed's `context_servers`, OpenCode's
     `mcp.servers`) without a full rewrite, so the file's comments and trailing
-    commas stay."""
+    commas stay. A dry run prints `shown_url` in place of the entry's address."""
     import json as _json
 
-    preview = _install_entry(client, str(entry["url"]), "<token>") if dry_run else entry
-    changes: dict[str, Any] = {name: preview}
+    changes: dict[str, Any] = {
+        name: _install_entry(client, shown_url, "<token>") if dry_run else entry
+    }
     for key in reversed(sections):
         changes = {key: changes}
     section = ".".join(sections)
@@ -464,9 +477,17 @@ def _install_one(
     cfg_path = resolve_install_path(client)
     mcp_url = _install_mcp_url(server_url, toolset)
     entry = _install_entry(client, mcp_url, token)
+    # What a dry run prints for the address: no `user:password@`, query or fragment.
+    shown_url = _install_mcp_url(server_shown(server_url), toolset)
     if client in ("zed", "opencode"):
         return _install_jsonc(
-            client, cfg_path, config_path_keys(client), name, entry, dry_run=dry_run
+            client,
+            cfg_path,
+            config_path_keys(client),
+            name,
+            entry,
+            dry_run=dry_run,
+            shown_url=shown_url,
         )
 
     existing: dict[str, Any] = {}
@@ -508,7 +529,7 @@ def _install_one(
     rendered = _json.dumps(existing, indent=2) + "\n"
 
     if dry_run:
-        print_dry_run(cfg_path, {section: {name: _install_entry(client, mcp_url, "<token>")}})
+        print_dry_run(cfg_path, {section: {name: _install_entry(client, shown_url, "<token>")}})
         return True
 
     write_private(cfg_path, rendered)
@@ -563,7 +584,7 @@ def _install_claude_code_capture(
         env = {}
     env["LOOM_BASE_URL"] = server_url.rstrip("/")
     env["LOOM_API_KEY"] = token
-    shown = {"LOOM_BASE_URL": env["LOOM_BASE_URL"], "LOOM_API_KEY": "<token>"}
+    shown = {"LOOM_BASE_URL": server_shown(env["LOOM_BASE_URL"]), "LOOM_API_KEY": "<token>"}
     configs = [f"server_url={plugin_endpoint(server_url)}"]
     if record_sessions is not None:
         word = "true" if record_sessions else "false"
@@ -685,11 +706,74 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
     )
 
 
+def printed_server(
+    server_url: str, home: Path | None = None, env: Mapping[str, str] | None = None
+) -> list[str]:
+    """How a `loom install` line printed for the person to run next names `server_url`:
+    no word when a run given no `--server-url` resolves that server now. The pasted
+    command stores the address it names, so an address that cannot be printed whole (it
+    holds `user:password@`, a query or a fragment) is `SERVER_PLACEHOLDER`: the option
+    is never left out, and `loom install` refuses the word until the person writes the
+    address in its place."""
+    server = server_url.rstrip("/")
+    if server == resolve_server_url(None, home, env)[0]:
+        return []
+    return option("--server-url", server if server_shown(server) == server else SERVER_PLACEHOLDER)
+
+
+def printed_token(
+    token: str, home: Path | None = None, env: Mapping[str, str] | None = None
+) -> list[str]:
+    """`--token` with `TOKEN_PLACEHOLDER`, the last words of a printed `loom install`
+    line, unless a run given no `--token` resolves `token` now: the pasted command would
+    store another token, or stop for want of one. `loom install` refuses the word until
+    the person writes the token in its place. The token is never printed."""
+    saved = resolve_token(None, home, env)[0]
+    return [] if saved and saved == token else option("--token", TOKEN_PLACEHOLDER)
+
+
+def _carried(args: argparse.Namespace, token: str) -> list[str]:
+    """The words a `loom install` line this run prints carries after its own, so that,
+    run as printed, it writes the entry this run writes: the `--server-url`, `--name`
+    and `--toolset` that are not what a run given none uses, then `printed_token`. Read
+    before this run's first write. The token is never printed."""
+    words = printed_server(args.server_url)
+    if args.name != "loom":
+        words += option("--name", args.name)
+    if args.toolset:
+        words += option("--toolset", args.toolset)
+    return [*words, *printed_token(token)]
+
+
+# The options a printed `loom install` holds a placeholder for, with the name each has
+# on the parsed arguments, the placeholder and what the person writes in its place.
+_PLACEHOLDERS = (
+    ("--server-url", "server_url", SERVER_PLACEHOLDER, "the server's address"),
+    ("--token", "token", TOKEN_PLACEHOLDER, "your Loom token"),
+)
+
+
+def _placeholder_left(args: argparse.Namespace) -> bool:
+    """Whether `--server-url` or `--token` is the placeholder a printed command holds in
+    its place, with the line that says so on standard error. The comparison is with the
+    two words exactly; no other value is judged here."""
+    left = [
+        f"{flag} is the placeholder {word}: write {what} in its place"
+        for flag, name, word, what in _PLACEHOLDERS
+        if getattr(args, name, None) == word
+    ]
+    if left:
+        print(f"ERROR: {'; '.join(left)}. Nothing was written.", file=sys.stderr)
+    return bool(left)
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
     """Wire Loom into one, several, or all detected AI clients. With no
     --client, auto-detects every supported editor present and wires them in a
     single pass; a per-client failure is reported and does not abort the rest.
     """
+    if _placeholder_left(args):
+        return 2
     if getattr(args, "remove", False):
         return _cmd_remove(args)
     if agent_mode():
@@ -721,6 +805,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    # Read before the first write: what a later run resolves now, not what this run stores.
+    carried = _carried(args, token)
 
     clients = list(args.client) if args.client else _detect_installed_clients()
     if not clients:
@@ -755,7 +841,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
         )
     chosen = install_hooks.chosen_clients(
-        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
+        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run, carried=carried
     )
     # Cursor's capture is an entry in its hooks.json, which only a run that installs its
     # hook writes or removes; on Windows neither installs.
@@ -766,13 +852,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         and sys.platform != "win32"
         and record_sessions != install_hooks.cursor_capture_installed()
     ):
-        print(
-            "cursor: transcript capture installs with Cursor's code hook: "
-            "loom install --client cursor --record-sessions"
-            if record_sessions
-            else "cursor: transcript capture stays on; a run that installs Cursor's code hook "
-            "takes it out: loom install --client cursor --no-record-sessions"
-        )
+        print(install_hooks.cursor_capture_line(record_sessions, carried))
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
     sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
     # Codex's capture plugin reads ~/.loom/config.json, as the code hook does: a run writes
@@ -793,6 +873,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             record_sessions=sessions,
             config=config,
+            name=args.name,
         )
     )
     return _install_summary(
@@ -812,7 +893,8 @@ def _install_summary(
     with its code hook failed, and `installed: …; failed: …` with exit 1 when a client's
     MCP entry or code hook failed."""
     if not dry_run and len(mcp_failed) < len(clients):
-        print(f"\nRestart the affected client(s) to load Loom (server: {server_url}/mcp).")
+        shown = server_shown(server_url)
+        print(f"\nRestart the affected client(s) to load Loom (server: {shown}/mcp).")
     failed = mcp_failed | hook_failed
     if not failed:
         return 0

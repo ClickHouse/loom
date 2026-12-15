@@ -63,6 +63,18 @@ Pass `namespace` when you know the repository's code namespace
   A structural claim ("nothing calls X") needs `loom_code_callers`
   evidence, not a hunch.
 
+## Other runs on this code
+
+- Before the first edit of a change that spans two or more files (a rename, a signature
+  change), declare it once, with or without the code index:
+  `loom_op {op: "run.intent", arguments: {source: "declared", paths: [...], symbols: [...], summary: "<one line>"}}`
+  (pass `run_id`: the id your `run.begin` returned).
+- A Loom overlap warning is advisory. Keep going unless your edit changes the named symbol's
+  signature or how this file calls it; then tell your person first, naming the other run only
+  when the warning names it. A warning marked "details hidden" names no run: never guess one.
+- With no person attending (a headless run), make only the change that keeps that signature,
+  and name the overlap in your final summary; ask with `question.ask` only if you cannot.
+
 ## Stop rules
 
 - Read a returned span only to close a specific evidence gap; do not

@@ -1543,8 +1543,9 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run reads no handler drive here reaches: a run's row with its version (the
     summary fill of a session brief), the heads of several runs in one read, in full and
-    as run.active reads them, of a namespace and of a pull request, and the keys of the
-    decisions each of several runs recorded."""
+    as run.active reads them, of a namespace and of a pull request, as a linked run shown
+    only as presence is read, and the keys of the decisions each of several runs
+    recorded."""
     from server.memory.store import records
     from server.tasks.store import runs
 
@@ -1552,6 +1553,9 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.ACTIVE_HEAD_COLUMNS)
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.LINKED_HEAD_COLUMNS)
+    await runs.run_heads(
+        ch, ORG, [(NS, "r1"), ("team", "r2")], columns=runs.LINKED_PRESENCE_HEAD_COLUMNS
+    )
     await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
 
 

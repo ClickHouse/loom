@@ -8842,7 +8842,7 @@ class LinkedRun(TypedDict, total=False):
     run_id: Required[str]
     namespace: Required[str]
     pr_number: NotRequired[int]
-    agent: NotRequired[str]
+    agent: NotRequired[Optional[str]]
     client: NotRequired[str]
     started_by: NotRequired[str]
     started_at: NotRequired[str]
@@ -8954,7 +8954,7 @@ class CodeDecisionRef(TypedDict, total=False):
 
 
 class CatchUpChecks(TypedDict, total=False):
-    "The checks of the runs you can read linked to a pull request."
+    "The checks of the runs you can read or see as presence linked to a pull request."
 
     passed: NotRequired[int]
     failed: NotRequired[int]

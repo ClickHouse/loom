@@ -31,7 +31,12 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._resources import letters_id, past_rate_limit, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    auth_on,
+    letters_id,
+    past_rate_limit,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -127,16 +132,10 @@ class _Api:
         return [dict(p) for p in found["precedents"] if p["scenario"] == scenario]
 
 
-async def _auth_on(url: str) -> bool:
-    async with httpx.AsyncClient(base_url=url, timeout=10.0) as c:
-        r = await c.get("/v1/me/service_accounts")
-    return r.status_code == 401
-
-
 @pytest.fixture
 async def api(control_plane_url: str, mint_test_token: Any) -> _Api:
     """Two people of two namespaces, a service account of both, and an org admin."""
-    if not await _auth_on(control_plane_url):
+    if not await auth_on(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org = unique_org("questions")
 

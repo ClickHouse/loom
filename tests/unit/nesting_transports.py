@@ -116,15 +116,15 @@ class Transports:
         answer = asyncio.run(mcp_call._call_tool(1, params, auth=self.auth))
         return answer["result"]  # type: ignore[no-any-return]
 
-    def frames(self, op: Operation, arguments: dict[str, Any], *, batch: bool) -> Any:
-        """`POST /mcp` with the tool call, alone or in a batch beside a ping: the HTTP
-        response."""
-        request = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": tool(op), "arguments": arguments},
-        }
+    def frames(
+        self, op: Operation, arguments: dict[str, Any], *, batch: bool, loom_op: bool = False
+    ) -> Any:
+        """`POST /mcp` with the tool call, alone or in a batch beside a ping, by the op's
+        listed tool or through `loom_op`: the HTTP response."""
+        params = {"name": tool(op), "arguments": arguments}
+        if loom_op:
+            params = {"name": "loom_op", "arguments": {"op": op.name, "arguments": arguments}}
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
         ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
 
         async def _post() -> httpx.Response:
@@ -139,17 +139,21 @@ class Transports:
         return asyncio.run(_post())
 
 
-def wire(monkeypatch: pytest.MonkeyPatch, ops: list[Operation]) -> Transports:
+def wire(
+    monkeypatch: pytest.MonkeyPatch, ops: list[Operation], rows: list[Any] | None = None
+) -> Transports:
     """The probe `ops` served by the real router and MCP, with auth, admission, the
-    ledger and the idempotency store replaced by stand-ins."""
+    ledger and the idempotency store replaced by stand-ins. With `rows`, the transports
+    build their ledger rows as they do in service and each row is appended to it."""
     import server.code.app.member_writes as member_writes
+    from server.observability import ledger
     from server.transport import http as http_mod
     from server.transport import mcp
 
     alice = AuthInfo(
         subject="alice", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
-    rows: dict[str, tuple[str, Any]] = {}
+    replays: dict[str, tuple[str, Any]] = {}
     hashed: list[Any] = []
     stored: dict[str, Any] = {}
     request_hash = idempotency.request_hash
@@ -159,7 +163,7 @@ def wire(monkeypatch: pytest.MonkeyPatch, ops: list[Operation]) -> Transports:
         return request_hash(payload, **kw)
 
     async def _check(key: str, body_hash: str) -> idempotency.CacheResult:
-        row = rows.get(key)
+        row = replays.get(key)
         if row is None:
             return idempotency.CacheResult(hit=None, conflict=False)
         if row[0] != body_hash:
@@ -169,7 +173,7 @@ def wire(monkeypatch: pytest.MonkeyPatch, ops: list[Operation]) -> Transports:
         )
 
     async def _store(idempotency_key: str, body_hash: str, **kw: Any) -> None:
-        rows[idempotency_key] = (body_hash, kw["response_body"])
+        replays[idempotency_key] = (body_hash, kw["response_body"])
         stored[idempotency_key] = kw["response_body"]
 
     async def _noop(*_a: Any, **_k: Any) -> None:
@@ -192,10 +196,14 @@ def wire(monkeypatch: pytest.MonkeyPatch, ops: list[Operation]) -> Transports:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))
-    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
-    monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
-    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    if rows is None:
+        monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+        monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
+        monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    else:
+        # A row kept here is not delivered: `append` answers None, so no metric counts it.
+        monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
     monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=alice))
     for op in ops:
         monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 10_000)  # a probe op's budget

@@ -6837,9 +6837,9 @@ class TaskSettings(BaseModel):
     # Failing results (fail or error) of one check name in a row, over its 50 newest, that
     # make a run read stuck (reason repeated_failure; 0 = off).
     run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
-    # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
-    # run.intent before the first edit of a file only while it is on. No plugin calls
-    # run.intent, and the op answers either way.
+    # Whether the coding plugins call run.intent before the first edit of a file,
+    # advertised in GET /v1/health as run_intent_hook; the plugins read it at session
+    # start. Off: they record the path after the edit. The op answers either way.
     run_intent_hook_enabled: Annotated[bool, LIVE] = True
     # Who sees the presence of runs in namespaces they cannot read, which shows at most
     # the person, agent, client, namespace, branch, files and symbols, state, check

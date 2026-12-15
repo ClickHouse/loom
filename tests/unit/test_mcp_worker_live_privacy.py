@@ -56,6 +56,7 @@ def test_live_ledger_ignores_arguments_results_and_exception_text(monkeypatch, s
         latency_ms=22,
         success=success,
         error_code="" if success else "INTERNAL_ERROR",
+        memory_key="key-canary",
         raw_args={"query": "input-canary", "run_id": "unknown-canary"},
         result={"document": {"text": "result-canary"}} if success else None,
         error=None if success else ValueError("exception-canary"),
@@ -67,6 +68,7 @@ def test_live_ledger_ignores_arguments_results_and_exception_text(monkeypatch, s
     assert event.success is success
     assert event.latency_ms == 22
     assert not event.run_id
+    assert not event.memory_key
     assert not event.response_tokens
     assert "canary" not in str(event.args)
 
@@ -346,7 +348,7 @@ def test_live_reports_ignored_names_only_to_the_caller(monkeypatch, caplog, tran
     name = "private-note\n東京"
     arguments = {name: True}
     result = {"status": "unavailable"}
-    assert arg_check.private_argument_names_fit(op.input_model, arguments)
+    assert arg_check.names_fit(arg_check.unknown_args(op.input_model, arguments))
     if transport == "http":
         body = arg_check.response_body(op, arguments, result)
         assert arg_check.header_value(op, arguments, result) == "private-note%0A%E6%9D%B1%E4%BA%AC"

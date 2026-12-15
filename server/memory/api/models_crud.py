@@ -232,8 +232,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     temporal_anchor: datetime | None = None
     # How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored.
     temporal_confidence: float = 0.0
-    # True when the row was saved with `memory.pin`: a write that does not pin never
-    # replaces it (409 PINNED_CONFLICT).
+    # True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that
+    # does not pin never replaces it (409 PINNED_CONFLICT).
     pinned: bool = False
     # Who wrote the live version (`human:<subject>` / `process:<subject>`) and how
     # the content entered memory (asserted | extracted | observed | derived |
@@ -499,7 +499,11 @@ class MemorySetInput(_Identity):
     # interval. Read paths drop a row past its valid_to the way they drop one
     # past expires_at.
     valid_to: datetime | None = None
-    pinned: bool = False  # True when written via memory.pin (explicit-save)
+    pinned: bool = Field(
+        default=False,
+        description="Keep a standing fact ('always remember X') over later conflicting "
+        "writes; default false.",
+    )
     # Call the namespace's classify_endpoint to derive memory_type from `value`.
     # Classifier wins iff non-empty and inside tag_registry; else caller's value. Fail-open.
     classify: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -565,8 +569,8 @@ class MemorySetInput(_Identity):
 
 class MemorySetOutput(BaseModel):
     version: int  # nanosecond version assigned by the server
-    # True when the stored row is pinned: a `memory.pin`, or a restatement of a
-    # pinned row.
+    # True when the stored row is pinned: a write with `pinned=true`, or a restatement
+    # of a pinned row.
     pinned: bool = False
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
@@ -604,7 +608,8 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.pin on a merge the store has seen before, "" otherwise.
+    # conflict, memory.set with pinned=true on a merge the store has seen before, ""
+    # otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -1268,7 +1273,7 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
     valid_at: datetime | None = None
     # End of the fact's stated validity; None = open interval.
     valid_to: datetime | None = None
-    # True when the row was saved with `memory.pin`.
+    # True when the row was saved pinned.
     pinned: bool = False
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # on the next memory.update_by_id for a no-clobber update.

@@ -23,7 +23,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._client import NOT_SIGNED_IN, detail_line, post_op, print_notes
+from server.cli._client import detail_line, not_signed_in, post_op, print_notes
 from server.cli.knowledge_source import _common, _json_file, _phrase, _principal
 from server.tracker.domain.contract import unwrap
 
@@ -231,6 +231,7 @@ class _Calls:
     ) -> None:
         self._url = args.server_url
         self._token = token
+        self._not_signed_in = not_signed_in(args)
         self._scope = {"org": org, "namespace": args.namespace}
         self._wait_left_s = WAIT_BUDGET_S
         self._answered = answered
@@ -240,12 +241,12 @@ class _Calls:
     ) -> tuple[int, dict[str, Any]]:
         """Send `op`. A refusal that names a wait that fits in the budget is waited out
         and the call sent once more; the second answer stands. A 401 to a call sent
-        without a token prints `NOT_SIGNED_IN`, ahead of the caller's refusal line. The
+        without a token prints `not_signed_in`, ahead of the caller's refusal line. The
         answer returned is kept when its status is 200."""
         request = {**self._scope, **body}
         status, out = self._post(op, request, timeout)
         if status == 401 and not self._token:
-            print(NOT_SIGNED_IN, file=sys.stderr)
+            print(self._not_signed_in, file=sys.stderr)
         wait_s = _named_wait(status, out)
         if wait_s is not None and wait_s <= self._wait_left_s:
             self._wait_left_s -= wait_s

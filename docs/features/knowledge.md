@@ -2005,7 +2005,7 @@ decks: 5 file(s) held by a required regression suite
   drive/refunds.md  51c0a7e2…  suite finance revision 3  missing
   drive/tax.md  a7d3091f…  suite finance revision 3  failed
   and 3 more
-record passing results for a hash with: loom call knowledge.suites.submit_results --data @results.json (source_uri, content_sha256); the next sync writes the file
+record passing results for a hash with: loom call knowledge.suites.submit_results --namespace <namespace> --data @results.json (source_uri, content_sha256); the next sync writes the file
 ```
 
 Each listed file has its address, its `content_sha256`, the suite and the state of its

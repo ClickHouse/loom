@@ -181,6 +181,7 @@
             "type": "string"
           },
           "pinned": {
+            "description": "Keep a standing fact ('always remember X') over later conflicting writes; default false.",
             "type": "boolean"
           },
           "if_match_sha256": {

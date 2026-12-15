@@ -990,6 +990,18 @@ textarea[aria-invalid="true"]:focus-visible {
     font: var(--click-bigStat-typography-sm-title-default);
     color: var(--click-bigStat-color-title-default);
   }
+  .tq-attn[data-tiles="5"] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  /* The questions tile's age and total, under its count. */
+  .tq-tile .hint {
+    font: var(--click-bigStat-typography-sm-label-default);
+    color: var(--color-text-muted);
+  }
+  .tq-tile[aria-disabled="true"] .n {
+    color: var(--color-text-muted);
+    font-weight: 500;
+  }
   .tq-tile:hover:not(:disabled) {
     background: var(--click-card-horizontal-default-color-background-hover);
   }
