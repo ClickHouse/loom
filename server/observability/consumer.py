@@ -55,6 +55,19 @@ CLI_AGENT_CONSUMER = "loom-cli-agent"
 # The context pack an MCP `initialize` runs for the caller to list its workspace's pinned
 # and newest memories in the instructions (`server.transport.mcp._with_startup_recall`).
 STARTUP_RECALL_CONSUMER = "loom-startup-recall"
+# True inside that pack's own task, which sets it: a property of the call, never the
+# self-reported `consumer` argument, so a client's call naming that consumer is not it.
+_startup_recall: ContextVar[bool] = ContextVar("loom_startup_recall", default=False)
+
+
+def mark_startup_recall() -> None:
+    _startup_recall.set(True)
+
+
+def startup_recall() -> bool:
+    """True while serving the startup recall an MCP `initialize` runs."""
+    return _startup_recall.get()
+
 
 # Where the consumer value came from.
 SOURCE_CLAIMED = "claimed"
@@ -162,7 +175,9 @@ __all__ = [
     "current_consumer",
     "current_consumer_source",
     "explicit_consumer",
+    "mark_startup_recall",
     "resolve_consumer_and_source",
     "set_current_consumer",
+    "startup_recall",
     "subject_class",
 ]

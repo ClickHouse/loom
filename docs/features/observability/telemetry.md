@@ -492,7 +492,7 @@ are in [alerts](../../operations/alerts.md).
 | `loom.meter.unlanded_s`                 | gauge   | age, seconds, of this process's oldest usage-meter increment no flush to `loom.usage_meter` has landed; 0 when all have                                                               |
 | `loom.meter.lost_total`                 | counter | usage-meter increments the process could not land, by `reason`: `final_flush` (its last flush failed or ran out of time), `dropped_day` (its clock went back to a day it had dropped) |
 | `loom.meter.unattributed_cost_nano_usd` | counter | model spend, nano-USD, billed to no org, by `reason`: `system` (the deployment's own calls), `no_org` (a call made for no org), `other_org` (a token acting outside its own org)      |
-| `loom.meter.unmetered_requests`         | counter | requests answered `ok` that the meter does not bill, by `reason`: `no_admission`, `org_mismatch`, `other_org`, `answer_token`, `replay`                                               |
+| `loom.meter.unmetered_requests`         | counter | requests answered `ok` that the meter does not bill, by `reason`: `no_admission`, `org_mismatch`, `other_org`, `answer_token`, `replay`, `startup_recall`                             |
 
 ### Agent trusts
 

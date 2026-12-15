@@ -693,6 +693,22 @@ def test_unbilled_ok_rows_are_counted_by_reason(request_bag: Any, counts: _Count
     assert not _totals()
 
 
+def test_the_startup_recall_bills_no_request(request_bag: Any, counts: _Counts) -> None:
+    """The pack an MCP `initialize` runs for the caller is a request it never sent."""
+    import contextvars
+
+    from server.observability.consumer import mark_startup_recall
+
+    def recall() -> None:
+        mark_startup_recall()
+        usage_meter.count_request(_row())
+
+    contextvars.copy_context().run(recall)
+    assert counts.unmetered == ["startup_recall"] and not _totals()
+    usage_meter.count_request(_row())  # outside it, the same row bills
+    assert _totals()
+
+
 def _ledgered(*_: Any, success: bool, **__: Any) -> None:
     """The transport's ledger row, as the meter's hook sees it."""
     usage_meter.count_request(_row(status_class="ok" if success else "client"))

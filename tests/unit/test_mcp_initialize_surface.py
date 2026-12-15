@@ -615,11 +615,6 @@ CALLER = AuthInfo(
 DEFAULTS = {"org": "acme", "namespace": "n", "agent": "bot"}
 
 
-@pytest.fixture(autouse=True)
-def _no_recent_recalls() -> None:
-    mcp._RECALLED.pop_where(lambda _k, _v: True)
-
-
 def _recall(
     toolset: str | None,
     *,
@@ -629,6 +624,7 @@ def _recall(
     instructions: str = "RULES",
     defaults: dict[str, Any] | None = DEFAULTS,
     client: str = "",
+    client_name: str = "bot",
     call: Any = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """`_with_startup_recall` over an `initialize` answer whose recall call answers
@@ -655,7 +651,9 @@ def _recall(
 
         set_current_auth(auth)
         set_request_client(client)
-        out = await mcp._with_startup_recall(method, answer, auth, toolset, call or answering)
+        out = await mcp._with_startup_recall(
+            method, answer, auth, toolset, client_name, call or answering
+        )
         assert current_auth() is auth
         return out
 
@@ -719,41 +717,48 @@ def test_a_refused_or_empty_recall_leaves_the_instructions_as_they_were(reply: A
     assert len(calls) == 1 and answer["result"]["instructions"] == "RULES"
 
 
+@pytest.mark.parametrize("how", ["raising", "slow"])
 def test_a_raising_or_slow_recall_leaves_the_handshake_as_it_was(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """A gate's 503 inside the call, or a call still running past the wait, answers the
-    handshake without the section."""
+    """A gate's 503 inside the call, or a call still running past the wait (cancelled
+    there), answers the handshake without the section."""
     from server.core.errors import LoomServerError
+
+    cancelled: list[bool] = []
 
     async def raising(_req: Any) -> Any:
         raise LoomServerError("grants unreadable")
 
     async def slow(_req: Any) -> Any:
-        await asyncio.sleep(30)
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
 
     monkeypatch.setattr(mcp, "_RECALL_WAIT_S", 0.01)
-    for call in (raising, slow):
-        answer, _ = _recall("core", call=call)
-        assert answer["result"]["instructions"] == "RULES"
+    answer, _ = _recall("core", call=raising if how == "raising" else slow)
+    assert answer["result"]["instructions"] == "RULES"
+    assert cancelled == ([True] if how == "slow" else [])
 
 
-def test_the_endpoint_hands_initialize_and_discover_to_the_recall(
-    _mcp_client, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[str] = []
+def test_only_an_answered_recall_holds_its_key() -> None:
+    """A refused or failed recall leaves the next handshake its own; an answered one
+    covers the same token and client for a while, and another client gets its own."""
+    from server.core.errors import LoomServerError
 
-    async def recall(method: str, answer: Any, auth: Any, toolset: Any, call: Any) -> Any:
-        seen.append(method)
-        return answer
+    async def raising(_req: Any) -> Any:
+        raise LoomServerError("grants unreadable")
 
-    monkeypatch.setattr(mcp, "_with_startup_recall", recall)
-    for method in ("initialize", "server/discover"):
-        resp = _mcp_client.post(
-            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
-        )
-        assert resp.status_code == 200, resp.text
-    assert seen == ["initialize", "server/discover"]
+    refused = {"result": {"isError": True, "structuredContent": {}}}
+    _recall("core", call=raising)
+    _, calls = _recall("core", reply=refused)
+    assert len(calls) == 1
+    answer, calls = _recall("core")
+    assert len(calls) == 1 and "Recalled" in answer["result"]["instructions"]
+    assert _recall("core")[1] == []
+    assert len(_recall("core", client_name="cursor")[1]) == 1
 
 
 @pytest.fixture
@@ -845,18 +850,30 @@ def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, A
     ((name, args, error),) = seen["rows"]
     assert (name, args["consumer"], error) == ("context.pack", "loom-startup-recall", "")
     assert seen["runs"] == []
-    # The control: the same pack from the client opens the session's run.
+    # The control: the same pack from the client, naming the recall's consumer, opens the
+    # session's run.
+    args = {"mode": "startup", "consumer": "loom-startup-recall"}
     _recall_world["client"].post(
         "/mcp?toolset=core",
         json={
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": "loom_context_pack", "arguments": {"mode": "startup"}},
+            "params": {"name": "loom_context_pack", "arguments": args},
         },
         headers={"Authorization": "Bearer sa:bot", "Mcp-Session-Id": "s-1"},
     )
     assert len(seen["ran"]) == 2 and len(seen["runs"]) == 1
+
+
+def test_discover_runs_no_recall(_recall_world: dict[str, Any]) -> None:
+    resp = _recall_world["client"].post(
+        "/mcp?toolset=core",
+        json={"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}},
+        headers={"Authorization": "Bearer sa:bot"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _recall_world["seen"]["ran"] == []
 
 
 def test_a_repeated_handshake_runs_one_recall(_recall_world: dict[str, Any]) -> None:

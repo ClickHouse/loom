@@ -49,7 +49,11 @@ from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
-from server.observability.consumer import ASSISTANT_CONSUMER, STARTUP_RECALL_CONSUMER
+from server.observability.consumer import (
+    ASSISTANT_CONSUMER,
+    STARTUP_RECALL_CONSUMER,
+    mark_startup_recall,
+)
 from server.observability.run_context import clean_run_id, set_claimed_run
 from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
@@ -635,12 +639,13 @@ _STARTUP_RECALL_CALL: dict[str, Any] = {
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
-# (org, subject, token, default namespace) of the recalls this process ran lately: a
-# client that opens a session for every tool call pays one pack, not one per call, and a
-# token of another read scope is another key. It holds no memory content.
+# (org, subject, token, client, default namespace) of the recalls this process answered
+# lately: a client that opens a session for every tool call pays one pack, not one per
+# call, while another client or a token of another read scope is another key. A refused
+# or failed recall gives its key back. It holds no memory content.
 # ponytail: per process, so each replica may run one; share it if that ever matters.
-_RECALLED: TtlCache[tuple[str, str, str, str], bool] = TtlCache(
-    300.0, name="mcp.startup_recalls", maxsize=4096
+_RECALLED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
+    300.0, name="transport.mcp_startup_recalls", maxsize=4096
 )
 
 
@@ -649,6 +654,7 @@ async def _with_startup_recall(
     answer: dict[str, Any] | None,
     auth: Any,
     toolset: str | None,
+    client_name: str | None,
     call: Callable[[dict[str, Any]], Coroutine[Any, Any, dict[str, Any] | None]],
 ) -> dict[str, Any] | None:
     """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
@@ -674,18 +680,36 @@ async def _with_startup_recall(
 
     async def recall() -> dict[str, Any] | None:
         request_work.restart_request_clock()  # its row times the recall, not the primer
+        mark_startup_recall()  # opens no session run and bills no request
         namespace = str(((await _caller_defaults(auth)) or {}).get("namespace") or "")
-        key = (str(auth.org), str(auth.subject), str(auth.token_id or ""), namespace)
+        key = (
+            str(auth.org),
+            str(auth.subject),
+            str(auth.token_id or ""),
+            str(client_name),
+            namespace,
+        )
         # With no default namespace the pack would be refused for naming none.
         if not namespace or _RECALLED.get(key):
             return None
         _RECALLED.put(key, True)
-        return await call(copy.deepcopy(_STARTUP_RECALL_CALL))
+        answered = False
+        try:
+            reply = await call(copy.deepcopy(_STARTUP_RECALL_CALL))
+            result = (reply or {}).get("result")
+            answered = isinstance(result, dict) and not result.get("isError")
+            return reply
+        finally:
+            if not answered:
+                _RECALLED.pop(key)
 
     try:
         reply = await asyncio.wait_for(asyncio.create_task(recall()), _RECALL_WAIT_S)
+    except TimeoutError:
+        log.info("startup recall left out: still running after %ss", _RECALL_WAIT_S)
+        return answer
     except Exception as e:  # noqa: BLE001 — the handshake never fails on its recall
-        log.info("startup recall left out: %s", type(e).__name__)
+        log.warning("startup recall left out: %s: %s", type(e).__name__, e)
         return answer
     recalled = (reply or {}).get("result") or {}
     content = {} if recalled.get("isError") else recalled.get("structuredContent") or {}
@@ -797,6 +821,7 @@ def attach(app: FastAPI) -> None:
                     await _routed(req, client_name, listing),
                     auth,
                     listing["toolset"],
+                    client_name,
                     # In a call span of its own, as a client's `tools/call` is.
                     lambda call: _gate_and_observe(
                         call,
