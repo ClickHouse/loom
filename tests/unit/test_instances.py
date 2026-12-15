@@ -522,6 +522,9 @@ def test_the_leader_runs_the_dead_sweep_off_its_heartbeat_without_overlap(
         release.set()
         assert instances._dead_sweep is not None
         await asyncio.wait_for(instances._dead_sweep, timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        assert calls == [True], "the sweep runs on the prune clock, not every heartbeat"
+        assert any("ALTER TABLE loom.instances DELETE" in sql for sql in ch.executed)
 
     asyncio.run(run())
 

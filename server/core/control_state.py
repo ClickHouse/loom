@@ -59,8 +59,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from server.core import pg
-from server.core.errors import OverloadedError
+from server.core import pg, write_deadline
+from server.core.errors import OverloadedError, RequestDeadlineError
 
 TABLE = "loom.control_state"
 
@@ -71,29 +71,31 @@ TOMBSTONE_BODY: dict[str, Any] = {"__tombstone__": True}
 TOMBSTONE_JSON = json.dumps(TOMBSTONE_BODY, sort_keys=True)
 
 _STRICT = "SETTINGS keeper_map_strict_mode = 1"
-READ = f"SELECT key, rev, by, gen, body FROM {TABLE}"
+READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 INSERT = (
-    f"INSERT INTO {TABLE} (key, rev, by, gen, body) {_STRICT}, async_insert = 0 "
+    f"INSERT INTO loom.control_state (key, rev, by, gen, body) {_STRICT}, async_insert = 0 "
     "VALUES ({key:String}, 1, {by:String}, {gen:String}, {body:String})"
 )
 # The version and incarnation test sits in the WHERE: it is evaluated on the znode version the
 # write checks, so a write that read an older value or another incarnation changes nothing.
-# The tombstone term keeps a compare-and-set from matching a deleted key.
+# The tombstone term keeps a compare-and-set from matching a deleted key. The three mutating
+# statements below spell out the table name so the static ClickHouse mutation inventory
+# (`tests/unit/test_clickhouse_mutation_inventory.py`) sees these KeeperMap writes.
 UPDATE = (
-    f"ALTER TABLE {TABLE} UPDATE rev = rev + 1, by = {{by:String}}, body = {{body:String}} "
+    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, body = {body:String} "
     f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
     f"AND body != {{tombstone:String}} {_STRICT}"
 )
 # A create revives a tombstoned key: a new generation at the tombstone's revision + 1.
 REVIVE = (
-    f"ALTER TABLE {TABLE} UPDATE rev = rev + 1, by = {{by:String}}, gen = {{gen:String}}, "
+    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, gen = {gen:String}, "
     f"body = {{body:String}} "
     f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{old_gen:String}} "
     f"AND body = {{tombstone:String}} {_STRICT}"
 )
 # delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
 TOMBSTONE_UPDATE = (
-    f"ALTER TABLE {TABLE} UPDATE rev = rev + 1, by = {{by:String}}, body = {{body:String}} "
+    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, body = {body:String} "
     f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
     f"AND body != {{tombstone:String}} {_STRICT}"
 )
@@ -165,7 +167,10 @@ class ControlStore(Protocol):
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         """Make the key at revision 1 with a fresh `gen`, or revive a tombstoned key at its
         tombstone's revision + 1 with a fresh `gen`. The revision written (1, or the tombstone's
-        revision + 1), or False when a live key is there."""
+        revision + 1), or False when a live key is there. False can also mean this call's
+        create or revive landed and a later incarnation superseded it before the read-back;
+        as with `cas`, a caller deciding again must decide idempotently from the key it
+        reads next."""
         ...
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
@@ -188,7 +193,10 @@ class Keyed(Protocol):
 
     async def read(self, key: str) -> Versioned | None: ...
 
-    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]: ...
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+        """As `ControlStore.create`: False can also mean this write landed and was
+        superseded before the read-back."""
+        ...
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool: ...
 
@@ -270,7 +278,11 @@ class KeeperControlState:
         it) and answers its revision; a live key someone else created answers False. A
         tombstoned key is revived by a compare-and-set from the tombstone's revision and
         generation with a new `gen`, so its revision never restarts and the row is never
-        recreated; the answer is the revision written."""
+        recreated; the answer is the revision written. False can also mean this call's
+        revive landed and a later incarnation superseded it before the read-back; `mutate`
+        decides again from the key it reads next, so `decide` must be idempotent given the
+        key as read. An insert the client refused before sending it is raised as is, with no
+        read-back."""
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
@@ -278,6 +290,8 @@ class KeeperControlState:
         try:
             await self.ch.execute(INSERT, params=params)
             return 1
+        except RequestDeadlineError:
+            raise  # refused before it was sent: no write could have landed
         except Exception as e:
             now = await self._read_raw(key)
             if now is not None and now.gen == gen:
@@ -300,6 +314,7 @@ class KeeperControlState:
             "body": json.dumps(body, sort_keys=True),
             "tombstone": TOMBSTONE_JSON,
         }
+        write_deadline.check("a control-state revive")
         written = tombstone.rev + 1
         try:
             await self.ch.execute(REVIVE, params=params)
@@ -371,8 +386,11 @@ class Change[T]:
 
 @dataclass(frozen=True)
 class Done[T]:
-    """The answer of a change, and the key's revision after it: this call's write, or the
-    revision it found when it had nothing to write."""
+    """The answer of a change, and the key's revision after it: this call's write (`create`
+    returns the revision it wrote; a compare-and-set answers its `rev + 1`), or the revision
+    it found when it had nothing to write. A compare-and-set that landed and was superseded
+    before its read-back answers False and decides again, so the `rev` a change reports can
+    be a later writer's: a fence a waiter may over-wait on, never an under-count."""
 
     result: T
     rev: int
@@ -422,11 +440,7 @@ async def mutate[T](
         if cur is None:
             written = await state.create(key, body)
             if written is not False:
-                now = await state.read(key)
-                return Done(
-                    change.result,
-                    max(written, now.rev) if now is not None else written,
-                )
+                return Done(change.result, written)
             landed, rev = False, 0
         else:
             landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
@@ -464,19 +478,20 @@ async def sweep_dead(
     budget_s: float = SWEEP_DEAD_BUDGET_S,
 ) -> int:
     """Delete the dead documents of every registered feature, at the revision and incarnation
-    read (a key written meanwhile is left for the next sweep); the number deleted. One call
-    examines at most `max_docs` documents and stops after `budget_s` seconds, so the next pass
-    continues on the leader's next prune rather than stalling a heartbeat. The sweep keeps a
-    cursor (prefix index, last key examined) across calls: a page of live documents does not
-    restart the next pass at the first key, and an exhausted prefix moves the sweep to the
-    next registered prefix, wrapping around. A document whose predicate or delete raises is
-    skipped and the cursor moves past it."""
+    read (a key written meanwhile is left for the next sweep); the number deleted. The leader
+    calls this on its prune clock (`server/core/instances.py`, every ten minutes, in its own
+    task), one bounded pass per call: at most `max_docs` documents and at most `budget_s`
+    seconds of document work per page. The page fetch has its own time budget, so a slow
+    page cannot consume a pass's whole budget and leave the same cursor with no document
+    examined. The sweep keeps a cursor (prefix index, last key examined) across calls: a page
+    of live documents does not restart the next pass at the first key, and an exhausted
+    prefix moves the sweep to the next registered prefix, wrapping around. A document whose
+    predicate or delete raises is skipped and the cursor moves past it."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
         _sweep_cursor = (0, None)
     state = control_state(ch)
-    deadline = time.monotonic() + budget_s
     deleted = 0
     seen = 0
     prefixes = list(_DEAD.items())
@@ -487,7 +502,7 @@ async def sweep_dead(
     if start >= len(prefixes):
         start, after = 0, None
     for offset in range(len(prefixes)):
-        if seen >= max_docs or time.monotonic() >= deadline:
+        if seen >= max_docs:
             break
         i = (start + offset) % len(prefixes)
         prefix, is_dead = prefixes[i]
@@ -496,6 +511,9 @@ async def sweep_dead(
         if remaining <= 0:
             break
         docs = await state.read_prefix(prefix, limit=remaining, after_key=page_after)
+        # The page fetch has its own budget: the document clock starts when the page
+        # arrives, so a slow fetch cannot eat the pass and leave the same cursor.
+        deadline = time.monotonic() + budget_s
         last = page_after
         for doc in docs:
             if seen >= max_docs or time.monotonic() >= deadline:

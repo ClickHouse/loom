@@ -81,6 +81,8 @@ class PgControlState:
         return live
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+        """As the contract: False when a live key is there, and also when a revive this call
+        sent was superseded by another incarnation before the read-back."""
         _reject_tombstone_body(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
@@ -115,7 +117,7 @@ class PgControlState:
         )
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
-        await pg.fetchrow(
+        row = await pg.fetchrow(
             TOMBSTONE_UPDATE,
             key,
             rev,
@@ -124,4 +126,6 @@ class PgControlState:
             TOMBSTONE_BODY,
             TOMBSTONE_BODY,
         )
+        if row is not None:
+            return True
         return await self.read(key) is None

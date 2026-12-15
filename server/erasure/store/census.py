@@ -1035,7 +1035,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.control_state": (
         "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
         "names and ids of what the feature controls, holding no memory or source content; the "
-        "owning feature retires its subject's key."
+        "owning feature tombstones its subject's key (the key name stays as a tombstone row)."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------

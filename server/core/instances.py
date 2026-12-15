@@ -373,7 +373,8 @@ def live_hosts() -> int | None:
 async def _prune(ch: Any) -> None:
     """Drop the KeeperMap keys of processes gone an hour, but the newest of each schema
     version: `read_below` tells from it when an older build last ran, however long ago
-    that was. Leader only."""
+    that was. Leader only. Also starts the dead-key sweep on the same ten-minute clock:
+    its own task, at most one at a time."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return
@@ -397,6 +398,7 @@ async def _prune(ch: Any) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("cell heartbeat sweep failed: %s", e)
+    _start_dead_sweep(ch)  # the same clock, its own task, bounded per pass
 
 
 async def _sweep_dead_keys(ch: Any) -> None:
@@ -408,7 +410,8 @@ async def _sweep_dead_keys(ch: Any) -> None:
 
 
 def _start_dead_sweep(ch: Any) -> None:
-    """Bound the dead-key sweep off the heartbeat: its own task, no overlap."""
+    """Bound the dead-key sweep off the heartbeat: its own task, no overlap, started on
+    the leader's ten-minute prune clock (`_prune`)."""
     global _dead_sweep
     if not control_state.dead_prefixes():
         return
@@ -445,8 +448,7 @@ async def tick(ch: Any, *, leader: bool) -> None:
     await deployment_config.check(ch)
     if leader and live is not None:
         await deployment_config.publish(ch, live=live, published_by=_label)
-        await _prune(ch)  # each table's sweep catches its own failure
-        _start_dead_sweep(ch)  # its own task, bounded per pass
+        await _prune(ch)  # each table's sweep catches its own failure; starts the dead sweep
     if leader:
         org_registry.sweep_readers()  # Postgres, in a task of its own
 
