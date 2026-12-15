@@ -351,8 +351,13 @@ def test_append_documents_merges_by_relative_path_with_the_appended_winning():
     dup.occurrences[0].symbol = "replaced"
     other.documents.append(dup)
 
-    c.append_documents(base, other)
+    positions = {"src/main/java/example/App.java": 0}
+    c.append_documents(base, other, positions)
     by_path = {d.relative_path: d for d in base.documents}
+    assert positions == {
+        "src/main/java/example/App.java": 0,
+        "src/main/scala/example/User.scala": 1,
+    }  # kept current for the next part
     assert set(by_path) == {
         "src/main/java/example/App.java",
         "src/main/scala/example/User.scala",
@@ -470,7 +475,8 @@ def test_the_cli_merges_the_parts_once_with_a_later_path_winning(tmp_path, capsy
     """The harness writes each conversion to a part of the pass index of its own
     and merges every part in one run, so no call reads the growing index back.
     The output is written whole, whatever file was there; a path a later part
-    holds wins."""
+    holds wins. `--paths-out` lists the merged index's document paths, each
+    NUL-terminated, for the harness's retirement of an undocumented source."""
     scip_pb = _scip()
 
     def part(name: str, *docs: tuple[str, str]) -> str:
@@ -499,9 +505,12 @@ def test_the_cli_merges_the_parts_once_with_a_later_path_winning(tmp_path, capsy
             first,
             "--merge-from",
             second,
+            "--paths-out",
+            str(tmp_path / "paths"),
         ]
     )
     assert rc == 0
+    assert (tmp_path / "paths").read_bytes() == b"a/A.java\0a/B.scala\0b/C.scala\0"
     merged = scip_pb.Index()
     merged.ParseFromString(out.read_bytes())
     assert {d.relative_path: d.occurrences[0].symbol for d in merged.documents} == {

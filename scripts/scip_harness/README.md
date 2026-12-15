@@ -360,15 +360,17 @@ Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
 wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
 harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `LANG`,
-`TMPDIR` and the proxy variables) and may write only the worktree, its own
-temporary directory and the Maven cache, never the pass's lists or index. Inside
-the sandbox its one route out is the job's relay: Maven reads no proxy variable,
-so the job writes the relay into a `settings.xml` of its own `HOME` and points
-`user.home` there. Maven there reaches public repositories through the relay
-alone (Maven Central, unless a pom names another) and never reads the
+`TMPDIR` and the proxy variables). Inside the sandbox it may write only the
+worktree, its own temporary directory and the Maven cache, never the pass's
+lists or index, and its one route out is the job's relay: Maven reads no proxy
+variable, so the job writes the relay into a `settings.xml` of its own `HOME`
+and points `user.home` there. Maven there reaches public repositories through
+the relay alone (Maven Central, unless a pom names another) and never reads the
 operator's `~/.m2/settings.xml`, so a build that resolves through a private
-mirror or a repository that needs credentials fails, and nothing uploads.
-`JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
+mirror or a repository that needs credentials fails, and nothing uploads. A
+host without the sandbox, where `LOOM_CODE_SANDBOX_REQUIRED` is not set, runs
+the build as a plain child process of the harness's user, which sees only that
+allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
 job may run (default 7200). `scip_to_delta.py` writes `delta_version` 3 for
 any JVM producer (`scip-jvm`, `scip-java`, `jvm`), whoever runs it: a server
 that applies versions 1 and 2 only refuses the batch instead of applying it as
@@ -388,9 +390,14 @@ watermark still advances. A full backfill emits only the tracked JVM files
 — scip-java also indexes what javac compiles out of untracked derived
 sources, and those rows would never be re-emitted or tombstoned. A JVM
 source outside every module's tree (a stray, or a build the Maven harness
-does not index) fails the pass rather than advancing over it. The `MODULES`
-env runs named modules only (exempt from the stray check), in `DELTA_OUT` mode
-only: an upload refuses it, since the watermark would pass the other modules.
+does not index) fails the pass rather than advancing over it. A Java source of
+the pass's change list that the pass index holds no document for (its pom
+deleted under a surviving parent, compiler excludes, a moved source directory)
+is retired, as is a Scala source its module emits no payload for: the delta
+lists it as deleted, which tombstones its compiler rows and leaves the fast
+tier's. The `MODULES` env runs named modules only (exempt from the stray check
+and from that retirement), in `DELTA_OUT` mode only: an upload refuses it,
+since the watermark would pass the other modules.
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 11+, and the protobuf runtime the converter already
 needs.

@@ -503,3 +503,57 @@ def test_call_attribution_does_not_depend_on_the_producers_occurrence_order():
         (edge,) = c._convert_document(doc, run)["edges"]
         assert edge["from_qualified_name"].endswith("::A.b")
         assert edge["to_qualified_name"].endswith("::A.target") and edge["line"] == 7  # 1-based
+
+
+def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s():
+    """The harness retires a changed Java source the pass index holds no document for
+    by listing it in the delta's deleted paths. The apply tombstones that path's
+    compiler-tier symbols and edges and leaves the fast tier's rows of the path live."""
+    import asyncio
+    from unittest.mock import patch
+
+    from server.code.app.index import scip_delta as sd
+
+    path = "a/b/src/main/java/X.java"
+
+    def symbol(tier: str) -> dict:
+        return {"qualified_name": "a.b.X::X.run", "symbol_id": f"{tier}-run", "tier": tier}
+
+    def edge(tier: str) -> dict:
+        return {
+            "edge_kind": "calls",
+            "from_symbol_id": f"{tier}-run",
+            "to_symbol_id": f"{tier}-sink",
+            "path": path,
+            "line": 3,
+            "tier": tier,
+        }
+
+    class Repo:
+        def __init__(self) -> None:
+            self.inserted: list[tuple[str, dict]] = []
+
+        async def live_symbols_for_path(self, org, ns, p, tier):
+            return [{**symbol(tier), "path": p}]
+
+        async def live_edges_for_path(self, org, ns, p, tier):
+            return [edge(tier)]
+
+        async def chunk_spans_for_path(self, org, ns, p):
+            return []
+
+        async def insert_rows(self, table, rows):
+            self.inserted += [(table, row) for row in rows]
+
+        async def scip_stale_marks(self, org, ns, tier):
+            return set()
+
+    repo = Repo()
+    delta = sd.ScipDelta(delta_version=3, commit="c" * 40, files=[], deleted_files=[path])
+    with patch("server.code.domain.index.repos.repo_for_namespace", return_value=None):
+        asyncio.run(sd.apply_delta(repo, "o", "n", delta, tier="jvm"))  # type: ignore[arg-type]
+    assert sorted((table, row["tier"]) for table, row in repo.inserted) == [
+        ("code_edges", "scip"),
+        ("code_symbols", "scip"),
+    ]
+    assert all(row["tombstoned_at"] is not None for _, row in repo.inserted)

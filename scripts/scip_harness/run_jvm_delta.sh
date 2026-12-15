@@ -74,11 +74,12 @@ else
   # the server process that wrote the fast tier's rows (the one that also
   # stamps code_files.created_at). That time is the delta's indexed_at, which
   # the apply writes as the watermark's time: a file the fast tier rewrites
-  # for a later commit while the build runs reads as stale against it. "-"
-  # stands for an empty field so `read` keeps the columns aligned. An entry
-  # another Loom instance indexes ends the read with a non-zero exit, and with
-  # it the script: this host fetches nothing for it.
-  IDENT=$(
+  # for a later commit while the build runs reads as stale against it. Each
+  # field ends in a NUL, so a name or path holding a space stays one field and
+  # an empty field keeps its place. An entry another Loom instance indexes
+  # ends the read with a non-zero exit, and with it the script: this host
+  # fetches nothing for it.
+  (
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
 import asyncio, os
 from server.core.ch import get_client
@@ -112,19 +113,20 @@ async def m():
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
     # only an explicit jvm opt-in, whatever the primary tier is: no build file infers it
-    tier = "jvm" if producer == "jvm" or "jvm" in extras else "-"
-    print(org, ns, wm or "-", head or "-", bare or "-", tier, indexed_at)
+    tier = "jvm" if producer == "jvm" or "jvm" in extras else ""
+    print(org, ns, wm or "", head or "", bare, tier, indexed_at, sep="\0", end="\0")
     await c.disconnect()
 asyncio.run(m())
 PYEOF
-  )
-  read -r ORG NS BASE HEAD_SHA BARE TIER INDEXED_AT <<<"$IDENT"
-  [[ "$BASE" == "-" ]] && BASE=""
+  ) >"$WORK/identity"
+  mapfile -d '' -t IDENT <"$WORK/identity"
+  ORG=${IDENT[0]} NS=${IDENT[1]} BASE=${IDENT[2]} HEAD_SHA=${IDENT[3]}
+  BARE=${IDENT[4]} TIER=${IDENT[5]} INDEXED_AT=${IDENT[6]}
   if [[ "$TIER" != "jvm" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
     exit 0
   fi
-  if [[ "$HEAD_SHA" == "-" ]]; then
+  if [[ -z "$HEAD_SHA" ]]; then
     echo ">> $NS: git_head not seeded — nothing to index yet"
     exit 0
   fi
@@ -139,7 +141,7 @@ PYEOF
   # commits.
   if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
     SOURCE=origin
-    if [[ "$BARE" != "-" ]] && git -C "$BARE" rev-parse --git-dir >/dev/null 2>&1; then
+    if [[ -n "$BARE" ]] && git -C "$BARE" rev-parse --git-dir >/dev/null 2>&1; then
       SOURCE=$BARE
     fi
     # a remote that refuses a bare-SHA want still serves it through its branches
@@ -162,9 +164,11 @@ mkdir -p "$M2"
 # deployment runs the harness inside one, so the helper honours
 # LOOM_CODE_SANDBOX_REQUIRED itself. It runs from the Loom root in this
 # script's environment, so the deployment's settings resolve as the identity
-# read's do; the build sees only the helper's allowlist of that environment,
-# and only the tree, <work> and the Maven cache are writable to it: the pass's
-# lists and index stay out of its reach.
+# read's do; the build sees only the helper's allowlist of that environment.
+# Inside the sandbox only the tree, <work> and the Maven cache are writable to
+# it, so the pass's lists and index stay out of its reach. A host without the
+# sandbox, and without LOOM_CODE_SANDBOX_REQUIRED, runs it as a plain child
+# process of this user.
 run_build() {
   local cwd=$1 work=$2
   shift 2
@@ -242,8 +246,10 @@ if [[ -n "$BASE" ]]; then
     sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
   fi
   # A DELETED pom leaves sources without compiler configuration — but a
-  # nested module that still has its own pom is live. Retire only sources
-  # that no surviving pom claims; rebuild the rest so their rows stay exact.
+  # module nested under it that still has its own pom is live. Retire the
+  # sources no such module claims; rebuild the rest so their rows stay exact.
+  # A surviving parent above the deleted pom does not claim them: its own
+  # build compiles its source directories, not a former child's.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
     head_files 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
     LIVE_MODS=()
@@ -262,7 +268,7 @@ if [[ -n "$BASE" ]]; then
     while IFS= read -r -d '' src; do
       live=0
       for mod in "${LIVE_MODS[@]}"; do
-        if [[ "$mod" != "." && "$src" == "$mod/"* ]]; then
+        if [[ "$mod" != "." && "$src" == "$mod/"* && ("$dir" == "." || "$mod" == "$dir/"*) ]]; then
           live=1
           break
         fi
@@ -276,7 +282,7 @@ if [[ -n "$BASE" ]]; then
     sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
     sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
   fi
-  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  CHANGE_LIST=$WORK/changed.txt
   # no changed file can yield a document (a docs file): a full rebuild's
   # output would be discarded by the filter. Deletions still tombstone; a
   # source-less window advances.
@@ -302,7 +308,7 @@ else
   : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
   # A full run still retires rows: a Scala module whose plugin was removed
   # emits no payload, and its old compiler rows must not survive the pass.
-  CHANGED_ARGS=(--changed-files "$WORK/tracked.txt" --deleted-files "$WORK/deleted.txt")
+  CHANGE_LIST=$WORK/tracked.txt
 fi
 
 # The pass builds a worktree of HEAD_SHA under WORK, never the checkout
@@ -383,7 +389,9 @@ module_sources() {
 build_module() {
   local dir=$1 work prefix
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' RETURN
+  # A RETURN trap stays set once the function returns, where `work` is unset:
+  # it clears itself.
+  trap 'rm -rf "$work"; trap - RETURN' RETURN
   prefix=$dir
   [[ "$dir" == "." ]] && prefix=""
   local n_java n_scala
@@ -580,14 +588,30 @@ if [[ -e "${PART_FILES[0]}" ]]; then
   MERGE_ARGS=()
   for part in "${PART_FILES[@]}"; do MERGE_ARGS+=(--merge-from "$part"); done
   if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" --sourceroot "$TREE" --out "$INDEX" \
-    "${MERGE_ARGS[@]}" >"$WORK/merge.log" 2>&1; then
+    --paths-out "$WORK/indexed.txt" "${MERGE_ARGS[@]}" >"$WORK/merge.log" 2>&1; then
     echo "jvm harness: the pass index merge failed: $(tail -1 "$WORK/merge.log")" >&2
     exit 1
   fi
 else
   : >"$INDEX"
+  : >"$WORK/indexed.txt"
+fi
+
+# A Java source of the pass's change list that the pass index holds no
+# document for retires, whatever kept it out of every module's compile (its
+# pom deleted under a surviving parent, compiler <excludes>, a moved source
+# directory): its earlier compiler rows would otherwise read as current. The
+# apply tombstones only the compiler tier's rows of a deleted path; the fast
+# tier's stay. A failed module never gets here: the pass exited above. A
+# MODULES run builds part of the tree, so the rest of its window has no
+# document by design.
+if [[ -z "${MODULES:-}" ]]; then
+  LC_ALL=C comm -z -23 <(grep -zE '\.java$' "$CHANGE_LIST" | LC_ALL=C sort -zu) \
+    <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
+  sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
 fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
 convert_delta --indexed-at "$INDEXED_AT" --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
-  "${CHANGED_ARGS[@]}" --source-root "$TREE" --producer scip-jvm
+  --changed-files "$CHANGE_LIST" --deleted-files "$WORK/deleted.txt" \
+  --source-root "$TREE" --producer scip-jvm

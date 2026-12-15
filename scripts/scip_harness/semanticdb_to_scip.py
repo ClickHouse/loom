@@ -8,11 +8,14 @@ semanticdb-scalac compiler plugin emits `.semanticdb` files under
 `scip_to_delta.py` (or any SCIP consumer). `--merge-from` folds the
 documents of other indexes in, a path a later one holds winning: the harness
 writes each module's documents to a part of the pass index of their own and
-merges the parts once, at the end of the pass. `--out` is written whole.
+merges the parts once, at the end of the pass. `--out` is written whole, and
+`--paths-out` lists its document paths, NUL-terminated: the harness retires a
+changed source the pass index holds no document for.
 
     semanticdb_to_scip.py --sourceroot <dir> [--semanticdb-dir <dir> \
         --package-name <groupId:artifactId> --package-version <version>] \
-        [--merge-from <index.scip>]... [--prefix <module dir>] [--out <index.scip>]
+        [--merge-from <index.scip>]... [--prefix <module dir>] [--out <index.scip>] \
+        [--paths-out <paths>]
 """
 
 from __future__ import annotations
@@ -318,16 +321,19 @@ def convert_directory(
     return index
 
 
-def append_documents(index: scip_pb2.Index, other: scip_pb2.Index) -> None:
+def append_documents(index: scip_pb2.Index, other: scip_pb2.Index, by_path: dict[str, int]) -> None:
     """Fold `other`'s documents into `index`, replacing a document of the
-    same relative path (the appended index wins). The merged index keeps
-    `index`'s metadata: the paths of both are relative to one run root."""
-    by_path = {doc.relative_path: i for i, doc in enumerate(index.documents)}
+    same relative path (the appended index wins). `by_path` maps each of
+    `index`'s paths to its position and is kept current, so a merge of many
+    parts reads each document once. The merged index keeps `index`'s metadata:
+    the paths of both are relative to one run root."""
     for doc in other.documents:
-        if doc.relative_path in by_path:
-            index.documents[by_path[doc.relative_path]].CopyFrom(doc)
-        else:
+        at = by_path.get(doc.relative_path)
+        if at is None:
+            by_path[doc.relative_path] = len(index.documents)
             index.documents.append(doc)
+        else:
+            index.documents[at].CopyFrom(doc)
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--package-name", default="", help="the maven coordinate groupId:artifactId")
     p.add_argument("--package-version", default="0.0.0")
     p.add_argument("--out", default="index.scip", help="the index written, replacing any file")
+    p.add_argument("--paths-out", default="", help="a file listing --out's document paths")
     p.add_argument(
         "--exclude",
         action="append",
@@ -374,12 +381,13 @@ def main(argv: list[str] | None = None) -> int:
     index.metadata.tool_info.name = TOOL_NAME
     index.metadata.tool_info.version = TOOL_VERSION
     index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
+    by_path: dict[str, int] = {}
     for merged in a.merge_from:
         other = scip_pb2.Index()
         other.ParseFromString(Path(merged).read_bytes())
         for doc in other.documents:
             doc.relative_path = prefix + doc.relative_path
-        append_documents(index, other)
+        append_documents(index, other, by_path)
     if a.semanticdb_dir:
         try:
             produced = convert_directory(
@@ -395,12 +403,14 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         for doc in produced.documents:
             doc.relative_path = prefix + doc.relative_path
-        append_documents(index, produced)
+        append_documents(index, produced, by_path)
     if a.semanticdb_dir:
         index.metadata.tool_info.arguments.append(f"semanticdb-dir={a.semanticdb_dir}")
 
     blob = index.SerializeToString()
     Path(a.out).write_bytes(blob)
+    if a.paths_out:
+        Path(a.paths_out).write_bytes(b"".join(os.fsencode(path) + b"\0" for path in by_path))
     n_occ = sum(len(d.occurrences) for d in index.documents)
     n_def = sum(
         1

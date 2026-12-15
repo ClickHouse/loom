@@ -50,27 +50,46 @@ fi
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
   if [[ -n "${FAKE_IDENT_EXIT:-}" ]]; then echo "identity failed" >&2; exit "$FAKE_IDENT_EXIT"; fi
-  echo "$FAKE_IDENT"
+  # FAKE_IDENT holds the fields `|`-separated; the read gives each NUL-terminated
+  IFS='|' read -ra fields <<<"$FAKE_IDENT"
+  printf '%s\\0' "${fields[@]}"
   exit 0
 fi
 echo "py $(basename "$1") $*" >>"$(dirname "$0")/../calls"
+prefix="" out="" paths_out="" merge=()
 while [[ $# -gt 0 ]]; do
   # the lists are NUL-separated: one logged line a path
   if [[ "$1" == "--changed-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/changed /' >>"$(dirname "$0")/../calls"; fi
   if [[ "$1" == "--deleted-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/deleted /' >>"$(dirname "$0")/../calls"; fi
-  # a converter writes the index it names
-  if [[ "$1" == "--out" ]]; then : >"$2"; fi
+  if [[ "$1" == "--prefix" ]]; then prefix=$2; fi
+  if [[ "$1" == "--merge-from" ]]; then merge+=("$2"); fi
+  if [[ "$1" == "--out" ]]; then out=$2; fi
+  if [[ "$1" == "--paths-out" ]]; then paths_out=$2; fi
   shift
 done
+# An index here is its documents' paths, NUL-terminated: a converter writes the
+# index it names, the merged ones' paths under its prefix (a semanticdb tree adds
+# none), and lists them when asked.
+if [[ -n "$out" ]]; then
+  for m in "${merge[@]}"; do
+    while IFS= read -r -d '' doc; do printf '%s\\0' "${prefix:+$prefix/}$doc"; done <"$m"
+  done >"$out"
+  if [[ -n "$paths_out" ]]; then cp "$out" "$paths_out"; fi
+fi
 """
 _FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable).replace(
     "__LOOM_ROOT__", str(_SCRIPT.parents[2])
 )
 
+# The index it writes holds a document for every Java source under the module's
+# directory (the fake converter reads an index as its paths, NUL-terminated).
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
 echo "scip-java $*" >>"$(dirname "$0")/../calls"
 [[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK scip-java" >>"$(dirname "$0")/../calls"
-while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "--output" ]] && find . -name '*.java' -not -path '*/target/*' -printf '%P\\0' >"$2"
+  shift
+done
 """
 
 # The Scala route's build stub: a compile that leaves one .semanticdb payload
@@ -176,10 +195,17 @@ def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.Comple
 _REACHED_AT = 1_760_000_000
 
 
+def _ident(wm: object, head: object, bare: object, tier: str = "jvm") -> str:
+    """The identity read's fields as the stub `python` takes them: org, namespace,
+    watermark, git_head, bare clone, tier and indexed_at, `|`-separated, an empty
+    field for one the state does not hold."""
+    return "|".join(("org", "code-x", str(wm), str(head), str(bare), tier, str(_REACHED_AT)))
+
+
 def _run(
     r: dict[str, object], *, wm: str, head: str, bare: str, tier: str = "jvm"
 ) -> tuple[str, str]:
-    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {tier} {_REACHED_AT}")
+    done = _script(r, FAKE_IDENT=_ident(wm, head, bare, tier))
     done.check_returncode()
     calls = Path(str(r["calls"]))
     return done.stdout, calls.read_text() if calls.exists() else ""
@@ -216,9 +242,9 @@ def test_the_watermark_at_git_head_is_current_wherever_the_checkout_sits(repos) 
 
 def test_an_entry_naming_no_jvm_producer_gets_no_jvm_pass(repos) -> None:
     """An entry whose producers name no jvm tier, inferred or another tier's (the
-    identity read gives "-" for both), is neither fetched into nor built."""
+    identity read gives an empty tier for both), is neither fetched into nor built."""
     out, calls = _run(
-        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), tier="-"
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), tier=""
     )
     assert "names no jvm producer" in out
     assert calls == ""
@@ -226,7 +252,7 @@ def test_an_entry_naming_no_jvm_producer_gets_no_jvm_pass(repos) -> None:
 
 
 def test_an_unseeded_git_head_indexes_nothing(repos) -> None:
-    out, calls = _run(repos, wm="-", head="-", bare=str(repos["bare"]))
+    out, calls = _run(repos, wm="", head="", bare=str(repos["bare"]))
     assert "git_head not seeded" in out
     assert calls == ""
 
@@ -266,7 +292,7 @@ def test_a_scala_pass_logs_no_line_per_payload_or_source(tmp_path: Path) -> None
         '  mkdir -p "$(dirname "$out")" && : >"$out"\n'
         "done\n"
     )
-    done = _script(r, FAKE_IDENT=f"org code-x {r['c1']} {head} {r['bare']} jvm {_REACHED_AT}")
+    done = _script(r, FAKE_IDENT=_ident(r["c1"], head, r["bare"]))
     done.check_returncode()
     calls = Path(str(r["calls"])).read_text()
     assert "semanticdb_to_scip.py" in calls
@@ -295,16 +321,16 @@ def _ident_snippet() -> str:
 @pytest.mark.parametrize(
     ("producer", "extras", "tier"),
     [
-        ("", (), "-"),
+        ("", (), ""),
         ("", ("jvm",), "jvm"),
         ("jvm", (), "jvm"),
         ("jvm", ("python",), "jvm"),
-        ("go", (), "-"),
-        ("typescript", (), "-"),
-        ("python", (), "-"),
+        ("go", (), ""),
+        ("typescript", (), ""),
+        ("python", (), ""),
         ("python", ("jvm",), "jvm"),
-        ("", ("python",), "-"),  # an inferred primary with python extras names no jvm tier
-        ("clang", (), "-"),
+        ("", ("python",), ""),  # an inferred primary with python extras names no jvm tier
+        ("clang", (), ""),
     ],
 )
 def test_only_an_entry_naming_jvm_gets_the_jvm_pass(
@@ -312,7 +338,7 @@ def test_only_an_entry_naming_jvm_gets_the_jvm_pass(
 ) -> None:
     """The identity read gives the jvm tier to an entry that names `jvm` as its
     producer or an extra one, whatever its other tiers are; an entry naming another
-    producer, or none (no build file infers the jvm tier), gets "-" and no pass."""
+    producer, or none (no build file infers the jvm tier), gets an empty tier and no pass."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
@@ -335,7 +361,7 @@ def test_only_an_entry_naming_jvm_gets_the_jvm_pass(
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split()[5] == tier
+    assert capsys.readouterr().out.split("\0")[5] == tier
 
 
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch, capsys) -> None:
@@ -367,9 +393,53 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch
 
     exec(_ident_snippet(), {})
 
-    org, ns, wm, head, _bare, tier, indexed_at = capsys.readouterr().out.split()
+    *fields, end = capsys.readouterr().out.split("\0")
+    assert end == ""  # every field ends in a NUL
+    org, ns, wm, head, _bare, tier, indexed_at = fields
     assert (org, ns, wm, head, tier) == ("org", "code-x", "a" * 40, "b" * 40, "jvm")
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
+
+
+def test_the_identity_read_keeps_a_field_holding_a_space_whole(monkeypatch, capsys) -> None:
+    """Every field ends in a NUL: a bare clone under a directory name holding a space
+    is one field, and the tier after it keeps its place."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from tests.unit.code_fixtures import repo_config
+
+    repo = AsyncMock()
+    repo.all_state.return_value = {"git_head": {"value": "b" * 40, "updated_at": None}}
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    cfg = repo_config(
+        org="org", namespace="code-x", scip_producer="jvm", git_dir="/srv/bare clones/x.git"
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    exec(_ident_snippet(), {})
+
+    fields = capsys.readouterr().out.split("\0")
+    assert fields[2:6] == ["", "b" * 40, "/srv/bare clones/x.git", "jvm"]
+
+
+def test_an_upload_fetches_from_a_bare_clone_whose_path_holds_a_space(repos, tmp_path) -> None:
+    """An entry whose bare clone sits under a directory name holding a space is
+    fetched from that clone and built, not read as an entry naming no jvm producer.
+    The checkout's origin is gone, so only the clone can serve git_head."""
+    spaced = tmp_path / "bare clones" / "repo.git"
+    spaced.parent.mkdir()
+    shutil.move(str(repos["bare"]), spaced)
+    out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(spaced))
+    assert "names no jvm producer" not in out
+    assert "scip-java index" in calls
+    assert f"--commit {repos['c2']}" in calls
 
 
 def test_an_upload_carries_the_identity_read_s_time_as_indexed_at(repos) -> None:
@@ -416,8 +486,8 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     finally:
         repo_registry.reset_for_tests()
 
-    # the jvm tier comes from the registry row: with no entry the read gives "-"
-    assert capsys.readouterr().out.split()[5] == "jvm"
+    # the jvm tier comes from the registry row: with no entry the read gives an empty tier
+    assert capsys.readouterr().out.split("\0")[5] == "jvm"
 
 
 def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) -> None:
@@ -756,7 +826,7 @@ def test_a_window_that_builds_nothing_checks_nothing_out(tmp_path: Path, window:
     (wrap / "git").chmod(0o755)
     done = _script(
         r,
-        FAKE_IDENT=f"org code-x {r['c1']} {head} {r['bare']} jvm {_REACHED_AT}",
+        FAKE_IDENT=_ident(r["c1"], head, r["bare"]),
         PATH=f"{wrap}:{os.environ['PATH']}",
     )
     done.check_returncode()
@@ -978,7 +1048,7 @@ def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
         "http://loom",
         "org",
         "code-x",
-        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} jvm {_REACHED_AT}",
+        FAKE_IDENT=_ident(r["c1"], r["c2"], r["bare"]),
         MODULES="a-module",
     )
     assert done.returncode != 0
@@ -1208,11 +1278,10 @@ def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -
     assert any("--prefix parent/child" in line for line in calls.splitlines())
 
 
-def test_a_deleted_pom_with_retained_sources_reindexes(tmp_path: Path) -> None:
-    """A module's pom is deleted while its sources remain: the window is a
-    deletion-only one, but the retained sources' compiler rows would be
-    stranded if the pass only tombstones. The window expands to those sources
-    and the build runs."""
+def test_a_deleted_pom_retires_the_sources_no_surviving_pom_claims(tmp_path: Path) -> None:
+    """A module's pom is deleted while its sources remain, and no surviving pom
+    claims them: their compiler rows are retired without a build, so the window
+    stays a deletions-only one."""
     work = tmp_path / "deletion-work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1330,7 +1399,7 @@ def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None
     r = repos
     done = _script(
         r,
-        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} jvm {_REACHED_AT}",
+        FAKE_IDENT=_ident(r["c1"], r["c2"], r["bare"]),
         LOOM_CH_PASSWORD="ch-secret",
         CLICKHOUSE_PASSWORD="ch-secret",
         LOOM_JWT_SECRET="jwt-secret",
@@ -1514,7 +1583,7 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
         env={
             **os.environ,
             "LOOM_CODE_SANDBOX_REQUIRED": "true",
-            "FAKE_IDENT": f"org code-x - {head} - jvm {_REACHED_AT}",
+            "FAKE_IDENT": _ident("", head, ""),
             "CALLS": str(tmp_path / "calls"),
             "PYTHON": str(bin_dir / "python"),
             "SCIP_JAVA": str(bin_dir / "scip-java"),
@@ -1598,7 +1667,7 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
         **os.environ,
         "LOOM_SETTINGS_FILE": str(settings_file),
         "LOOM_ENV_FILE": "",
-        "FAKE_IDENT": f"org code-x - {head} - jvm {_REACHED_AT}",
+        "FAKE_IDENT": _ident("", head, ""),
         "CALLS": str(tmp_path / "calls"),
         "PYTHON": str(bins / "python"),
         "SCIP_JAVA": str(bins / "scip-java"),
@@ -2018,3 +2087,114 @@ mkdir -p target/classes/META-INF/semanticdb
     assert "--exclude" in text  # the tracked fixture is excluded by file
     assert "deleted A.scala" not in text  # the fresh source keeps its row
     assert "deleted B.scala" in text  # the tracked-only source's old row is retired
+
+
+# scip-java as Maven runs it: a module's index documents the Java sources of its own
+# `src/main/java`, none of a former child's directory or of a path outside it.
+_SRC_MAIN_SCIP_JAVA = """#!/usr/bin/env bash
+echo "scip-java $*" >>"$(dirname "$0")/../calls"
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--output" ]]; then
+    : >"$2"
+    if [[ -d src/main/java ]]; then find src/main/java -name '*.java' -print0 >"$2"; fi
+  fi
+  shift
+done
+"""
+
+
+def _commit_all(work: Path, message: str) -> str:
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(work, "rev-parse", "HEAD")
+
+
+def _offline(tmp_path: Path, work: Path, base: str, head: str, **extra: str) -> str:
+    """An offline pass over `work` from `base` (or `--full`) to `head` with the stub
+    bins under `tmp_path`; the stubs' call log."""
+    bins = tmp_path / "bin"
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), base, head],
+        env={
+            **os.environ,
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+            **extra,
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return (tmp_path / "calls").read_text()
+
+
+def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_sources(
+    tmp_path: Path,
+) -> None:
+    """`a/b/pom.xml` is deleted and `a/pom.xml`, a jar module, survives. `a`'s build
+    compiles `a/src/main/java`, not its former child's sources, so the child's source
+    is retired rather than left with the rows `b` wrote; `a`'s own source is rebuilt."""
+    work = _payload_work(
+        tmp_path,
+        "child-gone",
+        {
+            "a/pom.xml": _POM.replace("__ARTIFACT__", "a"),
+            "a/src/main/java/P.java": "class P {}\n",
+            "a/b/pom.xml": _POM.replace("__ARTIFACT__", "b"),
+            "a/b/src/main/java/X.java": "class X {}\n",
+        },
+    )
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "a" / "b" / "pom.xml").unlink()
+    (work / "a" / "src" / "main" / "java" / "P.java").write_text("class P { int n; }\n")
+    head = _commit_all(work, "child pom gone")
+    (_bins(tmp_path) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    calls = _offline(tmp_path, work, base, head)
+    assert "scip-java index" in calls
+    assert "deleted a/b/src/main/java/X.java" in calls
+    assert "changed a/src/main/java/P.java" in calls
+    assert "deleted a/src/main/java/P.java" not in calls
+
+
+@pytest.mark.parametrize("run", ["window", "full"])
+def test_a_changed_java_source_the_pass_index_lacks_is_retired(tmp_path: Path, run: str) -> None:
+    """A Java source of the pass's change list that no module's index documents (a
+    pom's compiler excludes, a source directory Maven no longer reads) is retired, in
+    a window and in a full run alike; a source the index documents is not."""
+    work = _payload_work(
+        tmp_path,
+        "uncompiled",
+        {"src/main/java/A.java": "class A {}\n", "legacy/Old.java": "class Old {}\n"},
+    )
+    base = _git(work, "rev-parse", "HEAD")
+    for name in ("src/main/java/A.java", "legacy/Old.java"):
+        (work / name).write_text("class Edited {}\n")
+    head = _commit_all(work, "edit both")
+    (_bins(tmp_path) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    calls = _offline(tmp_path, work, base if run == "window" else "--full", head)
+    assert "changed legacy/Old.java" in calls
+    assert "deleted legacy/Old.java" in calls
+    assert "changed src/main/java/A.java" in calls
+    assert "deleted src/main/java/A.java" not in calls
+
+
+def test_a_partial_module_selection_retires_nothing_outside_its_modules(tmp_path: Path) -> None:
+    """A MODULES run builds part of the tree on purpose: the sources of a module it
+    leaves out have no document in its index and are not retired."""
+    work = _payload_work(
+        tmp_path,
+        "partial",
+        {
+            "a/pom.xml": _POM.replace("__ARTIFACT__", "a"),
+            "a/A.java": "class A {}\n",
+            "b/pom.xml": _POM.replace("__ARTIFACT__", "b"),
+            "b/B.java": "class B {}\n",
+        },
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head, MODULES="a")
+    assert "changed b/B.java" in calls
+    assert "deleted b/B.java" not in calls
