@@ -241,18 +241,22 @@ def test_only_a_sandboxed_build_is_given_the_relay_settings(tmp_path: Path) -> N
     assert _module_args(outside, "", mounts="argv", sandboxed=False) == ["true"]
 
 
-@pytest.mark.skipif(shutil.which("mvn") is None, reason="needs Maven and a JDK")
+@pytest.mark.skipif(
+    os.environ.get("LOOM_TEST_REQUIRE_SANDBOX") != "1",
+    reason="reaches Maven Central: only CI's sandbox job (LOOM_TEST_REQUIRE_SANDBOX=1) runs it",
+)
 def test_a_sandboxed_maven_build_resolves_its_plugins_through_the_relay(tmp_path: Path) -> None:
     """A real Maven compile inside the real sandbox, against an empty local
     repository: every plugin it needs comes from Maven Central through the job's
-    relay. Runs in CI's sandbox job, where LOOM_TEST_REQUIRE_SANDBOX=1 makes a
-    host without the sandbox a failure."""
+    relay. A unit test reaches no network, so only CI's sandbox job runs it, where
+    LOOM_TEST_REQUIRE_SANDBOX=1 makes a host without Maven or the sandbox a
+    failure."""
     from server.code.app.index import sandbox
 
+    if shutil.which("mvn") is None:
+        pytest.fail("needs Maven and a JDK")
     if not sandbox.sandbox_available():
-        if os.environ.get("LOOM_TEST_REQUIRE_SANDBOX") == "1":
-            pytest.fail("the sandbox cannot run here")
-        pytest.skip("the sandbox cannot run here")
+        pytest.fail("the sandbox cannot run here")
     project = tmp_path / "project"
     (project / "src" / "main" / "java" / "example").mkdir(parents=True)
     (project / "pom.xml").write_text(

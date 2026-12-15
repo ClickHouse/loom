@@ -4,6 +4,8 @@ manifests, and each compiler-tier worker owns an entry only for its own."""
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -152,13 +154,9 @@ def test_the_dashboard_producer_options_are_all_registrable() -> None:
     picking one sends it to `code.repo_add`, where a Literal validation error
     would strand the form. The options live in the frontend; this check keeps
     them a subset of the server's registration contract."""
-    from pathlib import Path
-
     root = Path(__file__).resolve().parents[2]
     view = (root / "frontend/src/views/Code.tsx").read_text()
     block = view.split("const PRODUCERS:", 1)[1].split("];", 1)[0]
-    import re
-
     options = re.findall(r'\{ value: "([^"]*)", label:', block)
     assert options  # the list is present and readable
     for producer in options:
