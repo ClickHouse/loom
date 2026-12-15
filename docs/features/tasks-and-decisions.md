@@ -253,6 +253,14 @@ the org (`inbox.principals`, admin). The page answers and dismisses questions to
 ([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
 a link.
 
+From a terminal, `loom tasks list --namespace <ns> --inbox <name>` lists an inbox's unfinished tasks and
+`loom tasks show <task_id>` prints one, with `--history` its events. `loom tasks accept <task_id>` moves a task in
+triage to todo, `loom tasks complete <task_id>` finishes it as done, `loom tasks dismiss <task_id> --reason "<why>"`
+closes it as `wont_do`, and `loom tasks reassign <task_id> --to <inbox> --reason "<why>"` cancels it and posts its
+copy to another inbox; each writes at once. `loom tasks inboxes` lists the inboxes the namespace owns. Every command
+takes `--namespace <ns>`. Posting a task is `loom call task.create` and registering an inbox is
+`loom call inbox.register`.
+
 ### Settings
 
 | Setting                             | Default | Effect                                                                                                                       |

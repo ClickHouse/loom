@@ -2333,6 +2333,14 @@ show one notice, "No run you can read has this id.", and neither prints the id o
 namespace the address carried. A namespace the reader holds no role on opens the page
 that says so, as for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
+From a terminal, `loom runs show <run_id> --namespace <ns>` prints the run as `run.get`
+reads it, and with `--served` what it was served. `loom runs list --namespace <ns>`
+lists the namespace's runs, one line a run, with each run's grade.
+`loom runs grade <run_id> pass --namespace <ns>` records a grade on a closed run, `pass`
+or `fail`, and writes at once. `loom runs retract-credit <run_id> --namespace <ns>`
+cancels the usage credit the run gave the memories it relied on, and is a dry run until
+`--apply`.
+
 ## The Loom-Run trailer
 
 A commit can name the run that made it in a `Loom-Run:` trailer. The trailer is opt-in,
