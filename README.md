@@ -1,8 +1,8 @@
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
-  Coding agents stay right as the code changes, and the session costs less.<br>
-  ClickHouse Loom keeps a lesson linked to the function it describes, and flags that lesson when the code changes.
+  Agents stay right. Sessions cost less.<br>
+  ClickHouse Loom links a lesson to its function, then flags it after the indexed commit.
 </p>
 
 <p align="center">
@@ -10,8 +10,16 @@
   <a href="#measured-results">Measured results</a>
 </p>
 
+> When I notice a rule in CLAUDE.md has gone stale, I just tell Claude Code to delete it.
+>
+> — [piro0919](https://news.ycombinator.com/item?id=50220870), on Hacker News. A comment about their own setup, not an endorsement.
+
+> Feeding CLAUDE.md / architecture docs manually — helps, but gets stale fast.
+>
+> — [donhardman](https://news.ycombinator.com/item?id=47260742), on Hacker News. A comment about their own setup, not an endorsement.
+
 <p align="center">
-  <img src="./docs/assets/readme/dashboard.gif" width="100%" alt="Dashboard: a saved lesson flagged because its function changed, a search for that function, then a cited document">
+  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, Loom prints the lesson and marks it changed since a commit">
 </p>
 
 <p align="center">
@@ -22,8 +30,6 @@
 </p>
 
 Memory, a code index and documents, on one server you run. The personal install is localhost, with no login. A team runs the same server with accounts.
-
-A `CLAUDE.md` line can still describe a function after that function has changed. The file stays as written. The lesson that names the function is flagged, and the commit is named.
 
 ## Try it <a id="get-started"></a>
 
@@ -99,6 +105,10 @@ Named tools, each fact from that tool's own docs: [compare memory tools for codi
 2. **Save a lesson on the function.** After that commit is indexed, the lesson follows a move and is flagged when the function changes. Whitespace and comments do not flag it. [How linking works](./docs/concepts/memory.md#memories-linked-to-code)
 3. **Search documents beside the code.** A hit names the document it came from.
 
+<p align="center">
+  <img src="./docs/assets/readme/dashboard.gif" width="100%" alt="Dashboard: a saved lesson flagged because its function changed, a search for that function, then a cited document">
+</p>
+
 ```mermaid
 flowchart LR
   agents["Claude Code, Codex, Cursor, Gemini CLI, SDKs"] --> loom["Loom"]
@@ -142,4 +152,4 @@ If Loom is useful on your machine, a [star](https://github.com/ClickHouse/loom/s
   <!-- /languages -->
 </p>
 
-The dashboard capture is [`docs/assets/readme/scripts/record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.
+The captures are [`before-edit.tape`](./docs/assets/readme/tapes/before-edit.tape) and [`record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.

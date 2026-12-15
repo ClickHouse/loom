@@ -9,7 +9,7 @@
 Loom é um servidor de memória, documentos e índice de código para agentes de IA, armazenado no ClickHouse,
 com [Postgres](architecture/storage-authority.md#why-two-stores) como opção para o estado de memória e conhecimento em tempo real. Agentes e pessoas o acessam por MCP, HTTP, pelos SDKs de Python e TypeScript e pelo painel. Esta página lista todas as páginas na ordem de leitura.
 
-![A Biblioteca do painel: uma busca por uma regra de reembolso respondida com trechos citados](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
+![Encontrar uma passagem na Biblioteca: uma passagem do documento de reembolsos, citada pela revisão](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
 
 <video src="https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/clip-assistant-answer.webm" controls autoplay loop muted playsinline width="100%" aria-label="Ask AI answering a question about refunds, with its numbered sources checked against Loom"><a href="https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-assistant-answer.webm">Ask AI respondendo com fontes verificadas (clipe)</a></video>
 

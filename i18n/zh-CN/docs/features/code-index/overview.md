@@ -158,7 +158,7 @@ flowchart LR
 - 在流水线中，可在固定步骤调用这些 op（分诊、归属、backport 是否存在）。
 - 用户可以在控制台中仓库的 **Explore** 标签页里遍历同一张调用图（[演示视频](https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-code-callers.webm)）：
 
-  ![仓库的 Explore 标签页：payments.fx.convert 及其定义和调用方](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/code-callers.webp)
+  ![仓库的 Explore 标签页：billing::fetch_page 及其定义和调用方](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/code-callers.webp)
 
 如果你把 `code.grep` 暴露给自己的模型，请在返回命中结果的同时传入 `as_of`、`abstain_code`、`note` 和 `coverage_floor`。只看到匹配项的模型无法区分索引为空和仓库为空。
 

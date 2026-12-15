@@ -576,7 +576,7 @@ that definition, written against its text at that commit, replaces the file link
 the memory already has a link for keeps that link: a commit never moves a link to a
 namesake. `revise` does not re-check a file link: a changed one is flagged.
 
-![A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit](../assets/screenshots/memory-linked-code.webp)
+![A memory's detail: the lesson linked to billing::fetch_page, flagged because that function changed](../assets/screenshots/memory-linked-code.webp)
 
 A memory's detail in the dashboard lists these links with their state
 ([clip](../assets/screenshots/clip-memory-linked-code.webm)).

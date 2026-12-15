@@ -8,7 +8,7 @@
 
 Loom 是面向 AI agent 的记忆、文档和代码索引服务器，数据存储在 ClickHouse 中，也可以选择用 [Postgres](architecture/storage-authority.md#why-two-stores) 存放实时记忆和知识状态。agent 和用户可以通过 MCP、HTTP、Python 和 TypeScript SDK 以及控制台访问它。本页按阅读顺序列出了所有页面。
 
-![控制台的资料库：搜索退款规则，返回带引用的段落](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
+![资料库中查找段落：退款文档中的一段，并标出修订版本](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
 
 <video src="https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/clip-assistant-answer.webm" controls autoplay loop muted playsinline width="100%" aria-label="Ask AI answering a question about refunds, with its numbered sources checked against Loom"><a href="https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-assistant-answer.webm">Ask AI 回答问题并附带已核对的来源（视频片段）</a></video>
 

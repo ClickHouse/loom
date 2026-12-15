@@ -28,7 +28,7 @@ Loom 会把 coding agent 的记忆关联到其中提到的函数、类和文件�
 - **一份审查清单。**
   [`namespace.validate`](https://github.com/ClickHouse/loom/blob/main/docs/reference/operations/namespace.md#namespacevalidate) 会列出代码已变化、无法再次找到或已经消失的记忆，控制台则显示每条记忆的关联及其状态。
 
-![控制台中一条记忆的详情：其关联的代码，其中一个定义是最新的，另一个自某次提交后已发生变化](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
+![记忆详情：关联到 billing::fetch_page 的教训，因为该函数已变化而被标出](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
 
 <a id="start"></a>
 
