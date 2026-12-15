@@ -311,8 +311,12 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     sessions = None if agent_mode() else _sessions()
     args.server_url = server = _server(url, sessions)
     found = _given_token(token, None) or _named_file_token(None)
+    signed = None
     if found is None and sessions is not None:
-        found = _session_token(sessions, server)
+        found = signed = _session_token(sessions, server)
+    # What a printed command of the SDK names (`sdk_words`): the profile this run read
+    # from `LOOM_PROFILE`, when its session signs the call.
+    args.profile_signed = os.environ.get("LOOM_PROFILE", "").strip() if signed else ""
     return found or _saved_token(None, None)
 
 
@@ -538,8 +542,8 @@ def print_notes(*answers: object) -> None:
 # command of this package, and the shell it is run in need not hold a variable its run
 # was given. So a printed one is left without a server only where it resolves, from the
 # stored sessions and the default alone, the server its run reached; any other run's
-# line names the server, or the profile whose session the run reached through
-# `LOOM_PROFILE` (`sdk_words`, `login_words`). A token is never printed, and a
+# line names the server, or the profile it read from `LOOM_PROFILE` when that profile's
+# session signed the run (`sdk_words`, `login_words`). A token is never printed, and a
 # printed command resolves its token as any run does: none carries `--token` but a
 # `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. The rules are
 # `loom.cli_output`'s, and the address rule `loom._address`'s, written here because
@@ -707,11 +711,10 @@ def _reached(args: object, *, session: bool) -> str | None:
 
 
 def _profile_read(args: object) -> str:
-    """The profile a run given neither `--server-url` nor `--profile` read from
-    `LOOM_PROFILE`. '' for none, for an agent, which reads no stored session, and for
-    arguments `connect` never resolved."""
-    given = getattr(args, "server_url_given", None) or getattr(args, "profile", None)
-    if not hasattr(args, "server_url_given") or given or agent_mode():
+    """The profile a run given no `--profile` read from `LOOM_PROFILE`. '' for none, for
+    an agent, which reads no stored session, and for arguments `connect` never
+    resolved."""
+    if not hasattr(args, "server_url_given") or getattr(args, "profile", None) or agent_mode():
         return ""
     return os.environ.get("LOOM_PROFILE", "").strip()
 
@@ -719,18 +722,16 @@ def _profile_read(args: object) -> str:
 def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) -> list[str]:
     """`session_words` for a printed `loom call` or `loom proposals`. A run given
     `--profile` names the profile, whose session names its server, and so does a run
-    that reached the session of the profile it read from `LOOM_PROFILE`. Any other run
-    given no `--server-url` names the server `connect` resolved, unless that command,
-    given no `--server`, resolves the same one from the default profile's stored session
-    or the default: it reads neither the config file nor the `.env` file, and its shell
-    need not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
+    signed by the session of the profile it read from `LOOM_PROFILE` (`connect` keeps
+    the name), beside the `--server-url` it was given. Any other run given no
+    `--server-url` names the server `connect` resolved, unless that command, given no
+    `--server`, resolves the same one from the default profile's stored session or the
+    default: it reads neither the config file nor the `.env` file, and its shell need
+    not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
-    profile = _profile_read(args)
-    reached = str(getattr(args, "server_url", None) or "").rstrip("/")
-    if profile and _stored_server(profile) == reached:
-        return _words(args, options, profile=profile)
-    return _words(args, options, _reached(args, session=True))
+    profile = str(getattr(args, "profile_signed", None) or "")
+    return _words(args, options, None if profile else _reached(args, session=True), profile)
 
 
 def login_words(args: object) -> list[str]:
@@ -738,8 +739,8 @@ def login_words(args: object) -> list[str]:
     `--org`. A run given no `--server-url` also names the server `connect` resolved,
     unless it is the default and the run read no `LOOM_BASE_URL`: `loom login` given no
     `--server` reads that variable of its shell and the default, and no stored session,
-    config file or `.env` file. A run that read its profile from `LOOM_PROFILE` names
-    it, so the session is stored where the run reads one."""
+    config file or `.env` file. A run given no `--profile` that read its profile from
+    `LOOM_PROFILE` names it, so the session is stored where the run reads one."""
     return _words(args, SDK_SERVER_OPTIONS, _reached(args, session=False), _profile_read(args))
 
 

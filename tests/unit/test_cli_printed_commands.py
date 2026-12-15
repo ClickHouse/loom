@@ -426,6 +426,15 @@ _STATES: dict[str, dict[str, Any]] = {
         "call": ["--server", f"{_FLAG}/"],
         "login": ["--server", f"{_FLAG}/"],
     },
+    # The session of the profile the run read signs the call at the flag's server.
+    "flag and LOOM_PROFILE": {
+        "argv": ["--server-url", f"{_FLAG}/"],
+        "env": {"LOOM_PROFILE": "work"},
+        "sessions": {"work": (_FLAG, "W1")},
+        "reached": _FLAG,
+        "call": ["--server", f"{_FLAG}/", "--profile", "work"],
+        "login": ["--server", f"{_FLAG}/", "--profile", "work"],
+    },
     "LOOM_BASE_URL": {
         "env": {"LOOM_BASE_URL": _ENV},
         "sessions": _PERSON,
@@ -477,6 +486,14 @@ _STATES: dict[str, dict[str, Any]] = {
         "reached": _CONFIG,
         "call": ["--server", _CONFIG],
         "login": ["--server", _CONFIG, "--profile", "work"],
+    },
+    # `LOOM_API_KEY` signs the call ahead of the session, whose server the run reaches.
+    "LOOM_PROFILE and LOOM_API_KEY": {
+        "env": {"LOOM_PROFILE": "work", "LOOM_API_KEY": "K1"},
+        "sessions": _WORK,
+        "reached": _SESSION,
+        "call": ["--server", _SESSION],
+        "login": ["--server", _SESSION, "--profile", "work"],
     },
     "LOOM_BASE_URL and LOOM_PROFILE": {
         "env": {"LOOM_BASE_URL": f"{_ENV}/", "LOOM_PROFILE": "work"},
@@ -674,8 +691,9 @@ def test_a_printed_sdk_command_reaches_the_server_its_run_reached(
     """Fails when a `loom call` or `loom proposals` line, run by the SDK's own command
     as printed, in the shell of its run or in one that holds neither `LOOM_BASE_URL` nor
     `LOOM_PROFILE`, sends a request to another server than that run reached, or signs it
-    with another token than that run resolved: its session's, the token file's, none, or
-    for an agent the one its workload token is exchanged for at that server."""
+    with another token than that run resolved: its session's, `LOOM_API_KEY`, the token
+    file's, none, or for an agent the one its workload token is exchanged for at that
+    server."""
     args = _run(_STATES[state], home, monkeypatch)
     token, source = _client.connect(args)
     token = _EXCHANGED if source == _client.AGENT_SOURCE else token
@@ -720,9 +738,10 @@ def test_the_words_a_printed_sdk_command_carries_in_each_state(
     """Fails when a printed `loom call` or `loom login` carries other words than its
     row: the flag's address as given; `--server` for a run that read `LOOM_BASE_URL`,
     the config file or, as an agent, any server but the one the default profile signed
-    in to; `--profile` for a run that reached the session of its `LOOM_PROFILE`; and no
-    server for a run that reached the default profile's session, or the default address
-    with no session stored. Fails too for arguments `connect` never resolved."""
+    in to; `--profile` for a run signed by the session of its `LOOM_PROFILE`, beside the
+    flag's address when it was given one, and not for a run `LOOM_API_KEY` signed; and
+    no server for a run that reached the default profile's session, or the default
+    address with no session stored. Fails too for arguments `connect` never resolved."""
     args = _run(_STATES[state], home, monkeypatch)
     call, login = _STATES[state]["call"], _STATES[state]["login"]
     assert _client.sdk_words(args) == ["--org", "acme", *call]

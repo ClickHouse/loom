@@ -97,10 +97,12 @@ Commands fall into three kinds:
     and reached `http://localhost:7777`, since `loom login` reads no stored session. The
     line of any other such run names, as `--server`, the server the run reached: these
     commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
-    run in need not hold a variable the run was given. A run that reached the session of
-    the profile it read from `LOOM_PROFILE` names that profile instead, as `--profile`, on
-    a `loom call` or `loom proposals` line, and a `loom login` line names the profile the
-    run read from `LOOM_PROFILE` beside the server. Such a
+    run in need not hold a variable the run was given. A run given no `--profile` that
+    signed its call with the session of the profile it read from `LOOM_PROFILE` names that
+    profile, as `--profile`, on a `loom call` or `loom proposals` line: in place of the
+    server when it was given no `--server-url`, and beside the address when it was given
+    one. A `loom login` line of a run given no `--profile` names the profile the run read
+    from `LOOM_PROFILE` beside the server. Such a
     command never carries `--token`: it resolves its token as any run does. Every line
     that names the server shows the address without any `user:password@`, query or
     fragment, and as `<server-url>` when it cannot be shown without one. An undo line
