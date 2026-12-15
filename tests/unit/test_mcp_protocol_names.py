@@ -232,7 +232,16 @@ def test_an_answer_made_before_dispatch_carries_the_transports_id(
         (["canary"], 7),
         ({"canary": 1}, 7),
     ],
-    ids=["lone-surrogate", "long-string", "long-integer", "null", "boolean", "fraction", "a", "o"],
+    ids=[
+        "lone-surrogate",
+        "long-string",
+        "long-integer",
+        "null",
+        "boolean",
+        "fraction",
+        "array",
+        "object",
+    ],
 )
 def test_a_batchs_first_string_or_integer_id_decides_the_id_before_dispatch(
     first: Any, echoed: Any
@@ -605,7 +614,17 @@ def test_a_name_that_can_be_listed_is_shown_whole(name: str) -> None:
 @pytest.mark.parametrize(
     "name",
     ["x" * 2045, "文" * 228, "/" * 700, _LONE, "", None, ["tools/call"], {"a": 1}, 5],
-    ids=["past", "past-three-byte", "uri", "lone-surrogate", "empty", "none", "list", "dict", "n"],
+    ids=[
+        "past",
+        "past-three-byte",
+        "uri",
+        "lone-surrogate",
+        "empty",
+        "none",
+        "list",
+        "dict",
+        "number",
+    ],
 )
 def test_a_name_that_cannot_be_listed_is_not_shown(name: Any) -> None:
     assert shown_name(name) is None
