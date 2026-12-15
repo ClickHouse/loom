@@ -203,6 +203,60 @@ def test_convert_document_maps_symbols_roles_and_kinds():
     assert infos[user].display_name == "User"
 
 
+@pytest.mark.parametrize(
+    ("uri", "path"),
+    [
+        ("src/my%20sources/A.scala", "src/my sources/A.scala"),
+        ("src/caf%C3%A9/Prix%E2%82%AC.scala", "src/café/Prix€.scala"),
+        ("src/50%25/A.scala", "src/50%/A.scala"),
+        ("src/main/scala/A.scala", "src/main/scala/A.scala"),
+    ],
+)
+def test_a_document_path_is_its_uri_decoded(uri: str, path: str):
+    """The Scala plugin writes a document's uri percent-escaped; the index names the
+    file as the tree does, which the change lists and the stored rows match."""
+    out = c.convert_document(_document(_semanticdb(), uri), _PKG, _VER)
+    assert out.relative_path == path
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "",
+        "/src/A.scala",
+        "%2Fsrc/A.scala",
+        "../A.scala",
+        "src/%2E%2E/A.scala",
+        "src/./A.scala",
+        "src//A.scala",
+        "src/",
+        "src/a%00b.scala",
+        "src/%FF.scala",
+    ],
+)
+def test_a_document_whose_uri_names_no_file_under_the_root_is_refused(uri: str):
+    """Rows under a name no tracked file has would never be re-emitted or retired,
+    and the file the document stood for would keep its old rows."""
+    with pytest.raises(ValueError, match="not a relative path"):
+        c.convert_document(_document(_semanticdb(), uri), _PKG, _VER)
+
+
+def test_the_cli_names_the_payload_whose_uri_is_refused(tmp_path, capsys):
+    pb = _semanticdb()
+    sem_dir = tmp_path / "META-INF" / "semanticdb"
+    sem_dir.mkdir(parents=True)
+    wrapper = pb.TextDocuments()
+    wrapper.documents.append(_document(pb, "../escape/A.scala"))
+    (sem_dir / "A.scala.semanticdb").write_bytes(wrapper.SerializeToString())
+    out = tmp_path / "index.scip"
+    rc = c.main(
+        ["--sourceroot", str(tmp_path), "--semanticdb-dir", str(sem_dir), "--out", str(out)]
+    )
+    assert rc == 1
+    assert "A.scala.semanticdb" in capsys.readouterr().err.splitlines()[-1]
+    assert not out.exists()
+
+
 def test_convert_document_writes_a_four_number_range_for_two_lines():
     pb = _semanticdb()
     doc = _document(pb)

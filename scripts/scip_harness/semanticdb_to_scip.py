@@ -20,6 +20,7 @@ import argparse
 import os
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 _VENDOR = Path(__file__).resolve().parent / "vendor"
@@ -221,6 +222,23 @@ _KIND_MAP = {
 }
 
 
+def document_path(uri: str) -> str:
+    """A SemanticDB document's path under its source root: the uri the Scala plugin
+    writes percent-escaped (`src/my%20sources/A.scala`), decoded, so the index names
+    the file as the tree does and the change lists and stored rows match it. A uri
+    that decodes to no relative path under the root (empty, absolute, an empty, `.`
+    or `..` segment, a NUL, bytes that are not UTF-8) raises ValueError: rows under a
+    name no tracked file has would never be re-emitted or retired."""
+    try:
+        path = urllib.parse.unquote(uri, errors="strict")
+    except UnicodeDecodeError:
+        path = ""
+    segments = path.split("/")
+    if not path or path.startswith("/") or "\0" in path or {"", ".", ".."} & set(segments):
+        raise ValueError(f"document uri {uri!r} is not a relative path under the source root")
+    return path
+
+
 def convert_document(doc, package_name: str, package_version: str):
     """One TextDocument → one SCIP Document. The Scala plugin emits Scala
     documents only; a document of another language (a metacp payload) has
@@ -229,7 +247,7 @@ def convert_document(doc, package_name: str, package_version: str):
     if doc.language != semanticdb_pb2.Language.SCALA:
         return out
     out.language = "Scala"
-    out.relative_path = doc.uri
+    out.relative_path = document_path(doc.uri)
 
     kind_by_symbol: dict[str, int] = {}
     display_by_symbol: dict[str, str] = {}
@@ -287,7 +305,10 @@ def convert_directory(
             wrapper = semanticdb_pb2.TextDocuments()
             wrapper.ParseFromString((Path(root) / fn).read_bytes())
             for doc in wrapper.documents:
-                converted = convert_document(doc, package_name, package_version)
+                try:
+                    converted = convert_document(doc, package_name, package_version)
+                except ValueError as e:
+                    raise ValueError(f"{Path(root) / fn}: {e}") from e
                 if converted.occurrences:
                     index.documents.append(converted)
     return index
@@ -358,13 +379,18 @@ def main(argv: list[str] | None = None) -> int:
             doc.relative_path = prefix + doc.relative_path
         append_documents(index, other)
     if a.semanticdb_dir:
-        produced = convert_directory(
-            a.sourceroot,
-            a.semanticdb_dir,
-            a.package_name,
-            a.package_version,
-            exclude={str(Path(f).resolve()) for f in a.exclude},
-        )
+        try:
+            produced = convert_directory(
+                a.sourceroot,
+                a.semanticdb_dir,
+                a.package_name,
+                a.package_version,
+                exclude={str(Path(f).resolve()) for f in a.exclude},
+            )
+        except ValueError as e:
+            # the harness fails the module on it, naming this line: nothing uploads
+            print(f"semanticdb_to_scip: {e}", file=sys.stderr)
+            return 1
         for doc in produced.documents:
             doc.relative_path = prefix + doc.relative_path
         append_documents(index, produced)
