@@ -933,19 +933,21 @@ async def test_a_file_the_heal_cannot_index_leaves_none_of_the_bases_payload(
 
 
 class _StoppedAfterTheErrorRow(Exception):
-    """A call that died between the ingest's error row and the tombstone it owes."""
+    """A call that died between the ingest's error row and the retire it owes."""
 
 
 async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no_payload(
     env, monkeypatch
 ) -> None:
-    """The batch retires a failed file's copied payload in the call that wrote the error.
-    A call that stops between the two leaves the row above the copy's mark naming the
-    head and the chunks still the copy's, and the resume does not heal the file again:
-    the error row makes the reconcile read it as current. The rows say what is owed, so
-    the resume settles it before its first batch — chunks, symbols and a manifest row
-    that keeps the error over the target's blob."""
-    from server.code.app.index import ingest, ingest_chunks, seed
+    """The batch retires a failed file's copied payload in the call that wrote the error:
+    the chunk rows of every model first (`seed_retire_chunks`), then the symbols and the
+    graph (`ingest.tombstone_file`). A call that stops before the retire leaves the row
+    above the copy's mark naming the head and the chunks and symbols still the copy's,
+    and the resume does not heal the file again: the error row makes the reconcile read
+    it as current. The rows say what is owed, so the resume settles it before its first
+    batch — chunks, symbols and a manifest row that keeps the error over the target's
+    blob."""
+    from server.code.app.index import ingest_chunks, seed
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.core.ch import get_client
 
@@ -956,7 +958,8 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
     feat_sha = _commit(work, _BRANCH, gone=("src/old.py",))
     await _build_full(repo, base, main_sha)
 
-    real_chunks, real_tombstone = ingest_chunks._chunks_for, ingest.tombstone_file
+    real_chunks = ingest_chunks._chunks_for
+    real_retire = type(repo).seed_retire_chunks
     stopped: list[str] = []
 
     def _chunks_for(*args: Any, **kwargs: Any) -> Any:
@@ -964,14 +967,15 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
             raise RuntimeError("a table this deep overflows the chunker")
         return real_chunks(*args, **kwargs)
 
-    async def _tombstone_once(*args: Any, **kwargs: Any) -> Any:
-        if kwargs.get("keep_row") and not stopped:
-            stopped.append(str(kwargs.get("path")))
+    async def _retire_once(self_: Any, org: str, ns: str, paths: list[str], **kwargs: Any) -> Any:
+        # The heal's pre-pass retire is bounded by the copy mark; `_retire_payload`'s is not.
+        if kwargs.get("max_version") is None and not stopped:
+            stopped.extend(paths)
             raise _StoppedAfterTheErrorRow("the call died before the retire")
-        return await real_tombstone(*args, **kwargs)
+        return await real_retire(self_, org, ns, paths, **kwargs)
 
     monkeypatch.setattr(ingest_chunks, "_chunks_for", _chunks_for)
-    monkeypatch.setattr(ingest, "tombstone_file", _tombstone_once)
+    monkeypatch.setattr(type(repo), "seed_retire_chunks", _retire_once)
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, feat_sha):
         with pytest.raises(_StoppedAfterTheErrorRow):
@@ -983,7 +987,7 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
     assert await _rows(ch, "code_symbols", seeded, "path", "AND path = 'src/changed.py'")
 
     # The resume is a later call: the retire is owed by the rows, not by the call that died.
-    monkeypatch.setattr(ingest, "tombstone_file", real_tombstone)
+    monkeypatch.setattr(type(repo), "seed_retire_chunks", real_retire)
     with git_text_source(seeded.git_dir, feat_sha):
         step = await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
     assert step is not None and step["stage"] != "indexing", "the branch is built"
