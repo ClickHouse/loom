@@ -2,8 +2,8 @@
 there. The merged pull requests that touched a file, a folder or a symbol's definition
 files after the caller's position (or a date, a commit or a `next_since` token), oldest
 first and grouped by module, each with its stored review brief's headline and most
-called changed definitions, the runs the caller reads linked to it, its decisions and a
-summary of those runs' checks.
+called changed definitions, the runs linked to it that the caller reads or sees as
+presence, its decisions and a summary of those runs' checks.
 
 A position is a read receipt (`server.memory.app.read_receipts.note_catch_up`), written
 only when the call asks with `remember`; a read moves nothing. The list starts after the

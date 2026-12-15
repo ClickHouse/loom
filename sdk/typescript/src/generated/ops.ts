@@ -929,7 +929,7 @@ export interface LinkedRun {
   run_id: string;
   namespace: string;
   pr_number?: number;
-  agent?: string;
+  agent?: string | null;
   client?: string;
   started_by?: string;
   started_at?: string;

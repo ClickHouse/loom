@@ -4,9 +4,9 @@ mirror and PR ledger rows merged over the last weeks, read by two people.
 A first catch-up lists the last 30 days by module, oldest first, with only the files
 inside the area, and keeps nothing. A folder read since a date lists what a direct read
 of the ledger lists, each pull request with its stored brief's headline, its decisions,
-the run linked to it with that run's checks and decision. With `remember` the newest
-pull request listed
-becomes the reader's position, and the next read lists only what merged after it, while
+the run linked to it with that run's checks and decision; the repository's maintainer,
+who does not read the run's namespace, gets the run's presence and checks alone. With
+`remember` the newest pull request listed becomes the reader's position, and the next read lists only what merged after it, while
 another person still reads the whole window. A list longer than `limit` pages by its
 `next_since` token without losing a pull request merged in the same second as the last
 one listed. A position is erased with the reader's other receipts. A caller who cannot
@@ -86,8 +86,9 @@ def _mirror(tmp_path: Path) -> tuple[Path, str]:
 
 
 @contextlib.contextmanager
-def _reader(org: str, subject: str, *namespaces: str) -> Iterator[None]:
-    """In-process calls in this block act as `subject`, a viewer of `namespaces`."""
+def _reader(org: str, subject: str, *namespaces: str, admin: bool = False) -> Iterator[None]:
+    """In-process calls in this block act as `subject`, a viewer of `namespaces`, or their
+    admin with `admin`."""
     from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -98,7 +99,7 @@ def _reader(org: str, subject: str, *namespaces: str) -> Iterator[None]:
             subject=subject,
             org=org,
             namespaces=namespaces,
-            roles=(Role.VIEWER,),
+            roles=(Role.ADMIN if admin else Role.VIEWER,),
             is_service_account=False,
         )
     )
@@ -241,6 +242,7 @@ async def linked(area: dict[str, Any]) -> dict[str, Any]:
             goal=f"Total invoices in Decimal {nonce}",
             repo=REMOTE,
             branch="change/2",
+            presence="on",
         )
     )
     await handle_decision_record(
@@ -273,7 +275,7 @@ async def _catch_up(w: dict[str, Any], subject: str = ALICE, **kw: Any) -> Any:
     from server.code.app.catch_up import handle_code_catch_up
 
     namespaces = kw.pop("namespaces", (w["trunk"],))
-    with _reader(w["org"], subject, *namespaces):
+    with _reader(w["org"], subject, *namespaces, admin=kw.pop("admin", False)):
         return await handle_code_catch_up(
             CodeCatchUpInput(org=w["org"], repo="acme/catchup", **{"prefix": "src/", **kw})
         )
@@ -378,6 +380,22 @@ async def test_a_folder_since_a_date_lists_the_ledger_with_briefs_decisions_and_
     alone = await _catch_up(w, since=since.isoformat())
     assert _listed(alone) == _listed(out) and alone.groups[0].prs[0].runs == []
     assert w["nonce"] not in str(alone.model_dump(mode="json"))
+    # its maintainer gets the run's presence and its checks, not its goal or decisions
+    from server.tasks.domain.run_visibility import LINKED_PRESENCE_KEYS
+
+    kept = await _catch_up(w, since=since.isoformat(), admin=True)
+    assert _listed(kept) == _listed(out)
+    two = kept.groups[0].prs[0]
+    [run] = two.runs
+    shown = run.model_dump(mode="json")
+    assert (shown["run_id"], shown["presence_only"]) == (w["run_id"], True)
+    assert set(shown) <= LINKED_PRESENCE_KEYS and "goal" not in shown
+    assert two.checks.model_dump() == {"passed": 1, "failed": 0, "names": ["pytest"]}
+    assert two.decisions and all(d.via == "path" for d in two.decisions)
+    # The nonce is in the run's id and namespace too: its texts are what must not show.
+    wire = str(kept.model_dump(mode="json"))
+    for text in ("Total invoices", "How totals add up", "Sum in Decimal", "pytest tests/"):
+        assert text not in wire, text
 
 
 @pytest.mark.asyncio

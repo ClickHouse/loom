@@ -6045,6 +6045,16 @@ full stop covers it.
      Nothing new is stored, so a rollback leaves nothing behind and no erasure is affected.
      The mixed-version gate does not check this rule.
 
+313. **Linked-run presence is served by N only** (`code.why`, `code.history`,
+     `code.review_brief`, `code.catch_up`, `run.active` with `pr_number`; no migration):
+     N-1 lists a linked run only to a reader of its namespace, so a maintainer who reads
+     an answer from N-1 sees no run with `presence_only` true, and the same `code.why`
+     answer reads `no_readable_run`. N lists such a run with its presence fields alone and
+     omits `agent` from it, which a client that reads `agent` sees as absent. Both builds
+     read the same link rows, and N reads no column N-1 does not write. Nothing is
+     written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

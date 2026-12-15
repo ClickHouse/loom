@@ -289,8 +289,8 @@ class LinkedRun(BaseModel):
     namespace: str
     # The pull request it is linked to; 0 for a push straight to the trunk.
     pr_number: int = 0
-    # The run's agent.
-    agent: str = ""
+    # The run's agent; on a run the caller reads.
+    agent: str | None = None
     # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
     client: str = ""
     # The run's person: the principal whose run it is.
@@ -299,19 +299,22 @@ class LinkedRun(BaseModel):
     started_at: str = ""
     # The run's status: `active`, `completed`, `failed` or `cancelled`.
     outcome: str = ""
-    # True when the caller sees only the run's presence, not the run.
+    # True when the run is in a namespace you do not read and only its presence is shown:
+    # its id, namespace, client, person, start, outcome, link, checks (name, latest result,
+    # streak) and requirement ids with their coverage, never its agent, goal, summary,
+    # requirement text or decisions.
     presence_only: bool = False
     # How the run is linked: `explicit`, `trailer`, `sha`, `branch` or `direct`.
     link_source: str = ""
-    # The run's goal, its first 200 characters.
+    # The run's goal, its first 200 characters; on a run the caller reads.
     goal: str | None = None
-    # What the run did and dropped.
+    # What the run did and dropped; on a run the caller reads.
     summary: RunSummary | None = None
     # The run's requirements with their coverage.
     requirements: list[LinkedRequirement] | None = None
     # One entry per check name the run reported.
     checks: list[CheckSummaryView] | None = None
-    # The decisions recorded under the run's id, newest first.
+    # The decisions recorded under the run's id, newest first; on a run the caller reads.
     decisions: list[DecisionRow] | None = None
 
 
@@ -1142,8 +1145,9 @@ class RunActiveInput(BaseModel):
     # Only the runs working on this task; "" is no filter.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS)
     # Only the runs linked to this pull request of the one repository `repos` names, open
-    # or merged, from every namespace the caller reads, whichever `namespaces` names; 0 is
-    # no filter. With a number, `repos` holds exactly one entry (422 `ONE_REPO_REQUIRED`).
+    # or merged, from every namespace the caller reads, whichever `namespaces` names (a
+    # maintainer sees the others' presence); 0 is no filter. With a number, `repos` holds
+    # exactly one entry (422 `ONE_REPO_REQUIRED`).
     pr_number: int = Field(default=0, ge=0, le=PR_NUMBER_MAX)
     # Also list the runs closed in this many seconds; 0 lists active runs only. Above
     # 86,400 (a day) it needs `task_id` or `pr_number`.

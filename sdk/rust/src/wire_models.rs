@@ -13271,7 +13271,7 @@ pub struct LinkedRun {
     #[serde(default = "default_linked_run_pr_number")]
     pub pr_number: Integer,
     #[serde(default = "default_linked_run_agent")]
-    pub agent: String,
+    pub agent: Option<String>,
     #[serde(default = "default_linked_run_client")]
     pub client: String,
     #[serde(default = "default_linked_run_started_by")]
@@ -96596,8 +96596,8 @@ fn default_catch_up_pr_callers_changed() -> Vec<CatchUpCaller> {
 fn default_linked_run_pr_number() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_linked_run_agent() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_linked_run_agent() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_linked_run_client() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -4,20 +4,21 @@ and, by repository, the presence of the active runs of other namespaces.
 
 One read of `loom.run_state` by the namespaces' key prefix answers the candidate rows,
 newest activity first. With `pr_number`, the candidates are instead the runs linked to
-that pull request (`run_links.for_prs`) in every namespace the caller reads, and their
-live-state rows are read by run. With `repos` or `my_repos`, a second read answers the
-active runs of every other namespace in those repositories whose person chose presence,
-for each repository the caller maintains (or reads, under
-`LOOM_RUN_PRESENCE_SCOPE=readers`); each is tiered as soon as it is read
+that pull request (`run_links.for_prs`), each tiered by the presence its link carries, as
+a code answer tiers a linked run, and their live-state rows are read by run. With `repos`
+or `my_repos`, a second read answers the active runs of every other namespace in those
+repositories whose person chose presence, for each repository the caller maintains (or
+reads, under `LOOM_RUN_PRESENCE_SCOPE=readers`); each is tiered as soon as it is read
 (`run_visibility`), and of one the caller does not read only its presence facts are kept.
 The two reads run side by side unless `my_repos` takes the repositories from the first; a
-call with `pr_number` or `task_id` reads no presence and asks no grant for it. The scope
-is read once per call, so its tiers and its `presence_scope` agree. Sliced reads follow,
-side by side: `agent_runs` gives each run's status (the truth for open or closed, which a
-build that predates live state writes alone), start, goal and working directory, a run
-shown as presence read apart with no free text (`PRESENCE_HEAD_COLUMNS`), `run_checks`
-the check summaries that the state and the row show, and `loom.tasks` the open questions
-of the runs and the tasks their rows name that wait on a person (`run_waits`). With
+call with `task_id` reads no presence and asks no grant for it, and one with `pr_number`
+the presence of no run but those linked to its pull request. The scope is read once per
+call, so its tiers and its `presence_scope` agree. Sliced reads follow, side by side:
+`agent_runs` gives each run's status (the truth for open or closed, which a build that
+predates live state writes alone), start, goal and working directory, a run shown as
+presence read apart with no free text (`PRESENCE_HEAD_COLUMNS`), `run_checks` the check
+summaries that the state and the row show, and `loom.tasks` the open questions of the
+runs and the tasks their rows name that wait on a person (`run_waits`). With
 `with_intents`, the listed runs' intents and overlaps (`run_board`). No statement reads
 `loom.agent_events`.
 """
@@ -50,7 +51,7 @@ from server.tasks.api.models_run import (
     RunActiveInput,
     RunActiveOutput,
 )
-from server.tasks.app import linked_runs, repo_ref, run_board, run_visibility
+from server.tasks.app import repo_ref, run_board, run_visibility
 from server.tasks.app.run_progress import WAIT_KEYS, RunWaits, run_waits, state_facts
 from server.tasks.app.run_visibility import NO_REACH, RepoReach
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
@@ -65,6 +66,7 @@ from server.tasks.domain.run_states import (
     Waits,
     check_summaries,
     check_summary_views,
+    known_presence,
     oldest_question,
     state_of,
 )
@@ -109,8 +111,9 @@ class _Plan:
 
 
 class _Found(NamedTuple):
-    """The runs of other namespaces a presence read keeps, each with its tier, and
-    whether the read was cut."""
+    """The runs a read by repository keeps (the runs of other namespaces a presence read
+    finds, or the runs linked to a pull request), each with its tier, and whether the
+    read was cut."""
 
     rows: list[RunStateRow]
     tiers: dict[Pair, Tier]
@@ -214,10 +217,8 @@ async def _plan(input: RunActiveInput) -> _Plan:
 
 
 async def _rows(input: RunActiveInput, plan: _Plan) -> tuple[list[RunStateRow], bool]:
-    """The candidate live-state rows, newest activity first, and whether more matched
-    than one call reads."""
-    if input.pr_number:
-        return await _linked_rows(input, plan), False
+    """The namespaces' candidate live-state rows, newest activity first, and whether more
+    matched than one call reads."""
     rows = await state_store.namespace_states(
         get_client(),
         input.org,
@@ -231,15 +232,18 @@ async def _rows(input: RunActiveInput, plan: _Plan) -> tuple[list[RunStateRow], 
     return rows[: state_store.FLEET_ROWS], len(rows) > state_store.FLEET_ROWS
 
 
-async def _linked_rows(input: RunActiveInput, plan: _Plan) -> list[RunStateRow]:
+async def _linked_rows(input: RunActiveInput, plan: _Plan, scope: PresenceScope) -> _Found:
     """The live-state rows of the runs linked to pull request `pr_number` of the call's
-    one repository, in every namespace the caller reads, read by run whatever their
-    status; a run whose row has expired is built from its links (`_from_links`). The
-    task, client and actor filters apply as the fleet read binds them. A run in a
-    namespace the caller may not read is left out and not counted. Of a repository whose
-    code namespace the caller may not read, only the runs that named the pull request
-    themselves are linked to it: the resolver links the others from that repository's PR
-    history, which would tell the caller its pull requests, as `run.get` keeps from it."""
+    one repository, each tiered under `scope` in that repository by the presence its link
+    carries, read by run whatever their status; a run whose row has expired is built from
+    its links (`_from_links`). The task, client and actor filters apply as the fleet read
+    binds them. A run in a namespace the caller reads is kept whole, and one it sees as
+    presence keeps its `PRESENCE_STATE_COLUMNS` alone, its `WAIT_KEYS` kept apart for the
+    waits read, unless the call filters by `task_id`, which presence does not show; any
+    other run is left out and not counted. Of a repository whose code namespace the
+    caller may not read, only the runs that named the pull request themselves are linked
+    to it: the resolver links the others from that repository's PR history, which would
+    tell the caller its pull requests, as `run.get` keeps from it."""
     org, repo = input.org, plan.pr_repo
     links, code_ns = await asyncio.gather(
         run_links.for_prs(org, repo.repo_id, [input.pr_number]),
@@ -247,14 +251,33 @@ async def _linked_rows(input: RunActiveInput, plan: _Plan) -> list[RunStateRow]:
     )
     if not code_ns:
         links = [link for link in links if link["link_source"] == "explicit"]
-    readable = await linked_runs.readable_of(org, (str(link["namespace"]) for link in links))
-    linked = {_pair(link): link for link in links if link["namespace"] in readable}
+    tiers = await run_visibility.tiers(
+        org,
+        (
+            run_visibility.TierInput(
+                str(link["namespace"]),
+                str(link["run_id"]),
+                repo.repo_id,
+                known_presence(link.get("link_presence")),
+            )
+            for link in links
+        ),
+        scope=scope,
+    )
+    listed = (Tier.FULL,) if input.task_id else _LISTED
+    linked = {_pair(link): link for link in links if tiers[_pair(link)] in listed}
     if not linked:
-        return []
+        return _Found([], {}, False, [])
     states = await state_store.states_of(get_client(), org, list(linked))
     stored = {_pair(row): row for row in states}
     rows = [stored.get(pair) or _from_links(link, repo) for pair, link in linked.items()]
-    return [row for row in rows if _passes_filters(row, input, plan)]
+    kept = [row for row in rows if _passes_filters(row, input, plan)]
+    return _Found(
+        rows=[row if tiers[_pair(row)] is Tier.FULL else _presence_facts(row) for row in kept],
+        tiers={_pair(row): tiers[_pair(row)] for row in kept},
+        truncated=False,
+        waited=[row if tiers[_pair(row)] is Tier.FULL else _only(row, WAIT_KEYS) for row in kept],
+    )
 
 
 def _from_links(link: Mapping[str, Any], repo: RepoRef) -> RunStateRow:
@@ -285,11 +308,16 @@ async def _candidates(
     input: RunActiveInput, plan: _Plan, scope: PresenceScope
 ) -> tuple[list[RunStateRow], bool, _Presence]:
     """The namespaces' rows, whether more matched than one call reads, and the presence
-    read. The presence read needs the rows only for `my_repos`, and a call with
-    `pr_number` reads none; otherwise the namespace read runs beside it as a task, while
-    the presence read runs in the request's own context, which keeps the grant verdicts
-    and the budget shape it notes."""
-    if input.my_repos or input.pr_number:
+    read. A call with `pr_number` reads instead the runs linked to the pull request,
+    answered as what its presence read found, and the presence of no other run. The
+    presence read needs the rows only for `my_repos`; otherwise the namespace read runs
+    beside it as a task, while the presence read runs in the request's own context, which
+    keeps the grant verdicts and the budget shape it notes."""
+    if input.pr_number:
+        linked = await _linked_rows(input, plan, scope)
+        presence = await _presence(input, plan, [], scope, read=False)
+        return [], False, _Presence(read=presence.read, found=linked)
+    if input.my_repos:
         rows, truncated = await _rows(input, plan)
         return rows, truncated, await _presence(input, plan, rows, scope, read=True)
     namespace_read = asyncio.create_task(_rows(input, plan))
