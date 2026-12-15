@@ -60,6 +60,8 @@ from server.code.domain.extract.java_annotations import (
     TypeScope,
     annotations_of,
     body_members,
+    counts,
+    element_strings,
     imports_any,
     modifier_keywords,
     named_values,
@@ -314,16 +316,11 @@ class _JavaRoutes:
                     self.roots += [(m, scope) for m in _roots(node, self.source)]
             stack.extend((kid, scope, read) for kid in reversed(body_members(node)))
 
-    def _counts(self, annotation: Annotation, framework: tuple[str, ...]) -> bool:
-        """Whether an annotation is the framework's: imported, or written with its package."""
-        if annotation.written == annotation.name:
-            return self.imported[framework]
-        return annotation.written.startswith(tuple(p + "." for p in framework))
-
     def _own(
         self, anns: list[Annotation], name: str, framework: tuple[str, ...]
     ) -> Annotation | None:
-        return next((a for a in anns if a.name == name and self._counts(a, framework)), None)
+        imported = self.imported[framework]
+        return next((a for a in anns if a.name == name and counts(a, framework, imported)), None)
 
     def _controllers(self, decl: Any, scope: TypeScope) -> list[_Controller]:
         """The frameworks that read the methods of a concrete, non-generic class: each one
@@ -354,7 +351,7 @@ class _JavaRoutes:
         (None for a Spring class without one)."""
         keys, default = _PREFIXES[framework]
         found = (
-            _element_strings(mapping, keys, self.source, scope, header=True)
+            element_strings(mapping, keys, self.source, scope, header=True)
             if mapping is not None
             else []
         ) or default
@@ -366,73 +363,66 @@ class _JavaRoutes:
         return _Controller(
             framework=framework,
             scope=scope,
-            prefixes=[] if None in found else _tidy(found, framework),
+            prefixes=[] if None in found else tidy(found, framework),
             verbs=verbs,
         )
 
     def _method(self, decl: Any, controller: _Controller) -> None:
         framework, source = controller.framework, self.source
-        anns = [a for a in annotations_of(decl, source) if self._counts(a, framework)]
-        if framework == SPRING_WEB:
-            for a in anns:
-                if a.name in _SPRING_VERBS:
-                    verbs = [_SPRING_VERBS[a.name]]
-                elif a.name == "RequestMapping":
-                    verbs = names(a.elements["method"], source) if "method" in a.elements else []
-                else:
-                    continue
+        imported = self.imported[framework]
+        anns = [a for a in annotations_of(decl, source) if counts(a, framework, imported)]
+        for verbs, paths, line in mappings(anns, framework, source, controller.scope):
+            if framework == SPRING_WEB:
                 verbs = list(dict.fromkeys([*verbs, *controller.verbs]))
-                if _HTTP_VERBS.issuperset(verbs):
-                    paths = _element_strings(a, ("value", "path"), source, controller.scope) or [""]
-                    self._add(verbs or ["ANY"], controller, paths, a.line)
-        elif framework == JAX_RS:
-            path = next((a for a in anns if a.name == "Path"), None)
-            paths = (
-                [""]
-                if path is None
-                else _element_strings(path, ("value",), source, controller.scope)
-            )
-            for a in anns:
-                if a.name in _HTTP_VERBS:
-                    self._add([a.name], controller, paths, a.line)
-        else:
-            for a in anns:
-                if a.name in _MICRONAUT_VERBS:
-                    paths = _element_strings(
-                        a, ("value", "uri", "uris"), source, controller.scope
-                    ) or ["/"]
-                    self._add([_MICRONAUT_VERBS[a.name]], controller, paths, a.line)
+                if not _HTTP_VERBS.issuperset(verbs):
+                    continue
+            self._add(verbs or ["ANY"], controller, paths, line)
 
     def _add(
         self, verbs: list[str], controller: _Controller, paths: list[str | None], line: int
     ) -> None:
         """One route per verb × class prefix × method path, a path not read skipped."""
-        kept = _tidy(paths, controller.framework)
+        kept = tidy(paths, controller.framework)
         for verb in self.out.each(verbs):
             for prefix in self.out.each(controller.prefixes):
                 for path in self.out.each(kept):
                     self.out.add(verb, route_join(prefix, path), line, 1.0)
 
 
-def _element_strings(
-    annotation: Annotation,
-    keys: tuple[str, ...],
-    source: bytes,
-    scope: TypeScope,
-    *,
-    header: bool = False,
-) -> list[str | None]:
-    """The strings of an annotation's elements named `keys`, in that order; [] when it has
-    none of them."""
-    return [
-        s
-        for key in keys
-        if key in annotation.elements
-        for s in strings(annotation.elements[key], source, scope, header=header)
-    ]
+def mappings(
+    anns: list[Annotation], framework: tuple[str, ...], source: bytes, scope: TypeScope
+) -> list[tuple[list[str], list[str | None], int]]:
+    """The request mappings of one method among its annotations that count for
+    `framework`: each one's verbs (none for a Spring mapping that names no `method`), its
+    paths as written (None for one not read) and its annotation's line. A JAX-RS `@Path`
+    with no verb maps nothing: a sub-resource locator's routes depend on its caller."""
+    out: list[tuple[list[str], list[str | None], int]] = []
+    if framework == SPRING_WEB:
+        for a in anns:
+            if a.name in _SPRING_VERBS:
+                verbs = [_SPRING_VERBS[a.name]]
+            elif a.name == "RequestMapping":
+                verbs = names(a.elements["method"], source) if "method" in a.elements else []
+            else:
+                continue
+            out.append(
+                (verbs, element_strings(a, ("value", "path"), source, scope) or [""], a.line)
+            )
+    elif framework == JAX_RS:
+        path = next((a for a in anns if a.name == "Path"), None)
+        paths: list[str | None] = (
+            [""] if path is None else element_strings(path, ("value",), source, scope)
+        )
+        out += [([a.name], paths, a.line) for a in anns if a.name in _HTTP_VERBS]
+    else:
+        for a in anns:
+            if a.name in _MICRONAUT_VERBS:
+                paths = element_strings(a, ("value", "uri", "uris"), source, scope) or ["/"]
+                out.append(([_MICRONAUT_VERBS[a.name]], paths, a.line))
+    return out
 
 
-def _tidy(paths: list[str | None], framework: tuple[str, ...]) -> list[str]:
+def tidy(paths: list[str | None], framework: tuple[str, ...]) -> list[str]:
     """The paths that are read and hold no `${…}` placeholder, whitespace dropped; Micronaut's
     with their query and fragment expansions dropped, `{/x}` written `/{x}` and `{+x}`
     written `{x}`."""
@@ -809,13 +799,13 @@ class _RouterWalk:
     def _one(self, node: Any) -> str | None:
         """The one path an argument reads to; None for none, several or one not read."""
         read = self._strings(node)
-        kept = _tidy(read, SPRING_FUNCTIONAL)
+        kept = tidy(read, SPRING_FUNCTIONAL)
         return kept[0] if len(read) == 1 and kept else None
 
     def _verb(self, call: Any, path: Any, prefix: str) -> None:
         name = call.child_by_field_name("name")
         verb, line = node_text(name, self.source), name.start_point[0] + 1
-        for s in _tidy(self._strings(path), SPRING_FUNCTIONAL):
+        for s in tidy(self._strings(path), SPRING_FUNCTIONAL):
             self.kept.append((name.start_byte, verb, route_join(prefix, s), line))
 
 
@@ -852,6 +842,8 @@ __all__ = [
     "MICRONAUT",
     "SPRING_FUNCTIONAL",
     "SPRING_WEB",
+    "mappings",
     "may_have_routes",
     "route_facets",
+    "tidy",
 ]
