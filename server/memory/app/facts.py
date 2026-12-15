@@ -207,7 +207,7 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     has_more = len(rows) > input.limit or refill_cut
     page = rows[: input.limit]
 
-    types = await _types_of(
+    types = await cluster_types(
         ch,
         input,
         {str(r[side]) for r in page for side in ("subject", "object")},
@@ -450,7 +450,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
 
     # The type of the entity returned, from its cluster's votes: another spelling can be
     # another entity ("mar").
-    types = await _types_of(ch, input, spellings[:1], identity, op="facts.related")
+    types = await cluster_types(ch, input, spellings[:1], identity, op="facts.related")
     return FactsRelatedOutput(
         entity=spellings[0],
         entity_type=types.get(spellings[0], ""),
@@ -459,7 +459,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     )
 
 
-async def _types_of(
+async def cluster_types(
     ch: Any, input: Any, entities: Collection[str], identity: EntityIdentity, *, op: str
 ) -> dict[str, str]:
     """The type of each of `entities` that has one (`entity_type_rows.entity_types`), from

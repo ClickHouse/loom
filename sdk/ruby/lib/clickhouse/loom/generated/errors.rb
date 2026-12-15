@@ -335,12 +335,12 @@ module ClickHouse
       CODE = "CROSS_SITE_REQUEST"
     end
 
-    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was made for another query or filters: send those, or start again without it.
+    # `CURSOR_FILTERS_CHANGED`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters (for `entity.history`, another `only`…
     class CursorFiltersChanged < Error
       CODE = "CURSOR_FILTERS_CHANGED"
     end
 
-    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) cannot be read as one this op issued: start again without a cursor.
+    # `CURSOR_INVALID`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again without a cursor.
     class CursorInvalid < Error
       CODE = "CURSOR_INVALID"
     end
@@ -355,7 +355,7 @@ module ClickHouse
       CODE = "CURSOR_ORDER_CHANGED"
     end
 
-    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was issued in a form this build does not read: start again without a cursor.
+    # `CURSOR_VERSION_UNKNOWN`: HTTP 422. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form this build does not read: start again without a cursor.
     class CursorVersionUnknown < Error
       CODE = "CURSOR_VERSION_UNKNOWN"
     end

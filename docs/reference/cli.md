@@ -75,6 +75,21 @@ id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token 
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
 
+Identity decisions have no verb of their own: `loom call` reaches
+[`entity.decide`](operations/entity.md#entitydecide) and
+[`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
+dry run, the default, takes no reason and writes nothing; the commit sends the reason and
+`dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
+token's first namespace, and sends a value that is not text as JSON with `:=`.
+
+```bash
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger \
+  keep=other reason="the service was renamed" dry_run:=false
+loom call entity.decide --namespace NS decision=revoke decision_id=ID reason="joined by mistake" dry_run:=false
+loom call entity.history --namespace NS entity=billing-svc decided_by=person
+```
+
 ## Conventions
 
 **Dry run by default for rewrites.** A command that rewrites stored rows

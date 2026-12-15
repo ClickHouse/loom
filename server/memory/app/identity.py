@@ -494,15 +494,25 @@ async def resolve_stored(
     names: Sequence[str],
     *,
     slice_s: float = SLICE_S,
+    strict: bool = False,
     op: str,
     ch: Any = None,
 ) -> EntityIdentity:
     """The identity of stored names, each gathered as it is stored and in no other
-    spelling: the names an aggregate ranked (`per_cluster`). None of them is asked, so
-    the identity lists no entry."""
+    spelling: the names an aggregate ranked (`per_cluster`), the matches of a name
+    prefix, the names a decision names. None of them is asked, so the identity lists no
+    entry. `strict` reads as `resolve_many` does."""
     start = list(dict.fromkeys(n for n in names if n))
     found = await _gathered(
-        org, [namespace], start, (), (), strict=False, slice_s=slice_s, op=op, ch=ch
+        org,
+        [namespace],
+        start,
+        (),
+        (),
+        strict=strict,
+        slice_s=SLICE_DECIDE_S if strict else slice_s,
+        op=op,
+        ch=ch,
     )
     return found[namespace]
 
@@ -687,6 +697,14 @@ async def hidden_among(
     finally:
         _drop(keys)
     return frozenset(known | found)
+
+
+async def decisions_in_window(org: str, namespace: str, *, ch: Any = None) -> bool:
+    """Whether a read of `namespace`'s decisions reads with sequential consistency: its
+    identity key landed within the window, or could not be read. False with
+    read-your-writes off. One Keeper read."""
+    keys = _keys_read(org, [namespace], ch or get_client())
+    return keys is not None and await _in_window(keys, namespace)
 
 
 async def _fresh[T](org: str, namespace: str, read: Callable[[], Awaitable[T]], ch: Any) -> T:

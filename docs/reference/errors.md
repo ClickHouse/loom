@@ -507,11 +507,11 @@ Raised in `server/main.py`.
 
 #### `CURSOR_FILTERS_CHANGED`
 
-HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was made for another query or filters: send those, or start again without it. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another query or filters (for `entity.history`, another `only`… Category `input`, retryable: no.
 
 #### `CURSOR_INVALID`
 
-HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) cannot be read as one this op issued: start again without a cursor. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start again without a cursor. Category `input`, retryable: no.
 
 #### `CURSOR_NEEDS_ORDER_RECENT`
 
@@ -523,7 +523,7 @@ HTTP 422, raised as `server.core.errors.CursorOrderChangedError`. 422 — the `c
 
 #### `CURSOR_VERSION_UNKNOWN`
 
-HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was issued in a form this build does not read: start again without a cursor. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form this build does not read: start again without a cursor. Category `input`, retryable: no.
 
 #### `DATE_RANGE_EMPTY`
 

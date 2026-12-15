@@ -280,12 +280,12 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     monkeypatch.setattr(facts.degradations, "partial", lambda op, reason, *_a: noted.append(reason))
     scope = SimpleNamespace(org="o", namespace="n")
     names = EntityIdentity("o", "n")
-    assert await facts._types_of(ch, scope, ["maria"], names, op="facts.list") == {
+    assert await facts.cluster_types(ch, scope, ["maria"], names, op="facts.list") == {
         "maria": "person"
     }
     # Three type rows, read three times, and their memory rows: past a cap of 5 rows.
     monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 5)
-    assert await facts._types_of(ch, scope, ["maria"], names, op="facts.list") == {}
+    assert await facts.cluster_types(ch, scope, ["maria"], names, op="facts.list") == {}
     assert noted == ["entity_types_unread"]
 
 
