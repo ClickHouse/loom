@@ -1,15 +1,19 @@
 """`entity.decide` and `entity.history` on a store held in memory: a commit's four
-steps in order, each fatal, and a retry after its rows landed; a capped gather; the
-preview counts the slice cuts or that fail, null and named in `preview_incomplete`; the
-values a revoked `not_entity` stops serving as current; and the history of a name whose
-identity cannot be read: as written with no cursor on a first page, 503 on a
-continuation."""
+steps in order, each fatal, and a retry after its rows landed; a failed identity read
+answering 503 with nothing written; a capped gather; the preview counts the slice cuts
+or that fail, null and named in `preview_incomplete`; the values a revoked `not_entity`
+stops serving as current; a `same` made again after a later one; the type conflict and
+the rows not separated, read only for a decision that joins or separates its names; the
+history of a name whose identity cannot be read: as written with no cursor on a first
+page, 503 on a continuation; and the read mode of every decision read of the
+history."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -46,6 +50,8 @@ class _Store:
         self.failing = ""
         self.slow: set[str] = set()
         self.capped = False
+        # The automatic joins: a mention's map row points at its canonical.
+        self.joins: dict[str, str] = {}
         # Whether each decision read ran with sequential consistency.
         self.read_modes: list[bool] = []
 
@@ -94,7 +100,7 @@ class _Store:
         # The asked names and every name a decision in force names: what the gather reaches.
         gathered = list(dict.fromkeys([*names, *(n for d in in_force for n in d.names())]))
         facts = Facts(
-            forward={n: MapRow(n, n) for n in gathered},
+            forward={n: MapRow(n, self.joins.get(n, n)) for n in gathered},
             decisions=decisions(in_force),
             capped=self.capped,
         )
@@ -210,6 +216,28 @@ def test_a_commit_writes_in_order_and_a_retry_answers_the_decision_in_force(
     assert again.decision is not None and again.decision.decision_id == made.decision_id
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("failing", ["identity", "decisions"])
+def test_an_identity_read_that_fails_answers_503_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, held: _Store, failing: str, dry_run: bool
+) -> None:
+    """The strict identity read, or the read of the decisions naming the names, fails:
+    no check runs on what is left. Fails when the decision is previewed or written on a
+    partial view."""
+
+    async def unavailable(*_: Any, **__: Any) -> Any:
+        raise identity_app.IdentityUnavailable("the slice ended")
+
+    if failing == "identity":
+        monkeypatch.setattr(identity_app, "resolve_stored", unavailable)
+    else:
+        monkeypatch.setattr(store, "decisions_naming", unavailable)
+    with pytest.raises(BackendUnavailableError) as refused:
+        _decide(dry_run=dry_run, reason="the service was renamed")
+    assert refused.value.extra["reason"] == "identity_unavailable"
+    assert (held.steps, held.rows) == ([], [])
+
+
 @pytest.mark.parametrize("kind", ["same", "different"])
 def test_a_capped_gather_refuses_a_decision_that_walks_clusters(held: _Store, kind: str) -> None:
     held.capped = True
@@ -262,7 +290,9 @@ def test_an_unread_far_side_names_the_count_incomplete(
 
 
 # Decision ids are UUIDs: a cursor position carries one.
-_HIDES, _JOINS, _OLD, _MID, _NEW = (f"00000000-0000-4000-8000-00000000000{i}" for i in range(5))
+_HIDES, _JOINS, _OLD, _MID, _NEW, _SPLITS = (
+    f"00000000-0000-4000-8000-00000000000{i}" for i in range(6)
+)
 
 
 @pytest.mark.parametrize(
@@ -295,6 +325,90 @@ def test_a_revoked_not_entity_lists_only_values_that_were_current(
         for f in answer.facts_no_longer_current
     ] == listed
     assert answer.facts_no_longer_current_total == len(listed)
+
+
+def test_a_same_made_again_after_a_later_same_shows_its_name_again(
+    monkeypatch: pytest.MonkeyPatch, held: _Store
+) -> None:
+    """A `same` keeping `billing-svc`, one keeping `payments-ledger`, then the first
+    again: the third is recorded with the next generation and the cluster shows
+    `billing-svc` again; a retry of it is a repeat. Fails when the third answers the
+    first, still in force, as a repeat while the cluster shows `payments-ledger`."""
+    days = iter(range(1, 6))
+    monkeypatch.setattr(entity_decide, "naive_utc_now_ms", lambda: datetime(2026, 1, next(days)))
+    commit = {"dry_run": False, "reason": "the service was renamed"}
+    first = _decide(keep="entity", **commit)
+    second = _decide(keep="other", **commit)
+    third = _decide(keep="entity", **commit)
+    assert third.applied
+    assert third.decision_id not in (first.decision_id, second.decision_id)
+    assert third.cluster_before is not None and third.cluster_after is not None
+    shown = (third.cluster_before.display_name, third.cluster_after.display_name)
+    assert shown == ("payments-ledger", "billing-svc")
+    again = _decide(keep="entity", **commit)
+    assert (again.applied, again.decision_id) == (False, third.decision_id)
+
+
+def test_a_same_whose_name_the_cluster_shows_is_a_repeat_after_a_later_same(
+    monkeypatch: pytest.MonkeyPatch, held: _Store
+) -> None:
+    """Two names recorded as one with `payments-ledger`, then the first again: the
+    cluster still shows `payments-ledger`, so nothing is written. Fails when only the
+    cluster's newest `same` is a repeat, so a directory sync records every other entry
+    again on each run."""
+    days = iter(range(1, 6))
+    monkeypatch.setattr(entity_decide, "naive_utc_now_ms", lambda: datetime(2026, 1, next(days)))
+    commit = {"dry_run": False, "reason": "the service was renamed"}
+    first = _decide(**commit)
+    assert _decide(entity="billing-old", **commit).applied
+    again = _decide(**commit)
+    assert (again.applied, again.decision_id) == (False, first.decision_id)
+
+
+def test_a_revoked_different_reads_the_type_conflict_of_the_clusters_it_joins(
+    monkeypatch: pytest.MonkeyPatch, held: _Store
+) -> None:
+    """`payments-ledger` joins `billing-svc` automatically, and a `different` holds them
+    apart; revoking it joins a service and a team. Fails when the revoke's preview
+    answers no type conflict without naming the count incomplete."""
+    held.joins["payments-ledger"] = "billing-svc"
+    held.decide(_SPLITS, "different", "billing-svc", "payments-ledger", 1)
+
+    async def types(*_: Any) -> dict[str, str]:
+        return {"billing-svc": "service", "payments-ledger": "team"}
+
+    monkeypatch.setattr(entity_decide, "read_cluster_types", types)
+    answer = _decide(decision="revoke", entity="", other="", decision_id=_SPLITS)
+    assert answer.type_conflict == {"service": ["billing-svc"], "team": ["payments-ledger"]}
+    assert "type_conflict" in answer.warnings and answer.preview_incomplete == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "joined", "counted"),
+    [("different", False, 0), ("different", True, 1), ("same", True, 0), ("same", False, 1)],
+    ids=["different_apart", "different_joined", "revoked_same_joined", "revoked_same_alone"],
+)
+def test_rows_not_separated_counts_only_when_the_decision_separates_the_names(
+    monkeypatch: pytest.MonkeyPatch, held: _Store, kind: str, joined: bool, counted: int
+) -> None:
+    """A row stored under `billing-svc` whose text names only `payments-ledger`. A
+    `different`, or a revoked `same`, counts it only when the two names read as one
+    cluster before the decision and as two after it; an automatic join keeps a revoked
+    `same`'s names together. Fails when a decision that separates nothing counts rows
+    search's entity filter never joined."""
+    if joined:
+        held.joins["payments-ledger"] = "billing-svc"
+
+    async def heads(*_: Any, **__: Any) -> list[tuple[str, list[str]]]:
+        return [("payments-ledger owns refunds", ["billing-svc"])]
+
+    monkeypatch.setattr(store, "pair_residue_heads", heads)
+    if kind == "different":
+        answer = _decide(decision="different")
+    else:
+        held.decide(_JOINS, "same", "billing-svc", "payments-ledger", 1)
+        answer = _decide(decision="revoke", entity="", other="", decision_id=_JOINS)
+    assert (answer.rows_not_separated, answer.preview_incomplete) == (counted, [])
 
 
 def _history(**fields: Any) -> EntityHistoryOutput:
@@ -419,3 +533,60 @@ def test_a_page_whose_identity_cannot_be_read_answers_no_cursor(
         monkeypatch, held, entity="billing-svc", limit=1, cursor=degraded.next_cursor
     )
     assert [d.decision_id for d in readable.decisions] == [_NEW]
+
+
+@pytest.mark.parametrize("in_window", [True, False], ids=["key_in_window", "key_outside"])
+def test_every_decision_read_of_the_history_follows_the_identity_key(
+    monkeypatch: pytest.MonkeyPatch, held: _Store, in_window: bool
+) -> None:
+    """Namespace-wide, the decisions page, the separated page and its counts, the
+    restoring `same` and the joins page's decisions read sequentially when the
+    namespace's identity key landed within the window; by name, when the cluster's read
+    did (`EntityIdentity.sequential`). Map reads stay plain. Fails when a decision read
+    runs plainly after `entity.decide` answered, so a replica that missed it answers
+    without it."""
+    modes: dict[str, set[bool]] = {}
+
+    def recorded(name: str, answer: Callable[..., Any]) -> Callable[..., Awaitable[Any]]:
+        async def read(*_: Any, **kw: Any) -> Any:
+            modes.setdefault(name, set()).add(sequential_reads_active())
+            return answer(**kw)
+
+        return read
+
+    restored = store.DecisionRow(
+        _SPLITS, "upgrade_separated", "k8s", "kubernetes", "", "", datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    restored = replace(restored, name="k8s", restored=True)
+
+    def pages(*, kinds: Any, **_: Any) -> list[store.DecisionRow]:
+        return [restored] if "upgrade_separated" in kinds else []
+
+    async def key_in_window(*_: Any, **__: Any) -> bool:
+        return in_window
+
+    async def resolve(*args: Any, **kw: Any) -> EntityIdentity:
+        return replace(await held.resolve_stored(*args, **kw), sequential=in_window)
+
+    async def no_types(*_: Any, **__: Any) -> dict[str, str]:
+        return {}
+
+    join = MapRow("to-do", "todo", "variant", 0.95)
+    monkeypatch.setattr(store, "history_page", recorded("history_page", pages))
+    monkeypatch.setattr(store, "history_counts", recorded("history_counts", lambda **_: {}))
+    monkeypatch.setattr(store, "decisions_naming", recorded("decisions_naming", lambda **_: []))
+    monkeypatch.setattr(store, "joins_window_end", recorded("joins_window_end", lambda **_: ""))
+    monkeypatch.setattr(store, "joins_page", recorded("joins_page", lambda **_: [join]))
+    monkeypatch.setattr(store, "map_rows", recorded("map_rows", lambda **_: {}))
+    monkeypatch.setattr(identity_app, "decisions_in_window", key_in_window)
+    monkeypatch.setattr(identity_app, "resolve_stored", resolve)
+    monkeypatch.setattr(entity_history, "cluster_types", no_types)
+
+    _history(decided_by="all")
+    decision_reads = {"history_page", "history_counts", "decisions_naming"}
+    assert set(modes) == decision_reads | {"joins_window_end", "joins_page", "map_rows"}
+    assert {n: modes[n] for n in decision_reads} == dict.fromkeys(decision_reads, {in_window})
+    assert all(modes[n] == {False} for n in set(modes) - decision_reads)
+    modes.clear()
+    _history(entity="billing-svc")
+    assert modes == {"decisions_naming": {in_window}}

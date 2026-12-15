@@ -158,19 +158,22 @@ class EntityDecideOutput(BaseModel):
     # The same cluster as reads answer it once the decision is in force (or revoked).
     cluster_after: ClusterView | None = None
     # Triple and row counts per name of the two clusters; null when named in
-    # `preview_incomplete`.
+    # `preview_incomplete`, and on a repeat (`applied: false` with a `decision`), which
+    # reads no count.
     facts_by_name: dict[str, FactCounts] | None = None
     # Values of single-valued relations that stop being current, at most 20.
     facts_no_longer_current: list[NoLongerCurrent] = Field(default_factory=list)
     # How many values stop being current; null when named in `preview_incomplete`,
     # never 0 then.
     facts_no_longer_current_total: int | None = None
-    # Served memory rows a `different` cannot separate: stored under one name of the pair
-    # while their text names only the other; null when named in `preview_incomplete`.
-    # Search's entity filter still matches them.
+    # Served memory rows stored under one name of the pair while their text names only the
+    # other, which a separation cannot reach; 0 when the decision separates no two names,
+    # null when named in `preview_incomplete`. Only a `different` or a revoked `same`
+    # separates; search's entity filter still matches these rows.
     rows_not_separated: int | None = None
-    # Each entity type of the two sides and the names of that type, when the two sides'
-    # types differ; null when they agree or when named in `preview_incomplete`.
+    # Each entity type of the two clusters the decision joins (a `same` or a revoked
+    # `different`) and the names of that type when their types differ; null when they
+    # agree, when it joins none, on a repeat, or when named in `preview_incomplete`.
     type_conflict: dict[str, list[str]] | None = None
     # The preview counts not answered: the slice ended before them, their read failed, or
     # it passed its cap; each named field is null.
@@ -219,9 +222,10 @@ class NameMatch(BaseModel):
     degree: int = 0
     hidden: bool = False
     # The other names of its cluster, at most 10, by graph degree; null when identity
-    # could not be read.
+    # could not be read or its gather was cut (`degraded` names `identity_unavailable` or
+    # `identity_capped`).
     members: list[NameMember] | None = None
-    # How many stored names its cluster holds; null when identity could not be read.
+    # How many stored names its cluster holds; null when `members` is.
     members_total: int | None = None
 
 

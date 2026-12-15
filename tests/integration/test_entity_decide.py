@@ -278,8 +278,8 @@ async def test_history_page_lists_one_row_per_decision_under_a_prefix(ch: Any) -
 
 async def test_a_preview_counts_what_the_decision_changes(admin: Any, ch: Any) -> None:
     """A `same` over two names that each hold a value of a single-valued relation lists the
-    older value as no longer current; a `different` counts the rows stored under one name
-    of the pair whose text names only the other."""
+    older value as no longer current; a `different` that separates two joined names counts
+    the rows stored under one name of the pair whose text names only the other."""
     await admin.memory.bulk_set(
         [
             {
@@ -315,7 +315,8 @@ async def test_a_preview_counts_what_the_decision_changes(admin: Any, ch: Any) -
         ch,
         "test-org",
         ns,
-        *((n, n) for n in ("sarah", "sarah chen", "billing-svc", "payments-ledger")),
+        *((n, n) for n in ("sarah", "sarah chen", "billing-svc")),
+        ("payments-ledger", "billing-svc"),
     )
     joined = await _decide(admin, decision="same", entity="sarah", other="sarah chen")
     assert joined["preview_incomplete"] == []
@@ -406,8 +407,9 @@ async def test_a_preview_judges_the_values_facts_list_serves(ch: Any, swept: Non
 
 
 async def test_rows_not_separated_counts_served_heads(admin: Any, ch: Any) -> None:
-    """The residue count reads each key's head: a deleted row, and a row whose newer
-    version names the name it is stored under, are not counted."""
+    """The residue count of a `different` on two joined names reads each key's head: a
+    deleted row, and a row whose newer version names the name it is stored under, are not
+    counted."""
     ns = admin.namespace
     residue = "payments-ledger owns refunds"
     await admin.memory.bulk_set(
@@ -424,7 +426,7 @@ async def test_rows_not_separated_counts_served_heads(admin: Any, ch: Any) -> No
     assert await admin.memory.delete("gone")
     await admin.memory.set("moved", "billing-svc owns refunds", entities=["billing-svc"])
     await _map(
-        ch, "test-org", ns, ("billing-svc", "billing-svc"), ("payments-ledger", "payments-ledger")
+        ch, "test-org", ns, ("billing-svc", "billing-svc"), ("payments-ledger", "billing-svc")
     )
 
     async def counted() -> bool:

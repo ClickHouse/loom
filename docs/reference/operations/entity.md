@@ -38,11 +38,11 @@ Record that two names are the same entity, that they are not, or that a name is 
 | `decision` | `DecisionView \| None` | The decision in force on a repeat and on a dry run of one already in force, the latest revoked one on a repeated revoke, the one written on a commit. |
 | `cluster_before` | `ClusterView \| None` | The cluster of `entity` before the decision (of the revoked decision's first name on a revoke). |
 | `cluster_after` | `ClusterView \| None` | The same cluster as reads answer it once the decision is in force (or revoked). |
-| `facts_by_name` | `dict[str, FactCounts] \| None` | Triple and row counts per name of the two clusters; null when named in `preview_incomplete`. |
+| `facts_by_name` | `dict[str, FactCounts] \| None` | Triple and row counts per name of the two clusters; null when named in `preview_incomplete`, and on a repeat (`applied: false` with a `decision`), which reads no count. |
 | `facts_no_longer_current` | `list[NoLongerCurrent]` | Values of single-valued relations that stop being current, at most 20. |
 | `facts_no_longer_current_total` | `int \| None` | How many values stop being current; null when named in `preview_incomplete`, never 0 then. |
-| `rows_not_separated` | `int \| None` | Served memory rows a `different` cannot separate: stored under one name of the pair while their text names only the other; null when named in `preview_incomplete`. |
-| `type_conflict` | `dict[str, list[str]] \| None` | Each entity type of the two sides and the names of that type, when the two sides' types differ; null when they agree or when named in `preview_incomplete`. |
+| `rows_not_separated` | `int \| None` | Served memory rows stored under one name of the pair while their text names only the other, which a separation cannot reach; 0 when the decision separates no two names, null when named in `preview_incomplete`. |
+| `type_conflict` | `dict[str, list[str]] \| None` | Each entity type of the two clusters the decision joins (a `same` or a revoked `different`) and the names of that type when their types differ; null when they agree, when it joins none, on a repeat, or when named in `preview_incomplete`. |
 | `preview_incomplete` | `list[Literal['facts_by_name', 'facts_no_longer_current', 'rows_not_separated', 'type_conflict']]` | The preview counts not answered: the slice ended before them, their read failed, or it passed its cap; each named field is null. |
 | `warnings` | `list[Literal['identifier_mismatch', 'unknown_name', 'type_conflict', 'identity_capped']]` | What to read before committing: names that look like different identifiers, a name with no stored rows, two entity types, or clusters too large to read whole. |
 | `did_you_mean` | `dict[str, list[str]]` | The nearest stored names of each unknown name, at most 5. |

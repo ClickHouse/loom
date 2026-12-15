@@ -248,7 +248,15 @@ async def _decide(input: EntityDecideInput, entity: str, other: str, ch: Any) ->
         d = r.decision()
         return r.kind == kind and set(d.names()) == set(names) and (d.display() == kept or not kept)
 
-    repeat = next((r for r in made if same_decision(r) and r.revoked_at is None), None)
+    in_force = [r for r in made if same_decision(r) and r.revoked_at is None]
+    cluster = identity.by_name.get(entity)
+    if kind == "same" and cluster is not None and cluster.display_name != kept:
+        # The cluster shows another name: a later `same` set it, and this one, no repeat,
+        # sets its name again with the next generation (or the kept name is hidden, which
+        # `blocking_for_same` refuses).
+        in_force = []
+    # The newest, so a retry of a `same` made again answers the one it wrote.
+    repeat = max(in_force, key=lambda r: (r.decided_at, r.decision_id), default=None)
     if repeat is not None:
         return _repeated(answer, identity, entity, names, repeat)
     _check_clusters(kind, identity, entity, other, answer)
@@ -277,7 +285,7 @@ async def _decide(input: EntityDecideInput, entity: str, other: str, ch: Any) ->
                 "blocking_decisions",
             )
     after = algebra.with_decisions(identity.facts, [decision])
-    await _preview(answer, ch, input, kind, names, identity, after)
+    await _preview(answer, ch, input, names, identity, after)
     if input.dry_run:
         answer.next = "nothing written; send dry_run: false to record it"
         return answer
@@ -395,7 +403,7 @@ async def _revoke(input: EntityDecideInput, entity: str, other: str, ch: Any) ->
     if identity.capped:
         answer.warnings.append("identity_capped")
     after = algebra.with_decisions(identity.facts, removed=revoked.decision_id)
-    await _preview(answer, ch, input, f"revoke_{revoked.kind}", names, identity, after)
+    await _preview(answer, ch, input, names, identity, after)
     answer.decision = decision_view(target)
     if input.dry_run:
         answer.next = "nothing written; send dry_run: false to revoke it"
@@ -503,13 +511,14 @@ async def _preview(
     answer: EntityDecideOutput,
     ch: Any,
     input: EntityDecideInput,
-    kind: str,
     names: Sequence[str],
     identity: identity_app.EntityIdentity,
     after_facts: Facts,
 ) -> None:
     """The clusters before and after, then the counts in the time left: each one the
-    slice ends before, or that fails, is null and named in `preview_incomplete`."""
+    slice ends before, or that fails, is null and named in `preview_incomplete`. The type
+    conflict is read only when the decision joins its two names' clusters, and the rows
+    not separated only when it separates them."""
     before, facts = identity.by_name, identity.facts
     after = clusters(after_facts, before)
     first = names[0]
@@ -528,11 +537,12 @@ async def _preview(
         "facts_by_name": store.link_counts(ch, org=org, namespace=ns, names=shown),
         "facts_no_longer_current": _no_longer_current(ch, org, ns, identity, spanned, after),
     }
-    if kind == "same":
+    joined_before, joined_after = _joined(before, names), _joined(after, names)
+    if joined_after and not joined_before:
         reads["type_conflict"] = _type_conflict(ch, input, names, identity)
-    pair = _separated(kind, names)
-    if pair is not None:
-        reads["rows_not_separated"] = _residue(ch, org, ns, pair)
+    separates = joined_before and not joined_after
+    if separates:
+        reads["rows_not_separated"] = _residue(ch, org, ns, (names[0], names[1]))
     counted = await _counted(reads)
     links = counted.get("facts_by_name")
     if links is not None:
@@ -547,15 +557,14 @@ async def _preview(
     answer.type_conflict = counted.get("type_conflict")
     if answer.type_conflict:
         answer.warnings.append("type_conflict")
-    answer.rows_not_separated = counted.get("rows_not_separated", 0 if pair is None else None)
+    answer.rows_not_separated = counted.get("rows_not_separated", None if separates else 0)
     answer.preview_incomplete = [name for name in reads if name not in counted]
 
 
-def _separated(kind: str, names: Sequence[str]) -> tuple[str, str] | None:
-    """The pair a decision separates: a `different`'s, and a revoked `same`'s."""
-    if kind in ("different", "revoke_same") and len(names) == 2:
-        return names[0], names[1]
-    return None
+def _joined(by_name: Mapping[str, Cluster], names: Sequence[str]) -> bool:
+    """Whether a decision's two names read as one cluster in `by_name`."""
+    cluster = by_name.get(names[0])
+    return len(names) == 2 and cluster is not None and names[1] in cluster.names
 
 
 async def _counted(reads: Mapping[PreviewCount, Awaitable[Any]]) -> dict[PreviewCount, Any]:
@@ -637,8 +646,8 @@ async def _no_longer_current(
 async def _type_conflict(
     ch: Any, input: EntityDecideInput, names: Sequence[str], identity: identity_app.EntityIdentity
 ) -> dict[str, list[str]] | None:
-    """Each entity type of a `same`'s two sides and the names of it, when both sides
-    have a type and they differ; None otherwise. Raises when the read fails, so the
+    """Each entity type of the two clusters a decision joins and the names of it, when
+    both have a type and they differ; None otherwise. Raises when the read fails, so the
     count is named incomplete rather than read as types that agree."""
     types = await read_cluster_types(ch, input, names, identity)
     if len(types) < len(names) or len(set(types.values())) < 2:
