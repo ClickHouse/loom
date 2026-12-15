@@ -20,7 +20,7 @@ from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
-from server.knowledge.app.discussion_hits import evidence_labels, said_day
+from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
@@ -1212,9 +1212,10 @@ def _discussion_labels(h: dict[str, Any]) -> str:
 
 def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> list[str]:
     """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
-    the original hid and the age of an imported copy. `labels` follow the address in the
-    bracket: who speaks in a meeting's or chat's hit, when and where
-    (`_discussion_labels`)."""
+    the original hid, the age of an imported copy and, under a shown body, a transcript's
+    low-confidence words, read from the whole `content` its spans count in. `labels`
+    follow the address in the bracket: who speaks in a meeting's or chat's hit, when and
+    where (`_discussion_labels`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1230,6 +1231,11 @@ def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> 
         # An imported copy (an assigned source's upload or an MCP worker copy):
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
+    said = h.get("discussion")
+    if show_body and said and said.get("low_confidence_spans"):
+        d = DiscussionHit.model_validate(said)
+        if unsure := low_confidence_line(d, str(h.get("content") or "")):
+            lines.append(f"    {unsure}")
     return lines
 
 

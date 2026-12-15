@@ -80,6 +80,12 @@ class TurnRow(TypedDict):
     version: int
 
 
+def _score(stored: float) -> float:
+    """A confidence as written, from its Float32 column: the shortest decimal that rounds
+    to the same Float32, so 0.42 reads 0.42 rather than 0.41999998688697815."""
+    return float(f"{stored:.7g}")
+
+
 def turn_row(doc: DocumentRow, turn_map: TurnMap, *, version: int) -> TurnRow:
     """The row of `turn_map` at `doc`'s key, with its identity and `doc_id`. An unknown
     offset is -1, an unknown time NULL and an unknown confidence NaN."""
@@ -165,7 +171,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
                 char_start=int(char_start),
                 char_end=int(char_end),
                 permalink=str(permalink),
-                asr_confidence=None if math.isnan(score) else float(score),
+                asr_confidence=None if math.isnan(score) else _score(score),
                 recording_file=int(file),
             )
             for n, (
@@ -181,7 +187,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
                 score,
             ) in enumerate(columns, 1)
         )
-        spans = tuple((int(a), int(b), float(s), int(o)) for a, b, s, o in row["low_confidence"])
+        spans = tuple((int(a), int(b), _score(s), int(o)) for a, b, s, o in row["low_confidence"])
     return TurnMap(
         kind=cast(Kind, str(row["kind"])),  # the table holds what a TurnMap wrote
         item_type=str(row["item_type"]),

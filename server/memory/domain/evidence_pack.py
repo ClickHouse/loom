@@ -86,6 +86,10 @@ class EvidenceItem:
     # turn starts and the link that opens it (` speaker=… at=… offset=… link=…`), printed
     # in the bracket after the date; "" for any other passage.
     discussion_labels: str = ""
+    # Lines printed right after the item's own, indented as its continuation (a
+    # transcript passage's low-confidence words). Measured with the line: a cut shortens
+    # the text, and an item whose share holds them and no text is left out whole.
+    after: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,10 +127,11 @@ def _state(item: EvidenceItem) -> str:
 
 
 def _line(item: EvidenceItem) -> str:
-    """The item's line, `- [<citation><labels>] <served label> <text>`. A label is printed
-    only where it tells the reader something to act on: the source unless it is a plain
-    fact, a meeting's or chat's speakers, time, offset and link where it has them, and the
-    code state with its commit and day unless the link is fresh (`_state`)."""
+    """The item's line, `- [<citation><labels>] <served label> <text>`, then its `after`
+    lines. A label is printed only where it tells the reader something to act on: the
+    source unless it is a plain fact, a meeting's or chat's speakers, time, offset and
+    link where it has them, and the code state with its commit and day unless the link
+    is fresh (`_state`)."""
     marker = " conflict=true" if item.conflict else ""
     date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
     code = ""
@@ -139,7 +144,8 @@ def _line(item: EvidenceItem) -> str:
     labels = f"{source}{item.author}{_derived(item)}{date}{item.discussion_labels}{marker}{code}"
     rest = cut_mark(item.rest_call) if item.rest_call else ""
     lead = served_label.lead(item.served_label)
-    return one_item(f"- [{label_part(item.citation)}{labels}] {lead}{item.text}{rest}")
+    body = f"- [{label_part(item.citation)}{labels}] {lead}{item.text}{rest}"
+    return one_item("\n".join([body, *item.after]))
 
 
 def _opening(states: list[str], changed: bool, kept: Sequence[EvidenceItem] = ()) -> list[str]:

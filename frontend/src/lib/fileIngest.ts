@@ -1,7 +1,8 @@
 /**
  * A file into the knowledge plane from the dashboard: its bytes are uploaded as they are
- * and `knowledge.ingest` has the server's extractor parse them; the browser reads
- * nothing of the file. Shared by the Library's add dialog and a repository's.
+ * and `knowledge.ingest` has the server's extractor parse them (the server converts a
+ * transcript itself); the browser reads nothing of the file. Shared by the Library's add
+ * dialog and a repository's.
  */
 
 import {
@@ -32,9 +33,20 @@ export interface FileVerdict {
   listed: boolean;
 }
 
+// The one extension of two parts, as the server reads it: a transcript's JSON.
+const TRANSCRIPT_JSON = "transcript.json";
+
+/** A file name's extension as the server reads it, lower case: `transcript.json` for a
+ *  `.transcript.json` name, else its last part; "" for none. */
+function extensionOf(name: string): string {
+  if (name.toLowerCase().endsWith(`.${TRANSCRIPT_JSON}`)) return TRANSCRIPT_JSON;
+  return name.includes(".") ? (name.split(".").pop() ?? "").toLowerCase() : "";
+}
+
 /** A document's title from its file's name: the name without its extension. */
 export function titleFromName(name: string): string {
-  return name.replace(/\.[^.]+$/, "");
+  const ext = extensionOf(name);
+  return ext === TRANSCRIPT_JSON ? name.slice(0, -(ext.length + 1)) : name.replace(/\.[^.]+$/, "");
 }
 
 /** The tags typed in a document form's tags field: comma-separated, blanks dropped. */
@@ -51,7 +63,7 @@ export function fileVerdict(
   file: { name: string; type: string; size: number },
   formats: KnowledgeFormats | null,
 ): FileVerdict {
-  const ext = file.name.includes(".") ? (file.name.split(".").pop() ?? "").toLowerCase() : "";
+  const ext = extensionOf(file.name);
   if (!formats) return { format: "", available: null, refusal: "", listed: false };
   if (formats.refused_extensions.includes(ext))
     return {
@@ -103,6 +115,7 @@ export function ingestStep(
   if (heldBySuite(status)) return `Held by a required regression suite: ${status.error_message}`;
   switch (status.state) {
     case "pending":
+      if (status.error_code === "turn_map_retrying") return "Published; writing its turns again soon…";
       return status.error_code === "retrying" ? "Waiting to try again…" : "Queued…";
     case "processing":
       return status.stage === "embed" ? "Embedding…" : status.stage === "publish" ? "Publishing…" : "Extracting…";

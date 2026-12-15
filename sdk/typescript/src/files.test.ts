@@ -240,6 +240,14 @@ describe("knowledge.ingestFile", () => {
     expect(ingest).not.toHaveProperty("filename");
   });
 
+  it("titles a transcript upload by its name less .transcript.json", async () => {
+    const { loom, body } = server();
+    const input = { ...scope, data: new Uint8Array([1]), source_uri: "repo://p", wait: false } as const;
+    await loom.knowledge.ingestFile({ ...input, filename: "calls/Pricing.Transcript.JSON" });
+    await loom.knowledge.ingestFile({ ...input, filename: ".transcript.json" });
+    expect(body("knowledge.ingest").map((b) => b.title)).toEqual(["Pricing", ".transcript"]);
+  });
+
   it("types its answer by wait: the status, the job, or either when wait is not a literal", () => {
     const { loom } = server();
     const input = { ...scope, data: new Uint8Array([1]), filename: "a.md", source_uri: "repo://a" };

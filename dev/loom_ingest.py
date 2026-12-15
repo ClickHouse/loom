@@ -2,7 +2,8 @@
 """loom-ingest — drop a file into the knowledge plane.
 
 The file's bytes go to `POST /v1/knowledge.upload` as they are, and
-`knowledge.ingest` has the server's extractor service parse them and
+`knowledge.ingest` has the server's extractor service parse them (the
+server converts a `.vtt` or `.transcript.json` transcript itself) and
 publish the document's next revision. This CLI parses nothing: what a
 format becomes (sections, tables, page locators) is the extractor's,
 and a format no configured extractor serves fails the job with
@@ -274,11 +275,20 @@ def _plan(args: argparse.Namespace) -> list[str]:
     return [str(path)]
 
 
+def _name_less_extension(name: str) -> str:
+    """A file's name less its extension, `.transcript.json` (a transcript upload's) read
+    as one: `pricing.transcript.json` is `pricing`."""
+    suffix = ".transcript.json"
+    if name.lower().endswith(suffix) and len(name) > len(suffix):
+        return name[: -len(suffix)]
+    return Path(name).stem
+
+
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
     """`knowledge.ingest`'s fields for one file, past its upload_id."""
     return {
         "source_uri": args.source_uri or file.source_uri,
-        "title": args.title or Path(file.filename).stem,
+        "title": args.title or _name_less_extension(file.filename),
         "tags": [t.strip() for t in args.tags.split(",") if t.strip()],
         "metadata": {"ingested_from": file.source_uri},
         "allow_partial": args.allow_partial,

@@ -15,10 +15,10 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                  | Test                              |
-| --------- | ---------------------------------------------------------- | --------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export | `ingested_format` is `transcript` |
-| `chat`    | a Slack thread or channel-day                              | `source_kind` is `slack`          |
+| Kind      | Documents                                                             | Test                              |
+| --------- | --------------------------------------------------------------------- | --------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript` |
+| `chat`    | a Slack thread or channel-day                                         | `source_kind` is `slack`          |
 
 `discussion_kind(metadata)` is the one test of whether a document is a discussion; any
 other document has no map and reads no `discussion` field.
@@ -35,7 +35,10 @@ A **turn** is one speaker's contiguous speech, or one chat message. It holds:
   offset when the start is known;
 - `char_start` and `char_end`: the turn's paragraph in the document's text, speaker label
   included, end exclusive;
-- `permalink`: a chat message's link in its store.
+- `permalink`: a chat message's link in its store;
+- `asr_confidence`: the transcript vendor's confidence for the turn, 0 to 1 (the mean of
+  its scored words, else of its cues' scores weighted by their length); `null` when the
+  format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
 id), the meeting's topic, the recording start and a passcode-free recording link. The
@@ -45,7 +48,7 @@ How precisely a turn is placed in time is the map's `time_precision`:
 
 | Precision | Meaning                                | Offsets       | Who writes it                                                        |
 | --------- | -------------------------------------- | ------------- | -------------------------------------------------------------------- |
-| `turn`    | each turn's own start and end          | start and end | a Zoom transcript (WebVTT cues)                                      |
+| `turn`    | each turn's own start and end          | start and end | a Zoom transcript (WebVTT cues), a transcript upload                 |
 | `marker`  | the time marker above the turn         | start only    | a recognized Meet export (`### 00:05:00` headings)                   |
 | `section` | only the transcript's 5-minute section | none          | a meeting whose turns cannot be placed, and any revision with no map |
 
@@ -67,7 +70,27 @@ A Zoom transcript's text is `transcript_markdown`: sections of five minutes, eac
 `# mm:ss–mm:ss: <first words>` heading, then one paragraph per run of one speaker
 (`<speaker>: <texts>`, escaped when it would read as Markdown structure).
 `layout_transcript` renders that text once and records where each run and cue sits in
-it, so the turns of `recording_turn_map` are exactly its paragraphs. A Meet export is
+it, so the turns of `recording_turn_map` are exactly its paragraphs. A transcript upload
+is laid out the same way (`server/knowledge/domain/transcript_upload.py`): a `.vtt` file
+through `recording_turn_map` itself, so it reads exactly as the same file synced from
+Zoom, and a `.transcript.json` file from its turns.
+
+### Low-confidence spans
+
+A transcript whose vendor scored its words (a `.transcript.json` upload) keeps the
+scores beside the text, which they never change: the map's `low_confidence` holds
+`(char_start, char_end, score, offset_ms)` for each run of words scored below
+`LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE`, and `confidence_available` says whether the
+transcript gave any score. A word is placed on the original text, as written or ignoring
+case one character for one (`re.IGNORECASE`), never on a case-folded copy, whose
+lengths differ (`ß` folds to two characters); a word the text does not hold is skipped.
+Words with only whitespace between them are one span, with the lowest score and the first
+word's offset. A turn scored with no words is one span over its text. The spans are made
+when the transcript is stored, so a new threshold applies to later uploads only.
+Reads serve them as `low_confidence_spans`, counted as the turns' ranges are; agent text
+prints them on a line after the passage, `loom docs cat --turns` under each turn, and the
+Library marks them in place with a hidden note for screen readers and a visible line under
+the text. A Meet export is
 stored as exported; `drive_export_turn_map` finds its paragraphs without rewriting it,
 and answers no map for a text it does not recognize, which is then written with a
 `section` map.
@@ -154,6 +177,12 @@ write that stored the row:
 - `knowledge.move` writes the copy's map at its own key under both claims, and takes it
   back with the copy. An earlier move's whole copy left without its map gets it before
   the source's delete, or the source stays.
+- A transcript upload's ingest job writes the map after the document row and before the
+  row's effects. A map that did not land is written by the job's next step from the
+  original converted again, at `section` precision when the conversion no longer gives
+  the stored text; a transient failure puts the job back to wait (`turn_map_retrying`,
+  one attempt spent), and past its attempts the job ends with no map. Uploads have no
+  backfill, so this retry is their only one.
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is

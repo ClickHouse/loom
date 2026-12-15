@@ -106,8 +106,14 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** A transcript upload's extension (Loom's JSON transcript form), read as one extension. */
+const TRANSCRIPT_JSON = ".transcript.json";
+
 function stem(filename: string): string {
   const name = filename.replace(/\\/g, "/").split("/").pop() ?? filename;
+  if (name.toLowerCase().endsWith(TRANSCRIPT_JSON) && name.length > TRANSCRIPT_JSON.length) {
+    return name.slice(0, -TRANSCRIPT_JSON.length);
+  }
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(0, dot) : name;
 }

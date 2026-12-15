@@ -1960,7 +1960,7 @@ class KnowledgeDedupResolveOutput(BaseModel):
 
 class KnowledgeIngestOptions(BaseModel):
     # The file's format when its name does not say (`markdown`, `html`, `text`, `sql`,
-    # `toml`, ...); it never overrides what the bytes are.
+    # `toml`, `transcript`, ...); it never overrides what the bytes are.
     format: str = ""
     # The text encoding when it is not UTF-8 and the file has no byte-order mark.
     encoding: str = ""
@@ -1970,7 +1970,8 @@ class KnowledgeIngestOptions(BaseModel):
 
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
-    checks what it returns) and publish it as a document revision,
+    checks what it returns; the server converts a transcript upload, `.vtt` or
+    `.transcript.json`, itself) and publish it as a document revision,
     asynchronously: the answer names the job, and `knowledge.ingest_status`
     follows it."""
 
@@ -2049,8 +2050,10 @@ class KnowledgeIngestStatusOutput(BaseModel):
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
     # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
-    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
+    # `revision_conflict`, `too_large`, `no_text`, `transcript_invalid`, `quota_exceeded`,
+    # `retries_exhausted`, ...), `retrying` while it waits for its next attempt, or
+    # `turn_map_retrying` while a published transcript waits to write its turns again;
+    # empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""

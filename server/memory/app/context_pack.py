@@ -1821,10 +1821,12 @@ def _knowledge_item(
 ) -> EvidenceItem:
     """A passage's line: cited by its section, not just its document, when the chunk knows
     where it sits (`knowledge:ns/uri#A > B > C`); a passage of a meeting or chat dated by
-    when it was said and labelled with who said it (`discussion_hits.evidence_labels`)."""
+    when it was said and labelled with who said it (`discussion_hits.evidence_labels`),
+    and a transcript's followed by its low-confidence words."""
     from server.knowledge.app import discussion_hits
 
     said = h.discussion
+    unsure = discussion_hits.low_confidence_line(said, h.content) if said is not None else ""
     return EvidenceItem(
         citation=(
             f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
@@ -1842,6 +1844,7 @@ def _knowledge_item(
         discussion_labels=discussion_hits.evidence_labels(said, source_link=h.source_link)
         if said is not None
         else "",
+        after=(unsure,) if unsure else (),
     )
 
 

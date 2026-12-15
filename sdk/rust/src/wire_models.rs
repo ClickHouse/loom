@@ -3166,6 +3166,8 @@ pub struct Turn {
     pub permalink: String,
     pub char_start: Integer,
     pub char_end: Integer,
+    #[serde(default = "default_turn_asr_confidence")]
+    pub asr_confidence: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94407,6 +94409,9 @@ fn default_turn_said_at() -> Option<String> {
 }
 fn default_turn_permalink() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_turn_asr_confidence() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_hit_turns() -> Vec<Turn> {
     serde_json::from_str("[]").expect("schema default")

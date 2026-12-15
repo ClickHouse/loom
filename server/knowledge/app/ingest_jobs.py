@@ -28,6 +28,15 @@ _passes = itertools.count()  # not a setting: only the order of the two lists
 # The org whose jobs Postgres's queue last offered this process: the next pass reads the
 # first org past it (`pg_jobs.due`), so the orgs take turns.
 _last_org = ""
+# The error_code of a published transcript's job waiting to write its turn map again
+# (`ingest_run._map_later`).
+TURN_MAP_RETRYING = "turn_map_retrying"
+
+
+def published_waiting(job: dict[str, Any]) -> bool:
+    """Whether the job published its revision and waits only to write its turn map: a
+    cancel no longer applies to it, and its document is served."""
+    return str(job["state"]) == "pending" and str(job["error_code"]) == TURN_MAP_RETRYING
 
 
 def _key(job: dict[str, Any]) -> tuple[str, str, str]:

@@ -755,6 +755,9 @@ export interface DiscussionTurn {
   permalink: string;
   char_start: number;
   char_end: number;
+  /** The vendor's confidence for the turn, 0 to 1; null when the format has none (absent from
+   *  an older server). */
+  asr_confidence?: number | null;
 }
 
 export interface DiscussionParticipant {

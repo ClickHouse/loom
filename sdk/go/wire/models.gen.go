@@ -21005,15 +21005,16 @@ type TuneUndo struct {
 
 // Turn is a model used by Loom operations.
 type Turn struct {
-	TurnID        int64            `json:"turn_id"`
-	Speaker       *string          `json:"speaker,omitempty"`
-	OffsetStartMs Optional[int64]  `json:"offset_start_ms,omitempty"`
-	OffsetEndMs   Optional[int64]  `json:"offset_end_ms,omitempty"`
-	RecordingFile *int64           `json:"recording_file,omitempty"`
-	SaidAt        Optional[string] `json:"said_at,omitempty"`
-	Permalink     *string          `json:"permalink,omitempty"`
-	CharStart     int64            `json:"char_start"`
-	CharEnd       int64            `json:"char_end"`
+	TurnID        int64             `json:"turn_id"`
+	Speaker       *string           `json:"speaker,omitempty"`
+	OffsetStartMs Optional[int64]   `json:"offset_start_ms,omitempty"`
+	OffsetEndMs   Optional[int64]   `json:"offset_end_ms,omitempty"`
+	RecordingFile *int64            `json:"recording_file,omitempty"`
+	SaidAt        Optional[string]  `json:"said_at,omitempty"`
+	Permalink     *string           `json:"permalink,omitempty"`
+	CharStart     int64             `json:"char_start"`
+	CharEnd       int64             `json:"char_end"`
+	AsrConfidence Optional[float64] `json:"asr_confidence,omitempty"`
 }
 
 // TurnUsage is a model used by Loom operations.

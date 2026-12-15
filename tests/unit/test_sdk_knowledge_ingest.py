@@ -240,6 +240,17 @@ async def test_ingest_file_uploads_ingests_and_waits(
     assert [r.url.params["filename"] for r in uploads] == ["runbook.md", "runbook.md"]
 
 
+async def test_ingest_file_titles_a_transcript_by_its_name_less_the_transcript_extension(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc = tmp_path / "pricing.transcript.json"
+    doc.write_bytes(b'{"turns": []}')
+    server = _Server(monkeypatch)
+    async with _agent() as a:
+        await a.knowledge.ingest_file(doc, wait=False)
+    assert server.body("knowledge.ingest")["title"] == "pricing"
+
+
 def test_the_sync_agent_ingests_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     doc = tmp_path / "n.txt"
     doc.write_text("hello")

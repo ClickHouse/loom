@@ -1,6 +1,7 @@
 """knowledge.ingest / ingest_status / ingest_cancel: a job that has the extractor
-service extract an upload and publishes it as a document revision (`ingest_run`);
-knowledge.formats: the formats those services read.
+service extract an upload, or the server convert a transcript upload, and publishes it
+as a document revision (`ingest_run`); knowledge.formats: the formats those services
+read, and the ones the server converts.
 
 An ingest names an upload of the same namespace that the caller made and that
 has not expired; the job carries the caller's authorship, so the worker writes
@@ -16,7 +17,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import org_quota
-from server.core.document_formats import DEFAULT_FORMAT, KNOWN_FORMATS, legacy_extensions, names_of
+from server.core.document_formats import (
+    DEFAULT_FORMAT,
+    KNOWN_FORMATS,
+    SERVER_FORMATS,
+    format_of,
+    legacy_extensions,
+    names_of,
+)
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormat,
@@ -115,6 +123,20 @@ async def _recheck(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
     return _queued(row)
 
 
+def _options(input: KnowledgeIngestInput, upload: dict[str, Any]) -> str:
+    """The job's options (JSON), naming the format of a file the server converts
+    (`SERVER_FORMATS`) found by its name or media type: an older worker, which converts
+    none, then fails the job `unsupported_format` instead of storing its bytes as text."""
+    options = input.options
+    try:
+        fmt = format_of(upload["filename"], upload["content_type"], options.format)
+    except ValueError:  # refused by name when the job runs (`unsupported_format`)
+        fmt = ""
+    if fmt in SERVER_FORMATS:
+        options = options.model_copy(update={"format": fmt})
+    return options.model_dump_json()
+
+
 async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
     # not served: a write's prior row; the write serves no text
     from server.knowledge.app.writes import authorship, folded_metadata
@@ -184,7 +206,7 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         description=input.description,
         tags=input.tags,
         metadata=json.dumps(input.metadata, sort_keys=True),
-        options=input.options.model_dump_json(),
+        options=_options(input, upload),
         expected_revision=-1 if input.expected_revision is None else input.expected_revision,
         allow_partial=input.allow_partial,
         state="pending",
@@ -201,8 +223,10 @@ def _retrieval(state: str) -> str:
 
 def _status(job: dict[str, Any], cancelled: bool) -> KnowledgeIngestStatusOutput:
     """The job as the status op answers it. A pending job with a cancel is
-    `cancelled` already: no worker will run it (`take_and_run` ends it)."""
-    if cancelled and job["state"] == "pending":
+    `cancelled` already: no worker will run it (`take_and_run` ends it), unless it
+    published and waits only to write its turn map, which a cancel does not undo."""
+    waiting = ingest_jobs.published_waiting(job)
+    if cancelled and job["state"] == "pending" and not waiting:
         job = {**job, "state": "cancelled", "error_code": "cancelled"}
         job["error_message"] = "cancelled before it ran"
     expected = int(job["expected_revision"])
@@ -222,7 +246,7 @@ def _status(job: dict[str, Any], cancelled: bool) -> KnowledgeIngestStatusOutput
         revision=int(job["revision"]),
         expected_revision=None if expected < 0 else expected,
         filename=job["filename"],
-        retrieval=_retrieval(job["state"]),
+        retrieval="ready" if waiting else _retrieval(job["state"]),
         cancel_requested=cancelled,
         created_at=job["created_at"],
         updated_at=job["updated_at"],
@@ -261,7 +285,8 @@ async def handle_knowledge_ingest_cancel(
         job = await ingest_jobs.get(input.org, input.namespace, job_id) if job_id else None
         if job is None:
             return KnowledgeIngestCancelOutput(found=False)
-        if job["state"] not in OPEN_STATES:
+        # A published job waiting to write its turn map has nothing left to cancel.
+        if job["state"] not in OPEN_STATES or ingest_jobs.published_waiting(job):
             return KnowledgeIngestCancelOutput(found=True, state=job["state"], cancelled=False)
         job_id = job["ingestion_id"]
         author = authorship_of(
@@ -283,12 +308,13 @@ async def handle_knowledge_ingest_cancel(
 
 async def handle_knowledge_formats(input: KnowledgeFormatsInput) -> KnowledgeFormatsOutput:
     """Each known format with the names that select it and whether a configured
-    extractor declares it: unknown (None) while the service it goes to cannot be read."""
+    extractor declares it: unknown (None) while the service it goes to cannot be read.
+    A format the server converts itself is always available."""
     served = await format_availability()
     formats = []
-    for fmt in sorted(KNOWN_FORMATS):
+    for fmt in sorted(KNOWN_FORMATS + SERVER_FORMATS):
         exts, media = names_of(fmt)
-        url = served[fmt]
+        url = "server" if fmt in SERVER_FORMATS else served[fmt]
         formats.append(
             KnowledgeFormat(
                 format=fmt,

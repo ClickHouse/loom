@@ -12,7 +12,8 @@ vi.mock("../api", async (importOriginal) => ({
   knowledgeIngestStatus: vi.fn(),
 }));
 import { ingestKnowledge, type KnowledgeFormats, knowledgeIngestStatus, uploadKnowledgeFile } from "../api";
-import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep } from "./fileIngest";
+import { readableFormats } from "../flows/FileIngest";
+import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep, titleFromName } from "./fileIngest";
 
 const realSleep = ingestClock.sleep;
 
@@ -22,7 +23,9 @@ const FORMATS: KnowledgeFormats = {
     { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: true },
     { format: "pptx", extensions: ["pptx"], media_types: [], available: false },
     { format: "xlsx", extensions: ["xlsx"], media_types: [], available: null },
-    { format: "text", extensions: ["txt"], media_types: ["text/plain"], available: true },
+    { format: "text", extensions: ["text", "txt"], media_types: ["text/plain"], available: true },
+    { format: "json", extensions: ["json"], media_types: ["application/json"], available: true },
+    { format: "transcript", extensions: ["transcript.json", "vtt"], media_types: ["text/vtt"], available: true },
   ],
   max_upload_bytes: 1000,
   refused_extensions: ["doc", "ppt", "xls"],
@@ -65,6 +68,25 @@ describe("fileVerdict", () => {
     });
   });
 
+  it("reads a transcript's two-part extension before its last part", () => {
+    expect(fileVerdict(file("Standup.Transcript.JSON", "application/json"), FORMATS)).toEqual({
+      format: "transcript",
+      available: true,
+      refusal: "",
+      listed: true,
+    });
+    expect(fileVerdict(file("standup.vtt"), FORMATS)).toMatchObject({ format: "transcript", listed: true });
+    expect(fileVerdict(file("notes", "text/vtt"), FORMATS)).toMatchObject({ format: "transcript", listed: true });
+    expect(fileVerdict(file("data.json"), FORMATS)).toMatchObject({ format: "json", listed: true });
+    expect(titleFromName("standup.transcript.json")).toBe("standup");
+    expect(titleFromName("standup.vtt")).toBe("standup");
+    expect(titleFromName("Q3 plan.pdf")).toBe("Q3 plan");
+  });
+
+  it("lists the readable formats, a transcript's with its extensions", () => {
+    expect(readableFormats(FORMATS)).toBe("markdown, pdf, text, json, transcript (.transcript.json, .vtt)");
+  });
+
   it("says nothing it does not know when the server did not list its formats", () => {
     expect(fileVerdict(file("deck.pptx"), null)).toEqual({ format: "", available: null, refusal: "", listed: false });
   });
@@ -83,6 +105,9 @@ describe("ingestStep", () => {
   it("words each state and stage", () => {
     expect(ingestStep(s("pending"))).toBe("Queued…");
     expect(ingestStep(s("pending", { error_code: "retrying" }))).toBe("Waiting to try again…");
+    expect(ingestStep(s("pending", { error_code: "turn_map_retrying" }))).toBe(
+      "Published; writing its turns again soon…",
+    );
     expect(ingestStep(s("processing", { stage: "parse" }))).toBe("Extracting…");
     expect(ingestStep(s("processing", { stage: "embed" }))).toBe("Embedding…");
     expect(ingestStep(s("ready"))).toBe("Ready: revision 2, 7 chunks");

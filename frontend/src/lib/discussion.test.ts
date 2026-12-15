@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiscussionTurn } from "../api";
-import { codePointSlice, offsetText, turnLink } from "./discussion";
+import { codePointSlice, excerptPieces, lowConfidenceLine, offsetText, spanPieces, turnLink } from "./discussion";
 
 // Turn ranges count code points, as the server's string indices do; the recording opens at its
 // start, so its link says where to go in it.
@@ -68,5 +68,33 @@ describe("turnLink", () => {
       goTo: "",
     });
     expect(turnLink(turn(), none, {})).toBeNull();
+  });
+});
+
+describe("low-confidence spans", () => {
+  const text = "👋 Ben: we ship Rusk, eighteen.";
+  const rusk = { char_start: 15, char_end: 19, asr_confidence: 0.42, offset_ms: 5_000 };
+  const eighteen = { char_start: 21, char_end: 29, asr_confidence: 0.31, offset_ms: -1 };
+
+  it("cuts a turn's text at its spans, counting code points", () => {
+    expect(spanPieces(text, 2, 30, [eighteen, rusk])).toEqual([
+      { text: "Ben: we ship ", span: null },
+      { text: "Rusk", span: rusk },
+      { text: ", ", span: null },
+      { text: "eighteen", span: eighteen },
+      { text: ".", span: null },
+    ]);
+    expect(excerptPieces(spanPieces(text, 2, 30, [rusk]), 14).map((p) => p.text)).toEqual(["Ben: we ship", "…"]);
+  });
+
+  it("names the recording file of a meeting recorded in several, and no time where it is unknown", () => {
+    const later = turn({ char_start: 2, char_end: 30, recording_file: 2, offset_start_ms: 3_000 });
+    expect(lowConfidenceLine(text, [rusk, eighteen], [later], { recording_files: 2 })).toBe(
+      "Low confidence: Rusk (0.42) at 0:05 in recording 2 of 2, eighteen (0.31) at 0:03 in recording 2 of 2. Check the recording.",
+    );
+    expect(lowConfidenceLine(text, [rusk], [], { recording_files: 2 })).toBe(
+      "Low confidence: Rusk (0.42). Check the recording.",
+    );
+    expect(lowConfidenceLine(text, [], [later], { recording_files: 1 })).toBe("");
   });
 });

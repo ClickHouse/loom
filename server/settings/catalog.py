@@ -2878,6 +2878,9 @@ class KnowledgeSettings(BaseModel):
     # Most chunks one source may publish; a larger extraction fails with
     # `too_large` rather than flood the embedder.
     knowledge_ingest_max_chunks: Annotated[int, LIVE] = Field(default=20_000, ge=1)
+    # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as
+    # low confidence beside the text; marks are made when the transcript is stored.
+    knowledge_transcript_low_confidence: Annotated[float, LIVE] = Field(default=0.6, ge=0.0, le=1.0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds the repository-docs read for a brief may take.

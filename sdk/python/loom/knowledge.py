@@ -137,6 +137,17 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
 
 
+# A transcript upload's extension (Loom's JSON transcript form), read as one extension.
+_TRANSCRIPT_JSON = ".transcript.json"
+
+
+def _name_less_extension(name: str) -> str:
+    """A file's name less its extension, as a title: `pricing.transcript.json` is `pricing`."""
+    if name.lower().endswith(_TRANSCRIPT_JSON) and len(name) > len(_TRANSCRIPT_JSON):
+        return name[: -len(_TRANSCRIPT_JSON)]
+    return Path(name).stem
+
+
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
     """The source link and source date of a write, each sent only when given."""
     given = {"source_link": source_link, "source_modified_at": source_modified_at}
@@ -642,7 +653,7 @@ class KnowledgeClient:
         # Read off the event loop: a large file must not stall the agent's other calls.
         data = await asyncio.to_thread(file.read_bytes)
         source_uri = source_uri or f"file://{await asyncio.to_thread(file.resolve)}"
-        ingest_args.setdefault("title", file.stem)
+        ingest_args.setdefault("title", _name_less_extension(file.name))
         up = await self.upload(data, file.name)
         job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         if not wait:
