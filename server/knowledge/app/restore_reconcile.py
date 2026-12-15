@@ -63,10 +63,9 @@ async def reset_document_indexes() -> None:
     """Ask every document vector index to be built again, once the erasures ran again. Under
     the Postgres authority the index's state is in Postgres and its partitions in
     ClickHouse, so a restore of either leaves `ready` rows that vouch for partitions they no
-    longer describe. The reset is written over an erasure's pending drop too, one the
-    restore brought back included: every server and worker is stopped, and the build drops
-    every partition of the namespace before it copies the chunks again, as that drop would.
-    An open erasure's resumed drop still finds the user's namespaces by their index rows."""
+    longer describe. The reset is written over an erasure's pending drop too
+    (`pg_state.WRITE_RESTORE_RESET` says why); an open erasure's resumed drop still finds
+    the user's namespaces by the user's rows in `loom.chunk_vectors`."""
     await index_state.request_restore_reset(DOCUMENT_INDEX, actor="process:reconcile")
 
 

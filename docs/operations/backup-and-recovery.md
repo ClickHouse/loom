@@ -675,8 +675,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   The reset is written over a user erasure's `drop: pending` reset too, which a Postgres
   restore brings back when its point falls between the erasure's two resets: the build
   drops every partition of the namespace before it copies the chunks again, as that drop
-  would. An open erasure's resumed drop still finds the user's namespaces by their index
-  rows.
+  would. An open erasure's resumed drop still finds the user's namespaces by the user's
+  rows in `loom.chunk_vectors`.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

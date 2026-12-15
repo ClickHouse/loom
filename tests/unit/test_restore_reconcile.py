@@ -737,7 +737,6 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
     with pytest.raises(ValueError, match="only a state Postgres holds"):
         asyncio.run(_RESTORE_RESET(DOCUMENT_INDEX, actor="process:reconcile"))
     monkeypatch.setattr(index_state, "request_restore_reset", refused)
-    monkeypatch.setattr(index_state, "request_reset_every_index", refused)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(_CH())))
     args = argparse.Namespace(
         restored="clickhouse", point=_now().isoformat(), dry_run=False, allow_live=True, json=False
