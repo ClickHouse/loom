@@ -1831,8 +1831,9 @@ targets, never the calls of the files read last. The repository root has no outs
 it reads neither.
 The purpose comes from the scope's `__init__.py` docstring, else the package comment
 of a Go file directly in the directory (a subpackage's describes the subpackage), else
-the directory's README. A failed callers, callees or tests read leaves that section
-marked unread and records a `code_index` degradation; the other sections still render.
+the first paragraph of the directory's `README.md`, the one README the index splits
+into sections. A failed callers, callees or tests read leaves that section marked
+unread and records a `code_index` degradation; the other sections still render.
 
 `verify_index_citations` is the index leg of `code.verify_citations` without its git
 and line-reference passes, public so a module document's citations resolve the same way

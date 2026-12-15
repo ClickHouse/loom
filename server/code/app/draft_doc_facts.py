@@ -30,7 +30,9 @@ CLOSEST_READ_MAX = 2_000  # not a setting: the names a refusal's suggestions ran
 # Parser call edges below this bind a name repository-wide by a guess; a document lists
 # what the index knows.
 EDGE_CONFIDENCE_MIN = 0.8
-README_NAMES = ("README.md", "README.rst", "README")
+# The one README the index splits into section symbols; an RST or plain-text README
+# is indexed as text, with no section to take a purpose from.
+README = "README.md"
 
 Symbols = Mapping[str, Sequence[Mapping[str, Any]]]
 
@@ -212,13 +214,13 @@ async def _purpose(
     """The first source that states the module's purpose: a Python package's
     `__init__.py` docstring (a file's own), the package comment of a Go file directly
     in the directory (a subpackage's describes the subpackage), else the first
-    paragraph of the directory's README."""
+    paragraph of the directory's `README.md`."""
     if scope.is_dir:
         init = f"{scope.prefix}__init__.py"
         python = [init] if langs.get(init) == "python" else []
         depth = scope.prefix.count("/")
         go = sorted(p for p, lang in langs.items() if lang == "go" and p.count("/") == depth)
-        readme = next((p for n in README_NAMES if (p := f"{scope.prefix}{n}") in langs), "")
+        readme = f"{scope.prefix}{README}"
     else:
         python = [scope.path] if langs.get(scope.path) == "python" else []
         go = [scope.path] if langs.get(scope.path) == "go" else []
