@@ -151,8 +151,9 @@ provenance and the audit log say which command wrote a row.
 own. `loom serve` is the exception: it is the server, and its requests and
 worker passes tag themselves.
 
-**`--json`** on the commands that offer it prints one machine-readable result
-on stdout and keeps the human report on stderr.
+**`--json`** on the server package's commands that offer it prints one machine-readable
+result on stdout and keeps the human report on stderr. An SDK command's `--json` prints
+JSON in place of its text, as the [SDK commands](#where-it-runs) item says.
 
 **A printed command names its run's session.** A command line `loom` prints for you to
 run next (the apply after a dry run, the command that reads a row, a sign-in hint) is one
