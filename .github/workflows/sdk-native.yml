@@ -214,7 +214,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/dotnet
+          sparse-checkout: |
+            sdk/dotnet
+            sdk/testdata
       - name: Select a private SDK installation
         run: |
           printf 'DOTNET_INSTALL_DIR=%s/loom-dotnet-sdk\nDOTNET_ROOT=%s/loom-dotnet-sdk\nDOTNET_ROOT_X64=%s/loom-dotnet-sdk\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
