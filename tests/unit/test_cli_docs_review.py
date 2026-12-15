@@ -5,6 +5,8 @@ saved listings or `--uri`; a server that does not support an act exits 2."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_review import actor_label
 
 from tests.unit.cli_commands import parsed, session_of
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, docs, terminal, wiring
 from tests.unit.test_cli_docs_stale import doc, mark, page
 
@@ -287,6 +290,29 @@ def test_protect_prints_the_limit_and_children_without(
     )
 
 
+def test_the_notes_of_a_set_rule_follow_the_children_without(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the server's notes on a rule it set print between the line of what was
+    set and the collections inside that lack the rule, instead of after the output."""
+    terminal(monkeypatch, "y")
+    answer = {"children_without": ["col-arch/api"], **NOTED}
+    wired(
+        ScriptedServer(
+            namespace_get=[{"found": True, "document_rules": {}}],
+            collection_document_rules_set=[answer],
+        )
+    )
+    both = io.StringIO()
+    with contextlib.redirect_stdout(both), contextlib.redirect_stderr(both):
+        code = docs(capsys, "protect", "--prefix", "rfc/", "--namespace", "col-arch")[0]
+    assert code == 0
+    assert both.getvalue().endswith(
+        "protected every document of col-arch under 'rfc/', now and later\n"
+        f"collections inside col-arch without this rule: col-arch/api\n{NOTES}"
+    )
+
+
 @pytest.mark.parametrize(
     "argv",
     [
@@ -422,6 +448,41 @@ def test_diff_with_uri_finds_a_short_id_among_the_documents_drafts(
     assert "This draft is rejected: the limit is 5\n" in out and "Publishing" not in out
     code, _, err = docs(capsys, "diff", "3f2a", "--uri", ADDRESS)
     assert code == 2 and "3f2a starts more than one draft id of knowledge:team/" in err
+
+
+@pytest.mark.parametrize(
+    ("draft_id", "unread"),
+    [
+        (DRAFT, {"found": True, "content": "x", "draft": None}),
+        ("3f2a9c1e", {"found": True, "content": "x", "drafts": None}),
+    ],
+)
+def test_a_failed_drafts_read_prints_its_note_before_the_missing_draft_line(
+    wired: Wire, capsys: pytest.CaptureFixture[str], draft_id: str, unread: dict[str, Any]
+) -> None:
+    """Fails when a drafts read the server could not make, of the draft or of the
+    document's drafts a short id is matched against, reads only as no such draft, without
+    the note that says the drafts were not read."""
+    wired(ScriptedServer(knowledge_get=[unread | {"degraded": ["drafts_unread"]}]))
+    code, out, err = docs(capsys, "diff", draft_id, "--uri", ADDRESS)
+    assert (code, out) == (2, "")
+    missing = f"loom docs diff: {draft_id[:8]}: no such draft of {ADDRESS}, or you cannot read it"
+    assert err == f"degraded: drafts_unread\n{missing}\n"
+
+
+def test_a_decision_prints_the_notes_of_the_read_it_showed_and_of_its_answer(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision leaves out the notes of the draft read the person decided
+    on, or under `--json` prints on standard error the notes its answer there carries."""
+    terminal(monkeypatch, "y", "y")
+    answer = {"outcome": "rejected", "revision": 6, "draft": _draft(), "degraded": ["zz_decide"]}
+    wired(ScriptedServer(knowledge_get=[_get() | NOTED] * 2, knowledge_draft_decide=[answer] * 2))
+    argv = ("reject", DRAFT, "--uri", ADDRESS, "--note", "no")
+    code, _, err = docs(capsys, *argv)
+    assert (code, err) == (0, NOTES + "degraded: zz_decide\n")
+    code, out, err = docs(capsys, *argv, "--json")
+    assert (code, json.loads(out), err) == (0, answer, NOTES)
 
 
 def test_an_end_user_author_is_labelled_without_either_kind() -> None:

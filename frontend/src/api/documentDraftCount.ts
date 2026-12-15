@@ -6,9 +6,8 @@ import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 /** How many agents' document drafts wait in the namespace (the worklist's
- *  `document_draft` total, a writer's count); null when the server lists no such kind.
- *  `count_only` reads that kind's count alone; a build without it answers the whole
- *  worklist, the same total among it. */
+ *  `document_draft` total, a writer's count), read alone through `count_only`; null when
+ *  the server does not know the kind, so the badge counts no document draft from it. */
 export async function countDocumentDrafts(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},

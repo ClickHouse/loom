@@ -254,6 +254,7 @@ async def run_publish(args: argparse.Namespace, agent: Agent) -> int:
         args,
         answer,
         "cli.review.published",
+        shown=read.answer,
         id=read.short_id,
         uri=read.source_uri,
         revision=answer.get("revision", revision),
@@ -271,20 +272,37 @@ async def run_reject(args: argparse.Namespace, agent: Agent) -> int:
         say_text(args, "cli.declined")
         return EXIT_NEGATIVE
     answer = await _decide(agent, read, "reject", args.note, "")
-    _done(args, answer, "cli.review.rejected", id=read.short_id, uri=read.source_uri)
+    _done(
+        args,
+        answer,
+        "cli.review.rejected",
+        shown=read.answer,
+        id=read.short_id,
+        uri=read.source_uri,
+    )
     return EXIT_OK
 
 
 def _done(
-    args: argparse.Namespace, answer: Mapping[str, Any], key: str, /, **fields: object
+    args: argparse.Namespace,
+    answer: Mapping[str, Any],
+    key: str,
+    /,
+    *,
+    shown: Mapping[str, Any] | None = None,
+    namespace: str = "",
+    **fields: object,
 ) -> None:
-    """The answer on standard output under --json, else the `CLI_TEXT[key]` line and the
-    answer's notes."""
+    """The answer on standard output under --json, else the `CLI_TEXT[key]` line; then the
+    collections inside `namespace` the answer names as lacking the rule; last the notes
+    of `shown`, the read the person decided on, and of the answer unless it is on
+    standard output."""
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
-        say(key, **fields)
-        print_notes(answer)
+        say(key, namespace=namespace, **fields)
+    _children(args, namespace, answer.get("children_without") or [])
+    print_notes(shown, None if args.json else answer)
 
 
 async def _decide(
@@ -387,6 +405,7 @@ async def _read_draft(args: argparse.Namespace, agent: Agent, cmd: str) -> _Draf
         {"namespace": namespace, "source_uri": source_uri, "draft_id": draft_id},
     )
     if not answer.get("draft"):
+        print_notes(answer)  # a failed drafts read answers no draft too, and notes it
         warn(
             "cli.review.no_draft",
             cmd=cmd,
@@ -441,6 +460,7 @@ async def _whole_id(
     }
     if len(ids) == 1:
         return ids.pop()
+    print_notes(answer)
     key = "cli.review.id_ambiguous" if ids else "cli.review.no_draft"
     warn(key, cmd=cmd, id=args.draft_id, address=f"{KNOWLEDGE_ADDRESS}{namespace}/{source_uri}")
     raise Stop(EXIT_FAILED)
@@ -547,8 +567,8 @@ async def _prefix(args: argparse.Namespace, agent: Agent, *, on: bool) -> int:
         return EXIT_NEGATIVE
     prefixes = [*stored, args.prefix] if on else [p for p in stored if p != args.prefix]
     answer = await _set_rules(agent, namespace, space, {"protected_prefixes": prefixes})
-    _done(args, answer, "cli.review.protected" if on else "cli.review.unprotected", what=what)
-    _children(args, namespace, answer.get("children_without") or [])
+    key = "cli.review.protected" if on else "cli.review.unprotected"
+    _done(args, answer, key, namespace=namespace, what=what)
     return EXIT_OK
 
 
@@ -677,7 +697,6 @@ async def run_review_policy(args: argparse.Namespace, agent: Agent) -> int:
         return EXIT_NEGATIVE
     answer = await _set_rules(agent, namespace, space, {"document_review": args.policy})
     _done(args, answer, "cli.review.policy_done", namespace=namespace, policy=args.policy)
-    _children(args, namespace, answer.get("children_without") or [])
     return EXIT_OK
 
 
