@@ -52,11 +52,11 @@ def _edges(
 
 
 def _chains(pf: ParsedFile) -> list[tuple[str, str]]:
-    return [(s[1], s[4]) for s in heritage_sites(pf)]
+    return [(s[1], s[4]) for s in heritage_sites(pf).sites]
 
 
 def _owners(pf: ParsedFile) -> list[str]:
-    return [pf.symbols[s[3]].qualified_name for s in heritage_sites(pf)]
+    return [pf.symbols[s[3]].qualified_name for s in heritage_sites(pf).sites]
 
 
 def _inherits(src: str, dst: str, conf: float) -> tuple[str, str, str, float]:
@@ -73,7 +73,10 @@ def test_extends_and_implements_in_one_file_bind_at_1() -> None:
 
 def test_interface_extends_lists() -> None:
     pf = _pf("package com.acme.a;\ninterface J extends I, K {}")
-    assert heritage_sites(pf) == [(2, "I", "heritage", 0, "I"), (2, "K", "heritage", 0, "K")]
+    assert heritage_sites(pf).sites == [
+        (2, "I", "heritage", 0, "I"),
+        (2, "K", "heritage", 0, "K"),
+    ]
 
 
 def test_generics_and_upper_case_qualifiers_reduce_to_the_last_name() -> None:
@@ -92,7 +95,9 @@ def test_generics_and_upper_case_qualifiers_reduce_to_the_last_name() -> None:
 
 
 def test_a_package_qualified_base_is_no_site() -> None:
-    assert heritage_sites(_pf("class C extends org.lib.Base implements p.q.I<String> {}")) == []
+    assert (
+        heritage_sites(_pf("class C extends org.lib.Base implements p.q.I<String> {}")).sites == []
+    )
 
 
 def test_enum_and_record_heritage() -> None:
@@ -109,7 +114,7 @@ def test_owner_index_matches_the_type_symbol() -> None:
         "class P extends Base {} class Q extends Base {}\n"
     )
     assert _owners(pf) == [f"{T}::Outer.Local", f"{T}::P", f"{T}::Q"]
-    assert [s[0] for s in heritage_sites(pf)] == [3, 5, 5]
+    assert [s[0] for s in heritage_sites(pf).sites] == [3, 5, 5]
 
 
 def test_own_package_base_binds_at_0_6() -> None:
@@ -382,3 +387,43 @@ def test_an_unqualified_base_binds_a_same_file_type_only_in_scope() -> None:
     # not valid Java: a type's own members are not in scope in its heritage clause
     pf = _pf("package com.acme.a;\nclass T extends N { static class N {} }")
     assert _edges(pf) == set()
+    # a local class is in scope only in its block, whatever member spelling it has
+    imports = "package com.acme.a;\nimport com.acme.events.Listener;\n"
+
+    def local(body: str) -> set[tuple[str, str, str, float]]:
+        return _edges(_pf(imports + body, includes=(listener_path,)), (listener,), (listener_path,))
+
+    assert local(
+        "class Outer { void f() { class Listener {} } static class Impl implements Listener {} }"
+    ) == {_inherits(f"{T}::Outer.Impl", listener[1], 0.6)}
+    assert local("class Outer { void f() { class Impl implements Listener {} } }") == {
+        _inherits(f"{T}::Outer.Impl", listener[1], 0.6)
+    }
+    # a local class's base named like a local class may be that one: no edge
+    assert (
+        local("class Outer { void f() { class Listener {} class Impl implements Listener {} } }")
+        == set()
+    )
+    # a member and a local class of one qualified name are one symbol, the member in scope
+    assert local(
+        "class Outer { static class Listener {} void f() { class Listener {} }\n"
+        "  static class Impl implements Listener {} }"
+    ) == {_inherits(f"{T}::Outer.Impl", f"{T}::Outer.Listener", 1.0)}
+    # a member of an enum constant's body is in no scope of the enum's own members
+    assert (
+        _edges(_pf("package com.acme.a;\nenum E { A { class X {} }; static class Y extends X {} }"))
+        == set()
+    )
+
+
+def test_local_types_are_the_types_off_the_member_path() -> None:
+    pf = _pf(
+        "package com.acme.a;\n"
+        "enum E { A { class X {} }; static class Y {} }\n"
+        "class S { void f(int k) { switch (k) { case 1: class L {} }\n"
+        "  Runnable r = () -> { class M {} }; Object o = new Object() { class N { class O {} } }; }\n"
+        "  static { class P {} } { class Q {} } S() { class R {} }\n"
+        "  record Rec(int a) { Rec { class U {} } } interface I { class V {} } }\n"
+    )
+    local = {"E.X", "S.L", "S.M", "S.N", "S.N.O", "S.P", "S.Q", "S.R", "S.Rec.U"}
+    assert heritage_sites(pf).local_types == {f"{T}::{q}" for q in local}

@@ -241,3 +241,35 @@ async def test_a_java_files_sql_is_no_member_of_its_class() -> None:
         "m::Analytics.main",
         "m::Analytics.run",
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_members_of_reads_every_seeds_members_inside_its_key_bounds() -> None:
+    """Fails when the key bounds `members_of` adds drop a member of a seed: here one seed is
+    a prefix of another, and rows sort just outside each seed's members."""
+    java, py = "src/main/java/m/A.java", "m.py"
+    rows = [
+        ("m::A", "class", "class A", java),
+        ("m::A.B", "class", "class B", java),
+        ("m::A.B.go", "function", "()", java),
+        ("m::A::f", "function", "(self)", py),
+        ("m::A;", "class", "class A;", py),
+        ("m::9::f", "function", "(self)", py),
+        ("x::Z", "class", "class Z", py),
+        ("x::Z::g", "function", "(self)", py),
+        ("x::Z::g::h", "function", "(self)", py),
+    ]
+    values = ", ".join(
+        f"('o', 'ns', 'treesitter', '{qn}', 'id:{qn}', 'n', '{kind}', '{sig}', '{path}', 1)"
+        for qn, kind, sig, path in rows
+    )
+    ch = LocalCH(
+        ddl("code_symbols"),
+        "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name,"
+        f" kind, signature, path, start_line) VALUES {values}",
+    )
+    found = await CodeRepo(ch).members_of("o", "ns", ["m::A.B", "m::A"])  # type: ignore[arg-type]
+    assert sorted(r["qualified_name"] for r in found) == ["m::A.B", "m::A.B.go", "m::A::f"]
+    found = await CodeRepo(ch).members_of("o", "ns", ["x::Z", "m::A.B"])  # type: ignore[arg-type]
+    assert sorted(r["qualified_name"] for r in found) == ["m::A.B.go", "x::Z::g"]

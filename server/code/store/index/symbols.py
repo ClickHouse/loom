@@ -966,26 +966,30 @@ class SymbolsMixin(CodeRepoBase):
         type `m::Outer.Inner` is a member of `m::Outer`, its method `m::Outer.Inner.run`
         is not). A `.` member is a type or a method the Java lane or the compiler tier
         wrote, never an object or a column of the file's SQL (`_DOT_MEMBER_KINDS`). The
-        key starts `(org, namespace, tier, qualified_name)`, so each seed is a range read
-        per tier, never a namespace scan; the path pattern runs only on rows in that
-        range. The pattern is bound, never interpolated (ClickHouse string literals eat
+        key starts `(org, namespace, tier, qualified_name)`, and the key analysis reads no
+        bound inside `arrayExists`: `lo` and `hi` hold every seed's members (`q::…` and
+        `q.…` sort from `q` to below `q;`), so the read is one range per tier, from the
+        least seed to the greatest. Each arm tests the prefix first and the path pattern
+        last. The pattern is bound, never interpolated (ClickHouse string literals eat
         backslashes)."""
         if not qualified_names:
             return []
+        seeds = qualified_names[:8]
         rows = await self._ch.query_all(
             """
             SELECT symbol_id, qualified_name, name, kind, path, tier, start_line
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND qualified_name >= {lo:String} AND qualified_name < {hi:String}
               AND arrayExists(
                     q -> (startsWith(qualified_name, concat(q, '::'))
                           AND position(substring(qualified_name, length(q) + 3), '::') = 0)
-                         OR (match(path, {dot_member_path:String})
+                         OR (startsWith(qualified_name, concat(q, '.'))
+                             AND position(substring(qualified_name, length(q) + 2), '.') = 0
                              AND has({dot_member_kinds:Array(String)}, kind)
                              AND (kind != 'function' OR tier = 'scip'
                                   OR startsWith(signature, '('))
-                             AND startsWith(qualified_name, concat(q, '.'))
-                             AND position(substring(qualified_name, length(q) + 2), '.') = 0),
+                             AND match(path, {dot_member_path:String})),
                     {qns:Array(String)})
             ORDER BY qualified_name
             LIMIT {limit:UInt32}
@@ -993,7 +997,10 @@ class SymbolsMixin(CodeRepoBase):
             {
                 "org": org,
                 "ns": ns,
-                "qns": qualified_names[:8],
+                "qns": seeds,
+                "lo": min(seeds),
+                # `;` sorts after both `:` and `.`, in bytes as in code points
+                "hi": max(f"{q};" for q in seeds),
                 "limit": int(limit),
                 "dot_member_path": _DOT_MEMBER_PATH,
                 "dot_member_kinds": list(_DOT_MEMBER_KINDS),

@@ -155,7 +155,11 @@ LANES: tuple[Lane, ...] = (
         limits="a base binds only to a type in a file its name can come from: its import's "
         "file, or a file named after it in the file's own package or a package it imports "
         "with `*`; a library or `java.lang` base and a base qualified by a package are no "
-        "edge (F1); a file whose tree has a syntax error binds a base only to a type it "
+        "edge (F1); a base named like a `java.lang` type (`Record`, `Module`, `Process`) is "
+        "no edge unless the file imports it by name or declares it, also when the class's "
+        "own package declares a type of that name; a class declared in a block or an "
+        "anonymous class is no base outside it, and its own base named like such a class "
+        "is no edge; a file whose tree has a syntax error binds a base only to a type it "
         "declares",
     ),
     Lane(

@@ -921,15 +921,16 @@ async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile
     from server.code.domain.extract.lang_java import heritage_edges, heritage_sites
 
     try:
-        sites = heritage_sites(pf)
-        if not sites:
+        heritage = heritage_sites(pf)
+        if not heritage.sites:
             return []
-        names = sorted({s[1] for s in sites})  # the bases; F1 reads no candidate of its own
+        # the bases; F1 reads no candidate of its own
+        names = sorted({s[1] for s in heritage.sites})
         table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
         live = await _live_paths(repo, org, ns, pf)
         # a fake without the live set: fewer edges, never a wrong one
         present = live if live is not None else set(pf.includes)
-        return heritage_edges(pf, sites, table, present)
+        return heritage_edges(pf, heritage, table, present)
     except Exception as e:  # noqa: BLE001 — a heritage edge is never worth the file's call edges
         logger.warning("code ingest: Java heritage failed for %s: %s", pf.path, e)
         return []
