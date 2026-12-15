@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.cli import _ingest_sessions, shell
+from tests.unit.cli_notes import NOTED, run_notes_of
 from tests.unit.transcript_fakes import Server as _ImportServer
 from tests.unit.transcript_source_fixtures import clean_client_env
 
@@ -1695,3 +1696,48 @@ def test_ingest_transcript_rejects_export_only_flags_with_project(
     )
     assert shell._cmd_ingest_transcript(ns) == 4
     assert "require a .zip export" in capsys.readouterr().err
+
+
+def test_a_file_import_ends_with_the_notes_of_its_answers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a file import whose answers name a field the server did not apply and
+    a part it could not read ends with its counts alone, or when the notes change
+    standard output or the exit code, or a run without one prints a line more."""
+    monkeypatch.setattr(shell, "new_batch_id", lambda: "imp_0123456789abcdef")
+    src = tmp_path / "chat.json"
+    _write(src, [("user", "hi"), ("assistant", "ok"), ("user", "bye")])
+    printed = []
+    for noted in (False, True):
+        server = _ImportServer()
+        if noted:
+            server.ignored_args, server.degraded = NOTED["ignored_args"], NOTED["degraded"]
+        monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+        assert shell._cmd_ingest_transcript(_args(src)) == 0
+        printed.append(capsys.readouterr())
+    assert printed[0].err == "" and printed[1].out == printed[0].out
+    assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)
+
+
+def test_an_undo_ends_with_the_notes_of_its_answers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--undo` drops what its answers say the server did not apply or could
+    not read: each of its two calls carried both, and standard output is the same as
+    without them."""
+    parser = argparse.ArgumentParser(prog="loom")
+    shell._add_shell_client_parsers(parser.add_subparsers(dest="cmd", required=True))
+    undo = ["--undo", "imp_0123456789abcdef", "--namespace", "n", "--token", "t", "--apply"]
+    args = parser.parse_args(["ingest-transcript", "--server-url", "http://x", "--org", "o", *undo])
+    printed = []
+    for keys in ({}, NOTED):
+        server = _ImportServer()
+        server.undo_answers = [
+            (200, {}, {"turns_removed": 1000, "threads": 3, "more": True, **keys}),
+            (200, {}, {"turns_removed": 2, "threads": 1, "more": False, **keys}),
+        ]
+        monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+        assert args.func(args) == 0
+        printed.append(capsys.readouterr())
+    assert printed[0].err == "" and printed[1].out == printed[0].out
+    assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)

@@ -11,7 +11,7 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, reads, run_connected
-from server.cli._client import refused_for_agent, resolve_token
+from server.cli._client import count_notes, refused_for_agent, resolve_token, run_notes
 
 
 def _cmd_period_digest(args: argparse.Namespace) -> int:
@@ -202,6 +202,7 @@ def _add_reextract_parser(sub: Any) -> None:
     p_rx.set_defaults(func=_cmd_reextract)
 
 
+@run_notes()
 def _cmd_reextract(args: argparse.Namespace) -> int:
     """Replay a namespace's raw evidence through a running
     server's write path into another namespace — the current extractor over
@@ -251,6 +252,7 @@ def _cmd_reextract(args: argparse.Namespace) -> int:
                     dates=args.dates,
                     concurrency=args.concurrency,
                     dry_run=args.dry_run,
+                    answered=count_notes,
                 )
                 print(
                     render_report(rep, source=args.namespace, into=args.into, dry_run=args.dry_run)
