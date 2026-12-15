@@ -170,13 +170,13 @@ def test_connect_refusal_prints_no_server_secrets_or_consent_link(wire, capsys) 
 
 
 def test_the_sign_in_a_refusal_names_carries_the_server_and_profile_of_the_run(
-    wire, capsys
+    wire, capsys, monkeypatch
 ) -> None:
     """Fails when the `loom login` a failed `loom connect` names leaves out the
     `--server` and `--profile` the run was given: copied, it signs in to the default
     server and stores the session under the default profile. Fails too when a run given
-    neither prints one. The profile holds no session, so the read fails before any
-    request."""
+    neither, whose profile holds no session, prints one. The profile `work` holds none
+    either, so the first read fails before any request."""
     hint = "loom connect: could not read your provider dashboard link. Check your server and "
     given = ["--server", "https://loom.example", "--profile", "work"]
     assert cli.main(["connect", "google", *given]) == 1
@@ -185,9 +185,13 @@ def test_the_sign_in_a_refusal_names_carries_the_server_and_profile_of_the_run(
     assert err == f"{hint}sign-in with `loom login --server https://loom.example --profile work`.\n"
     assert session_of(login) == (None, "https://loom.example", "work")
     assert parsed(login).cmd == "login" and wire.seen == []
+    # The stored file, which holds no session, answers in place of the fixture's
+    # stand-in: the run asks the server `loom login` signs in at.
+    monkeypatch.setattr("loom.credentials.signed_in_server", signed_in_server)
     wire.status = 403
     assert cli.main(["connect", "google"]) == 1
     assert capsys.readouterr().err == f"{hint}sign-in with `loom login`.\n"
+    assert wire.seen[-1].url.host == "localhost" and len(wire.seen) == 1
 
 
 def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_profiles_session(
