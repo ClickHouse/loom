@@ -752,12 +752,13 @@ def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
-    # A routed code table has its own model width, independent of the deployment snapshot.
-    routed = set()
-    if state.width_mismatches:
-        labels = code_tables.mapping(raw=settings.code_vector_tables)
-        routed = {table for table, dim in labels.values() if dim}
-    if any(column.rsplit(".", 1)[0] not in routed for column in state.width_mismatches):
+    # Use the write path's width when several labels share a code table.
+    if any(
+        not code_tables.vector_dim_for_table(
+            column.rsplit(".", 1)[0], raw=settings.code_vector_tables
+        )
+        for column in state.width_mismatches
+    ):
         single = (
             "On one server, restore the published environment and recreate the container. "
             "Choose a model that supports the stored width. Settings → Models & keys can "

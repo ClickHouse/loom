@@ -181,6 +181,22 @@ def test_a_routed_code_width_does_not_block_the_main_embedding_change() -> None:
     assert "loom reembed" in problems["config_drift"].fix
 
 
+def test_drift_recovery_uses_the_write_width_when_labels_share_a_code_table() -> None:
+    from server.observability.problems import HealthState, collect_problems
+
+    # The first label leaves the table at the served model's width.
+    configured = _settings(
+        code_vector_tables='{"main":"code_chunks","small":{"table":"code_chunks","dim":384}}'
+    )
+    state = HealthState(
+        config_drift=("LOOM_EMBEDDING_MODEL differs",),
+        width_mismatches={"loom.code_chunks.embedding": (384, 3072)},
+    )
+    [drift] = [p for p in collect_problems(configured, state) if p.code == "config_drift"]
+    assert "stored width" in drift.fix
+    assert "publish --yes" not in drift.fix
+
+
 # ---- publish --------------------------------------------------------------
 
 

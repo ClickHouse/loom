@@ -803,6 +803,13 @@ Do not recreate containers to apply a dashboard change.
 
 ### Environment changes on one server
 
+Use this procedure when the environment controls the models. If you saved a setup
+in **Models & keys**, change the embedder there. A saved setup overrides the
+environment. Selecting **Use environment configuration** records the embedding
+settings at the time of the reset. If a later edit prevents startup because those
+settings differ, restore the environment used for the reset, recreate the server
+and change the model in **Models & keys**.
+
 Both Compose stacks compare the server's environment with a snapshot in ClickHouse.
 When the embedding settings differ, `config_drift` makes the server fail its readiness
 check and prevents it from taking the workers lease. Extraction waits. If you run
@@ -827,7 +834,11 @@ multiple servers, follow [the replica procedure](../operations/replicas.md#confi
    curl -sS http://localhost:7777/v1/health | jq '{deployment_config, fake_embedding, fake_llm, providers_degraded, problems}'
    ```
 
-   If you changed only the LLM or an API key, skip publication and re-embedding.
+   If you only changed the LLM or rotated a working API key, skip publication and
+   re-embedding. Adding a missing embedding key can switch the server from the fake
+   embedder to the configured model without drift. If `fake_embedding` changed from
+   true to false and there is no drift, skip publication and rebuild the stored
+   vectors in step 4.
    If an unexpected setting differs, especially `LOOM_JWT_SECRET`, restore it and
    recreate the container.
 

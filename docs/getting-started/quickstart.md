@@ -291,6 +291,10 @@ enter their API keys, then click **Test & apply**. One OpenAI API key can serve 
 LLM and embeddings. No Docker restart is needed; embedding changes trigger a verified
 rebuild, with progress and retry shown in the dashboard.
 
+If you saved or reset a setup in **Models & keys**, change the embedder there.
+[Environment changes on one server](./models-and-keys.md#environment-changes-on-one-server)
+covers recovery if a later edit prevents startup.
+
 To use the environment on one server, replace the provider lines in `~/.loom/.env`
 (released stack) or `.env` (checkout). A key alone leaves the stock providers in use.
 Keep `LOOM_JWT_SECRET` and the existing `LOOM_EMBEDDING_DIM` (384 on the released
@@ -307,13 +311,16 @@ OPENAI_API_KEY=sk-...
 ```
 
 Run the block for your stack. The first command recreates the running server to
-load `.env`. Stop there for an LLM or API key change alone.
+load `.env`. Stop there if you only changed the LLM or rotated a working API key.
 
-If you changed the embedder, check that only the intended embedding settings differ
-in [the health report](#check-the-stack). If the server already reports `config_drift`,
-start with `loom deployment publish --yes`. It publishes the container's settings
-and lets the server take the workers lease. Then `loom reembed` rebuilds the stored
-memory vectors and can incur provider charges.
+Check [the health report](#check-the-stack) after an embedding change. Run
+`loom deployment publish --yes` only if `config_drift` lists just the changes you
+intended. It publishes the container's settings and lets the server take the
+workers lease. Skip publication if there is no drift.
+
+Once the server is ready, run `loom reembed` to rebuild stored memory vectors.
+This also applies if adding a missing key switched the server from the fake
+embedder to the configured model without drift. Rebuilding can incur provider charges.
 
 ```bash
 # Released stack
