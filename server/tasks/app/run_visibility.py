@@ -10,8 +10,10 @@ never with `code_reach`, which checks every code namespace the caller reads. Bot
 decided once per request (the request's work bag holds the verdicts) and never cached
 across requests, so a grant change is seen by the next request. A verdict that could not
 be verified counts as no, and is named in `degraded`
-(`identity: run_visibility_unverified`). The presence scope is passed in, read once by
-the request, so every tier of one answer is decided under one scope.
+(`identity: run_visibility_unverified`); on the runs a caller asked for by pull request
+(`hides_answer`), an unverified namespace verdict also marks the request the server's,
+as `row_in_scope` does. The presence scope is passed in, read once by the request, so
+every tier of one answer is decided under one scope.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from typing import Any
 
 from server.auth.authz import may_be_restricted, row_reach
 from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.repo_scope import Repository, repositories_by_id
 from server.code.domain.index.repos import RegistryUnread
 from server.core import request_work
@@ -89,12 +92,13 @@ _UNREAD = RepoReach("none", unread=True)
 
 @dataclass(slots=True)
 class _Memo:
-    """One request's verdicts: (work bag, org, subject), each namespace it reads, each
-    namespace that may be restricted and its reach on each repository. It holds the bag
-    itself, never its id(), so a reused id cannot serve another request's verdicts."""
+    """One request's verdicts: (work bag, org, subject), the caller's read of each
+    namespace (None when it could not be verified), each namespace that may be restricted
+    and its reach on each repository. It holds the bag itself, never its id(), so a
+    reused id cannot serve another request's verdicts."""
 
     key: tuple[object, str, str]
-    readable: dict[str, bool] = field(default_factory=dict)
+    readable: dict[str, bool | None] = field(default_factory=dict)
     restricted: dict[str, bool] = field(default_factory=dict)
     reach: dict[str, RepoReach] = field(default_factory=dict)
 
@@ -159,11 +163,14 @@ async def _reach(org: str, repo: Repository | None) -> RepoReach:
     return RepoReach("reader", repo.name) if viewer is True else NO_REACH
 
 
-async def tiers(org: str, items: Iterable[TierInput], *, scope: PresenceScope) -> dict[Pair, Tier]:
+async def tiers(
+    org: str, items: Iterable[TierInput], *, scope: PresenceScope, hides_answer: bool = False
+) -> dict[Pair, Tier]:
     """Each run's tier for the caller under `scope` (`tier_of`): whether it reads the
     run's namespace (`row_reach` once per namespace; a verdict that could not be verified
-    counts as no and is noted), and, only for a run it does not read that chose presence
-    while the scope is not `off`, whether the run's namespace may be restricted
+    counts as no and is noted, and with `hides_answer`, for runs the caller asked for,
+    marks the request the server's), and, only for a run it does not read that chose
+    presence while the scope is not `off`, whether the run's namespace may be restricted
     (`may_be_restricted`, once per namespace; a classification that cannot be read says
     it may) and, for a run of one that is not, the caller's audience on the run's
     repository."""
@@ -173,10 +180,11 @@ async def tiers(org: str, items: Iterable[TierInput], *, scope: PresenceScope) -
     verdicts = await _each(todo, lambda ns: row_reach(org, ns, Role.VIEWER))
     if None in verdicts:
         degradations.partial("identity", _UNVERIFIED)
-    memo.readable.update((ns, v is True) for ns, v in zip(todo, verdicts, strict=True))
-    shown = [
-        i for i in runs if scope != "off" and i.presence == "on" and not memo.readable[i.namespace]
-    ]
+    memo.readable.update(zip(todo, verdicts, strict=True))
+    readable = {i.namespace: memo.readable[i.namespace] for i in runs}
+    if hides_answer and None in readable.values():  # the server's failure
+        note_answered_unverified()
+    shown = [i for i in runs if scope != "off" and i.presence == "on" and not readable[i.namespace]]
     todo = sorted({i.namespace for i in shown} - memo.restricted.keys())
     closed = await _each(todo, lambda ns: may_be_restricted(org, ns))
     memo.restricted.update(zip(todo, closed, strict=True))
@@ -184,7 +192,7 @@ async def tiers(org: str, items: Iterable[TierInput], *, scope: PresenceScope) -
     reach = await audiences(org, asked) if asked else {}
     return {
         (i.namespace, i.run_id): tier_of(
-            readable=memo.readable[i.namespace],
+            readable=readable[i.namespace] is True,
             # A namespace not asked about is one whose run is FULL or NONE without it.
             restricted=memo.restricted.get(i.namespace, True),
             scope=scope,

@@ -6,11 +6,12 @@ inside the area, and keeps nothing. A folder read since a date lists what a dire
 of the ledger lists, each pull request with its stored brief's headline, its decisions,
 the run linked to it with that run's checks and decision; the repository's maintainer,
 who does not read the run's namespace, gets the run's presence and checks alone. With
-`remember` the newest pull request listed becomes the reader's position, and the next read lists only what merged after it, while
-another person still reads the whole window. A list longer than `limit` pages by its
-`next_since` token without losing a pull request merged in the same second as the last
-one listed. A position is erased with the reader's other receipts. A caller who cannot
-read the code namespace learns nothing of the repository.
+`remember` the newest pull request listed becomes the reader's position, and the next
+read lists only what merged after it, while another person still reads the whole
+window. A list longer than `limit` pages by its `next_since` token without losing a pull
+request merged in the same second as the last one listed. A position is erased with the
+reader's other receipts. A caller who cannot read the code namespace learns nothing of
+the repository.
 
 Skips cleanly when LOOM_CH_HOST is unset.
 """

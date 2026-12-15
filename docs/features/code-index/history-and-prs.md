@@ -206,10 +206,11 @@ Arguments are in the [operations reference](../../reference/operations.md#code).
 or a path, `limit` (default 5, at most 50) and `offset` (at most 10,000) page back through
 the PRs of its files (every file that defines a name), newest first; a `numbers` lookup
 answers in one page of up to `limit` PRs and refuses `offset`. Each row lists `runs`, up
-to five runs linked to its PR in namespaces you read, ordered by start: each run's
-`run_id`, `namespace`, `pr_number`, `agent`, `client`, `started_by`, `started_at`,
-`outcome`, `presence_only`, `link_source` and the first 200 characters of its `goal`
-([runs linked to a PR](#runs-linked-to-a-pr)).
+to five runs linked to its PR in namespaces you read, and those whose presence you see,
+ordered by start: each run's `run_id`, `namespace`, `pr_number`, `agent`, `client`,
+`started_by`, `started_at`, `outcome`, `presence_only`, `link_source` and the first 200
+characters of its `goal`, a run seen as presence with `presence_only` true and no
+`agent` or `goal` ([runs linked to a PR](#runs-linked-to-a-pr)).
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it. A PR
 names the function (`named_prs`, and `named_fix_prs` for a fix) when the tracker record's

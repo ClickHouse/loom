@@ -68,6 +68,8 @@ SEALED = "src/sealed.py"
 # to, and an open one the shown run names.
 PR, BARE, OPEN = 901, 902, 903
 OPEN_HEAD = "f" * 40
+# The task the shown run works on, which its presence does not show.
+TASK = "task-1"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -293,6 +295,7 @@ def _build(base: str, mint: Callable[..., str]) -> _World:
             "doing": f"doing {n}",
             "last_action": f"action {n}",
             "pr_number": PR,
+            "task_id": TASK,
             "checks": [
                 {"name": "pytest", "result": "fail", "command": f"pytest {n}", "summary": f"s {n}"}
             ],
@@ -625,9 +628,11 @@ def test_a_maintainer_reads_the_presence_of_a_linked_run_it_cannot_read(world: _
     assert (row["run_id"], row["presence_only"], row["pr_numbers"]) == (world.shown, True, [PR])
     assert set(row) <= ACTIVE_PRESENCE_KEYS and row["branch"] == world.branch
     assert answer["repos_read"][0]["cause"] == "pr_filter"
-    # Presence does not show a run's task, so a task filter lists no presence row.
-    filtered = _pr_runs(world, "b", task_id="task-1")
+    # Presence does not show a run's task, so a task filter lists no presence row, while a
+    # reader of the run's namespace still gets the run under it.
+    filtered = _pr_runs(world, "b", task_id=TASK)
     assert [r for r in filtered["runs"] if r["namespace"] == world.ns] == []
+    assert [r["run_id"] for r in _pr_runs(world, "a", task_id=TASK)["runs"]] == [world.shown]
 
 
 def test_a_reader_of_the_code_index_reads_a_linked_run_as_no_run(world: _World) -> None:

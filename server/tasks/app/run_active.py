@@ -12,13 +12,13 @@ reads, under `LOOM_RUN_PRESENCE_SCOPE=readers`); each is tiered as soon as it is
 (`run_visibility`), and of one the caller does not read only its presence facts are kept.
 The two reads run side by side unless `my_repos` takes the repositories from the first; a
 call with `task_id` reads no presence and asks no grant for it, and one with `pr_number`
-the presence of no run but those linked to its pull request. The scope is read once per
-call, so its tiers and its `presence_scope` agree. Sliced reads follow, side by side:
-`agent_runs` gives each run's status (the truth for open or closed, which a build that
-predates live state writes alone), start, goal and working directory, a run shown as
-presence read apart with no free text (`PRESENCE_HEAD_COLUMNS`), `run_checks` the check
-summaries that the state and the row show, and `loom.tasks` the open questions of the
-runs and the tasks their rows name that wait on a person (`run_waits`). With
+the presence of no run but the active ones linked to its pull request. The scope is read
+once per call, so its tiers and its `presence_scope` agree. Sliced reads follow, side by
+side: `agent_runs` gives each run's status (the truth for open or closed, which a build
+that predates live state writes alone), start, goal and working directory, a run shown
+as presence read apart with no free text (`PRESENCE_HEAD_COLUMNS`), `run_checks` the
+check summaries that the state and the row show, and `loom.tasks` the open questions of
+the runs and the tasks their rows name that wait on a person (`run_waits`). With
 `with_intents`, the listed runs' intents and overlaps (`run_board`). No statement reads
 `loom.agent_events`.
 """
@@ -51,7 +51,7 @@ from server.tasks.api.models_run import (
     RunActiveInput,
     RunActiveOutput,
 )
-from server.tasks.app import repo_ref, run_board, run_visibility
+from server.tasks.app import linked_runs, repo_ref, run_board, run_visibility
 from server.tasks.app.run_progress import WAIT_KEYS, RunWaits, run_waits, state_facts
 from server.tasks.app.run_visibility import NO_REACH, RepoReach
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
@@ -66,7 +66,6 @@ from server.tasks.domain.run_states import (
     Waits,
     check_summaries,
     check_summary_views,
-    known_presence,
     oldest_question,
     state_of,
 )
@@ -234,16 +233,16 @@ async def _rows(input: RunActiveInput, plan: _Plan) -> tuple[list[RunStateRow], 
 
 async def _linked_rows(input: RunActiveInput, plan: _Plan, scope: PresenceScope) -> _Found:
     """The live-state rows of the runs linked to pull request `pr_number` of the call's
-    one repository, each tiered under `scope` in that repository by the presence its link
-    carries, read by run whatever their status; a run whose row has expired is built from
-    its links (`_from_links`). The task, client and actor filters apply as the fleet read
-    binds them. A run in a namespace the caller reads is kept whole, and one it sees as
-    presence keeps its `PRESENCE_STATE_COLUMNS` alone, its `WAIT_KEYS` kept apart for the
-    waits read, unless the call filters by `task_id`, which presence does not show; any
-    other run is left out and not counted. Of a repository whose code namespace the
-    caller may not read, only the runs that named the pull request themselves are linked
-    to it: the resolver links the others from that repository's PR history, which would
-    tell the caller its pull requests, as `run.get` keeps from it."""
+    one repository, each tiered under `scope` as a code answer tiers a linked run
+    (`linked_runs.link_tiers`), read by run whatever their status; a run whose row has
+    expired is built from its links (`_from_links`). The task, client and actor filters
+    apply as the fleet read binds them. A run in a namespace the caller reads is kept
+    whole, and one it sees as presence as `_found` keeps it, unless the call filters by
+    `task_id`, which presence does not show; any other run is left out and not counted.
+    Of a repository whose code namespace the caller may not read, only the runs that
+    named the pull request themselves are linked to it: the resolver links the others
+    from that repository's PR history, which would tell the caller its pull requests, as
+    `run.get` keeps from it."""
     org, repo = input.org, plan.pr_repo
     links, code_ns = await asyncio.gather(
         run_links.for_prs(org, repo.repo_id, [input.pr_number]),
@@ -251,33 +250,18 @@ async def _linked_rows(input: RunActiveInput, plan: _Plan, scope: PresenceScope)
     )
     if not code_ns:
         links = [link for link in links if link["link_source"] == "explicit"]
-    tiers = await run_visibility.tiers(
-        org,
-        (
-            run_visibility.TierInput(
-                str(link["namespace"]),
-                str(link["run_id"]),
-                repo.repo_id,
-                known_presence(link.get("link_presence")),
-            )
-            for link in links
-        ),
-        scope=scope,
-    )
+    by_key = {linked_runs.link_key(link): link for link in links}
+    by_link = await linked_runs.link_tiers(org, repo.repo_id, by_key, scope=scope)
+    # One pull request: each run has one link, so a key's pair names its run.
+    tiers = {key[1:]: tier for key, tier in by_link.items()}
     listed = (Tier.FULL,) if input.task_id else _LISTED
-    linked = {_pair(link): link for link in links if tiers[_pair(link)] in listed}
+    linked = {_pair(link): link for link in by_key.values() if tiers[_pair(link)] in listed}
     if not linked:
         return _Found([], {}, False, [])
     states = await state_store.states_of(get_client(), org, list(linked))
     stored = {_pair(row): row for row in states}
     rows = [stored.get(pair) or _from_links(link, repo) for pair, link in linked.items()]
-    kept = [row for row in rows if _passes_filters(row, input, plan)]
-    return _Found(
-        rows=[row if tiers[_pair(row)] is Tier.FULL else _presence_facts(row) for row in kept],
-        tiers={_pair(row): tiers[_pair(row)] for row in kept},
-        truncated=False,
-        waited=[row if tiers[_pair(row)] is Tier.FULL else _only(row, WAIT_KEYS) for row in kept],
-    )
+    return _found([row for row in rows if _passes_filters(row, input, plan)], tiers, False)
 
 
 def _from_links(link: Mapping[str, Any], repo: RepoRef) -> RunStateRow:
@@ -361,9 +345,10 @@ async def _presence(
     """The repositories the call asks for presence in (`repos`, `my_repos`) with the
     caller's audience on each and, with `read`, the active runs of other namespaces in
     those the caller maintains, or reads under scope `readers`, each with its tier. None
-    under scope `off`, nor for a call that filters by pull request or task, facts
-    presence does not show; none of these asks a grant. Without `read` the call's filters
-    match no run, so none of another namespace either."""
+    under scope `off`, nor for a call that filters by task, which presence does not show,
+    nor by pull request, whose linked runs `_linked_rows` tiers on their own: none of
+    these asks a grant here, and each reports the audience `none`. Without `read` the
+    call's filters match no run, so none of another namespace either."""
     asked = _asked(plan, rows, input.my_repos)
     unnamed = [sent for sent, ref in plan.refs if not ref.repo_id]
     unread = _call_cause(input, scope)
@@ -384,10 +369,8 @@ async def _read_presence(
     input: RunActiveInput, plan: _Plan, repo_ids: list[str], scope: PresenceScope
 ) -> _Found:
     """The runs of other namespaces in `repo_ids`, each tiered at once under `scope`: a
-    run at no listed tier is dropped there, and one shown as presence keeps its
-    `PRESENCE_STATE_COLUMNS` alone, so no free text of it is held past this point, with
-    its `WAIT_KEYS` kept apart for the waits read. The request is priced as shape
-    `presence`."""
+    run at no listed tier is dropped there, and one shown as presence is kept as `_found`
+    keeps it. The request is priced as shape `presence`."""
     note_budget_shape("presence")
     found = await state_store.repo_states(
         get_client(),
@@ -400,12 +383,18 @@ async def _read_presence(
     kept = found[: state_store.PRESENCE_ROWS]
     tiers = await run_visibility.tiers(input.org, map(run_visibility.tier_input, kept), scope=scope)
     listed = [row for row in kept if tiers[_pair(row)] in _LISTED]
-    rows = [row if tiers[_pair(row)] is Tier.FULL else _presence_facts(row) for row in listed]
+    return _found(listed, tiers, len(found) > state_store.PRESENCE_ROWS)
+
+
+def _found(rows: Sequence[RunStateRow], tiers: Mapping[Pair, Tier], truncated: bool) -> _Found:
+    """`rows`, each at its tier in `tiers`: one shown as presence keeps its
+    `PRESENCE_STATE_COLUMNS` alone, so no free text of it is held past this point, and
+    every row its `WAIT_KEYS` apart for the waits read."""
     return _Found(
-        rows=rows,
+        rows=[row if tiers[_pair(row)] is Tier.FULL else _presence_facts(row) for row in rows],
         tiers={_pair(row): tiers[_pair(row)] for row in rows},
-        truncated=len(found) > state_store.PRESENCE_ROWS,
-        waited=[_only(row, WAIT_KEYS) for row in listed],
+        truncated=truncated,
+        waited=[_only(row, WAIT_KEYS) for row in rows],
     )
 
 
@@ -493,16 +482,21 @@ def _build(
 ) -> tuple[list[_Listed], bool]:
     """The runs to list, sorted and cut to `limit`, and whether the cut left any out:
     each row whose run row remains (an erased run has none), with the status the run row
-    holds and, while active, what it waits on, kept while active or closed inside the
-    call's window, and in a state the call asks for. The caller's own runs come first,
-    then each state group of `STATE_ORDER`, each by last activity, newest first."""
+    holds and, while active, what it waits on, kept while active or, when the caller
+    reads it, closed inside the call's window, and in a state the call asks for. A run
+    shown as presence is listed only while it is active: its fields are an active run's
+    presence, and a closed run's presence is the linked-run presence of the code answers,
+    which shows no branch, state or intents. The caller's own runs come first, then each
+    state group of `STATE_ORDER`, each by last activity, newest first."""
     listed: list[_Listed] = []
     for stored in rows:
         head = heads.get(_pair(stored))
         if head is None:
             continue
         facts = state_facts(head, stored)
-        if not _in_window(facts, now, input.closed_within_seconds):
+        tier = tiers[_pair(stored)]
+        window = input.closed_within_seconds if tier is Tier.FULL else 0
+        if not _in_window(facts, now, window):
             continue
         summaries = checks.get(_pair(stored), [])
         # A closed run reads its close, and lists no open question.
@@ -530,7 +524,7 @@ def _build(
                 reason=reason,
                 since=since,
                 own=str(stored.get("actor") or "") in plan.own,
-                tier=tiers[_pair(stored)],
+                tier=tier,
             )
         )
     # Two stable sorts: newest activity first, then by group, which keeps that order.

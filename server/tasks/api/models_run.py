@@ -1146,8 +1146,8 @@ class RunActiveInput(BaseModel):
     task_id: str = Field(default="", max_length=TASK_ID_CHARS)
     # Only the runs linked to this pull request of the one repository `repos` names, open
     # or merged, from every namespace the caller reads, whichever `namespaces` names (a
-    # maintainer sees the others' presence); 0 is no filter. With a number, `repos` holds
-    # exactly one entry (422 `ONE_REPO_REQUIRED`).
+    # maintainer sees others' active runs as presence); 0 is no filter. With a number,
+    # `repos` holds exactly one entry (422 `ONE_REPO_REQUIRED`).
     pr_number: int = Field(default=0, ge=0, le=PR_NUMBER_MAX)
     # Also list the runs closed in this many seconds; 0 lists active runs only. Above
     # 86,400 (a day) it needs `task_id` or `pr_number`.
@@ -1260,8 +1260,8 @@ class RepoRead(BaseModel):
     # Its 10-hex id; "" for a reference that names none.
     repo_id: str
     # `maintainer` (admin on its code namespace), `reader` (you read its code index) or
-    # `none`; `none` also when no grant was asked (`scope_off`, `task_filter`,
-    # `pr_filter`).
+    # `none`; `none` also when the cause holds for the whole call (`scope_off`,
+    # `task_filter`, `pr_filter`), which reports no audience.
     audience: Audience = "none"
     # Why no presence was read: "" (it was: the runs of other namespaces there that the
     # call's filters keep are listed); `scope_off` (`LOOM_RUN_PRESENCE_SCOPE` is off);
@@ -1269,7 +1269,8 @@ class RepoRead(BaseModel):
     # its code index, and the scope shows presence to maintainers only); `no_access` (you
     # cannot read its code index, or the code index does not hold it); `task_filter`
     # (the call filters by `task_id`, which presence does not show); `pr_filter` (the
-    # call names `pr_number`, which lists the runs linked to that pull request alone).
+    # call names `pr_number`: no other run's presence is read, and the pull request's
+    # linked runs are tiered on their own).
     cause: PresenceCause = ""
 
 

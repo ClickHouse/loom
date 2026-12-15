@@ -911,23 +911,27 @@ async def test_a_pull_request_reads_no_other_runs_presence(
 async def test_a_maintainer_sees_the_presence_of_a_pull_requests_run_it_cannot_read(
     monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
-    """Admin on the repository's code namespace lists Ben's run in `other`, linked with
-    presence, as presence: the allow-listed keys alone, its live state kept without free
-    text as soon as it is tiered and its run row read without free text. A run whose link
-    carries no presence (a trailer's) and a run of a restricted namespace are left out and
-    not counted; a run with no live state left is built from its links as presence."""
+    """Admin on the repository's code namespace lists Ben's active run in `other`, linked
+    with presence, as presence: the allow-listed keys alone, its live state kept without
+    free text as soon as it is tiered and its run row read without free text. A run with
+    no live state left is built from its links as presence. A closed run shown as
+    presence is not listed, whatever the closed window: an active run's presence fields
+    are not a closed one's. A run whose link carries no presence (a trailer's) and a run
+    of a restricted namespace are left out and not counted."""
     grants.admin = {CODE_NS}
     grants.unread |= {"vault"}
     grants.restricted = {"vault"}
     theirs = _theirs(doing="a plan", last_action="ran the tests")
     gone = _theirs("gone-run", namespace="other")
+    done = _theirs("done-run", branch="feature/done")
     trailed = _theirs("trailed")
     sealed = _theirs("sealed", namespace="vault")
-    links = [_link(theirs), _link(gone), _link(trailed, "trailer", link_presence="off")]
-    links.append(_link(sealed))
+    links = [_link(theirs), _link(gone), _link(done)]
+    links += [_link(trailed, "trailer", link_presence="off"), _link(sealed)]
     _linked(monkeypatch, links)
-    heads = [_head(r, "completed", completed_at=NOW) for r in (theirs, gone, trailed, sealed)]
-    ch = _install(monkeypatch, [theirs, trailed, sealed], heads=heads)
+    heads = [_head(r) for r in (theirs, gone, trailed, sealed)]
+    heads.append(_head(done, "completed", completed_at=NOW))
+    ch = _install(monkeypatch, [theirs, done, trailed, sealed], heads=heads)
     built: list[dict[str, Any]] = []
     build = run_active._build
 
@@ -941,9 +945,18 @@ async def test_a_maintainer_sees_the_presence_of_a_pull_requests_run_it_cannot_r
     assert set(by_id) == {"ben-run", "gone-run"}
     for row in by_id.values():
         assert row["presence_only"] is True and set(row) <= ACTIVE_PRESENCE_KEYS
-        assert (row["actor"], row["pr_numbers"], row["state"]) == (BEN, [PR], "completed")
+        assert (row["actor"], row["pr_numbers"]) == (BEN, [PR])
+    assert by_id["gone-run"]["state"] == "unknown"  # no live state
     text = out.model_dump_json()
-    for kept_out in ("a plan", "ran the tests", "goal of", "trailed", "sealed", "vault"):
+    for kept_out in (
+        "a plan",
+        "ran the tests",
+        "goal of",
+        "trailed",
+        "sealed",
+        "vault",
+        "done-run",
+    ):
         assert kept_out not in text
     stored = {r["run_id"]: r for r in built}
     assert set(stored["ben-run"]) <= set(state_store.PRESENCE_STATE_COLUMNS)
@@ -952,6 +965,7 @@ async def test_a_maintainer_sees_the_presence_of_a_pull_requests_run_it_cannot_r
     assert {tuple(p) for p in states.params["pairs"]} == {
         ("other", "ben-run"),
         ("other", "gone-run"),
+        ("other", "done-run"),
     }
     (heads_read,) = ch.statements("FROM loom.agent_runs FINAL")
     assert "goal" not in heads_read.sql and "cwd" not in heads_read.sql

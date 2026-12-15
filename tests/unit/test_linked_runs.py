@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import fail_closed
 from server.code.app.repo_scope import Repository
+from server.core import request_work
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -465,13 +467,33 @@ async def test_presence_rows_take_their_place_in_the_caps(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_a_grant_that_could_not_be_verified_shows_nothing_and_says_so(
+@pytest.mark.parametrize("maintainer", [False, True])
+async def test_a_grant_that_could_not_be_verified_never_shows_the_run_whole(
+    monkeypatch: pytest.MonkeyPatch, maintainer: bool
+) -> None:
+    """An unverified grant on the run's namespace counts as no: a maintainer sees the run
+    as presence, anyone else nothing. Either way it is named in `degraded`, and the
+    request, which asked for the pull request's runs, counts as the server's."""
+    Reads(monkeypatch, [_head("closed", "r2")], readable={"closed": None}, maintainer=maintainer)
+    request_work.begin()
+    got = await views_for_links("o", REPO_ID, [_link(8, "closed", "r2")])
+    if maintainer:
+        assert [(v["run_id"], v["presence_only"]) for v in got.by_pr[8]] == [("r2", True)]
+    else:
+        assert (got.by_pr, got.hidden) == ({}, 1)
+    assert any(d.startswith("identity: run_visibility_unverified") for d in degradations.current())
+    assert fail_closed.answered_unverified()
+
+
+@pytest.mark.asyncio
+async def test_a_verified_refusal_does_not_mark_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    Reads(monkeypatch, [_head("closed", "r2")], readable={"closed": None})
+    Reads(monkeypatch, [_head("closed", "r2")], readable={"closed": False})
+    request_work.begin()
     got = await views_for_links("o", REPO_ID, [_link(8, "closed", "r2")])
     assert (got.by_pr, got.hidden) == ({}, 1)
-    assert any(d.startswith("identity: run_visibility_unverified") for d in degradations.current())
+    assert not fail_closed.answered_unverified()
 
 
 def test_a_linked_run_without_an_agent_serializes_without_the_key() -> None:

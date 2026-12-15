@@ -435,13 +435,13 @@ def test_runs_the_bounds_leave_out_are_counted_at_their_pr_alone(
     assert (code, err) == (0, "")
     lines = out.splitlines()
     assert lines[5].startswith("    run run-1 by human:bob")
-    assert lines[7] == "    2 more runs you can read are not listed"
+    assert lines[7] == "    2 more linked runs are not listed"
     assert lines[10:] == [
         "src/db/",
         "  #820 Index invoices (carol, merged Dec 4)",
         f"    {TEXT['no_readable_run']}",
         "  #830 Shard invoices (carol, merged Dec 4)",
-        "    1 more run you can read is not listed",
+        "    1 more linked run is not listed",
     ]
 
 

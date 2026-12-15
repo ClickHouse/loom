@@ -511,7 +511,7 @@ The answer also carries `namespaces_read` (the namespace and each named one read
 `generated_at`. `repos_read` lists each repository presence was asked for, with your
 `audience` on it (`maintainer`, `reader` or `none`) and the `cause` when no presence was
 read. A cause that holds for the whole call (`scope_off`, `task_filter`, `pr_filter`)
-asks no grant, so its `audience` is `none`:
+reports no audience, so its `audience` is `none`:
 
 | `cause`           | When                                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
@@ -521,7 +521,7 @@ asks no grant, so its `audience` is `none`:
 | `no_access`       | you cannot read the repository's code index, or the code index does not hold it                           |
 | `registry_unread` | the code registry could not be read, so no repository's presence was read                                 |
 | `task_filter`     | the call filters by `task_id`, which presence does not show, so no run of another namespace is listed     |
-| `pr_filter`       | the call names `pr_number`, which lists the runs linked to that pull request alone                        |
+| `pr_filter`       | the call names `pr_number`: no other run's presence is read, and the pull request's runs are tiered alone |
 
 The Python SDK calls it as `agent.run.active(...)`; a server that predates the op
 answers 404, and the SDK raises `NotAppliedError` when a server that predates presence
@@ -542,18 +542,19 @@ runs = await agent.run.active(
   `ONE_REPO_REQUIRED`. A reference that names no repository id lists no run.
 - **Every namespace you read.** The runs come from every namespace the caller reads,
   whichever `namespaces` names; `namespaces_read` still lists the namespace and the named
-  ones read. `repos_read` names the repository with the cause `pr_filter`: of the
-  repository's runs, only those of the pull request are read as presence.
-- **Presence of the others.** A run in a namespace the caller cannot read is listed with
-  `presence_only` true when the caller may see its presence on the pull request
-  ([linked-run presence](#linked-run-presence)), with the presence fields of
-  [who sees a run](#who-sees-a-run). Any other is left out and not counted, so an empty
-  list says nothing about it. A call with `task_id` lists no presence row: presence does
-  not show a run's task.
+  ones read. `repos_read` names the repository with the cause `pr_filter` and the
+  audience `none`: no other run of the repository is read as presence.
+- **Presence of the others.** An active run in a namespace the caller cannot read is
+  listed with `presence_only` true when the caller may see its presence on the pull
+  request ([linked-run presence](#linked-run-presence)), with the presence fields of
+  [who sees a run](#who-sees-a-run). A closed one is not listed: its presence is in the
+  code answers, which show no branch, state or intents of it. Any other is left out and
+  not counted, so an empty list says nothing about it. A call with `task_id` lists no
+  presence row: presence does not show a run's task.
 - **Closed runs.** The runs are filtered as any `run.active` call is: active runs only by
-  default, and with `closed_within_seconds` those closed in up to 30 days, which needs no
-  `task_id` here. `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
-  match.
+  default, and with `closed_within_seconds` also the runs you read that closed in up to
+  30 days, which needs no `task_id` here. `states`, `mine`, `actors`, `clients` and
+  `task_id` keep the runs that match.
 - **Links you may see.** In a repository whose code index the caller reads, every link
   counts, those the `code_pr_history` worker resolved included. In any other, only a run
   that reported the pull request itself (`pr_number` on `run.progress` or
@@ -780,9 +781,9 @@ only:
 - its requirements' ids, each with whether a check naming it passed (`covered`).
 
 Never its agent, goal, summary, requirement text, decisions or commands. `loom why`
-prints its checks and "Details hidden" with whom to ask for read. `run.active` with
-`pr_number` lists the run with the presence fields of an active run
-([runs of a pull request](#runs-of-a-pull-request)).
+and `loom catch-up` print its checks and "Details hidden" with whom to ask for read.
+`run.active` with `pr_number` lists the run while it is active, with the presence fields
+of an active run ([runs of a pull request](#runs-of-a-pull-request)).
 
 A run shows its presence on a pull request only when its link carries it: the run was
 begun with `presence: on`, and it reported the pull request itself or the
@@ -795,8 +796,10 @@ outside it.
 Anyone else, and everyone when the scope is `off`, reads the answer as if the run were
 not linked: the run is not counted, and a `code.why` answer with no other run reads
 `no_readable_run`, which the surfaces print as "No run you can read is linked. Runs are
-shared through a team namespace or a grant." A check that cannot be verified shows
-nothing and names `identity: run_visibility_unverified` under `degraded`.
+shared through a team namespace or a grant." A grant that cannot be verified counts as
+no, and names `identity: run_visibility_unverified` under `degraded`: the run is never
+shown in full, a maintainer sees it as presence when its link carries presence, and
+anyone else sees nothing.
 
 ## Commits and pull requests
 

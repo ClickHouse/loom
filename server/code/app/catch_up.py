@@ -12,8 +12,9 @@ requests merged in one second loses neither (`server.code.domain.catch_up`).
 
 Like `code.why`, the op is gated in the handler: a repository whose code namespace the
 caller cannot read answers as one that is not indexed, and a linked run in a namespace
-the caller cannot read is left out and not counted. Only stored review briefs are read:
-a brief is never built on this read."""
+the caller cannot read is listed as presence when the caller sees its presence
+(`views_for_links`), and otherwise left out and not counted. Only stored review briefs
+are read: a brief is never built on this read."""
 
 from __future__ import annotations
 

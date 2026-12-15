@@ -474,12 +474,14 @@ namespace read, except under `my_repos`, whose repositories come from that read.
 request is priced as shape `presence` (`OP_SHAPE_BUDGETS_P99_MS`). Each row is tiered as
 soon as it is read, one shown as presence keeps only its `PRESENCE_STATE_COLUMNS`, and
 its run row is read with `PRESENCE_HEAD_COLUMNS`, which hold no goal, summary,
-requirement or directory. A call with `pr_number` reads none, since it lists only the
-runs linked to that pull request, and `repos_read` says `pr_filter`. A call filtered by
-`task_id` reads none either: presence never shows a run's task, and `repos_read` says
-`task_filter`. Neither, nor scope `off`, asks a grant. `repos_read` answers each
-repository asked for, with the caller's audience and why no presence was read. The scope
-is read once per call, so the tiers, the causes and `presence_scope` of one answer agree.
+requirement or directory. A call with `pr_number` reads none: it lists only the runs
+linked to that pull request, tiered on their own
+([runs of a pull request](#runs-of-a-pull-request)), and `repos_read` says `pr_filter`.
+A call filtered by `task_id` reads none either: presence never shows a run's task, and
+`repos_read` says `task_filter`. Neither, nor scope `off`, asks a grant for this read or
+reports an audience: each answers `none`. `repos_read` answers each repository asked
+for, with the caller's audience and why no presence was read. The scope is read once per
+call, so the tiers, the causes and `presence_scope` of one answer agree.
 
 A listed run answers `open_questions`, the count its state was computed from, and
 `oldest_question` from its rows whose namespace the caller reads: the call's namespaces,
@@ -702,10 +704,10 @@ fleet read's other steps ([the fleet read](#the-fleet-read)):
    others from the repository's PR history, items and mirror, and a run's writers can
    name a repository they cannot read, so listing those runs would tell them its pull
    requests, which `run.get` withholds from them too (`_as_recorded`).
-2. `run_visibility.tiers` tiers each link in the repository `repos` names under the
-   scope, with the presence the link carries ([linked-run presence](#linked-run-presence)),
-   the rule the code answers' linked runs follow too. A run at FULL is kept, and one at
-   PRESENCE unless the call filters by `task_id`, which a presence row does not show:
+2. `linked_runs.link_tiers`, which tiers the code answers' linked runs too, tiers each
+   link in the repository `repos` names under the scope, with the presence the link
+   carries ([linked-run presence](#linked-run-presence)). A run at FULL is kept, and one
+   at PRESENCE unless the call filters by `task_id`, which a presence row does not show:
    the filter would tell which task the run works on. Any other is dropped and not
    counted, and a check that cannot be verified fails closed. The namespaces the call
    names do not narrow the list.
@@ -721,9 +723,13 @@ fleet read's other steps ([the fleet read](#the-fleet-read)):
    fleet read.
 
 From there the run rows, the check summaries, the state, the `states` filter, the closed
-window and the sort are the fleet read's. A closed window above a day needs `task_id` or
-`pr_number`. Each run carries `pr_numbers: [pr_number]`. No other run of the repository
-is read as presence: `repos_read` names it with the cause `pr_filter`.
+window and the sort are the fleet read's, except that a run at PRESENCE is listed only
+while its run row says it is active. Its fields are those of an active run's presence
+(branch, state and its reason, last activity, intents), which the disclosure names for
+active runs; a closed run's presence is the linked-run presence of the code answers,
+which shows none of them. A closed window above a day needs `task_id` or `pr_number`.
+Each run carries `pr_numbers: [pr_number]`. No other run of the repository is read as
+presence: `repos_read` names it with the cause `pr_filter` and the audience `none`.
 
 ## Why a line exists
 
@@ -1188,10 +1194,10 @@ says only that some run touches the path, never whose, which branch or since whe
 `views_for_links` (`server/tasks/app/linked_runs.py`), the one builder of a `LinkedRun`,
 tiers the runs linked to pull requests and direct pushes before it reads them, so
 `code.why`, `code.history`, `code.review_brief` and `code.catch_up` follow one rule;
-`run.active` with `pr_number` tiers its links by the same rule
+`run.active` with `pr_number` tiers its links with the same function
 ([runs of a pull request](#runs-of-a-pull-request)).
 
-1. `_tiers` calls `run_visibility.tiers` once for the answer's links, each run a
+1. `link_tiers` calls `run_visibility.tiers` once for the answer's links, each run a
    `TierInput` of its namespace, its id, the repository the answer is about and the
    presence its links carry. A link's tier is its run's when that is FULL or the link's
    presence is `on`, and NONE otherwise, so a run linked to two pull requests takes each
@@ -1227,8 +1233,12 @@ tiers the runs linked to pull requests and direct pushes before it reads them, s
 optional, so validating a projected row adds none back. The audience, the restricted
 check and the fail-closed rules are those of the fleet read: a verdict that cannot be
 verified counts as no and is noted as `identity: run_visibility_unverified`, and an
-unread registry gives every repository the audience `none`. A caller outside the
-audience gets the answer a pull request with no linked run gets.
+unread registry gives every repository the audience `none`. An unverified verdict on a
+linked run's namespace never shows the run in full: a maintainer sees it as presence
+when its link carries presence, anyone else nothing. The caller asked for these runs, so
+the request then counts as the server's failure (`hides_answer`), as with
+`row_in_scope`: an outage of the grant reads does not leave the service levels green.
+A caller outside the audience gets the answer a pull request with no linked run gets.
 
 ## Erasure
 
