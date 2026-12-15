@@ -142,6 +142,27 @@ describe("Memories Applies-to statuses", () => {
     expect(id?.session_id).toBe("*");
   });
 
+  it("lets the server apply a proxy's user pin", async () => {
+    useStore.setState({ whoami: { ...owner, read_scope: "own_user", read_user_pinned: true } });
+    render(<Recent />);
+    await screen.findByText("d/person");
+    const id = vi.mocked(listMemories).mock.calls[0]?.[0];
+    expect(id?.user_id).toBeUndefined();
+    expect(id?.session_id).toBe("*");
+  });
+
+  it("waits for a proxy reader's session and keeps focus on keyboard submit", async () => {
+    useStore.setState({ whoami: { ...owner, read_scope: "own_session", read_user_pinned: true } });
+    render(<Recent />);
+    expect(listMemories).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByLabelText("Session id"), "s1{Enter}");
+    await screen.findByText("d/person");
+    const id = vi.mocked(listMemories).mock.calls[0]?.[0];
+    expect(id?.user_id).toBeUndefined();
+    expect(id?.session_id).toBe("s1");
+    expect(screen.getByLabelText("Session id")).toHaveFocus();
+  });
+
   it("waits for the session a token requires before reading the pinned user's memories", async () => {
     vi.mocked(storedToken).mockReturnValue(jwt({ read_scope: "own_session", read_user_id: "u1" }));
     render(<Recent />);
@@ -167,8 +188,9 @@ describe("Memories Applies-to statuses", () => {
     render(<Recent />);
     await userEvent.type(screen.getByLabelText("User id"), "u1");
     expect(listMemories).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Show memories" }));
+    await userEvent.keyboard("{Enter}");
     await screen.findByText("d/person");
+    expect(screen.getByLabelText("User id")).toHaveFocus();
     expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toMatchObject({ user_id: "u1", session_id: "*" });
   });
 

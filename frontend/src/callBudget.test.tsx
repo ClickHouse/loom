@@ -168,7 +168,6 @@ const BUDGET: Record<
     // out-of-date memories once (`memory.health` with `events_only`, no scan of the rows).
     allow: {
       "/v1/memory.list": 1,
-      "/v1/conflicts.list": 1,
       "/v1/namespace.guide_get": 1,
       "/v1/memory.health": 1,
     },

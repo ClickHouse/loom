@@ -90,9 +90,7 @@ interface MemoryCardProps {
   /** Space on the card: the Memories list selects it instead of opening it. */
   onToggle?: (key: string) => void;
   active: boolean;
-  /** When true, the card flags an active conflict on this memory_key.
-   *  Parent (Recent/Pinned) fetches conflicts.list once per namespace
-   *  and passes the result down so each card doesn't refetch. */
+  /** Whether to show the row's own conflict badge. */
   hasConflict?: boolean;
   /** Clicking a tag chip on the card calls this with the tag.
    *  Parent decides whether to filter, search, or navigate. */

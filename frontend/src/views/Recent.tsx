@@ -4,6 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,7 +19,6 @@ import {
   getMemory,
   pinMemory,
   restoreMemory,
-  conflictKeys as fetchConflictKeys,
   isAuthDisabled,
   storedToken,
   type Identity,
@@ -170,10 +170,14 @@ export function Recent() {
   const changedSince = useUrlParam(CHANGED_SINCE);
   const identity = useIdentity();
   const token = storedToken();
-  const scope = useMemo(() => ({ ...identity, ...memoryListScope(token, identity) }), [identity, token]);
+  const whoami = useStore((s) => s.whoami);
+  const scope = useMemo(
+    () => ({ ...identity, ...memoryListScope(token, identity, whoami) }),
+    [identity, token, whoami],
+  );
   if (changedSince) return <MemoriesChanged since={changedSince} />;
   const list = (listIdentity: Identity, fields?: ReactNode) => {
-    const key = JSON.stringify([listIdentity.user_id, listIdentity.session_id]);
+    const key = JSON.stringify([whoami?.subject, listIdentity.user_id, listIdentity.session_id]);
     return timeChosen(time) ? (
       <MemoriesAtTime key={key} identity={listIdentity} time={time} onTime={setTime}>
         {fields}
@@ -186,7 +190,7 @@ export function Recent() {
   };
   if (scope.user_id === "" || scope.session_id === "") {
     return (
-      <MemoryReadFields key={JSON.stringify(scope)} scope={scope}>
+      <MemoryReadFields key={JSON.stringify([whoami?.subject, scope])} scope={scope}>
         {list}
       </MemoryReadFields>
     );
@@ -206,6 +210,12 @@ function MemoryReadFields({
   const [user, setUser] = useState("");
   const [session, setSession] = useState("");
   const [selected, setSelected] = useState<Identity>();
+  // The form moves into the list on submit. Give focus to the same control there.
+  const focusAfter = useRef("");
+  useLayoutEffect(() => {
+    if (focusAfter.current) document.getElementById(focusAfter.current)?.focus();
+    focusAfter.current = "";
+  }, [selected]);
   const valid = (id: string) => !!id.trim() && !["*", "-"].includes(id.trim());
   const ready = (scope.user_id !== "" || valid(user)) && (scope.session_id !== "" || valid(session));
   const fields = (
@@ -213,19 +223,21 @@ function MemoryReadFields({
       className="mb-3 flex flex-wrap items-end gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready)
-          setSelected({
-            ...scope,
-            user_id: scope.user_id === "" ? user.trim() : scope.user_id,
-            session_id: scope.session_id || session.trim(),
-          });
+        if (!ready) return;
+        const focused = document.activeElement;
+        if (focused && e.currentTarget.contains(focused)) focusAfter.current = focused.id;
+        setSelected({
+          ...scope,
+          user_id: scope.user_id === "" ? user.trim() : scope.user_id,
+          session_id: scope.session_id || session.trim(),
+        });
       }}
     >
       {scope.user_id === "" && <TextField id="memories-user" label="User id" value={user} onChange={setUser} />}
       {scope.session_id === "" && (
         <TextField id="memories-session" label="Session id" value={session} onChange={setSession} />
       )}
-      <Button type="secondary" htmlType="submit" disabled={!ready}>
+      <Button id="memories-submit" type="secondary" htmlType="submit" disabled={!ready}>
         Show memories
       </Button>
     </form>
@@ -293,7 +305,7 @@ function MemoryList({
   // refuses to a token narrowed to one user or session: Change, Expire and Delete stay in
   // the selection, unavailable with why. The drawer's Delete, its expiry, its tags and its
   // lock are open to such a token.
-  const narrowedCaller = narrowedToken(storedToken());
+  const narrowedCaller = !!whoami?.read_scope || narrowedToken(storedToken());
   const restoreReason = why("memory.restore");
   // Expire by filter stays in view for a role that cannot call it, unavailable with why.
   const expireReason = why("memory.apply");
@@ -353,7 +365,6 @@ function MemoryList({
   // Zero-indexed page into the recency-ordered namespace list.
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("memories");
-  const [conflictKeys, setConflictKeys] = useState<Set<string>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
   // A reason that appears while it is open closes it, so nothing is sent below the gate.
   useEffect(() => {
@@ -361,7 +372,7 @@ function MemoryList({
   }, [addReason]);
   const [membersOpen, setMembersOpen] = useState(false);
   const [query, setQuery] = useState("");
-  // Another namespace's conflict keys and agents are not this one's: they go during render,
+  // Another namespace's agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
   // results the same way). An open bulk expire closes with them: its preview was of the
   // namespace the page has left, and its write would go to this one.
@@ -369,7 +380,6 @@ function MemoryList({
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
     setStateFor(namespaceKey);
-    setConflictKeys(new Set());
     setAgentFilter(null);
     setSeenAgents([]);
     setExpireOpen(false);
@@ -560,31 +570,7 @@ function MemoryList({
   } = useMemorySearch(listIdentity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
   // The filter runs on a search: with none typed the choice shows no row.
   const reviewedUnsearched = reviewedOnly && rawQuery.trim().length < 2;
-  // Fetch conflicts once per identity change; cards consult this set to
-  // flag rows that need review. One namespace-wide read beats N per-card calls.
-  // Only when the role here is known to allow it: an unknown role sends nothing and the
-  // cards simply carry no conflict chip, instead of a token-only viewer drawing an
-  // AUTH_INSUFFICIENT per Memories load from this read.
   const conflictsReadable = canCall("conflicts.list", role, whoami);
-  useEffect(() => {
-    // A role here that cannot read conflicts, or a failed read, shows no chip (never
-    // another namespace's).
-    setConflictKeys(new Set());
-    if (!conflictsReadable) return;
-    let cancelled = false;
-    // The chips need the keys, not 500 rows with values.
-    fetchConflictKeys({ org: identity.org, namespace: identity.namespace })
-      .then((keys) => {
-        if (cancelled) return;
-        setConflictKeys(new Set(keys));
-      })
-      .catch(() => {
-        /* leave empty — cards just won't show the chip */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [identity.org, identity.namespace, conflictsReadable]);
 
   const flatList = useMemo(() => {
     // Under "Verified by another person" the rows are a filtered search's hits and nothing
@@ -1488,9 +1474,7 @@ function MemoryList({
                       >
                         <MemoryCard
                           embedded
-                          // A ranked preview is judged by its own status, as the Conflicted filter
-                          // judges it: the key set also holds another writer's conflict on the key.
-                          hasConflict={searchActive ? e.status === "conflicted" : conflictKeys.has(e.memory_key)}
+                          hasConflict={(searchActive || conflictsReadable) && e.status === "conflicted"}
                           identity={identity}
                           entry={e}
                           value={e.value !== undefined ? e.value : bulkValues.get(rowId)}

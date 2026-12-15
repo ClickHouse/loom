@@ -6,9 +6,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
 import { must } from "../test/must";
 
-// The Memories view's one-per-namespace conflicts.list read (for the cards' conflict
-// chips) fires only when the role here is known to allow it; when the role is unknown the
-// cards carry no chip rather than draw an AUTH_INSUFFICIENT per load.
+// The list already carries each row's status. The conflict badge still needs a known role.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -50,17 +48,19 @@ function seed(whoami: WhoAmI, mine: MyNamespaceEntry[] | null) {
   });
 }
 
-async function settled() {
-  // The memories list is the read every fixture makes; once it has landed
-  // any conflicts read the effect was going to make has been issued too.
-  await waitFor(() => expect(listMemories).toHaveBeenCalled());
-  await Promise.resolve();
-}
-
-describe("Recent conflicts read", () => {
+describe("Recent conflict badges", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    const entry = {
+      memory_key: "note",
+      status: "conflicted",
+      tags: [],
+      agent: "a",
+      memory_type: "fact",
+      value: "text",
+    };
+    vi.mocked(listMemories).mockResolvedValue({ entries: [entry as never], total: 1, today: 0, truncated: false });
   });
   afterEach(() => {
     cleanup();
@@ -70,7 +70,8 @@ describe("Recent conflicts read", () => {
   it("a viewer with an empty list_mine (unknown role) never calls conflicts.list", async () => {
     seed(viewer, []);
     render(<Recent />);
-    await settled();
+    await screen.findByText("note");
+    expect(screen.queryByText("Conflicted")).toBeNull();
     expect(conflictKeys).not.toHaveBeenCalled();
     expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
   });
@@ -79,25 +80,26 @@ describe("Recent conflicts read", () => {
     vi.mocked(listMine).mockRejectedValue(new Error("403"));
     seed(viewer, null);
     render(<Recent />);
-    await settled();
+    await screen.findByText("note");
+    expect(screen.queryByText("Conflicted")).toBeNull();
     await waitFor(() => expect(listMine).toHaveBeenCalled());
     await Promise.resolve();
     expect(conflictKeys).not.toHaveBeenCalled();
   });
 
-  it("a viewer with a jwt row on the namespace reads conflicts — the registry allows VIEWER", async () => {
+  it("a viewer with a jwt row sees the conflict badge from the list", async () => {
     seed(viewer, [row("reporter-public", "jwt")]);
     render(<Recent />);
-    await settled();
-    await waitFor(() => expect(conflictKeys).toHaveBeenCalledTimes(1));
+    await screen.findByText("Conflicted");
+    expect(conflictKeys).not.toHaveBeenCalled();
   });
 
-  it("an admin claim reads conflicts even when list_mine failed", async () => {
+  it("an admin claim sees the badge even when list_mine failed", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("403"));
     seed({ ...viewer, roles: ["ADMIN"] }, null);
     render(<Recent />);
-    await settled();
-    await waitFor(() => expect(conflictKeys).toHaveBeenCalledTimes(1));
+    await screen.findByText("Conflicted");
+    expect(conflictKeys).not.toHaveBeenCalled();
   });
 });
 

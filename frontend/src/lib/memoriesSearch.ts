@@ -11,6 +11,7 @@ import {
   type MemoryListEntry,
   type MemoryListResponse,
   type SearchHit,
+  type WhoAmI,
 } from "../api";
 import { endUserToken, tokenReadScope } from "../views/assistant/tokenScope";
 import { SENTINEL_AGENTS } from "./format";
@@ -62,12 +63,17 @@ export async function* listPages(
 
 /** memory.list treats a missing id as "-" unless the server fills in an end user's pin.
  *  A wildcard spans one axis. An empty string means the caller must name that id first. */
-export function memoryListScope(token: string | null, known: Pick<Identity, "user_id" | "session_id">) {
+export function memoryListScope(
+  token: string | null,
+  known: Pick<Identity, "user_id" | "session_id">,
+  whoami: WhoAmI | null,
+) {
   const scope = tokenReadScope(token);
+  const limit = whoami?.read_scope ?? scope?.readScope;
+  const pinned = whoami?.read_user_pinned || endUserToken(token);
   const named = (id?: string) => (id && id !== "*" && id !== "-" ? id : "");
-  const user_id =
-    scope?.readUserId || (endUserToken(token) ? undefined : scope?.readScope ? named(known.user_id) : "*");
-  const session_id = scope?.readScope === "own_session" ? named(known.session_id) : "*";
+  const user_id = pinned ? undefined : scope?.readUserId || (limit ? named(known.user_id) : "*");
+  const session_id = limit === "own_session" ? named(known.session_id) : "*";
   return { user_id, session_id };
 }
 
@@ -86,7 +92,7 @@ export async function resolveSearchWriter(
   // against a row at another revision, it stays a preview.
   if (!hit.version_text) return;
 
-  const scope = memoryListScope(storedToken(), identity);
+  const scope = memoryListScope(storedToken(), identity, useStore.getState().whoami);
   const uid = user_id || scope.user_id;
   const sid = session_id || scope.session_id;
   if (uid === "" || !sid) return;
