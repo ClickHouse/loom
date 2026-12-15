@@ -43,6 +43,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.code.api.models_repos import CodeRepoRemoveAllInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
@@ -62,7 +63,7 @@ _OK = {200, 404}
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
 # previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository, an import's batch id, a hook's events, an offer's id).
+# repository, an import's batch id, a hook's events, an offer's id, a hold's id and targets).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -173,6 +174,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.user_corrections.accept and decline: an offer id of the shape the list
     # answers, so each model accepts the body and the answer is the gate's.
     "offer_id": {str: "uc_" + "0" * 16},
+    # A hold uses a numbered id. Placing one takes at least one source or document.
+    "hold_id": {str: "H-1"},
+    "targets": {list: [{"kind": "source", "value": "canary"}]},
 }
 
 
@@ -400,6 +404,9 @@ def _literal_without(annotation: Any, word: str) -> bool:
 def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     """A body for an input model aimed at V's rows. None when a required field
     cannot be synthesised."""
+    if model is CodeRepoRemoveAllInput:
+        # Name only the seeded namespace and leave the removal unconfirmed.
+        return {"org": seed.org, "namespace": seed.ns, "namespaces": [seed.ns]}
     if model.__name__ == "ConflictsBulkAcceptInput":
         return {
             "org": seed.org,
