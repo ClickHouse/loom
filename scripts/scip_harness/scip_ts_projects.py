@@ -76,6 +76,9 @@ _EXTENSIONS = (".json", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".
 # The path segments TypeScript rejects in an `exports` target after its leading `./`, and
 # in the part of the subpath a star or a folder key fills in.
 _UNEXPORTABLE = frozenset({".", "..", "node_modules"})
+# The `imports` targets other than `./` ones that TypeScript resolves nothing for: one that
+# starts with `../` or is rooted (`isRootedDiskPath`). It resolves any other as a module.
+_NO_MODULE = re.compile(r"\.\./|[/\\]|[A-Za-z]:([/\\]|$)")
 
 
 def strip_jsonc(text: str) -> str:
@@ -302,16 +305,18 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tupl
     1. A path (`_names_a_file`): the path, then with `.json` added unless it has that
        ending.
     2. `.` or `..`: the directory, read as a package's (`_in_directory`).
-    3. A package name: the files the `exports` of the package `config` lies in map the
-       entry to, when it starts with that package's name (`_own_package`); then, unless
-       the entry holds a `:`, which TypeScript takes for a URL, in each node_modules up
-       the tree, the files the package's `exports` map its subpath to when it has them
-       (`_exported`; without `ranged`, none under a `types@` key), else the path, with
-       the package's `tsconfig` field and `typesVersions` (`_unexported`). TypeScript
-       reads one it finds under node_modules at its real path (`_read_at`).
+    3. A package name: the files the `imports` of the package `config` lies in map an
+       entry that starts with `#` to (`_imported`), then the files that package's
+       `exports` map the entry to, when it starts with its name (`_own_package`); then,
+       unless the entry holds a `:`, which TypeScript takes for a URL, in each
+       node_modules up the tree, the files the package's `exports` map its subpath to
+       when it has them (`_exported`; without `ranged`, none under a `types@` key), else
+       the path, with the package's `tsconfig` field and `typesVersions`
+       (`_unexported`). TypeScript reads one it finds under node_modules at its real path
+       (`_read_at`).
 
-    The `imports` map TypeScript reads first for an entry that starts with `#` is not
-    followed."""
+    A bare `imports` target, which TypeScript resolves as a module, is not followed
+    (`_unfollowed`)."""
     spec = spec.replace("\\", "/")
     if _names_a_file(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
@@ -321,7 +326,7 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tupl
         directory = Path(os.path.normpath(config.parent / spec))
         files = _in_directory(directory, _manifest(directory), ranged, True)
         return files, len(files)
-    candidates = []
+    candidates, _ = _imported(config, spec, ranged)
     if own := _own_package(config, spec):
         exports = _manifest(own[0]).get("exports")
         if exports not in (None, False, ""):
@@ -354,13 +359,44 @@ def _own_package(config: Path, spec: str) -> tuple[Path, str] | None:
     package's `name`, which TypeScript resolves through the package's own `exports`
     before it looks under node_modules (`loadModuleFromSelfNameReference`). None
     otherwise."""
-    scope = next((d for d in config.parents if os.path.isfile(d / "package.json")), None)
+    scope = _scope(config)
     name = _manifest(scope).get("name") if scope else None
     if scope is None or not isinstance(name, str):
         return None
     # TypeScript compares their segments (`getPathComponents`), which drops a last empty one
     parts, own = (s.removesuffix("/").split("/") if s else [] for s in (spec, name))
     return (scope, "/".join(parts[len(own) :])) if parts[: len(own)] == own else None
+
+
+def _scope(config: Path) -> Path | None:
+    """The directory of the package `config` lies in, the one of its nearest
+    `package.json` (`getPackageScopeForPath`)."""
+    return next((d for d in config.parents if os.path.isfile(d / "package.json")), None)
+
+
+def _imported(config: Path, spec: str, ranged: bool) -> tuple[list[Path], list[str]]:
+    """The configs the `imports` of the package `config` lies in (`_scope`) map an entry
+    that starts with `#` to (`_looked_up`), and the bare targets it maps the entry to,
+    which TypeScript resolves as a module from that package's directory and the walk does
+    not follow: those that start with no `./` and that TypeScript does not reject
+    (`_NO_MODULE`). None for `#` and an entry that starts with `#/`, and none when the
+    package's `imports` is no object. When none of them resolves, TypeScript goes on to
+    the package's own `exports` and to node_modules."""
+    if not spec.startswith("#") or spec == "#" or spec.startswith("#/"):
+        return [], []
+    scope = _scope(config)
+    imports = _manifest(scope).get("imports") if scope is not None else None
+    if scope is None or not isinstance(imports, dict):
+        return [], []
+    configs, others = _looked_up(scope, spec, imports, ranged)
+    return configs, [t for t in others if not _NO_MODULE.match(t)]
+
+
+def _unfollowed(config: Path, spec: str) -> list[str]:
+    """The bare `imports` targets an `extends` entry maps to under any condition
+    (`_imported`). TypeScript resolves one as a module, to a file the walk does not
+    follow; one counts even after a target that exists, which TypeScript reads first."""
+    return _imported(config, spec.replace("\\", "/"), ranged=True)[1]
 
 
 def _unexported(
@@ -531,64 +567,78 @@ def _manifest(package: Path) -> dict[str, Any]:
 
 
 def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> list[Path]:
-    """The configs the `exports` of the package in `package` maps `subpath` to, in the
-    order TypeScript tries them (`_targets`): a JSON target itself, and the `.json` file
-    beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), once the star of a pattern,
-    or the end of a folder key's target (one ending in `/`), stands for the rest of the
-    subpath; a target of another kind names none, nor does one TypeScript rejects, with a
-    segment of `_UNEXPORTABLE` after its `./` or in the part of the subpath it is filled
-    with. A key that names the subpath wins, even one that maps it to null, which names
-    none; then the pattern or folder key with the longest part before the star, or the
-    longest folder key, a pattern before a folder key of that length (`_key_order`)."""
+    """The configs the `exports` of the package in `package` maps `subpath` to
+    (`_looked_up`), by the key `./` and the subpath, or `.` for none; a target, or the
+    conditions of the package's root, stands for an object that maps `.` to it."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
-        exports = {".": exports}  # a target, or the conditions of the package's root
-    exact = key in exports and "*" not in key and not key.endswith("/")
-    entry, star, rest = exports.get(key) if exact else None, None, ""
+        exports = {".": exports}
+    return _looked_up(package, key, exports, ranged)[0]
+
+
+def _looked_up(
+    package: Path, key: str, table: dict[str, Any], ranged: bool
+) -> tuple[list[Path], list[str]]:
+    """The configs the `exports` or `imports` object `table` of the package in `package`
+    maps `key` to, in the order TypeScript tries them (`_targets`): a JSON target itself,
+    and the `.json` file beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), once the
+    star of a pattern, or the end of a folder key's target (one ending in `/`), stands for
+    the rest of the key; a target of another kind names none, nor does one TypeScript
+    rejects, with a segment of `_UNEXPORTABLE` after its `./` or in the part of the key it
+    is filled with. A key that is `key` wins, even one that maps it to null, which names
+    none; then the pattern or folder key with the longest part before the star, or the
+    longest folder key, a pattern before a folder key of that length (`_key_order`).
+    Then the targets that start with no `./`, as written, which only an `imports` field
+    can resolve (`_imported`)."""
+    exact = key in table and "*" not in key and not key.endswith("/")
+    entry, star, rest = table.get(key) if exact else None, None, ""
     expanding = sorted(
-        (str(k) for k in exports if str(k).count("*") == 1 or str(k).endswith("/")),
+        (str(k) for k in table if str(k).count("*") == 1 or str(k).endswith("/")),
         key=_key_order,
     )
     for pattern in [] if exact else expanding:
         head, asterisk, tail = pattern.partition("*")
         if not asterisk and key.startswith(head):  # a folder key: its target, then the rest
-            entry, rest = exports[pattern], key[len(head) :]
+            entry, rest = table[pattern], key[len(head) :]
             break
         fits = key.startswith(head) and key.endswith(tail) and len(key) >= len(head) + len(tail)
         if asterisk and fits:
-            entry, star = exports[pattern], key[len(head) : len(key) - len(tail)]
+            entry, star = table[pattern], key[len(head) : len(key) - len(tail)]
             break
-    if _UNEXPORTABLE.intersection((rest if star is None else star).split("/")):
-        return []
-    configs = []
-    for target in _targets(entry, ranged):
-        target = target.replace("\\", "/")  # as TypeScript joins it to the package's path
-        takes_rest = not rest or target.endswith("/")
-        if not takes_rest or _UNEXPORTABLE.intersection(target.split("/")[1:]):
+    filled = (rest if star is None else star).split("/")
+    configs, others = [], []
+    for written in _targets(entry, ranged):
+        target = written.replace("\\", "/")  # as TypeScript joins it to the package's path
+        if rest and not target.endswith("/"):
+            continue
+        if not written.startswith("./"):
+            others.append(written)
+            continue
+        if _UNEXPORTABLE.intersection([*target.split("/")[1:], *filled]):
             continue
         target = target + rest if star is None else target.replace("*", star)
         if target.endswith(".json"):
             configs.append(target)
         elif ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
             configs.append(target.removesuffix(ending) + ".json")
-    return [Path(os.path.normpath(package / c)) for c in configs]
+    return [Path(os.path.normpath(package / c)) for c in configs], others
 
 
 def _key_order(key: str) -> tuple[int, bool, int]:
-    """TypeScript's order of the `exports` keys that expand (`comparePatternKeys`): the
-    longer part before the star, or the longer folder key, first; a pattern before a
-    folder key of that length; then the longer key."""
+    """TypeScript's order of the `exports` or `imports` keys that expand
+    (`comparePatternKeys`): the longer part before the star, or the longer folder key,
+    first; a pattern before a folder key of that length; then the longer key."""
     star = key.find("*")
     return (-(len(key) if star == -1 else star + 1), star == -1, -len(key))
 
 
 def _targets(entry: object, ranged: bool) -> list[str]:
-    """The relative targets an `exports` entry holds, in the order TypeScript tries them,
-    the next when one does not resolve: through its lists, and the conditions a config
-    lookup resolves under (`_CONFIG_CONDITIONS`), in their order; with `ranged`, a
+    """The targets an `exports` or `imports` entry holds, in the order TypeScript tries
+    them, the next when one does not resolve: through its lists, and the conditions a
+    config lookup resolves under (`_CONFIG_CONDITIONS`), in their order; with `ranged`, a
     `types@` key too."""
     if isinstance(entry, str):
-        return [entry] if entry.startswith("./") else []
+        return [entry]
     if isinstance(entry, list):
         return [t for e in entry for t in _targets(e, ranged)]
     if isinstance(entry, dict):
@@ -663,8 +713,9 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
 
 def _read_extended(config: Path, spec: str) -> Path | None:
     """Where TypeScript reads the config an `extends` entry names (`_extended_config`,
-    `_read_at`); None when it is unknown."""
-    if (base := _extended_config(config, spec)) is None:
+    `_read_at`); None when it is unknown, as it is when the entry can resolve through a
+    target the walk does not follow (`_unfollowed`)."""
+    if (base := _extended_config(config, spec)) is None or _unfollowed(config, spec):
         return None
     candidates, in_place = _extends_candidates(config, spec)
     return _read_at(base, linked=candidates.index(base) >= in_place)
@@ -884,22 +935,44 @@ def is_project_config_change(relpath: str) -> bool:
     return name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
 
 
-def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
+class ExtendedConfigs(NamedTuple):
+    """The configs a project reads besides the ones `is_project_config_change` counts by
+    name (`extended_configs`): their checkout-relative `names`, and whether the walk
+    followed every `extends` entry. One it does not follow can name any file
+    (`_unfollowed`), so a window that changes any path but a TypeScript source then
+    changes a config."""
+
+    names: frozenset[str] = frozenset()
+    followed: bool = True
+
+    def changes(self, path: str) -> bool:
+        """Whether a window that changes `path` changes one of these configs."""
+        path = posix_path(path)
+        return path in self.names or not (self.followed or is_typescript_path(path))
+
+
+# What a check without a checkout reads: no config, and every entry followed.
+_NOTHING_EXTENDED = ExtendedConfigs()
+
+
+def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedConfigs:
     """The checkout-relative paths of the configs a project reads besides the ones
-    `is_project_config_change` counts by name: a `paths` alias in one moves an import as
-    one in a tsconfig does, whatever the file is named. The walk starts from each tracked
-    `tsconfig*.json` and `jsconfig*.json` and from the config of each of `projects`
-    (`_indexer_config`), and follows each config's `references` (`_referenced_configs`) and
-    `extends`. A config a reference names counts under every name it is reported by
-    (`_reported_names`), whether the checkout holds it or not, unless that name counts
-    already: the indexer indexes the project through it (`_walk_references`), and
-    TypeScript reads it to build the project that references it. The files an `extends`
-    entry can name count up to the one TypeScript reads, the first that exists
-    (`_extends_candidates`, `_extended_config`), whether the checkout holds them or not: a
-    window that adds one before it, or changes or deletes it, changes the config. The one
-    it reads is followed in turn, where TypeScript reads it (`_read_at`). When none
-    exists, or the one read is unknown, each counts and each that exists is followed. A
-    config outside the checkout, or one that cannot be read, adds nothing."""
+    `is_project_config_change` counts by name (`ExtendedConfigs`): a `paths` alias in one
+    moves an import as one in a tsconfig does, whatever the file is named. The walk starts
+    from each tracked `tsconfig*.json` and `jsconfig*.json` and from the config of each of
+    `projects` (`_indexer_config`), and follows each config's `references`
+    (`_referenced_configs`) and `extends`. A config a reference names counts under every
+    name it is reported by (`_reported_names`), whether the checkout holds it or not,
+    unless that name counts already: the indexer indexes the project through it
+    (`_walk_references`), and TypeScript reads it to build the project that references
+    it. The files an `extends` entry can name count up to the one TypeScript reads, the
+    first that exists (`_extends_candidates`, `_extended_config`), whether the checkout
+    holds them or not: a window that adds one before it, or changes or deletes it, changes
+    the config. The one it reads is followed in turn, where TypeScript reads it
+    (`_read_at`). When none exists, or the one read is unknown, each counts and each that
+    exists is followed. A config outside the checkout, or one that cannot be read, adds
+    nothing. An entry that can resolve through a bare `imports` target (`_unfollowed`)
+    leaves the walk not `followed`."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -910,6 +983,7 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
     todo = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
     found: set[str] = set()
     seen: set[Path] = set()
+    followed = True
 
     def read(config: Path) -> None:
         names = _reported_names(config, checkout, root)
@@ -947,7 +1021,8 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
                 for i, path in enumerate(candidates)
                 if os.path.isfile(path)
             ]
-    return found
+            followed = followed and not _unfollowed(config, spec)
+    return ExtendedConfigs(frozenset(found), followed)
 
 
 def _referenced_configs(config: Path, data: dict[str, Any]) -> list[Path]:
@@ -968,18 +1043,20 @@ def _manifests_read(config: Path, spec: str) -> list[Path]:
     """The `package.json` files TypeScript reads to resolve an `extends` entry that is no
     path (`_names_a_file`), as `_extends_candidates` reads the entry: the one in the
     directory `.` or `..` names; or the one of the package `config` lies in when the entry
-    starts with its name (`_own_package`), then under node_modules a package's own and one
-    in the directory the entry names, `..` resolved by name (`_exported`,
-    `_package_config`, `_versioned`). One that gains, changes or drops its `exports`,
-    `tsconfig` or `typesVersions` field moves the config the entry names."""
+    starts with `#`, whose `imports` TypeScript reads (`_imported`), or with that
+    package's name (`_own_package`), then under node_modules a package's own and one in
+    the directory the entry names, `..` resolved by name (`_exported`, `_package_config`,
+    `_versioned`). One that gains, changes or drops its `imports`, `exports`, `tsconfig`
+    or `typesVersions` field moves the config the entry names."""
     spec = spec.replace("\\", "/")
     if _names_a_file(spec):
         return []
     if spec in (".", ".."):
         directories = [config.parent / spec]
     else:
-        own = _own_package(config, spec)
-        directories = [own[0]] if own else []
+        scope = _scope(config)
+        reads_scope = spec.startswith("#") or _own_package(config, spec) is not None
+        directories = [scope] if scope is not None and reads_scope else []
         name, _ = _package_name(spec)
         parents = (config.parent, *config.parent.parents)
         if ":" not in spec:
@@ -1033,12 +1110,13 @@ def is_index_trigger(relpath: str) -> bool:
 
 
 def select_projects_for_delta(
-    projects: list[str], changed_paths: list[str], extended: frozenset[str] = frozenset()
+    projects: list[str], changed_paths: list[str], extended: ExtendedConfigs = _NOTHING_EXTENDED
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, and changes
     to a config a project reads besides its tsconfig or jsconfig: one a reference or a
     named project reads it through, or one any of them extends, or still names after it
-    was deleted (`extended`, `extended_configs`), keep the full set. A TypeScript path
+    was deleted (`extended`, `extended_configs`), keep the full set, as does any change
+    but a TypeScript source when the walk could not follow an entry. A TypeScript path
     that no named project owns keeps the full set when the window also selects a
     project or changes a manifest or lockfile, and selects none when the window holds
     nothing else: the merge would drop it from every member's index.
@@ -1048,7 +1126,7 @@ def select_projects_for_delta(
     """
     if not projects:
         return []
-    if any(is_shared_change(path) or posix_path(path) in extended for path in changed_paths):
+    if any(is_shared_change(path) or extended.changes(path) for path in changed_paths):
         return list(projects)
     selected = [
         project
@@ -1140,19 +1218,21 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         try:
-            extended = extended_configs(args.checkout, args.projects) if args.checkout else set()
+            extended = (
+                extended_configs(args.checkout, args.projects)
+                if args.checkout
+                else _NOTHING_EXTENDED
+            )
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
             print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
             return 2
-        return (
-            0
-            if any(is_project_config_change(p) or posix_path(p) in extended for p in changed)
-            else 1
-        )
+        return 0 if any(is_project_config_change(p) or extended.changes(p) for p in changed) else 1
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        extended = extended_configs(args.checkout, args.projects) if args.checkout else set()
-        projects = select_projects_for_delta(list(args.projects), changed, frozenset(extended))
+        extended = (
+            extended_configs(args.checkout, args.projects) if args.checkout else _NOTHING_EXTENDED
+        )
+        projects = select_projects_for_delta(list(args.projects), changed, extended)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.
