@@ -10,8 +10,11 @@ import fs from "node:fs";
 
 /** Append `line` to the shell file `envFile` unless the file holds it already
  *  (the SessionStart hook also runs at a resume and after a compaction), on a
- *  line of its own: true when the file holds the line after. */
-export function appendEnvLine(envFile, line) {
+ *  line of its own: true when the file holds the line after. With `marker`,
+ *  which ends every line that sets the same variable, the test is whether
+ *  `line` is the last of those: the last one wins in the shell, so a value
+ *  set again after another one is appended again. */
+export function appendEnvLine(envFile, line, { marker = "" } = {}) {
   try {
     let held = "";
     try {
@@ -19,7 +22,8 @@ export function appendEnvLine(envFile, line) {
     } catch {
       /* the client has not created it: the line is its first */
     }
-    if (!held.includes(line)) fs.appendFileSync(envFile, `${held && !held.endsWith("\n") ? "\n" : ""}${line}\n`);
+    const holds = marker ? held.split("\n").findLast((l) => l.endsWith(marker)) === line : held.includes(line);
+    if (!holds) fs.appendFileSync(envFile, `${held && !held.endsWith("\n") ? "\n" : ""}${line}\n`);
     return true;
   } catch {
     return false;

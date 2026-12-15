@@ -2358,11 +2358,13 @@ In a Claude Code session the plugin sets the variable: at session start it adds
 With the block installed, every commit the session makes names its run. The first start
 exports the id the plugin derives, before any `run.begin`; when the server answered
 another id, the session's next start, at a resume or after a compaction, exports that
-one. The plugin sets none on Windows, with `LOOM_RUN_LEDGER=off`, or for a session that
-starts off the record. A session that goes off the record later keeps the id in its
-shell. When Claude Code itself starts with `LOOM_RUN_ID` set, as a script that begins a
-run and starts the agent sets it, the plugin adds no line, so the session's commits name
-the script's run. Codex and the other clients name no such file, so their commits carry
+one. When Claude Code itself starts with `LOOM_RUN_ID` set to a run id, as a script that
+begins a run and starts the agent sets it, the start exports that id instead, so the
+session's commits name the script's run, also in a session the script resumes. A start
+adds a line only when its id is not the last one the file sets, and the last line wins in
+the shell. The plugin sets none on Windows, with `LOOM_RUN_LEDGER=off`, or for a session
+that starts off the record. A session that goes off the record later keeps the id in its
+shell. Codex and the other clients name no such file, so their commits carry
 no trailer unless the shell that runs `git commit` sets the variable. The commits a plugin
 reports still resolve by the other rules of
 [commits and pull requests](#commits-and-pull-requests): the pull request the run named,

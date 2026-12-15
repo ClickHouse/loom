@@ -15,6 +15,7 @@ import { writeRunBegun } from "../lib/run-hook.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { appendEnvLine } from "../lib/env-file.mjs";
 import { exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
+import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -81,7 +82,7 @@ test("an answered id follows the derived one in the file and wins in the shell",
   assert.deepEqual(await sourced(envFile), { code: 0, out: "run=cc-answered-1" });
 });
 
-test("no run id is set off the record, on Windows, without the file, under Codex, with the run ledger off or over an inherited one", (t) => {
+test("no run id is set off the record, on Windows, without the file, under Codex or with the run ledger off", (t) => {
   const tmp = folder(t);
   const envFile = path.join(tmp, "session-env.sh");
   const none = { done: false, text: null };
@@ -90,12 +91,37 @@ test("no run id is set off the record, on Windows, without the file, under Codex
   assert.deepEqual(exported(tmp, envFile, SESSION, { env: { CLAUDE_ENV_FILE: "" } }), none);
   assert.deepEqual(exported(tmp, envFile, SESSION, { client: "codex" }), none);
   assert.deepEqual(exported(tmp, envFile, SESSION, { env: { LOOM_RUN_LEDGER: "off" } }), none);
-  // A script that began a run exported its id and started Claude Code: the session's commits name that run.
-  assert.deepEqual(exported(tmp, envFile, SESSION, { env: { LOOM_RUN_ID: "triage-1234" } }), none);
+  assert.deepEqual(
+    exported(tmp, envFile, SESSION, { env: { LOOM_RUN_ID: "triage-1234", LOOM_RUN_LEDGER: "off" } }),
+    none,
+  );
   // A session that was off the record and is back on gets its line.
   assert.deepEqual(exported(tmp, envFile, SESSION, { view: { off: false, everOff: true } }), {
     done: true,
     text: `${runIdEnvLine(`cc-${SESSION}`)}\n`,
+  });
+});
+
+test("the run id Claude Code started with wins in the shell over the session's own, also at a resume", {
+  skip: WINDOWS,
+}, async (t) => {
+  const tmp = folder(t);
+  const envFile = path.join(tmp, "session-env.sh");
+  const own = runIdEnvLine(`cc-${SESSION}`);
+  const script = runIdEnvLine("triage-1234");
+  // A person starts the session; later a script that began a run exports its id and resumes it.
+  assert.deepEqual(exported(tmp, envFile), { done: true, text: `${own}\n` });
+  const inherited = { env: { LOOM_RUN_ID: "triage-1234" } };
+  assert.deepEqual(exported(tmp, envFile, SESSION, inherited), { done: true, text: `${own}\n${script}\n` });
+  assert.deepEqual(exported(tmp, envFile, SESSION, inherited), { done: true, text: `${own}\n${script}\n` });
+  assert.deepEqual(await sourced(envFile), { code: 0, out: "run=triage-1234" });
+  // The person resumes it again, with no id of their own: the session's run is back.
+  assert.deepEqual(exported(tmp, envFile), { done: true, text: `${own}\n${script}\n${own}\n` });
+  assert.deepEqual(await sourced(envFile), { code: 0, out: `run=cc-${SESSION}` });
+  // A value the trailer block would not write is not kept: the session's own id is.
+  assert.deepEqual(exported(tmp, envFile, SESSION, { env: { LOOM_RUN_ID: "a b" } }), {
+    done: true,
+    text: `${own}\n${script}\n${own}\n`,
   });
 });
 
@@ -106,7 +132,7 @@ test("a run id the shell would read as more than a word sets nothing", (t) => {
     assert.deepEqual(exported(tmp, envFile, sessionId), { done: false, text: null }, JSON.stringify(sessionId));
   }
   // A stored answer that is not a run id is not used: the derived id is.
-  assert.equal(writeRunBegun(SESSION, "a b", { tmp }), true);
+  assert.equal(writeJsonFile(sessionStatePath("run", SESSION, { tmp }), { begun: true, run_id: "a b" }), true);
   assert.deepEqual(exported(tmp, envFile), { done: true, text: `${runIdEnvLine(`cc-${SESSION}`)}\n` });
 });
 
