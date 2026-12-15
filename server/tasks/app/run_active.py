@@ -1,13 +1,22 @@
 """`run.active`: the active runs of the namespaces a caller reads, each with the state
-computed from its live state, its run row and its checks, the caller's own runs first.
+computed from its live state, its run row and its checks, the caller's own runs first;
+and, by repository, the presence of the active runs of other namespaces.
 
 One read of `loom.run_state` by the namespaces' key prefix answers the candidate rows,
 newest activity first. With `pr_number`, the candidates are instead the runs linked to
 that pull request (`run_links.for_prs`) in every namespace the caller reads, and their
-live-state rows are read by run. Two sliced reads follow, side by side: `agent_runs`
+live-state rows are read by run. With `repos` or `my_repos`, a second read answers the
+active runs of every other namespace in those repositories whose person chose presence,
+for each repository the caller maintains (or reads, under
+`LOOM_RUN_PRESENCE_SCOPE=readers`); each is tiered as soon as it is read
+(`run_visibility`), and of one the caller does not read only its presence facts are kept.
+The two reads run side by side unless `my_repos` takes the repositories from the first; a
+call with `pr_number` reads no presence. Sliced reads follow, side by side: `agent_runs`
 gives each run's status (the truth for open or closed, which a build that predates live
-state writes alone), start, goal and working directory, and `run_checks` the check
-summaries that the state and the row show. No statement reads `loom.agent_events`.
+state writes alone), start, goal and working directory, a run shown as presence read
+apart with no free text (`PRESENCE_HEAD_COLUMNS`), and `run_checks` the check summaries
+that the state and the row show. With `with_intents`, the listed runs' intents and
+overlaps (`run_board`). No statement reads `loom.agent_events`.
 """
 
 from __future__ import annotations
@@ -15,9 +24,9 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from pydantic import TypeAdapter
 
@@ -29,10 +38,18 @@ from server.core.errors import OneRepoRequiredError, ValidationError
 from server.knowledge.app.readable import readable_subset
 from server.memory.domain.trust import fold_principal
 from server.observability import metrics
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
-from server.tasks.api.models_run import ActiveRun, RunActiveInput, RunActiveOutput
-from server.tasks.app import linked_runs, repo_ref
+from server.tasks.api.models_run import (
+    ActiveRun,
+    PresenceCause,
+    RepoRead,
+    RunActiveInput,
+    RunActiveOutput,
+)
+from server.tasks.app import linked_runs, repo_ref, run_board, run_visibility
 from server.tasks.app.run_progress import state_facts
+from server.tasks.app.run_visibility import NO_REACH, RepoReach
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef
 from server.tasks.domain.run_states import (
     CLOSED_STATUSES,
@@ -47,6 +64,7 @@ from server.tasks.domain.run_states import (
     check_summary_views,
     state_of,
 )
+from server.tasks.domain.run_visibility import PresenceScope, Tier, project_active
 from server.tasks.store import run_checks as checks_store
 from server.tasks.store import run_state as state_store
 from server.tasks.store import runs as runs_store
@@ -58,12 +76,19 @@ type Pair = tuple[str, str]
 _RUNS = TypeAdapter(list[ActiveRun])
 # The slices of a pairs read in flight at once.
 _SLICES_AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
+# The tiers a listed run is shown at; a run at any other is not listed, nor counted.
+_LISTED = (Tier.FULL, Tier.PRESENCE)
+# The repositories of the caller's own runs `my_repos` asks for at most, those of the
+# most recently active first: a person works in a few, and the presence read binds them
+# in one field.
+MY_REPOS = 100  # not a setting: bounds the presence read's repository list
 
 
 @dataclass(frozen=True, slots=True)
 class _Plan:
     """What a call reads: its namespaces, the caller's spellings, the actors and
-    repository ids it keeps, the repository of its pull request, and its idle window.
+    repository ids it keeps, the repositories it names, the repository of its pull
+    request, and its idle window.
     `matches_none` when a filter can match no run: `mine` that leaves no actor, or
     repositories that name no id."""
 
@@ -71,15 +96,28 @@ class _Plan:
     own: frozenset[str]
     actors: list[str]
     repo_ids: list[str]
+    refs: list[tuple[str, RepoRef]]
     idle_s: int
     matches_none: bool
     pr_repo: RepoRef = NO_REPO
 
 
+@dataclass(slots=True)
+class _Presence:
+    """The runs of other namespaces read by repository, each with its tier, the
+    repositories asked for with the caller's audience on each, and whether the read was
+    cut."""
+
+    rows: list[RunStateRow] = field(default_factory=list)
+    tiers: dict[Pair, Tier] = field(default_factory=dict)
+    read: list[RepoRead] = field(default_factory=list)
+    truncated: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class _Listed:
-    """A run that passes the call's filters, with its state and what its `ActiveRun` is
-    built from once the cut to `limit` keeps it."""
+    """A run that passes the call's filters, with its state, its tier and what its
+    `ActiveRun` is built from once the cut to `limit` keeps it."""
 
     stored: RunStateRow
     head: Mapping[str, Any]
@@ -89,6 +127,7 @@ class _Listed:
     reason: Reason
     since: datetime
     own: bool
+    tier: Tier
 
 
 async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
@@ -96,17 +135,24 @@ async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
     plan = await _plan(input)
     runs: list[dict[str, Any]] = []
     truncated = False
-    if not plan.matches_none:
-        rows, truncated = await _rows(input, plan)
-        heads, checks = await _reads(input, rows)
-        runs, cut = _build(input, plan, rows, heads, checks, now)
-        truncated = truncated or cut
-    # Every run listed is one of a namespace the caller reads.
-    metrics.record_run_active_rows(Counter(str(run["state"]) for run in runs), tier="full")
+    if plan.matches_none:
+        presence = await _presence(input, plan, [], read=False)
+    else:
+        rows, truncated, presence = await _candidates(input, plan)
+        tiers = dict.fromkeys(map(_pair, rows), Tier.FULL) | presence.tiers
+        rows = [*rows, *presence.rows]
+        heads, checks = await _reads(input, rows, tiers)
+        listed, cut = _build(input, plan, rows, heads, checks, tiers, now)
+        runs, board_cut = await _views(input, plan, listed)
+        truncated = truncated or cut or presence.truncated or board_cut
+    for tier, states in _tally(runs).items():
+        metrics.record_run_active_rows(states, tier=tier)
     return RunActiveOutput(
         runs=_RUNS.validate_python(runs),
         truncated=truncated,
         namespaces_read=plan.namespaces,
+        repos_read=presence.read,
+        presence_scope=settings.run_presence_scope,
         generated_at=iso_utc_ms(now),
     )
 
@@ -138,6 +184,7 @@ async def _plan(input: RunActiveInput) -> _Plan:
         own=own,
         actors=sorted(actors),
         repo_ids=repo_ids,
+        refs=list(zip(input.repos, refs, strict=True)),
         idle_s=settings.run_stuck_idle_seconds if idle_s is None else idle_s,
         matches_none=(input.mine and not actors) or (bool(input.repos) and not repo_ids),
         pr_repo=refs[0] if input.pr_number else NO_REPO,
@@ -212,27 +259,147 @@ def _passes_filters(row: RunStateRow, input: RunActiveInput, plan: _Plan) -> boo
     )
 
 
+async def _candidates(
+    input: RunActiveInput, plan: _Plan
+) -> tuple[list[RunStateRow], bool, _Presence]:
+    """The namespaces' rows, whether more matched than one call reads, and the presence
+    read. The presence read needs the rows only for `my_repos`, and a call with
+    `pr_number` lists the runs linked to it alone, so reads none; without either the
+    namespace read runs beside it as a task, while the presence read runs in the request's own
+    context, which keeps the grant verdicts and the budget shape it notes."""
+    if input.my_repos or input.pr_number:
+        rows, truncated = await _rows(input, plan)
+        presence = await _presence(input, plan, rows, read=not input.pr_number)
+        return rows, truncated, presence
+    namespace_read = asyncio.create_task(_rows(input, plan))
+    try:
+        presence = await _presence(input, plan, [], read=True)
+        rows, truncated = await namespace_read
+    finally:
+        if not namespace_read.done():
+            namespace_read.cancel()
+    return rows, truncated, presence
+
+
+def _asked(plan: _Plan, rows: Sequence[RunStateRow], my_repos: bool) -> dict[str, str]:
+    """The repositories whose presence the call asks for, each with the name it is shown
+    by until the registry names it: those `repos` resolve to, as sent, and with `my_repos`
+    those of the caller's own active runs (the first `MY_REPOS`, newest activity first),
+    as the run reported it."""
+    asked = {ref.repo_id: sent for sent, ref in plan.refs if ref.repo_id}
+    if not my_repos:
+        return asked
+    mine: dict[str, str] = {}
+    for row in rows:
+        rid = str(row.get("repo_id") or "")
+        if rid and row.get("status") == "active" and str(row.get("actor") or "") in plan.own:
+            mine.setdefault(rid, str(row.get("repo_name") or ""))
+            if len(mine) == MY_REPOS:
+                break
+    return asked | {rid: name for rid, name in mine.items() if rid not in asked}
+
+
+async def _presence(
+    input: RunActiveInput, plan: _Plan, rows: Sequence[RunStateRow], *, read: bool
+) -> _Presence:
+    """The repositories the call asks for presence in (`repos`, `my_repos`) with the
+    caller's audience on each and, with `read`, the active runs of other namespaces in
+    those the caller maintains, or reads under scope `readers`, each with its tier. None
+    under scope `off` (no grant is asked), nor for a call that filters by task, a fact
+    presence does not show. Without `read` the call's filters match no run, so none of
+    another namespace either."""
+    asked = _asked(plan, rows, input.my_repos)
+    unnamed = [(sent, ref) for sent, ref in plan.refs if not ref.repo_id]
+    scope = settings.run_presence_scope
+    reach = await run_visibility.audiences(input.org, asked) if scope != "off" else {}
+    causes = {rid: _cause(reach.get(rid, NO_REACH), scope, input.task_id) for rid in asked}
+    out = _Presence(
+        read=[
+            _repo_read(name, rid, reach.get(rid, NO_REACH), causes[rid])
+            for rid, name in asked.items()
+        ]
+    )
+    kept = sorted(rid for rid, cause in causes.items() if not cause)
+    if read and kept:
+        await _read_presence(input, plan, kept, out)
+    out.read += [_repo_read(sent, "", NO_REACH, "no_access") for sent, _ in unnamed]
+    return out
+
+
+async def _read_presence(
+    input: RunActiveInput, plan: _Plan, repo_ids: list[str], out: _Presence
+) -> None:
+    """Read the runs of other namespaces in `repo_ids` into `out`, each tiered at once:
+    a run at no listed tier is dropped there, and one shown as presence keeps its
+    `PRESENCE_STATE_COLUMNS` alone, so no free text of it is held past this point. The
+    request is priced as shape `presence`."""
+    note_budget_shape("presence")
+    found = await state_store.repo_states(
+        get_client(),
+        input.org,
+        repo_ids,
+        exclude_nss=plan.namespaces,
+        clients=input.clients,
+        actors=plan.actors,
+    )
+    out.truncated = len(found) > state_store.PRESENCE_ROWS
+    found = found[: state_store.PRESENCE_ROWS]
+    tiers = await run_visibility.tiers(input.org, map(run_visibility.tier_input, found))
+    out.rows = [
+        row if tiers[_pair(row)] is Tier.FULL else _presence_facts(row)
+        for row in found
+        if tiers[_pair(row)] in _LISTED
+    ]
+    out.tiers = {_pair(row): tiers[_pair(row)] for row in out.rows}
+
+
+def _presence_facts(row: Mapping[str, Any]) -> RunStateRow:
+    """What a run shown as presence keeps of its live-state row."""
+    return cast("RunStateRow", {k: row[k] for k in state_store.PRESENCE_STATE_COLUMNS if k in row})
+
+
+def _cause(reach: RepoReach, scope: PresenceScope, task_id: str) -> PresenceCause:
+    """Why a repository's presence is not read for the caller; "" when it is."""
+    if scope == "off":
+        return "scope_off"
+    if reach.unread:
+        return "registry_unread"
+    if reach.audience == "maintainer" or (reach.audience == "reader" and scope == "readers"):
+        return "task_filter" if task_id else ""
+    return "not_maintainer" if reach.audience == "reader" else "no_access"
+
+
+def _repo_read(name: str, repo_id: str, reach: RepoReach, cause: PresenceCause) -> RepoRead:
+    """A repository the call asked for: the registry's name when the caller reads it, else
+    the name the call or the caller's own run gave."""
+    return RepoRead(repo=reach.name or name, repo_id=repo_id, audience=reach.audience, cause=cause)
+
+
 async def _reads(
-    input: RunActiveInput, rows: Sequence[RunStateRow]
+    input: RunActiveInput, rows: Sequence[RunStateRow], tiers: Mapping[Pair, Tier]
 ) -> tuple[dict[Pair, dict[str, Any]], dict[Pair, list[CheckSummary]]]:
     """Each row's run row head, by `(namespace, run_id)`, with the run's identity for the
     runs of a pull request, and the check summaries of the rows whose state or display
     reads them: the runs that reported live state, and the closed ones. An active run
-    with no live state reads `unknown` whatever its checks."""
+    with no live state reads `unknown` whatever its checks. A run shown as presence is
+    read with no free text (`PRESENCE_HEAD_COLUMNS`)."""
     ch, org = get_client(), input.org
-    checked = [_pair(r) for r in rows if r.get("live_signal_at") or r.get("status") != "active"]
     linked = bool(input.pr_number)
-    heads, summaries = await asyncio.gather(
-        runs_store.run_heads(
-            ch,
-            org,
-            [_pair(r) for r in rows],
-            columns=runs_store.LINKED_HEAD_COLUMNS if linked else runs_store.ACTIVE_HEAD_COLUMNS,
-            concurrency=_SLICES_AT_ONCE,
-        ),
-        checks_store.summaries(ch, org, checked, concurrency=_SLICES_AT_ONCE),
+    checked = [_pair(r) for r in rows if r.get("live_signal_at") or r.get("status") != "active"]
+    full = [_pair(r) for r in rows if tiers[_pair(r)] is Tier.FULL]
+    shown = [_pair(r) for r in rows if tiers[_pair(r)] is not Tier.FULL]
+    reads = [
+        runs_store.run_heads(ch, org, pairs, columns=columns, concurrency=_SLICES_AT_ONCE)
+        for pairs, columns in (
+            (full, runs_store.LINKED_HEAD_COLUMNS if linked else runs_store.ACTIVE_HEAD_COLUMNS),
+            (shown, runs_store.PRESENCE_HEAD_COLUMNS),
+        )
+        if pairs
+    ]
+    summaries, *heads = await asyncio.gather(
+        checks_store.summaries(ch, org, checked, concurrency=_SLICES_AT_ONCE), *reads
     )
-    return {_pair(head): head for head in heads}, check_summaries(summaries)
+    return {_pair(head): head for part in heads for head in part}, check_summaries(summaries)
 
 
 def _build(
@@ -241,13 +408,14 @@ def _build(
     rows: Sequence[RunStateRow],
     heads: Mapping[Pair, Mapping[str, Any]],
     checks: Mapping[Pair, Sequence[CheckSummary]],
+    tiers: Mapping[Pair, Tier],
     now: datetime,
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[_Listed], bool]:
     """The runs to list, sorted and cut to `limit`, and whether the cut left any out:
     each row whose run row remains (an erased run has none), with the status the run row
     holds, kept while active or closed inside the call's window, and in a state the call
     asks for. The caller's own runs come first, then each state group of `STATE_ORDER`,
-    each by last activity, newest first. Only the runs the cut keeps are built."""
+    each by last activity, newest first."""
     listed: list[_Listed] = []
     for stored in rows:
         head = heads.get(_pair(stored))
@@ -267,7 +435,6 @@ def _build(
         )
         if input.states and label not in input.states:
             continue
-        own = str(stored.get("actor") or "") in plan.own
         listed.append(
             _Listed(
                 stored=stored,
@@ -277,14 +444,14 @@ def _build(
                 label=label,
                 reason=reason,
                 since=since,
-                own=own,
+                own=str(stored.get("actor") or "") in plan.own,
+                tier=tiers[_pair(stored)],
             )
         )
     # Two stable sorts: newest activity first, then by group, which keeps that order.
     listed.sort(key=lambda run: run.facts.last_activity_at, reverse=True)
     listed.sort(key=lambda run: (0 if run.own else 1, STATE_ORDER[run.label]))
-    kept = [_view(run, input.pr_number) for run in listed[: input.limit]]
-    return kept, len(listed) > input.limit
+    return listed[: input.limit], len(listed) > input.limit
 
 
 def _in_window(facts: StateFacts, now: datetime, window_s: int) -> bool:
@@ -297,11 +464,34 @@ def _in_window(facts: StateFacts, now: datetime, window_s: int) -> bool:
     return window_s > 0 and closed is not None and closed >= now - timedelta(seconds=window_s)
 
 
-def _view(run: _Listed, pr_number: int) -> dict[str, Any]:
-    """The `ActiveRun` of a run listed: its identity and live state, its goal, its state,
-    its checks, whether it is the caller's own and, on the caller's own runs, its working
-    directory; with `pr_number`, the pull request it is linked to. A run with no
-    live-state row takes its identity from its run row."""
+async def _views(
+    input: RunActiveInput, plan: _Plan, listed: Sequence[_Listed]
+) -> tuple[list[dict[str, Any]], bool]:
+    """The `ActiveRun` of each run the cut keeps, projected to its tier, and whether the
+    intents read was cut: with `with_intents` each carries its intents, and the caller's
+    own runs who sees them."""
+    intents: dict[Pair, dict[str, Any]] = {}
+    cut = False
+    if input.with_intents and listed:
+        intents, cut = await run_board.board_intents(
+            input.org,
+            {_pair(run.stored): (run.stored, run.tier) for run in listed},
+            namespaces=plan.namespaces,
+            own=plan.own,
+        )
+    views = [
+        project_active(_view(input, run, intents.get(_pair(run.stored))), run.tier, own=run.own)
+        for run in listed
+    ]
+    return [view for view in views if view is not None], cut
+
+
+def _view(input: RunActiveInput, run: _Listed, intents: dict[str, Any] | None) -> dict[str, Any]:
+    """The whole `ActiveRun` of a run listed, before its tier's projection: its identity
+    and live state, its goal, its state, its checks, whether it is the caller's own, its
+    intents when asked for, on the caller's own runs its working directory and who sees
+    it, and, with `pr_number`, the pull request it is linked to. A run with no live-state
+    row takes its identity from its run row."""
     stored, head, facts = run.stored, run.head, run.facts
     closed = facts.status in CLOSED_STATUSES
     return {
@@ -327,10 +517,24 @@ def _view(run: _Listed, pr_number: int) -> dict[str, Any]:
         "started_at": iso_utc_ms(facts.started_at),
         "closed_at": iso_utc_ms(facts.closed_at) if closed else "",
         "checks": check_summary_views(run.summaries),
+        "presence_only": False,
+        "intents": intents,
         "own": run.own,
         "cwd": (head.get("cwd") or None) if run.own else None,
-        "pr_numbers": [pr_number] if pr_number else None,
+        "visible_to": run_visibility.visible_for(input.org, str(stored["namespace"]), stored)
+        if run.own
+        else None,
+        "pr_numbers": [input.pr_number] if input.pr_number else None,
     }
+
+
+def _tally(runs: Sequence[Mapping[str, Any]]) -> dict[str, Counter[str]]:
+    """The runs answered by tier (`full`, `presence`) and state."""
+    out: dict[str, Counter[str]] = {}
+    for run in runs:
+        tier = Tier.PRESENCE if run.get("presence_only") else Tier.FULL
+        out.setdefault(tier.value, Counter())[str(run["state"])] += 1
+    return out
 
 
 def _pair(row: Mapping[str, Any]) -> Pair:

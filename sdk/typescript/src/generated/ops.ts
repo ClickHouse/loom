@@ -16351,6 +16351,8 @@ export interface RunActiveInput {
   namespace: string;
   namespaces?: string[];
   repos?: string[];
+  my_repos?: boolean;
+  with_intents?: boolean;
   states?: Array<"working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled">;
   mine?: boolean;
   actors?: string[];
@@ -16377,6 +16379,8 @@ export interface ActiveRun {
   last_activity_at: string;
   started_at: string;
   checks: CheckSummaryView[];
+  presence_only?: boolean;
+  intents?: IntentSummary | null;
   user_id?: string | null;
   session_id?: string | null;
   head_sha?: string | null;
@@ -16388,12 +16392,52 @@ export interface ActiveRun {
   own?: boolean | null;
   cwd?: string | null;
   pr_numbers?: number[] | null;
+  visible_to?: VisibleTo[] | null;
+}
+
+export interface IntentSummary {
+  paths?: number;
+  sample?: string[];
+  overlaps?: Overlap[];
+}
+
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction?: "" | "calls" | "called_by";
+  path?: string;
+  symbol?: string;
+  hidden?: boolean;
+  presence_only?: boolean;
+  run_id?: string | null;
+  namespace?: string | null;
+  agent?: string | null;
+  client?: string | null;
+  actor?: string | null;
+  branch?: string | null;
+  last_activity_at?: string | null;
+  their_paths?: string[] | null;
+  summary?: string | null;
+  own?: boolean | null;
+}
+
+export interface VisibleTo {
+  kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
+  name?: string;
+}
+
+export interface RepoRead {
+  repo: string;
+  repo_id: string;
+  audience?: "maintainer" | "reader" | "none";
+  cause?: "" | "scope_off" | "registry_unread" | "not_maintainer" | "no_access" | "task_filter";
 }
 
 export interface RunActiveOutput {
   runs?: ActiveRun[];
   truncated?: boolean;
   namespaces_read?: string[];
+  repos_read?: RepoRead[];
+  presence_scope?: string;
   generated_at?: string;
 }
 
@@ -16774,6 +16818,8 @@ export interface RunGetOutput {
   intents_expired?: boolean;
   code?: RunCode;
   questions?: QuestionSummary[];
+  visible_to?: VisibleTo[] | null;
+  cwd?: string | null;
 }
 
 export interface RunGradeInput {
@@ -16818,25 +16864,6 @@ export interface RunIntentInput {
   summary?: string;
   source?: "edited" | "declared";
   subagent?: string;
-}
-
-export interface Overlap {
-  kind: "same_path" | "same_symbol" | "radius";
-  direction?: "" | "calls" | "called_by";
-  path?: string;
-  symbol?: string;
-  hidden?: boolean;
-  presence_only?: boolean;
-  run_id?: string | null;
-  namespace?: string | null;
-  agent?: string | null;
-  client?: string | null;
-  actor?: string | null;
-  branch?: string | null;
-  last_activity_at?: string | null;
-  their_paths?: string[] | null;
-  summary?: string | null;
-  own?: boolean | null;
 }
 
 export interface TrunkChange {
@@ -20193,7 +20220,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false },
   { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

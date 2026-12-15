@@ -6821,6 +6821,17 @@ class TaskSettings(BaseModel):
     # run.intent before the first edit of a file only while it is on. No plugin calls
     # run.intent, and the op answers either way.
     run_intent_hook_enabled: Annotated[bool, LIVE] = True
+    # Who sees the presence of runs in namespaces they cannot read, which shows at most
+    # the person, agent, client, namespace, branch, files and symbols, state, check
+    # results, open questions and PR numbers of an active run, and the start, outcome and
+    # requirement ids of a run linked to a PR; never goals, summaries, replies or commands.
+    # "maintainers" (admins of the repository's code namespace; its other readers get
+    # anonymous overlaps), "readers" (every reader of its code index, who then sees
+    # unpushed branch names and paths) or "off". No one outside a restricted namespace
+    # sees its runs. Advertised in GET /v1/health as run_presence_scope.
+    run_presence_scope: Annotated[Literal["maintainers", "readers", "off"], CaseFolded, LIVE] = (
+        "maintainers"
+    )
 
     # ---- questions ----
     # Similarity at or above which a person's decided precedent settles a new question
@@ -8040,7 +8051,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "question.ask": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
-    # summaries folded in SQL (one row a run and check name).
+    # summaries folded in SQL (one row a run and check name). With 5,000 active runs
+    # and 500 listed, 170 ms at p50 and 210 ms at most.
     "run.active": 400,
     # For a sent run id, its Keeper claim and the run row's read; then the run row's insert
     # beside its live state's write, then the claim's release. For a run that exists, that
@@ -8399,6 +8411,20 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # models_task.py) by design; the budget is that plus 3 s (test_op_budgets.py ties the
     # two).
     "question.ask": {"wait": 33000},
+    # "presence": the runs of other namespaces in the repositories asked for (`repos`,
+    # `my_repos`): the caller's audience on each (two grant checks a repository), one
+    # read of up to 2,000 live-state rows of the org through the `repo_id` bloom index,
+    # the grant check of each of their namespaces, and a third pairs read of their run
+    # rows. With 5,000 active runs over 10 repositories, the read scans 27,000 rows in
+    # 35 ms at p50 and the call takes 300 ms at p50, 340 ms at p95.
+    # "intents": `with_intents`, with or without presence: the listed runs' paths, two
+    # grouped reads of the contested intent keys of their repositories since the oldest
+    # live run began, beside one of their path counts, then the live state of the other
+    # runs on those keys. With a million intent rows a repository and 500 listed
+    # runs, the call reads 0.5 to 0.8 million rows when every live run began today and 13
+    # to 18 million when the oldest began 20 or 25 days ago; it takes 820 to 900 ms at
+    # p50 and 1,020 ms at most with 5,000 active runs, 380 to 470 ms at p50 with 1,000.
+    "run.active": {"presence": 800, "intents": 1500},
     "session.brief_save": {
         "model": 90000,
     },

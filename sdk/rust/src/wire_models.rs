@@ -80586,6 +80586,96 @@ pub enum ActiveRunState {
     Cancelled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OverlapKind {
+    #[serde(rename = "same_path")]
+    SamePath,
+    #[serde(rename = "same_symbol")]
+    SameSymbol,
+    #[serde(rename = "radius")]
+    Radius,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OverlapDirection {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "calls")]
+    Calls,
+    #[serde(rename = "called_by")]
+    CalledBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Overlap {
+    pub kind: OverlapKind,
+    #[serde(default = "default_overlap_direction")]
+    pub direction: OverlapDirection,
+    #[serde(default = "default_overlap_path")]
+    pub path: String,
+    #[serde(default = "default_overlap_symbol")]
+    pub symbol: String,
+    #[serde(default = "default_overlap_hidden")]
+    pub hidden: bool,
+    #[serde(default = "default_overlap_presence_only")]
+    pub presence_only: bool,
+    #[serde(default = "default_overlap_run_id")]
+    pub run_id: Option<String>,
+    #[serde(default = "default_overlap_namespace")]
+    pub namespace: Option<String>,
+    #[serde(default = "default_overlap_agent")]
+    pub agent: Option<String>,
+    #[serde(default = "default_overlap_client")]
+    pub client: Option<String>,
+    #[serde(default = "default_overlap_actor")]
+    pub actor: Option<String>,
+    #[serde(default = "default_overlap_branch")]
+    pub branch: Option<String>,
+    #[serde(default = "default_overlap_last_activity_at")]
+    pub last_activity_at: Option<String>,
+    #[serde(default = "default_overlap_their_paths")]
+    pub their_paths: Option<Vec<String>>,
+    #[serde(default = "default_overlap_summary")]
+    pub summary: Option<String>,
+    #[serde(default = "default_overlap_own")]
+    pub own: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IntentSummary {
+    #[serde(default = "default_intent_summary_paths")]
+    pub paths: Integer,
+    #[serde(default = "default_intent_summary_sample")]
+    pub sample: Vec<String>,
+    #[serde(default = "default_intent_summary_overlaps")]
+    pub overlaps: Vec<Overlap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VisibleToKind {
+    #[serde(rename = "you")]
+    You,
+    #[serde(rename = "namespace_readers")]
+    NamespaceReaders,
+    #[serde(rename = "repo_maintainers")]
+    RepoMaintainers,
+    #[serde(rename = "repo_readers")]
+    RepoReaders,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VisibleTo {
+    pub kind: VisibleToKind,
+    #[serde(default = "default_visible_to_name")]
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ActiveRun {
@@ -80603,6 +80693,10 @@ pub struct ActiveRun {
     pub last_activity_at: String,
     pub started_at: String,
     pub checks: Vec<CheckSummaryView>,
+    #[serde(default = "default_active_run_presence_only")]
+    pub presence_only: bool,
+    #[serde(default = "default_active_run_intents")]
+    pub intents: Option<IntentSummary>,
     #[serde(default = "default_active_run_user_id")]
     pub user_id: Option<String>,
     #[serde(default = "default_active_run_session_id")]
@@ -80625,6 +80719,47 @@ pub struct ActiveRun {
     pub cwd: Option<String>,
     #[serde(default = "default_active_run_pr_numbers")]
     pub pr_numbers: Option<Vec<Integer>>,
+    #[serde(default = "default_active_run_visible_to")]
+    pub visible_to: Option<Vec<VisibleTo>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RepoReadAudience {
+    #[serde(rename = "maintainer")]
+    Maintainer,
+    #[serde(rename = "reader")]
+    Reader,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RepoReadCause {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "scope_off")]
+    ScopeOff,
+    #[serde(rename = "registry_unread")]
+    RegistryUnread,
+    #[serde(rename = "not_maintainer")]
+    NotMaintainer,
+    #[serde(rename = "no_access")]
+    NoAccess,
+    #[serde(rename = "task_filter")]
+    TaskFilter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoRead {
+    pub repo: String,
+    pub repo_id: String,
+    #[serde(default = "default_repo_read_audience")]
+    pub audience: RepoReadAudience,
+    #[serde(default = "default_repo_read_cause")]
+    pub cause: RepoReadCause,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80636,6 +80771,10 @@ pub struct RunActiveOutput {
     pub truncated: bool,
     #[serde(default = "default_run_active_output_namespaces_read")]
     pub namespaces_read: Vec<String>,
+    #[serde(default = "default_run_active_output_repos_read")]
+    pub repos_read: Vec<RepoRead>,
+    #[serde(default = "default_run_active_output_presence_scope")]
+    pub presence_scope: String,
     #[serde(default = "default_run_active_output_generated_at")]
     pub generated_at: String,
 }
@@ -80686,6 +80825,18 @@ pub struct RunActiveInput {
         deserialize_with = "present_value"
     )]
     pub repos: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub my_repos: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub with_intents: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -80753,6 +80904,8 @@ impl RunActiveInput {
             namespace: None,
             namespaces: None,
             repos: None,
+            my_repos: None,
+            with_intents: None,
             states: None,
             mine: None,
             actors: None,
@@ -80778,6 +80931,14 @@ impl RunActiveInput {
     }
     pub fn repos(mut self, repos: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.repos = Some(repos.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn my_repos(mut self, my_repos: bool) -> Self {
+        self.my_repos = Some(my_repos);
+        self
+    }
+    pub fn with_intents(mut self, with_intents: bool) -> Self {
+        self.with_intents = Some(with_intents);
         self
     }
     pub fn states(mut self, states: Vec<RunActiveInputStatesItem>) -> Self {
@@ -82638,6 +82799,10 @@ pub struct RunGetOutput {
     pub code: RunCode,
     #[serde(default = "default_run_get_output_questions")]
     pub questions: Vec<QuestionSummary>,
+    #[serde(default = "default_run_get_output_visible_to")]
+    pub visible_to: Option<Vec<VisibleTo>>,
+    #[serde(default = "default_run_get_output_cwd")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82822,64 +82987,6 @@ impl RunGradeInput {
     ) -> Result<crate::CallResult<RunGradeOutput>, crate::CallFailure> {
         client.call("run.grade", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum OverlapKind {
-    #[serde(rename = "same_path")]
-    SamePath,
-    #[serde(rename = "same_symbol")]
-    SameSymbol,
-    #[serde(rename = "radius")]
-    Radius,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum OverlapDirection {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "calls")]
-    Calls,
-    #[serde(rename = "called_by")]
-    CalledBy,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Overlap {
-    pub kind: OverlapKind,
-    #[serde(default = "default_overlap_direction")]
-    pub direction: OverlapDirection,
-    #[serde(default = "default_overlap_path")]
-    pub path: String,
-    #[serde(default = "default_overlap_symbol")]
-    pub symbol: String,
-    #[serde(default = "default_overlap_hidden")]
-    pub hidden: bool,
-    #[serde(default = "default_overlap_presence_only")]
-    pub presence_only: bool,
-    #[serde(default = "default_overlap_run_id")]
-    pub run_id: Option<String>,
-    #[serde(default = "default_overlap_namespace")]
-    pub namespace: Option<String>,
-    #[serde(default = "default_overlap_agent")]
-    pub agent: Option<String>,
-    #[serde(default = "default_overlap_client")]
-    pub client: Option<String>,
-    #[serde(default = "default_overlap_actor")]
-    pub actor: Option<String>,
-    #[serde(default = "default_overlap_branch")]
-    pub branch: Option<String>,
-    #[serde(default = "default_overlap_last_activity_at")]
-    pub last_activity_at: Option<String>,
-    #[serde(default = "default_overlap_their_paths")]
-    pub their_paths: Option<Vec<String>>,
-    #[serde(default = "default_overlap_summary")]
-    pub summary: Option<String>,
-    #[serde(default = "default_overlap_own")]
-    pub own: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105760,6 +105867,66 @@ fn default_question_ask_output_waited_ms() -> Integer {
 fn default_question_ask_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_active_run_presence_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_intent_summary_paths() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_intent_summary_sample() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_overlap_direction() -> OverlapDirection {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_overlap_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_overlap_symbol() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_overlap_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_overlap_presence_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_overlap_run_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_namespace() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_agent() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_client() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_actor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_branch() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_last_activity_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_their_paths() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_summary() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_overlap_own() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_intent_summary_overlaps() -> Vec<Overlap> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_active_run_intents() -> Option<IntentSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_active_run_user_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105793,6 +105960,12 @@ fn default_active_run_cwd() -> Option<String> {
 fn default_active_run_pr_numbers() -> Option<Vec<Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_visible_to_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_active_run_visible_to() -> Option<Vec<VisibleTo>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_active_output_runs() -> Vec<ActiveRun> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -105801,6 +105974,18 @@ fn default_run_active_output_truncated() -> bool {
 }
 fn default_run_active_output_namespaces_read() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_read_audience() -> RepoReadAudience {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_repo_read_cause() -> RepoReadCause {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_active_output_repos_read() -> Vec<RepoRead> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_active_output_presence_scope() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_active_output_generated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -106147,6 +106332,12 @@ fn default_question_summary_answer() -> Option<QuestionAnswer> {
 fn default_run_get_output_questions() -> Vec<QuestionSummary> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_run_get_output_visible_to() -> Option<Vec<VisibleTo>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_get_output_cwd() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_grade_output_graded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -106167,51 +106358,6 @@ fn default_run_grade_output_proposals_decided() -> Vec<RunGradeProposal> {
 }
 fn default_run_intent_output_recorded() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_overlap_direction() -> OverlapDirection {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_overlap_path() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_overlap_symbol() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_overlap_hidden() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_overlap_presence_only() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_overlap_run_id() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_namespace() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_agent() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_client() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_actor() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_branch() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_last_activity_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_their_paths() -> Option<Vec<String>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_summary() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_overlap_own() -> Option<bool> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_run_intent_output_overlaps() -> Vec<Overlap> {
     serde_json::from_str("[]").expect("schema default")

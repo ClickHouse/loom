@@ -11989,6 +11989,16 @@ fn run_get() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:questions"
     );
+    assert_eq!(
+        encoded["visible_to"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.get:visible_to"
+    );
+    assert_eq!(
+        encoded["cwd"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.get:cwd"
+    );
 }
 #[test]
 fn run_active() {
@@ -12013,6 +12023,16 @@ fn run_active() {
         encoded["namespaces_read"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.active:namespaces_read"
+    );
+    assert_eq!(
+        encoded["repos_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.active:repos_read"
+    );
+    assert_eq!(
+        encoded["presence_scope"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.active:presence_scope"
     );
     assert_eq!(
         encoded["generated_at"],

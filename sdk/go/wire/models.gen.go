@@ -7,31 +7,34 @@ import "encoding/json"
 
 // ActiveRun is a model used by Loom operations.
 type ActiveRun struct {
-	RunID          string             `json:"run_id"`
-	Namespace      string             `json:"namespace"`
-	Agent          string             `json:"agent"`
-	Client         string             `json:"client"`
-	Actor          string             `json:"actor"`
-	Repo           string             `json:"repo"`
-	RepoID         string             `json:"repo_id"`
-	Branch         string             `json:"branch"`
-	State          string             `json:"state"`
-	Reason         string             `json:"reason"`
-	StateSince     string             `json:"state_since"`
-	LastActivityAt string             `json:"last_activity_at"`
-	StartedAt      string             `json:"started_at"`
-	Checks         []CheckSummaryView `json:"checks"`
-	UserID         Optional[string]   `json:"user_id,omitempty"`
-	SessionID      Optional[string]   `json:"session_id,omitempty"`
-	HeadSHA        Optional[string]   `json:"head_sha,omitempty"`
-	TaskID         Optional[string]   `json:"task_id,omitempty"`
-	Goal           Optional[string]   `json:"goal,omitempty"`
-	Doing          Optional[string]   `json:"doing,omitempty"`
-	LastAction     Optional[string]   `json:"last_action,omitempty"`
-	ClosedAt       Optional[string]   `json:"closed_at,omitempty"`
-	Own            Optional[bool]     `json:"own,omitempty"`
-	Cwd            Optional[string]   `json:"cwd,omitempty"`
-	PrNumbers      Optional[[]int64]  `json:"pr_numbers,omitempty"`
+	RunID          string                  `json:"run_id"`
+	Namespace      string                  `json:"namespace"`
+	Agent          string                  `json:"agent"`
+	Client         string                  `json:"client"`
+	Actor          string                  `json:"actor"`
+	Repo           string                  `json:"repo"`
+	RepoID         string                  `json:"repo_id"`
+	Branch         string                  `json:"branch"`
+	State          string                  `json:"state"`
+	Reason         string                  `json:"reason"`
+	StateSince     string                  `json:"state_since"`
+	LastActivityAt string                  `json:"last_activity_at"`
+	StartedAt      string                  `json:"started_at"`
+	Checks         []CheckSummaryView      `json:"checks"`
+	PresenceOnly   *bool                   `json:"presence_only,omitempty"`
+	Intents        Optional[IntentSummary] `json:"intents,omitempty"`
+	UserID         Optional[string]        `json:"user_id,omitempty"`
+	SessionID      Optional[string]        `json:"session_id,omitempty"`
+	HeadSHA        Optional[string]        `json:"head_sha,omitempty"`
+	TaskID         Optional[string]        `json:"task_id,omitempty"`
+	Goal           Optional[string]        `json:"goal,omitempty"`
+	Doing          Optional[string]        `json:"doing,omitempty"`
+	LastAction     Optional[string]        `json:"last_action,omitempty"`
+	ClosedAt       Optional[string]        `json:"closed_at,omitempty"`
+	Own            Optional[bool]          `json:"own,omitempty"`
+	Cwd            Optional[string]        `json:"cwd,omitempty"`
+	PrNumbers      Optional[[]int64]       `json:"pr_numbers,omitempty"`
+	VisibleTo      Optional[[]VisibleTo]   `json:"visible_to,omitempty"`
 }
 
 // AdminUsersInput is the request to admin.users.
@@ -7858,6 +7861,13 @@ type InstructionsSyncOutput struct {
 	Reason               *string            `json:"reason,omitempty"`
 	RefusedNamespace     *string            `json:"refused_namespace,omitempty"`
 	UnwritableNamespaces *[]string          `json:"unwritable_namespaces,omitempty"`
+}
+
+// IntentSummary is a model used by Loom operations.
+type IntentSummary struct {
+	Paths    *int64     `json:"paths,omitempty"`
+	Sample   *[]string  `json:"sample,omitempty"`
+	Overlaps *[]Overlap `json:"overlaps,omitempty"`
 }
 
 // IntentView is a model used by Loom operations.
@@ -17473,6 +17483,14 @@ type RepoPrecision struct {
 	OpenOverWindow int64              `json:"open_over_window"`
 }
 
+// RepoRead is a model used by Loom operations.
+type RepoRead struct {
+	Repo     string  `json:"repo"`
+	RepoID   string  `json:"repo_id"`
+	Audience *string `json:"audience,omitempty"`
+	Cause    *string `json:"cause,omitempty"`
+}
+
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage struct {
 	RulesRun     *[]string `json:"rules_run,omitempty"`
@@ -17515,6 +17533,8 @@ type RunActiveInput struct {
 	Namespace           string          `json:"namespace"`
 	Namespaces          *[]string       `json:"namespaces,omitempty"`
 	Repos               *[]string       `json:"repos,omitempty"`
+	MyRepos             *bool           `json:"my_repos,omitempty"`
+	WithIntents         *bool           `json:"with_intents,omitempty"`
 	States              *[]string       `json:"states,omitempty"`
 	Mine                *bool           `json:"mine,omitempty"`
 	Actors              *[]string       `json:"actors,omitempty"`
@@ -17535,6 +17555,8 @@ type RunActiveOutput struct {
 	Runs           *[]ActiveRun       `json:"runs,omitempty"`
 	Truncated      *bool              `json:"truncated,omitempty"`
 	NamespacesRead *[]string          `json:"namespaces_read,omitempty"`
+	ReposRead      *[]RepoRead        `json:"repos_read,omitempty"`
+	PresenceScope  *string            `json:"presence_scope,omitempty"`
 	GeneratedAt    *string            `json:"generated_at,omitempty"`
 }
 
@@ -17805,6 +17827,8 @@ type RunGetOutput struct {
 	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
 	Code            *RunCode               `json:"code,omitempty"`
 	Questions       *[]QuestionSummary     `json:"questions,omitempty"`
+	VisibleTo       Optional[[]VisibleTo]  `json:"visible_to,omitempty"`
+	Cwd             Optional[string]       `json:"cwd,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -21111,6 +21135,12 @@ type VectorSearchStatusOutput struct {
 	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible       bool                            `json:"eligible"`
 	Refusal        *string                         `json:"refusal,omitempty"`
+}
+
+// VisibleTo is a model used by Loom operations.
+type VisibleTo struct {
+	Kind string  `json:"kind"`
+	Name *string `json:"name,omitempty"`
 }
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.

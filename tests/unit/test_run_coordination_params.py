@@ -22,6 +22,7 @@ from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
 from server.tasks.api.models_run import RunActiveInput
+from server.tasks.app import run_active
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     CHECK_ID_CHARS,
@@ -374,3 +375,56 @@ async def test_a_prs_runs_bind_a_blamed_files_prs_and_shas_in_one_field() -> Non
     assert _widest_field(ch) <= FIELD_BYTES
     (for_prs, _, _) = ch.statements()
     assert _limit(for_prs.sql) >= 10 * len(for_prs.params["prs"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_the_presence_read_binds_each_list_in_one_field() -> None:
+    """run.active's widest presence read: 10 named repositories and the `MY_REPOS` of the
+    caller's own runs, the call's 21 namespaces, 20 actors and 10 clients, each at its
+    longest. No list is sliced, so each binds whole."""
+    ch = RecordingCH().on("FROM loom.run_state", [])
+    await run_state.repo_states(
+        ch,
+        "o",
+        [f"{i:010x}" for i in range(10 + run_active.MY_REPOS)],
+        exclude_nss=[f"{i:02d}".ljust(256, "n") for i in range(21)],
+        clients=[f"{i:02d}".ljust(64, "c") for i in range(10)],
+        actors=[f"human:{i:02d}".ljust(256, "a") for i in range(20)],
+    )
+    (statement,) = ch.statements()
+    assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
+    assert _widest_field(ch) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_the_contested_read_binds_no_run_list() -> None:
+    """The board's live set can outgrow one field, so it is a subquery, never bound: the
+    statements bind the listed runs' repositories (one a run, at most 500) and the call's
+    namespaces."""
+    ch = RecordingCH().on("FROM loom.run_intents", [])
+    repo_ids = [f"{i:010x}" for i in range(500)]
+    nss = [f"{i:02d}".ljust(256, "n") for i in range(21)]
+    await run_intents.contested(ch, "o", repo_ids, nss, presence_arm=True)
+    assert len(ch.statements()) == 2
+    for statement in ch.statements():
+        assert set(statement.params) == {"org", "repo_ids", "nss", "live_s"}
+        assert "pairs" not in statement.sql
+    assert _widest_field(ch) <= FIELD_BYTES
+
+
+@pytest.mark.asyncio
+async def test_the_path_counts_bind_their_runs_a_slice_at_a_time() -> None:
+    """The board's widest count: 500 runs, each with its own repository, at their longest
+    ids, and the shortest runs of one slice, one row each, under `PATH_COUNT_ROWS`."""
+    ch = RecordingCH().on(
+        "FROM loom.run_intents",
+        lambda sql, params: [{"run_id": rid} for _, rid, _ in params["runs"]],
+    )
+    runs = [(ns, rid, f"{i:010x}") for i, (ns, rid) in enumerate(STATE_PAIRS[:500])]
+    rows = await run_intents.path_counts(ch, "o", runs, since=datetime(2030, 1, 1))
+    assert len(rows) == len(runs), "every slice is read whole"
+    assert len(ch.statements()) > 1
+    assert _widest_field(ch) <= FIELD_BYTES
+    shortest = [("n", f"{i}", "0" * 10) for i in range(run_intents.PATH_COUNT_ROWS)]
+    assert len(next(chunks(shortest))) < run_intents.PATH_COUNT_ROWS

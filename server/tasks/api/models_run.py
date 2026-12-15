@@ -75,6 +75,7 @@ from server.tasks.domain.run_summary import (
     DROPPED_ITEMS,
     REQUIREMENT_CHARS,
 )
+from server.tasks.domain.run_visibility import Audience, VisibleKind
 from server.tasks.domain.states import RunStatus
 
 
@@ -381,10 +382,12 @@ class RunBeginInput(BaseModel):
     # The task the run works on, a Loom task id or the team's own; "" keeps the stored one.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS, json_schema_extra=MCP_HIDDEN)
     # Whether people outside the run's namespace may see that it runs; null keeps the
-    # stored choice, and a run no begin chose for stores `off`. Stored and answered in
-    # run.get's `state`; no answer shows a run outside its namespace. Forced `off` when
-    # metadata says `off_record`. Hidden over MCP: the run's person chooses it, not the
-    # agent.
+    # stored choice, and a run no begin chose for stores `off`. `on` shows the run's
+    # presence (never its goal, replies, summaries or commands) to its repository's
+    # maintainers, and an anonymous overlap to the readers of its code index, as
+    # `LOOM_RUN_PRESENCE_SCOPE` says. Stored and answered in run.get's `state`. Forced
+    # `off` when metadata says `off_record`. Hidden over MCP: the run's person chooses
+    # it, not the agent.
     presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")
@@ -718,9 +721,12 @@ class Overlap(BaseModel):
     path: str = ""
     # The symbol the overlap is on; "" for a file.
     symbol: str = ""
-    # True when the other run is not shown to you: no id, person, branch or other path.
+    # True when the other run is not shown to you (you read its repository's code index
+    # but not its namespace): only your own `path` or `symbol` is named, and no id,
+    # person, branch or other path.
     hidden: bool = False
-    # True when only the other run's presence is shown to you.
+    # True when only the other run's presence is shown to you (you maintain its
+    # repository but do not read its namespace): no `summary`.
     presence_only: bool = False
     # The other run: its id, namespace, agent, client, principal and branch, and when it
     # was last active, ISO UTC. Absent on a hidden overlap.
@@ -733,8 +739,8 @@ class Overlap(BaseModel):
     last_activity_at: str | None = None
     # The other run's files that meet yours, at most 5. Absent on a hidden overlap.
     their_paths: list[str] | None = None
-    # What the other run declared it plans to change. Absent on a hidden or presence
-    # overlap.
+    # What the other run declared it plans to change, on `run.intent`. Absent on a hidden
+    # or presence overlap, and on every overlap of `run.active`'s `intents`.
     summary: str | None = None
     # True when the other run is your own (another checkout of yours). Absent on a hidden
     # overlap.
@@ -745,6 +751,32 @@ class Overlap(BaseModel):
         # What is not shown is absent, not null.
         data: dict[str, Any] = handler(self)
         return {k: v for k, v in data.items() if v is not None}
+
+
+class IntentSummary(BaseModel):
+    """What a run listed by `run.active` reports changing."""
+
+    # How many files the run reported changing (path intents), as kept for 30 days.
+    paths: int = 0
+    # Up to 10 of those files.
+    sample: list[str] = Field(default_factory=list)
+    # The run's overlaps with the other live runs of the listed runs' repositories, the
+    # closest first, at most 20, as `run.intent` answers them but with no `summary`: a
+    # live run is an active one of a namespace the call reads, or of another namespace
+    # with presence and activity in the last hour. A run you see only as presence is
+    # `presence_only`, one you may not see `hidden`; a run of a repository you cannot
+    # read is not answered.
+    overlaps: list[Overlap] = Field(default_factory=list)
+
+
+class VisibleTo(BaseModel):
+    # `you`; `namespace_readers`, the readers of the namespace `name`; `repo_maintainers`
+    # or `repo_readers`, the maintainers (admin on its code namespace) or every reader of
+    # the code index of the repository `name` (owner/name, or its id when the run gave no
+    # name), who see the run's presence when the code index holds the repository.
+    kind: VisibleKind
+    # The namespace or the repository; "" for `you`.
+    name: str = ""
 
 
 class TrunkChange(BaseModel):
@@ -985,8 +1017,8 @@ class RunStateView(BaseModel):
     doing: str = ""
     # The run's last action, a few words.
     last_action: str = ""
-    # The run's choice of whether people outside its namespace may see that it runs; no
-    # answer shows a run outside its namespace.
+    # The run's choice of whether people outside its namespace may see that it runs: `on`
+    # shows its presence to its repository's maintainers (`LOOM_RUN_PRESENCE_SCOPE`).
     presence: Presence = "off"
     # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
     client: str = ""
@@ -1059,6 +1091,12 @@ class RunGetOutput(BaseModel):
     # question waiting in a namespace you cannot read is left out. Empty when they cannot
     # be read (`run_get: questions_failed` in `degraded`).
     questions: list[QuestionSummary] = Field(default_factory=list)
+    # Who sees the run, on your own run only: you, the readers of its namespace and, while
+    # it shows its presence, its repository's maintainers or readers; null on another's.
+    visible_to: list[VisibleTo] | None = None
+    # The run's working directory, as its client recorded it, on your own run only; null
+    # on another's and when none was recorded.
+    cwd: str | None = None
 
 
 class RunActiveInput(BaseModel):
@@ -1070,10 +1108,21 @@ class RunActiveInput(BaseModel):
     namespaces: Annotated[NamedNamespaces, Field(max_length=20)] = Field(default_factory=list)
     # Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL,
     # `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index
-    # holds. A reference that names no repository id matches no run.
+    # holds. A reference that names no repository id matches no run. Also lists the
+    # presence of the active runs of other namespaces in them, for each one whose
+    # presence you may see: one you maintain, or, under `LOOM_RUN_PRESENCE_SCOPE=readers`,
+    # one whose code index you read (`repos_read` says why not).
     repos: list[Annotated[str, Field(min_length=1, max_length=REF_MAX)]] = Field(
         default_factory=list, max_length=10
     )
+    # Also list the presence of the active runs of other namespaces in the repositories of
+    # your own active runs, for each one you maintain or, under
+    # `LOOM_RUN_PRESENCE_SCOPE=readers`, whose code index you read (`repos_read` says why
+    # not).
+    my_repos: bool = False
+    # Also answer each run's `intents`: how many files it changes, ten of them, and its
+    # overlaps with other live runs. Without it no intent is read and `intents` is absent.
+    with_intents: bool = False
     # Only the runs in these states; empty lists every state.
     states: list[StateLabel] = Field(default_factory=list, max_length=7)
     # Only the caller's own runs: those whose `actor` is one of the caller's spellings.
@@ -1140,6 +1189,12 @@ class ActiveRun(BaseModel):
     # Each check name the run reported, by name, with its newest result and streak; empty
     # for an active run that has reported no live state.
     checks: list[CheckSummaryView]
+    # True when the run is in a namespace you do not read and only its presence is shown:
+    # its id, namespace, agent, client, person, repository, branch, state, times, checks
+    # (name, latest result, streak) and intents, never its goal, replies or commands.
+    presence_only: bool = False
+    # What the run reports changing; only with `with_intents`.
+    intents: IntentSummary | None = None
     # The run's user, as run.begin took it.
     user_id: str | None = None
     # The run's conversation, as run.begin took it.
@@ -1165,17 +1220,48 @@ class ActiveRun(BaseModel):
     # The pull request the call named with `pr_number`, which the run is linked to;
     # absent from a call without one.
     pr_numbers: list[int] | None = None
+    # Who sees the run; only on the caller's own runs.
+    visible_to: list[VisibleTo] | None = None
+
+
+# Why a repository's presence was not read for the caller (`RepoRead.cause`).
+PresenceCause = Literal[
+    "", "scope_off", "registry_unread", "not_maintainer", "no_access", "task_filter"
+]
+
+
+class RepoRead(BaseModel):
+    # The repository: its owner/name when you read its code index, else as named.
+    repo: str
+    # Its 10-hex id; "" for a reference that names none.
+    repo_id: str
+    # `maintainer` (admin on its code namespace), `reader` (you read its code index) or
+    # `none`.
+    audience: Audience = "none"
+    # Why no presence was read: "" (it was: the runs of other namespaces there that the
+    # call's filters keep are listed); `scope_off` (`LOOM_RUN_PRESENCE_SCOPE` is off);
+    # `registry_unread` (the code registry could not be read); `not_maintainer` (you read
+    # its code index, and the scope shows presence to maintainers only); `no_access` (you
+    # cannot read its code index, or the code index does not hold it); `task_filter`
+    # (the call filters by `task_id`, which presence does not show).
+    cause: PresenceCause = ""
 
 
 class RunActiveOutput(BaseModel):
     # The runs: the caller's own first, then waiting on a person, stuck, working,
     # unknown and closed, each by last activity, newest first; at most `limit`.
     runs: list[ActiveRun] = Field(default_factory=list)
-    # True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs
-    # one call reads.
+    # True when more runs match than `runs` holds: past `limit`, past the 5,000 runs one
+    # call reads or the 2,000 runs of other namespaces it reads by repository, or when an
+    # intents read reached its 5,000 rows.
     truncated: bool = False
     # The namespaces read: `namespace` and each of `namespaces` the caller may read.
     namespaces_read: list[str] = Field(default_factory=list)
+    # The repositories whose presence was asked for (`repos`, `my_repos`), each with your
+    # audience on it and why its presence was not read.
+    repos_read: list[RepoRead] = Field(default_factory=list)
+    # `LOOM_RUN_PRESENCE_SCOPE` as this call read it: `maintainers`, `readers` or `off`.
+    presence_scope: str = ""
     # When the answer was computed, ISO UTC; each run's state holds at this time.
     generated_at: str = ""
 

@@ -5913,6 +5913,18 @@ full stop covers it.
      leaves nothing behind, and N-1 accepts a deeper argument again. The mixed-version
      gate does not check this rule.
 
+307. **Presence is served by N only** (`run.active`, `run.intent`, `run.get`,
+     `GET /v1/health`; no migration): N-1 shows no run outside the namespaces the caller
+     reads, answers no hidden overlap, names `my_repos` and `with_intents` in
+     `ignored_args` and answers no `repos_read`, `presence_scope`, `visible_to` or `cwd`
+     on `run.get`. `APPLIED_FIELDS` names `my_repos`, so the SDKs raise
+     `NotAppliedError` when an answer from N-1 shows it was ignored. N-1's health has no
+     `run_presence_scope`, which a coding plugin reads as `off`: it shows no presence
+     notice and begins its runs with `presence: off`. N-1 stores a run's `presence` as N
+     does, so a run begun with `on` on N-1 is shown as presence by N. Nothing is
+     written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
