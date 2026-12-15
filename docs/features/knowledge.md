@@ -4523,8 +4523,9 @@ the ones a restore now brings back, with `decisions_restorable_until` and
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command
 that restores it, or the `loom call knowledge.source.exclude` command that lets an
-excluded copy back in; `--cursor` continues from the `more:` line it prints. It exits 0
-when a document was listed, 1 when none was, 2 when it could not run.
+excluded copy back in; `--cursor` continues from the `more:` line it prints. A printed
+command names the `--server`, `--profile` and `--org` the listing was run with. It exits
+0 when a document was listed, 1 when none was, 2 when it could not run.
 
 ### Reading a document at a past time
 
