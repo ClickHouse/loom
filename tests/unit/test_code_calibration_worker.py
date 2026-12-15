@@ -241,8 +241,9 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
 ) -> None:
     """The chunker fills the doc rows the namespace's own probes need: a row taken from the
     fixed corpus before then is tried again; one taken from the fixed corpus at the
-    running stamp, from the namespace, or written before its source was recorded is kept,
-    so an upgrade does not recalibrate every namespace calibrated before then."""
+    running stamp or from the namespace is kept, and so is one written before its source
+    was recorded, so an upgrade does not recalibrate every namespace calibrated before the
+    source was recorded."""
     running = stage_stamps()["chunk"]
     at = {
         "unrecorded": {"extractor_stamp_chunk": running},
