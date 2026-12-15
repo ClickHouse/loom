@@ -9,7 +9,6 @@
 //
 // LOOM_BASE_URL          default http://127.0.0.1:7790
 // LOOM_DEMO_MEMORY_KEY   default billing/fetch-page-retries
-// LOOM_DEMO_REPO         default acme/billing
 // LOOM_DEMO_CODE_QUERY   default fetch_page
 // LOOM_DEMO_DOC_QUERY    default second approver
 //
@@ -28,7 +27,6 @@ const { chromium } = createRequire(path.join(root, "frontend/package.json"))("pl
 
 const base = process.env.LOOM_BASE_URL ?? "http://127.0.0.1:7790";
 const memoryKey = process.env.LOOM_DEMO_MEMORY_KEY ?? "billing/fetch-page-retries";
-const repoName = process.env.LOOM_DEMO_REPO ?? "acme/billing";
 const codeQuery = process.env.LOOM_DEMO_CODE_QUERY ?? "fetch_page";
 const docQuery = process.env.LOOM_DEMO_DOC_QUERY ?? "second approver";
 const gif = path.join(root, "docs/assets/readme/dashboard.gif");
