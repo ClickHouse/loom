@@ -213,6 +213,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     plain = _row(metadata="{}")
     for row, over, shape, turns in (
         (plain, {}, "", None),
+        (plain, {"include_turns": True}, "", None),  # no map to read: the op's budget
         (_row(), {}, discussion_hits.DISCUSSION_SHAPE, 0),
         (_row(), {"include_turns": True}, discussion_hits.TURNS_SHAPE, 200),
     ):

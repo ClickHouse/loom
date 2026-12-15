@@ -942,12 +942,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
     _check_turns(input, past=past)
-    if input.include_turns:
-        note_budget_shape(discussion_hits.TURNS_SHAPE)
-    if input.lines is not None:
-        if past:
-            raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
-        doc_lines.check_range(input.lines.start, input.lines.end)
+    _check_lines(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
     key = (input.namespace, input.source_uri)
@@ -994,7 +989,9 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 lines=input.lines,
                 include_hidden=input.include_hidden,
             )
-        start = _turns_start(input, row)
+        _price_turn_read(input, row)
+        # A stale cursor is refused here, before any read the gather starts.
+        start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         # The turn map is read beside the marks or the replacers, not after them.
         if row is not None and row.superseded_at is None:
@@ -1075,17 +1072,24 @@ async def _discussion(
         return None
 
 
-def _turns_start(input: KnowledgeGetInput, row: DocumentRow | None) -> int:
-    """The first turn of the page `input` asks of `row` (0 without a row), a stale cursor
-    refused before any read the get's gather starts. A meeting or chat read without turns
-    notes the `discussion` shape here: the gathered map read runs in a task, with its own
-    context."""
-    if row is None:
-        return 0
-    start = discussion_hits.turns_start(row, input.turns_cursor)
-    if not input.include_turns and discussion_hits.kind_of(row):
-        note_budget_shape(discussion_hits.DISCUSSION_SHAPE)
-    return start
+def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
+    """Note the budget shape of a read of a meeting or chat document, which reads its turn
+    map: `turns` with `include_turns`, else `discussion`. Any other read keeps the op's
+    budget. Noted in the request's context: the gathered map read runs in a task, with its
+    own."""
+    if row is not None and discussion_hits.kind_of(row):
+        note_budget_shape(
+            discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
+        )
+
+
+def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse `lines` at a past time, and a range `doc_lines.check_range` refuses."""
+    if input.lines is None:
+        return
+    if past:
+        raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+    doc_lines.check_range(input.lines.start, input.lines.end)
 
 
 def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:

@@ -379,7 +379,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     }  # fmt: skip
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
     # Each check reads the namespace and its mirror, as the saga erased them.
-    assert scopes == [["team", MIRROR]] * 6
+    assert scopes == [["team", MIRROR]] * 7
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

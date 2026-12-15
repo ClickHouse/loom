@@ -14,7 +14,7 @@ import pytest
 
 from server.core import org_quota, pg
 from server.core.ch import sequential_reads_active
-from server.core.errors import ValidationError
+from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
@@ -1419,6 +1419,46 @@ async def test_a_copy_whose_map_fails_is_taken_back_with_its_map(
     assert "taken back" in real_copy["events"] and real_copy["deleted"] == []
     # The copy's own revision: the first where it goes.
     assert deleted == [("dst", [(URI, 1)])]
+
+
+@pytest.mark.parametrize("error", [LegalHoldError, HoldsUnreadableError])
+async def test_a_hold_that_refuses_the_sources_delete_takes_the_copys_map_back(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """A hold placed since the call's check refuses the source's tombstone after the copy's
+    map is in: the copy is taken back with its map, at the copy's own revision."""
+    from server.knowledge.app import discussion_writes
+
+    real_copy["copy_gate"].set()
+    real_copy["src"][URI] = _doc("src", metadata=_MEETING, revision=3)
+    written: list[tuple[str, int]] = []
+    deleted: list[tuple[str, list[Any]]] = []
+
+    async def turn_maps_many(org: str, keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {k: _turn_map() for k in keys}
+
+    async def write_turn_maps(items: list[Any], **_: Any) -> None:
+        written.extend((d.namespace, d.revision) for d, _ in items)
+
+    async def delete_revisions(ch: Any, org: str, ns: str, pairs: list[Any]) -> None:
+        deleted.append((ns, list(pairs)))
+
+    async def landed(row: Any, **_: Any) -> None:
+        real_copy["dst"][URI] = _doc("dst", version=row["version"], revision=row["revision"])
+
+    async def refused(doc: DocumentRow) -> None:  # the funnel's backstop
+        raise error("held")
+
+    monkeypatch.setattr(move.discussion_turns, "turn_maps_many", turn_maps_many)
+    monkeypatch.setattr(discussion_writes.discussion_turns, "write_turn_maps", write_turn_maps)
+    monkeypatch.setattr(move.discussion_turns, "delete_revisions", delete_revisions)
+    monkeypatch.setattr(move, "_default_client", lambda: None)
+    monkeypatch.setattr(move.documents_repo, "insert_one", landed)
+    monkeypatch.setattr(move, "_delete_source", refused)
+    with pytest.raises(error):
+        await _run()
+    assert "taken back" in real_copy["events"] and real_copy["audited"] == []
+    assert written == [("dst", 1)] and deleted == [("dst", [(URI, 1)])]
 
 
 async def test_a_pending_copy_still_gets_its_map(

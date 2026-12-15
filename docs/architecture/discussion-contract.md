@@ -115,7 +115,7 @@ recording link, the topic and the participants live in the turn map alone.
 
 ## Storage
 
-`loom.discussion_turns` (migration `244_discussion_turns.sql`) is a
+`loom.discussion_turns` (migration `247_discussion_turns.sql`) is a
 `ReplacingMergeTree(version)` ordered by `(org, namespace, source_uri, revision)`: one
 row per revision, its turns as parallel arrays in turn order (`turn_speaker`,
 `turn_start_ms`, `turn_char_start`, ...). A read names the revision it serves, so a page
@@ -206,4 +206,4 @@ a deleted one that can still be restored, keeps its map.
 
 Nothing is gated: a build that predates the table writes and reads no map, and its
 documents read `section` until their item changes in the store and a sync writes it
-again ([rule 295](rolling-upgrades.md)).
+again ([rule 299](rolling-upgrades.md)).

@@ -4793,6 +4793,11 @@ fn knowledge_get() {
         "knowledge.get:hidden_passages"
     );
     assert_eq!(
+        encoded["discussion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:discussion"
+    );
+    assert_eq!(
         encoded["on_hold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:on_hold"

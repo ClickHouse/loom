@@ -8294,10 +8294,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 10 ms) follows the row read's. Fifteen runs of 300 warm calls of a 600-turn hour on
     # a local server, where that consistency costs nothing, measured p99 21-29 ms in
     # fourteen and 41 ms in one, against 15-22 ms for the same text as a plain document.
-    # "turns": `include_turns`, a page of up to 200 turns: the map read takes the turn
-    # arrays too (one row, about 40 KB for a 600-turn hour) and the page is served beside
-    # the text. Fifteen such runs measured p99 30-39 ms, the map read's own p99 6-8 ms; a
-    # replicated store adds the same round trip.
+    # "turns": the same read with `include_turns`, a page of up to 200 turns: the map read
+    # takes the turn arrays too (one row, about 40 KB for a 600-turn hour) and the page is
+    # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
+    # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
+    # keeps the op's budget, `include_turns` or not.
     "knowledge.get": {"discussion": 50, "turns": 60},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
