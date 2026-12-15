@@ -114,13 +114,12 @@ _INTENT_REPO = "github.com/acme/billing"
 _FINISHED_PER_DAY = 50
 _FINISHED_RADIUS = 40
 # The overlap read's statement without the live filter, for comparison: the store's
-# by-path arm, grouped and ordered as the store reads it.
+# file arm, grouped and ordered as the store reads it.
 _UNFILTERED_SQL = """
 SELECT repo_id, path, symbol, namespace, run_id, kind, source,
        argMax(summary, last_seen) AS o_summary, max(last_seen) AS seen_last
 FROM loom.run_intents
-PREWHERE org = {org:String} AND repo_id IN {repo_ids:Array(String)}
-     AND path IN {paths:Array(String)}
+PREWHERE org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}
 WHERE NOT (namespace = {ns:String} AND run_id = {rid:String})
 GROUP BY repo_id, path, symbol, namespace, run_id, kind, source
 ORDER BY seen_last DESC, repo_id, path, symbol, namespace, run_id, kind, source
@@ -494,14 +493,15 @@ async def _overlap_reads(org: str, repo_id: str, live: int, n: int) -> dict[str,
     the live filter, what the filtered read returned, and what the query log says each
     read."""
     ch = get_client()
-    base = {"org": org, "repo_ids": [repo_id], "paths": [_SHARED], "ns": "probe", "rid": "probe"}
+    files = [(repo_id, _SHARED)]
+    base = {"org": org, "files": files, "ns": "probe", "rid": "probe"}
     since = time.time()
     rows: list[dict[str, Any]] = []
     with own_write_reads():
         with query_tag(_OVERLAP_TAG):
             for _ in range(max(n, 1)):
                 rows, cut = await overlap_hits(
-                    ch, org, repo_id, [repo_id], [_SHARED], [], ns="probe", run_id="probe"
+                    ch, org, repo_id, files, [], ns="probe", run_id="probe"
                 )
         with query_tag(_UNFILTERED_TAG):
             for _ in range(max(n, 1)):

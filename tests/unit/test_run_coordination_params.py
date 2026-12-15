@@ -212,36 +212,62 @@ async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
     assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
 
 # What one run.intent call can read: its 200 paths plus the definition files and callers
-# the code index adds (950 paths of 512 bytes), and its declared and touched symbols.
-INTENT_PATHS = [f"src/{i:04d}/".ljust(512, "p") for i in range(950)]
+# the code index adds (950 files of 512-byte paths, in the run's repository and a group
+# member), and its declared and touched symbols.
+INTENT_FILES = [("ab"[i % 2] * 10, f"src/{i:04d}/".ljust(512, "p")) for i in range(950)]
 INTENT_SYMBOLS = [f"pkg.mod{i:03d}.".ljust(300, "s") for i in range(300)]
 
 
-@pytest.mark.asyncio
-async def test_the_overlap_read_binds_its_paths_and_symbols_a_slice_at_a_time() -> None:
-    ch = RecordingCH().on("FROM loom.run_intents", [])
-    await run_intents.overlap_hits(
-        ch,
-        "o",
-        "a" * 10,
-        ["a" * 10, "b" * 10],
-        INTENT_PATHS,
-        INTENT_SYMBOLS,
-        ns="n",
-        run_id="r" * 128,
+async def _overlap_hits(ch: RecordingCH) -> tuple[list[dict[str, Any]], bool]:
+    return await run_intents.overlap_hits(
+        ch, "o", "a" * 10, INTENT_FILES, INTENT_SYMBOLS, ns="n", run_id="r" * 128
     )
+
+
+@pytest.mark.asyncio
+async def test_the_overlap_read_binds_its_files_and_symbols_a_slice_at_a_time() -> None:
+    ch = RecordingCH().on("FROM loom.run_intents", [])
+    await _overlap_hits(ch)
     statements = ch.statements()
-    by_path = [s for s in statements if "paths" in s.params]
+    by_file = [s for s in statements if "files" in s.params]
     by_symbol = [s for s in statements if "symbols" in s.params]
-    assert len(by_path) > 1 and len(by_symbol) > 1
-    assert [p for s in by_path for p in s.params["paths"]] == INTENT_PATHS
+    assert len(by_file) > 1 and len(by_symbol) > 1
+    assert [f for s in by_file for f in s.params["files"]] == INTENT_FILES
     assert [p for s in by_symbol for p in s.params["symbols"]] == INTENT_SYMBOLS
     assert _widest_field(ch) <= FIELD_BYTES
     # One row a key, and a key holds one sliced value: a slice's own keys fit its LIMIT.
     assert all(
-        len(s.params.get("paths", s.params.get("symbols"))) <= run_intents.OVERLAP_ROWS
+        len(s.params.get("files", s.params.get("symbols"))) <= run_intents.OVERLAP_ROWS
         for s in statements
     )
+
+
+def _rows_a_slice(rows: int) -> Any:
+    """An answer of `rows` keys to every slice of the file statement, none to the symbol
+    statement's."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"path": f"{i}"} for i in range(rows)] if "files" in params else []
+
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_slices_under_the_limit_are_not_cut_whatever_their_total() -> None:
+    """Each slice keeps its own most recently seen keys: two slices each under the limit
+    are cut nowhere, though their rows together pass it."""
+    ch = RecordingCH().on("FROM loom.run_intents", _rows_a_slice(run_intents.OVERLAP_ROWS - 1))
+    rows, cut = await _overlap_hits(ch)
+    slices = sum("files" in s.params for s in ch.statements())
+    assert slices > 1 and len(rows) == slices * (run_intents.OVERLAP_ROWS - 1)
+    assert len(rows) > run_intents.OVERLAP_ROWS
+    assert not cut
+
+
+@pytest.mark.asyncio
+async def test_a_slice_at_the_limit_is_cut() -> None:
+    ch = RecordingCH().on("FROM loom.run_intents", _rows_a_slice(run_intents.OVERLAP_ROWS))
+    assert (await _overlap_hits(ch))[1]
 
 
 # A declared call's trunk read: its 200 paths and the files defining its symbols (250),

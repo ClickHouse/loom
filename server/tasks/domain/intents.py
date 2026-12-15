@@ -67,18 +67,28 @@ OverlapDirection = Literal["", "calls", "called_by"]
 _KIND_RANK: Mapping[str, int] = {"same_symbol": 0, "radius": 1, "same_path": 2}
 
 _DRIVE = re.compile(r"^[A-Za-z]:")
+# Any control character, tabs and line breaks included: no file or qualified name holds
+# one, and the names a run reports are served to other runs.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def normal_path(p: str) -> str | None:
     """`p` repo-relative: leading '/' and './' stripped, '\\' read as '/', empty and '.'
-    segments folded; None for '', a path with a '..' segment and a drive-letter path."""
+    segments folded; None for '', a path with a '..' segment, a drive-letter path and a
+    path with a control character."""
     path = p.strip().replace("\\", "/")
-    if _DRIVE.match(path):
+    if _DRIVE.match(path) or _CONTROL.search(path):
         return None
     parts = [s for s in path.split("/") if s not in ("", ".")]
     if not parts or ".." in parts:
         return None
     return "/".join(parts)
+
+
+def normal_symbol(s: str) -> str | None:
+    """`s` stripped; None for '' and a name with a control character."""
+    symbol = s.strip()
+    return symbol if symbol and not _CONTROL.search(symbol) else None
 
 
 def excluded(

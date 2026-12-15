@@ -5405,7 +5405,7 @@ CREATE TABLE IF NOT EXISTS loom.run_intents
     `agent` SimpleAggregateFunction(any, String),
     `user_id` SimpleAggregateFunction(any, String),
     `session_id` SimpleAggregateFunction(any, String),
-    `actor` SimpleAggregateFunction(any, String),
+    `actor` String,
     `source_class` SimpleAggregateFunction(any, String),
     `branch` SimpleAggregateFunction(anyLast, String),
     `summary` SimpleAggregateFunction(anyLast, String),
@@ -5416,7 +5416,7 @@ CREATE TABLE IF NOT EXISTS loom.run_intents
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMMDD(last_seen)
-ORDER BY (org, repo_id, path, symbol, namespace, run_id, source, kind)
+ORDER BY (org, repo_id, path, symbol, namespace, run_id, source, kind, actor)
 TTL toDateTime(last_seen) + toIntervalDay(30)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1;
 

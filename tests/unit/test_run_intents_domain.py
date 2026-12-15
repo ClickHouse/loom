@@ -16,6 +16,7 @@ from server.tasks.domain.intents import (
     classify,
     excluded,
     normal_path,
+    normal_symbol,
     rank,
 )
 
@@ -37,10 +38,31 @@ OTHER = ("ns", "r2")
         ("src/../etc/passwd", None),
         ("C:/repo/a.py", None),
         ("c:\\repo\\a.py", None),
+        # A control character: a terminal escape, a tab, a line break, a C1 control.
+        ("src/a\x1b]8;;https://x.io\x07.py", None),
+        ("src/a\tb.py", None),
+        ("src/a.py\nsrc/b.py", None),
+        ("src/a\x9b.py", None),
     ],
 )
 def test_a_path_is_repository_relative_or_refused(raw: str, want: str | None) -> None:
     assert normal_path(raw) == want
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("billing.models.Invoice", "billing.models.Invoice"),
+        ("  pkg.f\n", "pkg.f"),
+        ("", None),
+        ("   ", None),
+        ("pkg.\x1b[31mf", None),
+        ("pkg.f\x00", None),
+        ("pkg.f\nother", None),
+    ],
+)
+def test_a_symbol_is_stripped_or_refused(raw: str, want: str | None) -> None:
+    assert normal_symbol(raw) == want
 
 
 @pytest.mark.parametrize(

@@ -123,8 +123,8 @@ class _World:
         mine = (params["ns"], params["rid"])
 
         def bound(h: dict[str, Any]) -> bool:
-            if "paths" in params:
-                return h["repo_id"] in params["repo_ids"] and h["path"] in params["paths"]
+            if "files" in params:
+                return (h["repo_id"], h["path"]) in params["files"]
             return (
                 h["repo_id"] == params["repo_id"]
                 and h["path"] == ""
@@ -406,6 +406,17 @@ async def test_an_excluded_path_is_neither_stored_nor_answered(world: _World) ->
 
 
 @pytest.mark.asyncio
+async def test_a_path_or_symbol_with_a_control_character_is_not_recorded(world: _World) -> None:
+    world.code_ns = ""
+    out = await _call(
+        paths=["src/a\x1b]8;;https://x.io\x07.py", "src/b.py", "src/c\n.py"],
+        symbols=["pkg.\x1b[31mf", "pkg.g", "pkg.h\x00"],
+    )
+    assert world.keys() == [(REPO, "src/b.py", "", "path"), (REPO, "", "pkg.g", "symbol")]
+    assert out.recorded == 2
+
+
+@pytest.mark.asyncio
 async def test_the_rows_are_written_before_the_overlap_read(world: _World) -> None:
     world.other("r2", _hit("r2", "src/a.py"))
     await _call(paths=["src/a.py"])
@@ -610,11 +621,13 @@ async def test_two_runs_declaring_one_symbol_overlap_on_it(world: _World) -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_unresolved_symbol_read_binds_the_runs_repository_and_names(
+async def test_the_overlap_read_binds_each_rows_file_and_the_runs_unresolved_names(
     world: _World,
 ) -> None:
-    """A group member's caller widens the file read only: a member's unresolved symbol
-    row never meets, so it is not read and takes no part of the read's limit."""
+    """The file read binds each row's own (repo_id, path), a group member's caller among
+    them, never every path in every repository; the unresolved-symbol read binds the run's
+    repository alone: a member's unresolved symbol row never meets, so it is not read and
+    takes no part of the read's limit."""
     world.radius = Radius(
         touched=[("pkg.f", "src/a.py")],
         callers=[(MEMBER, "svc/use.py", "pkg.f"), (REPO, "src/c.py", "pkg.render")],
@@ -624,11 +637,11 @@ async def test_the_unresolved_symbol_read_binds_the_runs_repository_and_names(
     out = await _call(paths=["src/a.py"], symbols=["pkg.f"])
     assert out.overlaps == []
     reads = [s.params for s in world.ch.statements("FROM loom.run_intents")]
-    (by_path,) = [p for p in reads if "paths" in p]
+    (by_file,) = [p for p in reads if "files" in p]
     (by_symbol,) = [p for p in reads if "symbols" in p]
-    assert by_path["repo_ids"] == [REPO, MEMBER]
+    assert by_file["files"] == [(REPO, "src/a.py"), (MEMBER, "svc/use.py"), (REPO, "src/c.py")]
     assert (by_symbol["repo_id"], by_symbol["symbols"]) == (REPO, ["pkg.f"])
-    assert "repo_ids" not in by_symbol
+    assert "files" not in by_symbol
 
 
 @pytest.mark.asyncio

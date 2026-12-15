@@ -500,7 +500,9 @@ A key reported again keeps when it was first and last reported. Lockfiles, by na
 `bun.lockb`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `Cargo.lock`, `go.sum`,
 `Gemfile.lock`, `composer.lock`, `mix.lock`, `pubspec.lock`, `flake.lock`), generated
 files and vendored files are never recorded, wherever they appear: two runs that both
-change dependencies share no code.
+change dependencies share no code. Nor is a path outside the repository (absolute with a
+drive letter, or with a `..` segment), or a path or symbol that holds a control
+character.
 
 `overlaps` lists the other runs whose rows meet the call's, at most 20: each run's
 closest overlap, then each run's next one, and so on, so a run with many overlaps never
@@ -567,9 +569,11 @@ fails leaves its part out of the answer and names it in `degraded` (`run_intent:
 callers_timeout`, `trunk_timeout`, `callers_failed`, `trunk_failed`); a read that stops
 at its 500 callers names `callers_capped`, and the callers it read are a floor.
 `truncated` is true when a read of other runs' rows reached its 5,000 rows: the keys
-reported least recently are left out. The 5,000 count every live run on the call's keys, including runs in
-namespaces you do not read, which are never answered. A key expires 30 days after it was
-last reported, and `run.get` lists the run's own under `intents`.
+reported least recently are left out. A call whose files or symbols outgrow one bound
+parameter (64 KiB) reads them in slices, each with its own 5,000 rows and its own least
+recently reported keys left out. The 5,000 count every live run on the call's keys,
+including runs in namespaces you do not read, which are never answered. A key expires 30
+days after it was last reported, and `run.get` lists the run's own under `intents`.
 
 ## Recalled is not relied on
 

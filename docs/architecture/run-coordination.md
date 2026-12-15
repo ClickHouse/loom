@@ -20,11 +20,11 @@ What a caller sends and reads is in [live state](../features/runs.md#live-state)
 
 ## Tables
 
-| Table              | Holds                                                                                                                                           | Key                                                             | Why this key                                                                                                                                                                                                                               |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom.run_state`   | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing                                             | `(org, namespace, run_id)`                                      | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix                                                                                                                  |
-| `loom.run_checks`  | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran                                   | `(org, namespace, run_id, check_id)`                            | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                 |
-| `loom.run_intents` | one row a key a run reports changing: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, and the caller's reach is applied after the read |
+| Table              | Holds                                                                                                                                                                               | Key                                                                    | Why this key                                                                                                                                                                                                                                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run_state`   | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing                                                                                 | `(org, namespace, run_id)`                                             | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix                                                                                                                                                                                       |
+| `loom.run_checks`  | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran                                                                       | `(org, namespace, run_id, check_id)`                                   | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                                                                                      |
+| `loom.run_intents` | one row a key a run reports changing, for each principal that reports it: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind, actor)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, and the caller's reach is applied after the read; `actor` last keeps each principal's rows its own for a user erasure |
 
 `loom.run_state` is a `ReplacingMergeTree(version)`
 (`schemas/migrations/233_run_state.sql`). It has no partition: a partition on a time
@@ -61,8 +61,11 @@ summaries of 5,000 runs took 137 ms a slice at 8,192, 177 ms at 1,024 and 537 ms
 `loom.run_intents` is an `AggregatingMergeTree` (`schemas/migrations/243_run_intents.sql`):
 a key reported again merges, `first_seen` keeping its `min` and `last_seen` its `max`
 (`SimpleAggregateFunction` columns), the identity columns any value, which is the run's,
-`actor` the principal that reported the key, which is the run's person except on a
-service run, and `branch`, `summary` and `subagent` the last one written. Its key leads
+and `branch`, `summary` and `subagent` the last one written. `actor`, the principal that
+reported the key, is the last column of the key: it is the run's person except on a
+service run, whose intents any writer of the namespace reports, and two principals'
+reports of one key stay two rows, so a user erasure by `actor` finds every row and
+summary the person wrote. Its key leads
 with `repo_id` where every other run table leads with `namespace`: an overlap is a
 question about the code, asked across the runs of every namespace that work in a
 repository, and an index on `namespace` first would read every namespace's rows to answer
@@ -73,10 +76,11 @@ every run in a namespace the caller does not read (`_readable` in
 partitioned by the day of `last_seen` and expire 30 days after it (`ttl_only_drop_parts`):
 a key reported on two days sits in two partitions, which never merge, so the read joins
 them and the older day's part expires on its own. A bloom index on `run_id` serves `run.get`'s read of one run's intents inside the
-repository prefix. Reads group by the whole key with the columns' own functions, the
-table's `FINAL` written out, except that the overlap read takes a key's `summary` from its
-row seen last (`argMax` by `last_seen`): the rows of two days never merge, and rows not
-yet merged come in no fixed order.
+repository prefix. Reads group by the key without `actor`, with the columns' own
+functions: the table's `FINAL` written out, every principal's rows of a key read as one,
+except that the overlap read takes a key's `summary` from its row seen last (`argMax` by
+`last_seen`): the rows of two days or two principals never merge, and rows not yet merged
+come in no fixed order.
 
 `repo_id` is the 10-hex id a remote names (`repo_id_of` and `repo_tag` in
 `server/code/domain/index/remote.py`), the id the coding plugins compute from the
@@ -480,7 +484,9 @@ record version it reads.
    writer of the namespace, whom the transport has checked.
 2. It drops the files an intent never records (`excluded` in
    `server/tasks/domain/intents.py`): lockfiles by name, and generated and vendored files
-   by the code index's own rules (`is_generated_file`, `is_vendored`).
+   by the code index's own rules (`is_generated_file`, `is_vendored`). Before them it
+   drops a path outside the repository or with a control character, and a symbol with a
+   control character (`normal_path`, `normal_symbol`).
 3. When the repository is indexed and the caller reads its code namespace
    (`readable_repo_namespace`), it reads what the change touches (`intent_radius` in
    `server/code/app/symbol/radius.py`): the definitions the diff's hunks touch
@@ -518,10 +524,14 @@ the call answers without its part. A caller read that stops at its 500 callers i
 as `run_intent: callers_capped`: the radius rows are then a floor. The plugins call the
 op before an edit, inside a hook with its own cap.
 
-The overlap read is two statements run concurrently, one on the bound files of the run's
-repository and its group's (`path IN`), one on the unresolved symbols the run changes in
-its own repository (`repo_id =`, `path = ''` and `symbol IN`), each a key prefix that
-`query_all_sliced` binds a slice at a time. A run's symbol rows are all in its
+The overlap read is two statements run concurrently, one on the call's own files, each
+the `(repo_id, path)` pair of one of its rows (`(repo_id, path) IN`), in the run's
+repository or a member of its group, and one on the unresolved symbols the run changes in
+its own repository (`repo_id =`, `path = ''` and `symbol IN`), each a key prefix bound a
+slice at a time (`chunks`, 64 KiB of rendered values a slice). The file statement binds
+the exact pairs, never every path in every bound repository: a member's file at one of the
+run's own paths (a `README.md`, a `pyproject.toml`) never meets the run's file, and is
+neither read nor counted against the row limit. A run's symbol rows are all in its
 repository, and a symbol meets only there, so a group member's unresolved rows of the
 same name are never read and take no part of the row limit below. Each statement keeps
 only the rows of live runs: those whose `run_state` row is `active` with activity in the
@@ -529,12 +539,14 @@ last hour (`LIVE_S`), read by `run_state`'s own key from the runs that hold rows
 bound keys, so 30 days of closed runs on a busy file never fill a live run's place. A
 radius row is keyed by the calling file's repository, which can be a group member other
 than the one its run works in, so the live set is read from the intent rows' runs, not
-from `run_state` by repository. Each statement returns the most recently seen 5,000 keys
-(`OVERLAP_ROWS`); one that reaches it sets `truncated` and notes `run_intent:
-overlap_rows_cut`. The limit applies before the caller's reach, an accepted bound: the
+from `run_state` by repository. Each slice of a statement returns its most recently seen
+5,000 keys (`OVERLAP_ROWS`); a slice that reaches it sets `truncated` and notes
+`run_intent: overlap_rows_cut`, and the keys left out are that slice's seen least
+recently. A call whose files fill more than one slice can therefore read more than 5,000
+keys in all, without a cut. The limit applies before the caller's reach, an accepted bound: the
 statement cannot bind the namespaces a caller reads, which a grant on the whole org does
 not list, so `row_reach` checks each namespace the rows name after the read. Runs in
-namespaces the caller does not read can therefore take part of the 5,000 and set
+namespaces the caller does not read can therefore take part of a slice's 5,000 and set
 `truncated`, which says only that the call's own keys hold that many live keys of other
 runs, never which run or namespace holds them. With 70,000 rows of 1,550 runs in one
 repository (50 live runs of 200 files each, one file shared by all, and 30 days of 50
@@ -599,7 +611,8 @@ answers either way.
 The rows carry the run's identity tuple, copied from its `agent_runs` row. A live-state
 row carries the run's person in `actor`; a check the principal that reported it, the
 run's person or a CI job's token; and an intent the principal that reported it, which is
-the run's person except on a service run. The step `run_ledger.delete`
+the run's person except on a service run, each principal's report of a key in a row of
+its own. The step `run_ledger.delete`
 (`server/erasure/store/steps_ledgers.py`, over `_RUN_LEDGER_TABLES`) deletes the rows of
 the three tables in each scope:
 
@@ -646,7 +659,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   a check's command and summary, an intent's `summary`) is bounded on the wire, masked on
   the server and checked against the namespace's blacklist; every name a run reports
   (`branch`, `task_id`, a repository's `owner/name`, a check's name and subagent) is
-  bounded and masked.
+  bounded and masked, and an intent's paths and symbols are bounded and never recorded
+  with a control character (`normal_path`, `normal_symbol`).
 - A call's checks are counted against the run's limit, under `own_write_reads()`,
   before anything of the call is written.
 - A repository reference resolves through the code registry only for a repository the
@@ -655,8 +669,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   other run is neither answered nor counted, beyond its share of the overlap read's row
   limit. A token narrowed below the namespace is refused `run.intent` (403), whatever run
   it names.
-- Every read of `loom.run_intents` binds `org` and `repo_id`, groups by the whole key and
-  carries a `LIMIT`; the overlap read keeps only the rows of live runs.
+- Every read of `loom.run_intents` binds `org` and `repo_id`, groups by the key without
+  `actor` and carries a `LIMIT`; the overlap read keeps only the rows of live runs.
 - The code index adds to an intent only for a caller who reads the repository's code
   namespace, and a code-index read never fails `run.intent`.
 

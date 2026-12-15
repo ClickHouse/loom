@@ -1,7 +1,9 @@
 """A run's live state, its checks and its story: `run.progress`, the state rows
 `run.begin` and `run.complete` write, the checks either reports, and what `run.get` shows
 of the run beside its row (its state, its change summary and requirements with their
-coverage, its checks, and the decisions recorded under its id).
+coverage, its checks, its intents, and the decisions recorded under its id). `RunCaller`
+is the one check of the caller against a run's principal: the write gate of
+`run.progress`, `run.begin`'s state write and `run.intent`, and `run.get`'s `own`.
 
 `loom.run_state` holds one row per run begun with run.begin; every write reads the row it
 builds on under `own_write_reads()` and takes an explicit version

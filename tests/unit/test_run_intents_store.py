@@ -1,6 +1,7 @@
 """`loom.run_intents` statements on clickhouse-local against the production tables: repeated
 reports merge into their key, the overlap read returns only other live runs' rows on the
-bound keys, and a run's own intents read back in its repository."""
+bound keys, a run's own intents read back in its repository, and a user erasure finds
+every row a person reported."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now_ms
+from server.erasure.store import steps_ledgers
 from server.tasks.store import run_intents as store
 from server.tasks.store.rows import RunIntentRow
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -66,7 +68,7 @@ def _state(run_id: str, ns: str = NS, **over: Any) -> dict[str, Any]:
 
 
 async def _kept(tmp_path: Path, *states: dict[str, Any]) -> KeptCH:
-    ch = KeptCH(tmp_path, ddl("run_intents"), ddl("run_state"))
+    ch = KeptCH(tmp_path, ddl("run_intents"), ddl("run_state"), ddl("run_checks"))
     if states:
         await ch.insert("loom.run_state", list(states))
     return ch
@@ -75,21 +77,14 @@ async def _kept(tmp_path: Path, *states: dict[str, Any]) -> KeptCH:
 async def _hits(ch: KeptCH, **over: Any) -> tuple[list[dict[str, Any]], bool]:
     args: dict[str, Any] = {
         "repo_id": REPO,
-        "repo_ids": [REPO],
-        "paths": ["src/a.py"],
+        "files": [(REPO, "src/a.py")],
         "symbols": [],
         "ns": NS,
         "run_id": "mine",
     }
     args |= over
     return await store.overlap_hits(
-        ch,
-        ORG,
-        args.pop("repo_id"),
-        args.pop("repo_ids"),
-        args.pop("paths"),
-        args.pop("symbols"),
-        **args,
+        ch, ORG, args.pop("repo_id"), args.pop("files"), args.pop("symbols"), **args
     )
 
 
@@ -153,11 +148,55 @@ async def test_the_overlap_read_returns_other_live_runs_on_the_bound_keys(
     assert got == [("n", "live", REPO, "src/a.py"), ("other", "live", REPO, "src/a.py")]
     mine = next(r for r in rows if r["namespace"] == NS)
     assert (mine["o_summary"], mine["kind"]) == ("rework a", "path")
-    rows, _ = await _hits(ch, repo_ids=[REPO, MEMBER])
+    rows, _ = await _hits(ch, files=[(REPO, "src/a.py"), (MEMBER, "src/a.py")])
     assert sorted((r["namespace"], r["repo_id"]) for r in rows) == [
         ("n", REPO),
         ("n", MEMBER),
         ("other", REPO),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_members_rows_at_the_runs_own_paths_are_neither_read_nor_counted(
+    tmp_path: Path,
+) -> None:
+    """The file statement binds the call's exact (repo_id, path) pairs: a group member's
+    file at a path the run changes in its own repository, and the run's repository's file
+    at a member's caller path, never meet the call's rows, and newer and enough to fill
+    the limit, they leave the call's own file in place and cut nothing."""
+    ch = await _kept(tmp_path, _state("mine"), _state("live"))
+    await ch.execute(
+        f"""
+        INSERT INTO loom.run_state (org, namespace, run_id, actor, status, version,
+                                    last_activity_at)
+        SELECT 'o', 'n', concat('m-', toString(number)), 'human:x', 'active', 1, now64(3)
+        FROM numbers({store.OVERLAP_ROWS})
+        """
+    )
+    await ch.execute(
+        f"""
+        INSERT INTO loom.run_intents
+            (org, repo_id, path, symbol, namespace, run_id, source, kind, actor,
+             first_seen, last_seen)
+        SELECT 'o', if(number % 2 = 0, '{MEMBER}', '{REPO}'),
+               if(number % 2 = 0, 'README.md', 'svc/use.py'), '', 'n',
+               concat('m-', toString(number)), 'edited', 'path', 'human:x', now64(3), now64(3)
+        FROM numbers({store.OVERLAP_ROWS})
+        """
+    )
+    older = naive_utc_now_ms() - timedelta(minutes=10)
+    await store.insert(
+        ch,
+        [
+            _intent("live", "README.md", first_seen=older, last_seen=older),
+            _intent("live", "svc/use.py", "pkg.f", "radius", repo_id=MEMBER),
+        ],
+    )
+    rows, cut = await _hits(ch, files=[(REPO, "README.md"), (MEMBER, "svc/use.py")])
+    assert not cut
+    assert sorted((r["run_id"], r["repo_id"], r["path"]) for r in rows) == [
+        ("live", REPO, "README.md"),
+        ("live", MEMBER, "svc/use.py"),
     ]
 
 
@@ -190,9 +229,9 @@ async def test_unresolved_symbols_are_read_by_name(tmp_path: Path) -> None:
             _intent("live", "", "pkg.g", "symbol"),
         ],
     )
-    rows, _ = await _hits(ch, paths=[], symbols=["pkg.f"])
+    rows, _ = await _hits(ch, files=[], symbols=["pkg.f"])
     assert [(r["path"], r["symbol"]) for r in rows] == [("", "pkg.f")]
-    assert (await _hits(ch, paths=[], symbols=[]))[0] == []
+    assert (await _hits(ch, files=[], symbols=[]))[0] == []
 
 
 @pytest.mark.asyncio
@@ -223,7 +262,7 @@ async def test_a_members_unresolved_symbols_are_neither_read_nor_counted(tmp_pat
     await store.insert(
         ch, [_intent("live", "", "pkg.f", "symbol", first_seen=older, last_seen=older)]
     )
-    rows, cut = await _hits(ch, repo_ids=[REPO, MEMBER], paths=[], symbols=["pkg.f"])
+    rows, cut = await _hits(ch, files=[], symbols=["pkg.f"])
     assert not cut
     assert [(r["run_id"], r["repo_id"]) for r in rows] == [("live", REPO)]
 
@@ -264,7 +303,7 @@ async def test_finished_runs_on_a_busy_file_never_fill_the_read(tmp_path: Path) 
     )
     older = naive_utc_now_ms() - timedelta(minutes=10)
     await store.insert(ch, [_intent("live", "src/hot.py", first_seen=older, last_seen=older)])
-    rows, cut = await _hits(ch, paths=["src/hot.py"])
+    rows, cut = await _hits(ch, files=[(REPO, "src/hot.py")])
     assert not cut
     assert [(r["run_id"], r["kind"]) for r in rows] == [("live", "path")]
 
@@ -274,7 +313,7 @@ async def test_a_runs_caller_rows_in_a_group_member_are_read_there(tmp_path: Pat
     # The run works in REPO; a file of MEMBER calls a symbol it changes.
     ch = await _kept(tmp_path, _state("mine", repo_id=MEMBER), _state("live", repo_id=REPO))
     await store.insert(ch, [_intent("live", "svc/use.py", "pkg.f", "radius", repo_id=MEMBER)])
-    rows, _ = await _hits(ch, repo_ids=[MEMBER], paths=["svc/use.py"])
+    rows, _ = await _hits(ch, files=[(MEMBER, "svc/use.py")])
     assert [(r["run_id"], r["repo_id"], r["kind"]) for r in rows] == [("live", MEMBER, "radius")]
 
 
@@ -292,8 +331,26 @@ async def test_a_read_past_its_limit_keeps_the_newest_keys_and_says_so(tmp_path:
         FROM numbers({store.OVERLAP_ROWS + 1})
         """
     )
-    rows, cut = await _hits(ch, paths=["src/hot.py"])
+    rows, cut = await _hits(ch, files=[(REPO, "src/hot.py")])
     assert cut
     assert len(rows) == store.OVERLAP_ROWS
     assert f"pkg.s{store.OVERLAP_ROWS}" not in {r["symbol"] for r in rows}
     assert rows[0]["symbol"] == "pkg.s0"
+
+
+@pytest.mark.asyncio
+async def test_a_user_erasure_reaches_a_key_two_principals_reported(tmp_path: Path) -> None:
+    """Any writer of the namespace reports a service run's intents. Two principals' reports
+    of one key stay two rows through a merge, so the second's user erasure, which finds
+    rows by `actor` (the run is filed under no user), leaves none of their summary and
+    the first's row whole."""
+    ch = await _kept(tmp_path)
+    for actor, summary in (("process:orch", "plan"), ("human:ben@x.io", "move ben's export")):
+        await store.insert(
+            ch,
+            [_intent("svc", "src/a.py", source="declared", actor=actor, summary=summary)],
+        )
+    await ch.execute("OPTIMIZE TABLE loom.run_intents FINAL")
+    assert await steps_ledgers.delete_run_ledger_by_user(ORG, "ben", ["ben@x.io"], ch=ch) == 1
+    rows = await ch.query_all("SELECT actor, summary FROM loom.run_intents")
+    assert rows == [{"actor": "process:orch", "summary": "plan"}]

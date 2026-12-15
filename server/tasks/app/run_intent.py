@@ -54,6 +54,7 @@ from server.tasks.domain.intents import (
     classify,
     excluded,
     normal_path,
+    normal_symbol,
     rank,
 )
 from server.tasks.domain.run_states import BRANCH_CHARS
@@ -111,7 +112,7 @@ async def handle_run_intent(input: RunIntentInput) -> RunIntentOutput:
         return out
 
     paths = _paths(input.paths)
-    symbols = list(dict.fromkeys(s for raw in input.symbols if (s := raw.strip())))
+    symbols = list(dict.fromkeys(s for raw in input.symbols if (s := normal_symbol(raw))))
     code_ns = await _code_namespace(org, repo_id)
     if not code_ns:
         out.cause = "repo_not_indexed"
@@ -330,15 +331,15 @@ async def _overlaps(
     `started` is left out (`_quiet_twin`)."""
     if not rows:
         return [], False
-    repo_ids = list(dict.fromkeys(r["repo_id"] for r in rows))
-    paths = list(dict.fromkeys(r["path"] for r in rows if r["path"]))
+    # The files `classify` matches: each row's own (repo_id, path).
+    files = list(dict.fromkeys((r["repo_id"], r["path"]) for r in rows if r["path"]))
     # Another run's unresolved symbol meets only a symbol this run changes, in its
     # repository (`classify`).
     symbols = list(dict.fromkeys(s for _, s in intent.symbols))
     # Sequentially consistent: another run's rows written a moment ago are read.
     with own_write_reads():
         found, cut = await intent_store.overlap_hits(
-            ch, org, intent.repo_id, repo_ids, paths, symbols, ns=ns, run_id=run_id, live_s=LIVE_S
+            ch, org, intent.repo_id, files, symbols, ns=ns, run_id=run_id, live_s=LIVE_S
         )
     if cut:
         degradations.partial("run_intent", "overlap_rows_cut")
@@ -357,7 +358,7 @@ async def _overlaps(
         for p in pairs
         if p.other in states and not _quiet_twin(states[p.other], person, branch, started)
     ]
-    shown = await _readable(org, {other_ns for other_ns, _ in {p.other for p in kept}})
+    shown = await _readable(org, {p.other[0] for p in kept})
     ranked = rank(p for p in kept if p.other[0] in shown)
     summaries = _summaries(found)
     their = _their_paths(ranked)

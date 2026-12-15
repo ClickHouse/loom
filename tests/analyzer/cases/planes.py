@@ -1590,11 +1590,10 @@ async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     arm, each with the live-run subquery, and run.get's read of one run's intents."""
     from server.tasks.store import run_intents
 
-    repo_ids = ["0123456789", "abcdefabcd"]
-    await run_intents.overlap_hits(
-        ch, ORG, repo_ids[0], repo_ids, ["src/a.py"], ["pkg.f"], ns=NS, run_id="r1"
-    )
-    await run_intents.for_run(ch, ORG, repo_ids[0], NS, "r1")
+    repo_id, member = "0123456789", "abcdefabcd"
+    files = [(repo_id, "src/a.py"), (member, "svc/use.py")]
+    await run_intents.overlap_hits(ch, ORG, repo_id, files, ["pkg.f"], ns=NS, run_id="r1")
+    await run_intents.for_run(ch, ORG, repo_id, NS, "r1")
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:

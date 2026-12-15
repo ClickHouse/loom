@@ -1,14 +1,15 @@
 """SQL for `loom.run_intents`: what each run is changing, one row per (run, path, symbol,
-source, kind).
+source, kind) and principal that reported it.
 
-AggregatingMergeTree on (org, repo_id, path, symbol, namespace, run_id, source, kind),
-partitioned by the day of `last_seen` and expiring 30 days after it. A repeated report
-merges into its key: `first_seen` keeps the earliest, `last_seen` the latest. Reads group
-by the whole key with the columns' own functions, which is the table's FINAL written out
-so the merged values can be read. The key leads with `repo_id`: every overlap question is
-"the rows on these paths of these repositories" or "the rows of these unresolved symbols
-of this repository", whatever the namespace, and the reader's tier is applied after the
-read.
+AggregatingMergeTree on (org, repo_id, path, symbol, namespace, run_id, source, kind,
+actor), partitioned by the day of `last_seen` and expiring 30 days after it. A repeated
+report merges into its key: `first_seen` keeps the earliest, `last_seen` the latest. Two
+principals' reports of one key stay two rows, so a user erasure by `actor` finds every
+row a person wrote. Reads group by the key without `actor`, with the columns' own
+functions: the table's FINAL written out so the merged values can be read, every
+principal's rows of a key read as one. The key leads with `repo_id`: every overlap
+question is "the rows on these files" or "the rows of these unresolved symbols of this
+repository", whatever the namespace, and the reader's tier is applied after the read.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ import asyncio
 from collections.abc import Sequence
 from typing import Any
 
+from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings
-from server.core.repo_base import query_all_sliced
 from server.tasks.store.rows import RunIntentRow
 
 # Every DDL column, in DDL order.
@@ -42,8 +43,8 @@ RUN_INTENT_COLUMNS: tuple[str, ...] = (
     "first_seen",
     "last_seen",
 )
-# The rows one overlap statement returns, the most recently seen first: a cut leaves out
-# the keys seen least recently, and is reported.
+# The rows one overlap statement returns for one slice of its bound list, the most recently
+# seen first: a cut leaves out the slice's keys seen least recently, and is reported.
 OVERLAP_ROWS = 5_000  # not a setting: bounds the hook path's read
 # The keys run.get lists for one run, the most recently seen first.
 RUN_INTENTS_LIMIT = 500  # not a setting: run.get's bound
@@ -72,9 +73,10 @@ GROUP BY repo_id, path, symbol, namespace, run_id, kind, source
 ORDER BY seen_last DESC, repo_id, path, symbol, namespace, run_id, kind, source
 LIMIT {limit}
 """
-_BY_PATH = _OVERLAP_SQL.format(
-    arm="org = {org:String} AND repo_id IN {repo_ids:Array(String)} "
-    "AND path IN {paths:Array(String)}",
+# Files: the exact (repo_id, path) pairs the call's rows hold, never every bound path in
+# every bound repository, whose rows could never meet the call's.
+_BY_FILE = _OVERLAP_SQL.format(
+    arm="org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}",
     limit=OVERLAP_ROWS,
 )
 # Unresolved symbols: path '' holds a symbol no code index placed in a file. A run's
@@ -100,31 +102,39 @@ async def overlap_hits(
     ch: Any,
     org: str,
     repo_id: str,
-    repo_ids: Sequence[str],
-    paths: Sequence[str],
+    files: Sequence[tuple[str, str]],
     symbols: Sequence[str],
     *,
     ns: str,
     run_id: str,
     live_s: int = 3600,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """The live runs' rows on `paths` of `repo_ids` and on the unresolved `symbols` of the
-    run's repository `repo_id`, other than run `(ns, run_id)`'s, one row a key, and whether
-    a statement reached its `OVERLAP_ROWS`. The two statements run concurrently, each
-    binding its list a slice at a time: every row is grouped by a key that holds its
-    sliced value. `repo_ids` is the run's repository and its group's, a handful, and fits
-    one field."""
+    """The live runs' rows on `files` (`(repo_id, path)` pairs) and on the unresolved
+    `symbols` of the run's repository `repo_id`, other than run `(ns, run_id)`'s, one row
+    a key, and whether a slice of a statement reached its `OVERLAP_ROWS`. The two
+    statements run concurrently, each binding its list a slice at a time: every row is
+    grouped by a key that holds its sliced value."""
     base = {"org": org, "ns": ns, "rid": run_id, "live_s": live_s}
-    by_path, by_symbol = await asyncio.gather(
-        query_all_sliced(
-            ch, _BY_PATH, base | {"repo_ids": list(repo_ids), "paths": list(paths)}, "paths"
-        ),
-        query_all_sliced(
-            ch, _BY_SYMBOL, base | {"repo_id": repo_id, "symbols": list(symbols)}, "symbols"
-        ),
+    (by_file, files_cut), (by_symbol, symbols_cut) = await asyncio.gather(
+        _sliced(ch, _BY_FILE, base, "files", files),
+        _sliced(ch, _BY_SYMBOL, base | {"repo_id": repo_id}, "symbols", symbols),
     )
-    cut = len(by_path) >= OVERLAP_ROWS or len(by_symbol) >= OVERLAP_ROWS
-    return by_path + by_symbol, cut
+    return by_file + by_symbol, files_cut or symbols_cut
+
+
+async def _sliced(
+    ch: Any, sql: str, params: dict[str, Any], key: str, values: Sequence[Any]
+) -> tuple[list[dict[str, Any]], bool]:
+    """`sql` with `values` bound as `key` a slice at a time: every slice's rows, and
+    whether one slice reached `OVERLAP_ROWS`. Each slice keeps its own most recently seen
+    keys, so a cut is judged per slice, never on the rows of all of them."""
+    rows: list[dict[str, Any]] = []
+    cut = False
+    for part in chunks(values):
+        got = await ch.query_all(sql, params | {key: part})
+        rows += got
+        cut = cut or len(got) >= OVERLAP_ROWS
+    return rows, cut
 
 
 async def for_run(
