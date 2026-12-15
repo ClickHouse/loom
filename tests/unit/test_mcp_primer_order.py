@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.identity.domain.read_scope import request_read_narrowed
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_primer, mcp_tools
 from server.transport.mcp_schemas import set_tool_loading
@@ -17,23 +22,42 @@ from server.transport.mcp_schemas import set_tool_loading
 PROFILE = "<section label='persona'>" + "be terse. " * 600 + "</section>"
 NAMESPACE = "agent-a-long-default-namespace-name"
 RECALLED = "<memories>\n- [memory:ns/db/units] amounts are in cents\n</memories>"
-# The startup packs the primer asked for, and what the next one renders.
-PACKS: list[Any] = []
-RECALL = {"rendered": ""}
+
+
+@pytest.fixture(autouse=True)
+def startup_pack(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The `context.pack` op the startup recall runs: `asked` holds each input its handler
+    got, and `rendered` is what it answers (nothing by default)."""
+    pack = SimpleNamespace(asked=[], narrowed=[], rendered="")
+
+    async def handler(inp: Any) -> Any:
+        pack.asked.append(inp)
+        # the scope the pack's reads resolve: the token bound for the request
+        pack.narrowed.append(request_read_narrowed(current_auth()))
+        return SimpleNamespace(rendered=pack.rendered)
+
+    op = OPERATIONS_BY_NAME["context.pack"]
+    monkeypatch.setitem(OPERATIONS_BY_NAME, "context.pack", replace(op, handler=handler))
+    return pack
+
+
+def _caller(**narrowing: Any) -> AuthInfo:
+    """A verified token for the default workspace, narrowed by `narrowing`."""
+    return AuthInfo(
+        subject="sa:bot",
+        org="acme",
+        namespaces=(NAMESPACE,),
+        roles=(),
+        is_service_account=True,
+        **narrowing,
+    )
 
 
 @pytest.fixture(autouse=True)
 def wired_caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
-    """The caller's workspace and profile on a connection bound to a repository, and a
-    workspace that recalls nothing at session start; yields the restricted-access
-    checks made."""
+    """The caller's workspace and profile on a connection bound to a repository; yields
+    the restricted-access checks made."""
     restricted_checks: list[Any] = []
-    PACKS.clear()
-    RECALL["rendered"] = ""
-
-    async def pack(inp: Any) -> Any:
-        PACKS.append(inp)
-        return SimpleNamespace(rendered=RECALL["rendered"])
 
     async def defaults(*_a: Any, **_k: Any) -> dict[str, str]:
         return {"org": "acme", "namespace": NAMESPACE, "agent": "a"}
@@ -53,7 +77,6 @@ def wired_caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
 
     monkeypatch.setattr(mcp_primer, "_caller_defaults", defaults)
     monkeypatch.setattr("server.memory.app.profile.handle_profile_render", render)
-    monkeypatch.setattr("server.memory.app.context_pack.handle_context_pack", pack)
     monkeypatch.setattr("server.identity.app.namespace_classification.is_restricted", unrestricted)
     monkeypatch.setattr(mcp_primer, "_mentor_line", mentor)
     monkeypatch.setattr(mcp_primer, "_caller_default_context", workspace)
@@ -593,37 +616,52 @@ def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
     assert "native memory" not in rules.lower()
 
 
-def test_a_connection_without_a_hook_ends_with_the_startup_recall(
-    wired_caller: list[Any],
+def test_a_memory_connection_ends_with_the_startup_recall(
+    startup_pack: SimpleNamespace, wired_caller: list[Any]
 ) -> None:
     """A plain connection gets the pinned and newest memories a plugin's session-start
-    hook prints, after the profile and under one restricted-access check; a coding
-    connection, which reads usage hints during the session, and a plugin one do not."""
-    RECALL["rendered"] = RECALLED
-    text = asyncio.run(mcp_primer._initialize_instructions(object(), "core"))
+    hook would print, after the profile and under its one restricted-access check; a
+    coding, plugin or tracker connection does not."""
+    startup_pack.rendered = RECALLED
+    text = asyncio.run(mcp_primer._initialize_instructions(_caller(), "core"))
     profile, mark, recall = text.partition("**Recalled at session start**")
     assert "be terse." in profile and "it's been delivered." in profile
     assert mark and recall.rstrip().endswith("</memories>\n```")
-    (asked,) = PACKS
+    (asked,) = startup_pack.asked
     assert (asked.namespace, asked.mode, asked.query, asked.only_sections) == (
         NAMESPACE,
         "startup",
         "",
         ["memories"],
     )
+    assert asked.deadline_ms == mcp_primer._RECALL_DEADLINE_MS
+    assert startup_pack.narrowed == [False]  # a namespace-wide token reads every user
     assert len(wired_caller) == 1
-    PACKS.clear()
-    for toolset, schema_profile in (("coding", None), ("coding", "plugin")):
+    startup_pack.asked.clear()
+    for toolset, schema_profile in (("coding", None), ("coding", "plugin"), ("tracker", None)):
         text = asyncio.run(
-            mcp_primer._initialize_instructions(object(), toolset, schema_profile=schema_profile)
+            mcp_primer._initialize_instructions(_caller(), toolset, schema_profile=schema_profile)
         )
         assert "Recalled at session start" not in text
-    assert PACKS == []
+    assert startup_pack.asked == []
+
+
+def test_the_recall_reads_only_what_the_token_may_read(startup_pack: SimpleNamespace) -> None:
+    """The recall runs under the token's read scope, as the op would: a token pinned to one
+    user reads that user's rows, and an own_user token with no user reads nothing."""
+    startup_pack.rendered = RECALLED
+    pinned = _caller(read_scope="own_user", read_user_id="u1")
+    asyncio.run(mcp_primer._initialize_instructions(pinned, "core"))
+    (asked,) = startup_pack.asked
+    assert asked.user_id == "u1" and startup_pack.narrowed == [True]
+    startup_pack.asked.clear()
+    text = asyncio.run(mcp_primer._initialize_instructions(_caller(read_scope="own_user"), "core"))
+    assert startup_pack.asked == [] and "Recalled at session start" not in text
 
 
 @pytest.mark.parametrize("failure", ["empty", "raises", "anonymous"])
 def test_no_recall_leaves_the_instructions_unchanged(
-    failure: str, monkeypatch: pytest.MonkeyPatch
+    failure: str, startup_pack: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A workspace with nothing to recall, a failing pack and an anonymous caller each
     give the instructions without the section; the profile stays."""
@@ -632,8 +670,21 @@ def test_no_recall_leaves_the_instructions_unchanged(
         async def broken(_inp: Any) -> Any:
             raise RuntimeError("pack down")
 
-        monkeypatch.setattr("server.memory.app.context_pack.handle_context_pack", broken)
-    auth = None if failure == "anonymous" else object()
+        op = OPERATIONS_BY_NAME["context.pack"]
+        monkeypatch.setitem(OPERATIONS_BY_NAME, "context.pack", replace(op, handler=broken))
+    auth = None if failure == "anonymous" else _caller()
     text = asyncio.run(mcp_primer._initialize_instructions(auth, "core"))
     assert "Recalled at session start" not in text
     assert ("it's been delivered." in text) is (auth is not None)
+
+
+def test_a_failed_profile_render_keeps_the_recall(
+    startup_pack: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_inp: Any) -> Any:
+        raise RuntimeError("render down")
+
+    monkeypatch.setattr("server.memory.app.profile.handle_profile_render", broken)
+    startup_pack.rendered = RECALLED
+    text = asyncio.run(mcp_primer._initialize_instructions(_caller(), "core"))
+    assert "always-loaded context" not in text and "Recalled at session start" in text
