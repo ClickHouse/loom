@@ -360,10 +360,10 @@ def statement_kind(sql: str) -> str:
 
 
 def fake_key_locks(monkeypatch: Any, *, wait_s: float = 0.3) -> FakeLockTable:
-    """The keys' write locks (Keeper leases) over a `FakeLockTable`, which it returns, for a
-    test that takes one, as an Undo does. `wait_s`: how long a take waits before the key
-    reads busy; a test that never holds a key wants it long, so a loaded runner is not
-    busy."""
+    """The keys' write locks (Keeper leases) over a `FakeLockTable`, for a test that
+    takes one, as an Undo does. `wait_s`: how long a take waits before the key reads
+    busy; a test that never holds a key wants it long, so a loaded runner is not busy.
+    Returns the table, for a test that drives its clock."""
     from server.memory.store import key_write_lock as kl
 
     table = FakeLockTable()
