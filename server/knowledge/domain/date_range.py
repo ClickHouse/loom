@@ -67,7 +67,7 @@ def date_range(since: datetime | None, until: datetime | None) -> DateRange | No
         return None
     if since is not None and until is not None and until < since:
         raise DateRangeEmptyError(
-            "until is earlier than since, so no document is inside the range: swap them"
+            "until is earlier than since, so nothing is inside the range: swap them"
         )
     if until is not None and _utc(until) < _FIRST:
         return _NOTHING

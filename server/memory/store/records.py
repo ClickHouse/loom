@@ -114,7 +114,7 @@ LIMIT 1"""
 # its writer's live row records it as proposed: the stage is on the row, not the record.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
-SELECT memory_key, toString(record_id) AS rid, record_json, created_at,
+SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
   identity_agent, user_id, session_id,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
@@ -127,7 +127,7 @@ WHERE {_ACTIVE}
 # gone. A key read on the sort key (org, namespace, schema_name, memory_key, record_id).
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _DECISION_RECORD_VERSIONS = """
-SELECT toString(record_id) AS rid, memory_key, record_json, created_at,
+SELECT toString(record_id) AS rid, memory_key, record_json, valid_at, created_at,
   identity_agent, user_id, session_id
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
@@ -172,6 +172,14 @@ class DecisionRecord(NamedTuple):
     proposed: bool
     record_id: str
     identity: tuple[str, str, str]  # the writer's (agent, user_id, session_id)
+    # When the decision took effect, as its writer stated it (a mined meeting decision:
+    # when its outcome was said); None when no time was stated.
+    valid_at: datetime | None = None
+
+    @property
+    def made_at(self) -> datetime:
+        """When the decision was made: its stated time, else when it was recorded."""
+        return self.valid_at or self.created_at
 
 
 class WriterRecord(NamedTuple):
@@ -310,6 +318,7 @@ async def active_decision_records(
             bool(r["proposed"]),
             r["rid"],
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+            r["valid_at"],
         )
         for r in rows
     ]
@@ -349,6 +358,7 @@ async def decision_record_versions(
             False,
             given,
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+            r["valid_at"],
         )
         for r in rows
         if (given := pairs.get((r["memory_key"], r["rid"]))) is not None

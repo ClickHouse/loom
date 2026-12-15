@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -68,6 +69,13 @@ class SearchInput(BaseModel):
     known_as_of: datetime | None = None
     # ISO date: answer about what held on that date.
     as_of: datetime | None = None
+    # Keep only memory rows and documents dated at or after this time, ISO 8601 with an
+    # offset: a row's valid_at (a meeting decision's said time), a document's source date,
+    # else the write time. Profile, conversations and tracker ignore it. Unset = no bound.
+    since: AwareDatetime | None = None
+    # Keep only memory rows and documents dated at or before this time, by the date `since`
+    # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no bound.
+    until: AwareDatetime | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""

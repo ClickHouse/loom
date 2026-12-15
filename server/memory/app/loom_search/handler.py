@@ -14,6 +14,7 @@ from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
 from server.core.request_work import mirror_marked
 from server.knowledge.app import live_search
+from server.knowledge.domain.date_range import date_range
 from server.memory.api.models_loom_search import (
     LiveSearchHit,
     LiveSearchResults,
@@ -80,6 +81,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.reviewed_only and input.bodies == "unit":
         # Refused before any read: a unit body is document text, which no review covers.
         raise ValidationError("reviewed_only cannot be combined with bodies")
+    # Refused before any leg runs, so no section answers it as its own error.
+    date_range(input.since, input.until)  # refuses `until` earlier than `since`
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(
@@ -92,6 +95,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "page": input.page.strip(),
             "bodies": input.bodies == "unit",
             "reviewed_only": input.reviewed_only,
+            "since": input.since is not None,
+            "until": input.until is not None,
         },
     )
     if instants is not None:
@@ -154,6 +159,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             reviewed_only=input.reviewed_only,
             include_scoped=input.include_scoped,
             include_turns=input.include_turns,
+            since=input.since,
+            until=input.until,
         )
         result = await live_task if live_task is not None else None
         with private_work() if mirror_marked() else nullcontext():

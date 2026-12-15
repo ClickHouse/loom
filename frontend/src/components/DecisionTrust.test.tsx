@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DecisionOrigin, DecisionQuote } from "../api";
 import { axeViolations } from "../test/axe";
-import { OriginBadge, QuoteLink, SaidBy, SourceGoneBanner } from "./DecisionTrust";
+import { DecisionDate, OriginBadge, QuoteLink, SaidBy, SourceGoneBanner } from "./DecisionTrust";
 
 // Where a decision came from, who said its outcome and when, the link to the words, and the
 // banner of a decision whose source document was removed.
@@ -204,6 +204,40 @@ describe("SourceGoneBanner", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it stays.",
     );
+    expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+describe("DecisionDate", () => {
+  // Fails when a meeting or chat decision reads as decided on the day it was mined, or a
+  // recorded one reads as said.
+  it.each<[DecisionOrigin | undefined, string]>([
+    ["meeting", "Said Nov 3, 2026"],
+    ["chat", "Said Nov 3, 2026"],
+    ["document", "Decided Nov 3, 2026"],
+    ["recorded", "Decided Nov 3, 2026"],
+    // A server that predates origin: the date it serves is when the decision was recorded.
+    [undefined, "Decided Nov 3, 2026"],
+  ])("dates a %s decision as %s", (origin, text) => {
+    render(<DecisionDate madeAt="2026-11-03T14:12:00Z" origin={origin} />);
+    const time = screen.getByText(text);
+    expect(time.tagName).toBe("TIME");
+    expect(time).toHaveAttribute("dateTime", "2026-11-03T14:12:00.000Z");
+  });
+
+  it("takes the day in UTC, with the UTC time in its tooltip", async () => {
+    render(<DecisionDate madeAt="2026-11-03T23:30:00Z" origin="meeting" />);
+    await userEvent.hover(screen.getByText("Said Nov 3, 2026"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Nov 3, 2026, 23:30 UTC");
+  });
+
+  it("renders nothing for a time that does not parse", () => {
+    const { container } = render(<DecisionDate madeAt="" origin="meeting" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("passes axe", async () => {
+    const { container } = render(<DecisionDate madeAt="2026-11-03T14:12:00Z" origin="meeting" />);
     expect(await axeViolations(container)).toEqual([]);
   });
 });

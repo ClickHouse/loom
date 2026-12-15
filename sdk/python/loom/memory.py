@@ -2763,6 +2763,8 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
+        since: datetime | None = None,
+        until: datetime | None = None,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
@@ -2819,6 +2821,12 @@ class MemoryClient:
         the options only today's state answers are refused (422
         PAST_TIME_UNSUPPORTED).
 
+        `since` and `until` (timezone-aware) keep the rows dated inside the
+        window, both bounds inclusive: a row's date is its `valid_at` (when the
+        fact or decision happened; a meeting decision's said time), else when it
+        was written. `until` earlier than `since` is refused (422
+        DATE_RANGE_EMPTY).
+
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
         `explain=True` keep them, and `explain=False` drops them at any k.
@@ -2862,6 +2870,8 @@ class MemoryClient:
             reinforcement_weight=reinforcement_weight,
             reinforcement_half_life_days=reinforcement_half_life_days,
             as_of=as_of,
+            since=since,
+            until=until,
             bodies=bodies,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,

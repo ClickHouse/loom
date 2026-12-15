@@ -303,6 +303,27 @@ check). The text of the result starts with that block's sentence. `namespace_sco
 "all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
 
+### A date window
+
+`since` and `until` make `loom_search` and `search.query` answer what is dated inside
+them, both ends included: memory rows by when what they state happened, else when they
+were written ([the rule](./memory/search-and-ask.md#a-date-window)), which dates a
+decision mined from a meeting by when its outcome was said, and documents by their
+source's date ([filtering by date](./knowledge.md#filtering-by-date)). The memory leg,
+the scoped repository's decisions and documents, and the knowledge leg take both bounds;
+profile sections, conversations and tracker records are not filtered. `until` earlier
+than `since` answers 422 `DATE_RANGE_EMPTY` before any leg runs, and a window beside
+`known_as_of` or `as_of` answers 422 `PAST_TIME_UNSUPPORTED`. The coding tier's
+`loom_search` schema does not list the fields; a call that sends them is served. A
+server that does not know them answers every section unfiltered and names them in
+`ignored_args`.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "export schedule", "since": "2026-11-02T00:00:00Z"}'
+```
+
 ### Reviewed rows only
 
 `reviewed_only: true` makes `loom_search` and `search.query` answer only the memory rows

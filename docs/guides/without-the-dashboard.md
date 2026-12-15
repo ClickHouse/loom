@@ -37,6 +37,7 @@ The SDK gets and renews its token itself: an hour, less when the bot's maximum i
 ```console
 $ loom call --list                          # every operation and the role it needs
 $ loom call memory.search query="deploy window" top_k:=5
+$ loom call memory.search query="deploy window" since=2026-11-02T00:00:00Z   # rows dated from then on
 $ loom call grants.approve namespace=support subject=bob@example.com decision=approve
 $ loom call /v1/me/service_accounts         # a route outside the operation registry
 ```

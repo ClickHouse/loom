@@ -22,6 +22,7 @@ import type {
   RunSummaryWire,
 } from "../../api";
 import { CopyButton } from "../../components/CopyButton";
+import { DecisionDate } from "../../components/DecisionTrust";
 import { RequirementList, RunStateChip, VisibleToLine } from "../../components/RunBits";
 import { ListTime, Panel, SectionHeading } from "../../components/ui";
 import { canReadNamespace } from "../../lib/namespace";
@@ -376,7 +377,7 @@ function DecisionsSection({ decisions, namespace }: { decisions: readonly RunDec
                 )}
                 <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
                   {via && <span>{via}</span>}
-                  <ListTime time={d.made_at} />
+                  <DecisionDate madeAt={d.made_at} origin={d.origin} />
                   <Link
                     component="button"
                     type="button"

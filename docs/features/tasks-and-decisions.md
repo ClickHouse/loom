@@ -519,6 +519,14 @@ recording 2 of 2" since the recording opens at its start, "Open transcript in Dr
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
 
+A decision is dated by when it was made: `made_at` on each decision `decision.precedents`,
+`decision.chain` and `run.get` serve is its `valid_at`, else the time it was recorded. A decision mined from a meeting
+or a chat has the time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last
+week's meeting reads last week. The dashboard shows the date on a run's decisions and on a question's precedents as
+"Said Nov 3, 2026" for a meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and `search.query`
+filter by the same date with `since` and `until`
+([a date window](./memory/search-and-ask.md#a-date-window)).
+
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
@@ -789,7 +797,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Said time**: a decision mined from a meeting transcript or a Slack conversation is written with `valid_at` set to
   when its outcome quote's turn was said, else to the time the source gives the conversation (`source_modified_at`),
   since the decision took effect then.
-  `decision.outcome` keeps it. A decision mined from any other document has no `valid_at`.
+  `decision.outcome` keeps it, and the decision's `made_at` is that time. A decision mined from any other document has
+  no `valid_at`.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
   the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.

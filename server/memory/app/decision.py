@@ -160,14 +160,15 @@ async def ensure_schema(org: str, namespace: str) -> None:
 async def _decision_records(
     ch: Any, org: str, namespace: str, keys: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Active decision records by key: {memory_key: record_json + made_at + stage}."""
+    """Active decision records by key: {memory_key: record_json + made_at + stage}.
+    `made_at` is when the decision was made (`DecisionRecord.made_at`), an ISO string."""
     if not keys:
         return {}
     rows = await active_decision_records(org, namespace, keys, ch=ch)
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
         rec = svc.parse_record_json(r.record_json)
-        rec["made_at"] = r.created_at.isoformat()
+        rec["made_at"] = r.made_at.isoformat()
         rec["stage"] = svc.stage_of(r.proposed, rec)
         rec["record_id"] = r.record_id
         rec["_identity"] = r.identity  # the writer's, read by `_decision_rows`; `_row` drops it
@@ -293,7 +294,7 @@ async def decision_versions(
     out: dict[str, DecisionRow] = {}
     for v in found:
         rec = svc.parse_record_json(v.record_json)
-        rec["made_at"] = v.created_at.isoformat()
+        rec["made_at"] = v.made_at.isoformat()
         rec["stage"] = "decided"
         rec["record_id"] = v.record_id
         out[v.record_id] = _row(v.memory_key, rec, namespace=namespace)

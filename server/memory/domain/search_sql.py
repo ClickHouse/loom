@@ -106,6 +106,12 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     ]
     if q.reviewed_only:
         where.append(attested_copy_sql("e"))
+    if q.since is not None:
+        where.append("ifNull(e.valid_at, e.created_at) >= {since:DateTime}")
+        params["since"] = q.since
+    if q.until is not None:
+        where.append("ifNull(e.valid_at, e.created_at) <= {until:DateTime}")
+        params["until"] = q.until
     # Private is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the

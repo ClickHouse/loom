@@ -132,6 +132,7 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
 | `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                  |
+| `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                  |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).      |
 | `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                |
 | `top_k`                                                        | Window size, default 5, at most 500.                                                                                                              |
@@ -283,6 +284,33 @@ field is in it.
 names the sections it did not search or left out
 ([`loom_search`](../unified-search.md#reviewed-rows-only),
 [`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
+
+#### A date window
+
+`since` and `until` keep a memory row only when its date is inside them, both ends
+included. A row's date is its `valid_at`, when what it states happened, or its write
+time when it has none. A decision mined from a meeting or a chat has the time its
+outcome was said as its `valid_at`, so a decision mined today from last week's meeting
+is dated last week. Each bound is an ISO 8601 time with an offset
+(`2026-11-02T00:00:00Z`) and compares to the second; either may be sent alone, and
+`until` earlier than `since` answers 422 `DATE_RANGE_EMPTY`.
+
+The legs that read the rows' search copies read only rows inside the window, and every
+row the legs found is checked against its stored dates before the page is cut, with one
+read of each row's `valid_at` and `created_at`. Hits that are not memory rows have no such date and are
+not served while a window is set: chunks, records, session digests, entity summaries,
+observations, computed rows and `derived_aggregate`. `retrieval_work.date_window_dropped`
+counts the hits the window dropped. The check fails closed: when the read of the rows'
+dates fails, the search serves none of them and `degraded` names
+`date_window_rows_dropped`. The window applies with `reviewed_only` too.
+
+A window dates today's rows, so a request that combines it with `as_of` or
+`known_as_of` answers 422 `PAST_TIME_UNSUPPORTED`. Every page of a windowed search
+serves the rows its first call kept; a page call that sends another `since` or `until`
+answers 422. A server that does not know the fields answers unfiltered hits and names
+them in `ignored_args`; `loom memory-search --since <time> --until <time>` then prints no
+hit and exits 1. `search.query` passes both to its memory and knowledge legs
+([`loom_search`](../unified-search.md#a-date-window)).
 
 #### Memories kept for one session, branch or person
 

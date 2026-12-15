@@ -13819,6 +13819,8 @@ type MemorySearchInput struct {
 	AsOf                          Optional[string]   `json:"as_of,omitempty"`
 	AsOfBasis                     *string            `json:"as_of_basis,omitempty"`
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
+	Since                         Optional[string]   `json:"since,omitempty"`
+	Until                         Optional[string]   `json:"until,omitempty"`
 }
 
 // MemorySearchOutput is the response from memory.search.
@@ -13957,6 +13959,8 @@ type MemorySearchTraceInput struct {
 	AsOf                          Optional[string]   `json:"as_of,omitempty"`
 	AsOfBasis                     *string            `json:"as_of_basis,omitempty"`
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
+	Since                         Optional[string]   `json:"since,omitempty"`
+	Until                         Optional[string]   `json:"until,omitempty"`
 }
 
 // MemorySearchTraceLogInput is the request to memory.search_trace_log.
@@ -18781,6 +18785,8 @@ type SearchInput struct {
 	NamespaceScope Optional[string] `json:"namespace_scope,omitempty"`
 	KnownAsOf      Optional[string] `json:"known_as_of,omitempty"`
 	AsOf           Optional[string] `json:"as_of,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
 	Recipe         *string          `json:"recipe,omitempty"`
 	Bodies         *string          `json:"bodies,omitempty"`
 	Explain        *bool            `json:"explain,omitempty"`

@@ -162,7 +162,17 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
+                # The coding listing sits at its end-state ceiling: the date window is
+                # not listed there, and a call that sends it is still served.
+                props = d["inputSchema"]["properties"]
+                d["inputSchema"]["properties"] = {
+                    k: v for k, v in props.items() if k not in _UNLISTED_CODING_SEARCH_FIELDS
+                }
     return out
+
+
+# The loom_search fields the coding tier's listing leaves out.
+_UNLISTED_CODING_SEARCH_FIELDS = frozenset({"since", "until"})
 
 
 # search.query names no body budget: its memory leg spends memory.search's default.
@@ -283,6 +293,17 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "as_of": {
                         "type": "string",
                         "description": "ISO date: answer about what held on that date.",
+                    },
+                    "since": {
+                        "type": "string",
+                        "description": (
+                            "ISO time: only memory and documents dated at or after it "
+                            "(a decision by when it was said)."
+                        ),
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": "ISO time: only memory and documents dated at or before it.",
                     },
                     "bodies": {
                         "type": "string",
