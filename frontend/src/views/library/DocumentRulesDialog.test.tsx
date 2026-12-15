@@ -1,7 +1,7 @@
 /** A collection's Document rules dialog: it reads the rules as stored when it opens, builds
- *  each prefix change on a read just before it, saves through `collection.document_rules_set`,
- *  names the collections inside it with their rules, and adds its rules to those the person
- *  administers, removing nothing they hold. */
+ *  each prefix change on a read just before it, saves every rule, the anchor rules too,
+ *  through `collection.document_rules_set`, names the collections inside it with their
+ *  rules, and adds its rules to those the person administers, removing nothing they hold. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "../../test/rtl";
 import { axeViolations } from "../../test/axe";
@@ -13,6 +13,7 @@ import * as rulesApi from "../../api/documentRules";
 import { prefixesAfter } from "../../api/documentRules";
 import type { DocumentRulesOut } from "../../api";
 import { docsText } from "../../lib/docsText";
+import { toast } from "../../components/Toast";
 import { childPatch, DocumentRulesDialog, rulesSummary } from "./DocumentRulesDialog";
 
 vi.mock("../../api/documentRules", async (original) => ({
@@ -103,6 +104,31 @@ it("says it covers this collection only, saves a prefix there and names the chil
       .getByText(new RegExp(docsText("ui.review.lacks")))
       .closest("li"),
   ).toHaveTextContent("col-q3-wk");
+});
+
+it("saves an anchor rule there and marks no child as lacking what Apply adds", async () => {
+  const dialog = await open();
+  await act(async () => fireEvent.click(within(dialog).getByRole("switch", { name: "Automatic anchors" })));
+  expect(rulesApi.setCollectionDocumentRules).toHaveBeenCalledWith("o", "col-plans", { document_auto_anchors: false });
+  // The answer names col-q3-wk, which Apply cannot change: it is not marked.
+  const kids = within(dialog).getByRole("region", { name: "Collections inside it" });
+  expect(within(kids).queryByText(new RegExp(docsText("ui.review.lacks")))).toBeNull();
+});
+
+it("says a refused anchor save in a toast", async () => {
+  vi.mocked(rulesApi.setCollectionDocumentRules).mockRejectedValue(
+    new ApiError({ status: 503, code: "OVERLOADED", message: "Another change of these rules is running." }),
+  );
+  const dialog = await open();
+  await act(async () => fireEvent.click(within(dialog).getByRole("switch", { name: "Automatic anchors" })));
+  expect(toast).toHaveBeenCalledWith("Another change of these rules is running.", "error");
+});
+
+it("locks the anchor rules for a token that is not a person's", async () => {
+  useStore.setState({ whoami: { authenticated: true, subject: "ci-bot", org: "o", is_service_account: true } });
+  const dialog = await open();
+  expect(within(dialog).getByRole("switch", { name: "Automatic anchors" })).toBeDisabled();
+  expect(within(dialog).getAllByText(docsText("ui.review.not_a_person")).length).toBeGreaterThan(0);
 });
 
 it("builds each prefix change on the rules as stored, not on the list's copy", async () => {
@@ -236,5 +262,6 @@ it("locks every control for a member who does not administer it", async () => {
   expect(screen.getAllByText(/Needs admin on/).length).toBeGreaterThan(0);
   expect(screen.getByLabelText("Agent drafts (documents)")).toBeDisabled();
   expect(screen.getByLabelText("Add a prefix")).toBeDisabled();
+  expect(screen.getByRole("switch", { name: "Automatic anchors" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Apply to child collections" })).toBeDisabled();
 });

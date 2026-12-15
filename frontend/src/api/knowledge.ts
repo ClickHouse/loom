@@ -310,7 +310,6 @@ export interface DocumentAnchors {
   automatic?: { allowed: boolean; off_by?: string; excluded_by?: string } | null;
 }
 
-/** A namespace's rules for its documents' anchors (`namespace.get`'s `document_rules`). */
 /** A prefix under which only a person changes a document; "" covers every document. */
 export interface ProtectedPrefix {
   prefix: string;
@@ -320,7 +319,8 @@ export interface ProtectedPrefix {
 
 export type DocumentReview = "off" | "agent_drafts";
 
-/** Mirrors `server/knowledge/api/models_anchors.py::DocumentRulesOut`. */
+/** A place's rules for its documents (`namespace.get`'s `document_rules`); mirrors
+ *  `server/knowledge/api/models_anchors.py::DocumentRulesOut`. */
 export interface DocumentRulesOut {
   namespace: string;
   /** The repository id its documents describe when they name none; "" for none. */

@@ -155,7 +155,10 @@ export function DocumentRulesDialog({
     invalidateSharedCollections();
     if (!mounted.current) return r;
     setRules(r.rules);
-    setNotes(new Map(r.children_without.map((ns) => [ns, docsText("ui.review.lacks")])));
+    // A child is marked as lacking only the rules Apply adds: the server also names one
+    // whose automatic anchors or repository differ, which Apply leaves as they are.
+    if (patch.protected_prefixes !== undefined || patch.document_review !== undefined)
+      setNotes(new Map(r.children_without.map((ns) => [ns, docsText("ui.review.lacks")])));
     toast(docsText("ui.review.saved"), "ok");
     return r;
   };

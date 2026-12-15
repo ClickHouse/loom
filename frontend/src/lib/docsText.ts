@@ -161,7 +161,7 @@ export const DOCS_TEXT = {
   // Settings: the namespace's document rules and the repository's Markdown form.
   "ui.settings.group": "Documents",
   "ui.settings.auto_anchors": "Automatic anchors",
-  "ui.settings.auto_anchors_hint": "Names written as code in this namespace's documents become anchors.",
+  "ui.settings.auto_anchors_hint": "Names written as code in documents here become anchors.",
   "ui.settings.document_repo": "Documents here describe repository",
   "ui.settings.none": "None",
   "ui.settings.exclusions": "The repository leaves these documents out of automatic anchors:",

@@ -124,8 +124,10 @@ async def test_unmarked_plan_preserves_ordinary_listing_and_skips_checked_leg(wo
 async def test_protected_keeps_the_copies_a_prefix_covers(world, monkeypatch):
     """A mirrored copy holds no protection of its own, but a protected prefix covers its
     address as it covers a document's: `protected` keeps the mirrored leg and has it keep
-    the copies a prefix of their namespace covers, which list as protected. A plain list
-    passes no rule. Fails when the filter skips the leg or keeps an uncovered copy."""
+    the copies a prefix of their namespace covers, which list as protected, and the
+    namespaces' own documents are read with the filter's term. A plain list passes no rule
+    and no term. Fails when the filter skips the leg, keeps an uncovered copy or lists
+    every own document."""
     state, _calls, row = world
     rfc = ProtectedPrefix("rfc/", "human:dana", datetime(2026, 12, 1))
     rules = {"team": ReviewRules(protected_prefixes=(rfc,))}
@@ -134,6 +136,7 @@ async def test_protected_keeps_the_copies_a_prefix_covers(world, monkeypatch):
     result = await app.handle_knowledge_list(
         KnowledgeListInput(org="acme", namespace="team", protected=True)
     )
+    assert "protected_by != ''" in documents.list_with_chunk_counts.await_args.kwargs["exclude"]({})
     covered = source_listing.collect.await_args.kwargs["covered"]
     assert covered("team", "rfc/001.md")
     assert not covered("team", "notes/a.md") and not covered("ops", "rfc/001.md")
@@ -142,3 +145,4 @@ async def test_protected_keeps_the_copies_a_prefix_covers(world, monkeypatch):
     ]
     await app.handle_knowledge_list(KnowledgeListInput(org="acme", namespace="team"))
     assert source_listing.collect.await_args.kwargs["covered"] is None
+    assert "protected_by" not in documents.list_with_chunk_counts.await_args.kwargs["exclude"]({})

@@ -1620,10 +1620,11 @@ prefix another admin set since the dialog opened stays.
   read from `namespace.get` as it opens; until that read answers, it offers no change.
   Its **Documents** section holds the same four controls as a namespace's. They apply to
   that collection only, and no weekly reminder covers it, which the dialog says. It lists
-  the collections inside it with their rules, marks those the last save named as lacking
-  a rule, and **Apply to child collections** adds its prefixes and Agent drafts to each
-  one the person administers, read just before, removing nothing they hold and listing
-  each result. Anyone who reads the collection opens it; only its admins change anything.
+  the collections inside it with their rules, marks those the last save of its prefixes
+  or Agent drafts named as lacking one, and **Apply to child collections** adds its
+  prefixes and Agent drafts to each one the person administers, read just before,
+  removing nothing they hold and listing each result. Anyone who reads the collection
+  opens it; only its admins change anything.
   **Protect every document…** in the same menu adds `""` to the prefixes it reads just
   before, naming the collections inside it, which it does not cover. In the tree, a lock
   marks a collection with a protected prefix and a pencil one with Agent drafts on.
