@@ -279,18 +279,21 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
 
 
 def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list[Path]:
-    """The files an `extends` entry can name, its backslashes read as `/`, in the order
-    TypeScript tries them: a path (`_names_a_file`), and the path with `.json` added when
-    it has no such ending; the directory `.` or `..` names, read as a package's
-    (`_in_directory`); or a package: the files the `exports` of the package `config` lies
-    in maps the entry to when it starts with that package's name (`_own_package`), then,
-    unless the entry holds a `:`, which TypeScript takes for a URL, a config under
-    node_modules: the files the package's `exports` maps the entry's subpath to when it
-    has one (`_exported`; without `ranged`, none under a `types@` key), else the path,
-    where a package's `package.json` can name its config in its `tsconfig` field
-    (`_package_config`) and map the entry to other files in `typesVersions`
-    (`_unexported`). TypeScript reads the first that exists. The `imports` map it reads
-    first for an entry that starts with `#` is not followed."""
+    """The files an `extends` entry can name, in the order TypeScript tries them; it reads
+    the first that exists. A backslash in the entry is a `/`.
+
+    1. A path (`_names_a_file`): the path, then with `.json` added unless it has that
+       ending.
+    2. `.` or `..`: the directory, read as a package's (`_in_directory`).
+    3. A package name: the files the `exports` of the package `config` lies in map the
+       entry to, when it starts with that package's name (`_own_package`); then, unless
+       the entry holds a `:`, which TypeScript takes for a URL, in each node_modules up
+       the tree, the files the package's `exports` map its subpath to when it has them
+       (`_exported`; without `ranged`, none under a `types@` key), else the path, with
+       the package's `tsconfig` field and `typesVersions` (`_unexported`).
+
+    The `imports` map TypeScript reads first for an entry that starts with `#` is not
+    followed."""
     spec = spec.replace("\\", "/")
     if _names_a_file(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
@@ -313,7 +316,7 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
         if exports not in (None, False, ""):  # TypeScript resolves through it alone
             candidates += _exported(package, subpath, exports, ranged)
             continue
-        candidates += _unexported(package, subpath, manifest, ranged)
+        candidates += _unexported(package, subpath, manifest, ranged, folder=spec.endswith("/"))
     return candidates
 
 
@@ -339,14 +342,18 @@ def _own_package(config: Path, spec: str) -> tuple[Path, str] | None:
     return (scope, "/".join(parts[len(own) :])) if parts[: len(own)] == own else None
 
 
-def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: bool) -> list[Path]:
+def _unexported(
+    package: Path, subpath: str, manifest: dict[str, Any], ranged: bool, *, folder: bool
+) -> list[Path]:
     """The configs TypeScript tries for an `extends` entry of a package whose `exports`
     is missing, null, false or empty, in its order: the files the package's `typesVersions`
     maps the subpath to (`_versioned`), then the path, `..` resolved by name as TypeScript
-    does (`_as_file`), then the directory the path names, with the `tsconfig` field of its
-    own `package.json` (`_in_directory`). A subpath reads a `package.json` of its own,
-    instead of the package's and with no subpath mapped, only when the package's manifest
-    holds no `exports` field at all. A `typesVersions` key that matches ends the list."""
+    does, as a file (`_as_file`), or the file `.json` in it for an entry that ends in `/`
+    (`folder`), whose separator TypeScript keeps, then the directory the path names, with
+    the `tsconfig` field of its own `package.json` (`_in_directory`). A subpath reads a
+    `package.json` of its own, instead of the package's and with no subpath mapped, only
+    when the package's manifest holds no `exports` field at all. A `typesVersions` key
+    that matches ends the list."""
     base = Path(os.path.normpath(package / subpath)) if subpath else package
     own = not subpath or ("exports" not in manifest and os.path.isfile(base / "package.json"))
     candidates: list[Path] = []
@@ -355,7 +362,7 @@ def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: b
         if final:
             return mapped
         candidates += mapped
-    candidates += _as_file(base)
+    candidates += [base / ".json"] if folder else _as_file(base)
     return candidates + _in_directory(base, _manifest(base) if own else manifest, ranged, own)
 
 
@@ -473,7 +480,8 @@ def _substituted(
     other, the root included, as a file (`_as_file`), then the directory it names with the
     map of `root` (`_in_directory`), and the `tsconfig` field of `root` only in the
     package's own directory, which a target ending in `/` never names, as TypeScript keeps
-    the separator."""
+    the separator. A backslash in `target` is a `/`, as TypeScript joins it to a path."""
+    target = target.replace("\\", "/")
     path = Path(os.path.normpath(directory / target))
     files = [path] if pattern.endswith(_EXTENSIONS) else []
     folder = target.endswith("/")
@@ -534,6 +542,7 @@ def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> lis
         return []
     configs = []
     for target in _targets(entry, ranged):
+        target = target.replace("\\", "/")  # as TypeScript joins it to the package's path
         takes_rest = not rest or target.endswith("/")
         if not takes_rest or _UNEXPORTABLE.intersection(target.split("/")[1:]):
             continue
@@ -580,6 +589,7 @@ def _package_config(package: Path) -> tuple[Path, list[Path]] | None:
     field = _manifest(package).get("tsconfig")
     if not isinstance(field, str) or not field:
         return None
+    field = field.replace("\\", "/")
     path = Path(os.path.normpath(package / field))
     as_file = [] if field.endswith("/") or path == path.parent else _as_file(path)
     return path, [*as_file, path / "tsconfig.json"]
@@ -626,9 +636,18 @@ def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None)
     extends = data.get("extends") or []
     for spec in [extends] if isinstance(extends, str) else extends:
         base = _extended_config(config, spec) if isinstance(spec, str) else None
-        if base is None or not _files_stay_in(base, directory, seen):
+        if base is None or not _files_stay_in(_followed(spec, base), directory, seen):
             return False
     return True
+
+
+def _followed(spec: str, path: Path) -> Path:
+    """Where TypeScript reads the config it found at `path` for an `extends` entry, and
+    resolves that config's own entries from: its real path when the entry is a package
+    name, as TypeScript resolves a module through its links, else `path`."""
+    spec = spec.replace("\\", "/")
+    by_name = not _names_a_file(spec) and spec not in (".", "..")
+    return Path(os.path.realpath(path)) if by_name else path
 
 
 def scope_specificity(project: str) -> int:
@@ -850,9 +869,9 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
     entry can name count up to the one TypeScript reads, the first that exists
     (`_extends_candidates`, `_extended_config`), whether the checkout holds them or not: a
     window that adds one before it, or changes or deletes it, changes the config. The one
-    it reads is followed in turn. When none exists, or the one read is unknown, each counts
-    and each that exists is followed. A config outside the checkout, or one that cannot be
-    read, adds nothing."""
+    it reads is followed in turn, where TypeScript reads it (`_followed`). When none
+    exists, or the one read is unknown, each counts and each that exists is followed. A
+    config outside the checkout, or one that cannot be read, adds nothing."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -895,7 +914,7 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> set[str]:
                 found |= _reported_names(path, checkout, root)
             for manifest in _manifests_read(config, spec):
                 found |= _reported_names(manifest, checkout, root)
-            todo += [path for path in candidates if os.path.isfile(path)]
+            todo += [_followed(spec, path) for path in candidates if os.path.isfile(path)]
     return found
 
 
@@ -968,9 +987,11 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
                 todo.append(target / current.relative_to(link))
                 break
     # Not `Path.resolve`: before Python 3.13 it raises on a link loop, a name TypeScript
-    # passes over for the next (`_extended_config`).
-    if (resolved := Path(os.path.realpath(path))).is_relative_to(root):
-        names.add(resolved.relative_to(root).as_posix())
+    # passes over for the next (`_extended_config`). A NUL in the name, which no file
+    # holds, raises here too.
+    with contextlib.suppress(ValueError):
+        if (resolved := Path(os.path.realpath(path))).is_relative_to(root):
+            names.add(resolved.relative_to(root).as_posix())
     return names
 
 

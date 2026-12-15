@@ -1400,26 +1400,44 @@ def test_a_package_subpath_with_dot_dot_is_resolved_by_name_not_through_the_link
 
 
 @pytest.mark.parametrize(
-    ("exports", "read", "unread"),
+    ("name", "exports", "read", "unread"),
     [
-        ({"./base.json": "./base.json"}, "packages/config/base.json", "node_modules/@org/config"),
-        ({"./other.json": "./other.json"}, "node_modules/@org/config/base.json", "packages/config"),
+        (
+            "@org/config",
+            {"./base.json": "./base.json"},
+            "packages/config",
+            "node_modules/@org/config",
+        ),
+        (
+            "@org/config",
+            {"./other.json": "./b.json"},
+            "node_modules/@org/config",
+            "packages/config",
+        ),
+        # TypeScript compares the name's segments, a last empty one dropped
+        (
+            "@org/config/",
+            {"./base.json": "./base.json"},
+            "packages/config",
+            "node_modules/@org/config",
+        ),
     ],
-    ids=["own-exports", "own-exports-map-nothing"],
+    ids=["own-exports", "own-exports-map-nothing", "name-ending-in-a-slash"],
 )
 def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_exports_first(
-    tmp_path: Path, exports: dict[str, str], read: str, unread: str
+    tmp_path: Path, name: str, exports: dict[str, str], read: str, unread: str
 ) -> None:
     """TypeScript 5.9.3 (`tsc --showConfig`) resolves an `extends` entry that starts with
     the name of the package its config lies in through that package's own `exports`,
     which needs no link under node_modules (a pnpm workspace has none), and looks under
     node_modules only when they map it to nothing. A window that edits only the config it
     reads rebuilds every member, and one that edits the other rebuilds none."""
+    read, unread = f"{read}/base.json", f"{unread}/base.json"
     _write(tmp_path, ".gitignore", "node_modules/\n")
     _write(
         tmp_path, "packages/config/tsconfig.json", json.dumps({"extends": "@org/config/base.json"})
     )
-    own = {"name": "@org/config", "exports": exports}
+    own = {"name": name, "exports": exports}
     _write(tmp_path, "packages/config/package.json", json.dumps(own))
     _write(tmp_path, "packages/config/base.json", "{}")
     _write(tmp_path, "node_modules/@org/config/package.json", json.dumps({"name": "@org/config"}))
@@ -1430,8 +1448,126 @@ def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_expor
     assert _MOD._extended_config(config, "@org/config/base.json") == tmp_path / read
     extended = frozenset(_MOD.extended_configs(tmp_path))
     projects = ["apps/web", "apps/admin"]
-    for name, rebuilt in ((read, projects), (f"{unread}/base.json", [])):
-        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+    for changed, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [changed], extended) == rebuilt, changed
+
+
+def test_the_manifests_an_extends_entry_reads_are_the_ones_typescript_reads(
+    tmp_path: Path,
+) -> None:
+    """The `package.json` files that count for an entry follow it as TypeScript reads it:
+    the directory's for `.` and `..`, the own package's for an entry with its name, a
+    backslash read as `/`, and none under node_modules for an entry with a `:`."""
+    _write(tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config"}))
+    for package in ("@org/config", "cfg:base"):
+        _write(tmp_path, f"packages/config/node_modules/{package}/package.json", "{}")
+    config = tmp_path / "packages/config/tsconfig.json"
+    own = tmp_path / "packages/config/package.json"
+    linked = tmp_path / "packages/config/node_modules/@org/config/package.json"
+    assert _MOD._manifests_read(config, ".") == [own]
+    assert _MOD._manifests_read(config, "..") == []
+    assert _MOD._manifests_read(config, "@org\\config\\base.json") == [own, linked]
+    assert _MOD._manifests_read(config, "cfg:base") == []
+    assert _MOD._manifests_read(config, ".\\base.json") == []
+
+
+def test_a_config_found_through_a_link_extends_from_where_the_link_points(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads a config it finds by package name at its
+    real path, and resolves that config's own `extends` from there: a linked config
+    package's `../shared/base.json` is the checkout's `packages/shared/base.json`, and a
+    window that edits only it rebuilds every member."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/tsconfig/app.json"}))
+    _write(tmp_path, "packages/tsconfig/package.json", json.dumps({"name": "@org/tsconfig"}))
+    _write(tmp_path, "packages/tsconfig/app.json", json.dumps({"extends": "../shared/base.json"}))
+    _write(tmp_path, "packages/shared/base.json", "{}")
+    (tmp_path / "apps/web/node_modules/@org").mkdir(parents=True)
+    (tmp_path / "apps/web/node_modules/@org/tsconfig").symlink_to("../../../../packages/tsconfig")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    assert "packages/shared/base.json" in extended
+    projects = ["apps/web", "apps/admin"]
+    assert select_projects_for_delta(projects, ["packages/shared/base.json"], extended) == projects
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifest", "read"),
+    [
+        (
+            "@org/config/base.json",
+            {"exports": {"./base.json": "./sub\\base.json"}},
+            "sub/base.json",
+        ),
+        ("@org/config", {"tsconfig": ".\\sub\\base.json"}, "sub/base.json"),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"base.json": [".\\sub\\base.json"]}}},
+            "sub/base.json",
+        ),
+        # a `..` the backslashes hide is still one TypeScript rejects
+        ("@org/config/base.json", {"exports": {"./base.json": "./x\\..\\base.json"}}, None),
+    ],
+    ids=["exports-target", "tsconfig-field", "types-versions-target", "exports-dot-dot"],
+)
+def test_a_backslash_in_a_package_s_config_field_is_a_slash(
+    tmp_path: Path, spec: str, manifest: dict[str, Any], read: str | None
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) joins an `exports` target, a `tsconfig` field
+    and a `typesVersions` target to the package's path with its backslashes read as `/`."""
+    _versioned_package(tmp_path, spec, manifest)
+    for name in ("sub/base.json", "base.json", "tsconfig.json"):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    got = _MOD._extended_config(tmp_path / "apps/web/tsconfig.json", spec)
+    assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
+
+
+@pytest.mark.parametrize(
+    ("spec", "read", "unread"),
+    [
+        ("@org/config/", "node_modules/@org/config/.json", "node_modules/@org/config.json"),
+        (
+            "@org/config/sub/",
+            "node_modules/@org/config/sub/.json",
+            "node_modules/@org/config/sub.json",
+        ),
+    ],
+    ids=["package", "subpath"],
+)
+def test_a_package_entry_that_ends_in_a_slash_tries_the_file_dot_json_in_it(
+    tmp_path: Path, spec: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) keeps the `/` that ends a package entry, so
+    the file it tries first is `.json` in the directory, not the name with `.json`
+    added."""
+    _versioned_package(tmp_path, spec, {})
+    for name in (read, unread):
+        _write(tmp_path, name, "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD._extended_config(tmp_path / "apps/web/tsconfig.json", spec) == tmp_path / read
+
+
+def test_an_extends_entry_with_a_nul_fails_only_its_own_project(tmp_path: Path) -> None:
+    """No file has a NUL in its name, and TypeScript 5.9.3 fails the one project whose
+    config extends such an entry: the check of a window that edits a source file answers
+    for the rest of the checkout."""
+    _write(tmp_path, "fixtures/tsconfig.fixture.json", json.dumps({"extends": "./a\0b.json"}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path) == {"fixtures/a\0b.json"}
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"src/a.ts\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 1, out.stderr
 
 
 def test_an_extends_entry_with_a_colon_names_no_package(tmp_path: Path) -> None:
