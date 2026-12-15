@@ -114,10 +114,12 @@ return. A mirrored response waits for every contributing record's durable mark
 and readback before returning content. Invalid envelopes or an unconfirmed store
 produce `SessionProtectionUnavailable` and protect all known handles. A body or
 frame that is not UTF-8, a body that starts with a byte order mark and one whose
-arrays and objects nest more than 512 deep are invalid; a number of any length is
-read. A local monotonic latch suppresses concurrent automatic calls while
-persistence is pending; it never substitutes for durable acknowledgement before
-content returns.
+arrays and objects nest more than 512 deep are invalid. The depth is counted in
+the parsed answer, where a key written twice holds its last value. An escape for
+half of a surrogate pair is read as that half, and a number of any length is read
+as a JavaScript number: an integer past the double range is `Infinity`. A local
+monotonic latch suppresses concurrent automatic calls while persistence is
+pending; it never substitutes for durable acknowledgement before content returns.
 
 Bound event streams observe complete SSE frames before exposing their original
 bytes. Readers, body methods and clones share that guarded body; a marked frame

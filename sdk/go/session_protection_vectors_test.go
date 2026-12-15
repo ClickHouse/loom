@@ -71,13 +71,19 @@ func (v protectionVector) body(t *testing.T) []byte {
 	return joined
 }
 
-// bodyOutcome hands the vector's body to observe, the function every route hands its
-// answer to, on a client bound to a clean store.
+// bodyOutcome is the outcome of the vector's body.
 func (v protectionVector) bodyOutcome(t *testing.T) string {
+	t.Helper()
+	return observedOutcome(t, v.body(t))
+}
+
+// observedOutcome hands the bytes of one answer to observe, the function every route
+// hands its answer to, on a client bound to a clean store.
+func observedOutcome(t *testing.T, raw []byte) string {
 	t.Helper()
 	store := cleanStore()
 	transport := &clientTransport{protection: &sessionProtection{store: store}}
-	err := transport.observe("vectors", v.body(t), nil, http.StatusOK)
+	err := transport.observe("vectors", raw, nil, http.StatusOK)
 	state, _, marks := store.snapshot()
 	switch {
 	case err == nil && marks == 0 && state == SessionClean:

@@ -434,7 +434,9 @@ class Transport:
                     else decode_answer(response.content)
                 )
             except (ValueError, RecursionError):
-                refuse_response(self.session_protection)
+                # The parser's error holds the body, so the refusal is raised after this
+                # clause and carries no cause.
+                decoded = None
             if not isinstance(decoded, dict):
                 refuse_response(self.session_protection)
             observe_response(decoded, self.session_protection)

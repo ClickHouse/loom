@@ -190,9 +190,12 @@ function markedEnvelope(value: unknown): boolean {
       for (const block of item.content) {
         if (!object(block) || block.type !== "text" || typeof block.text !== "string") continue;
         if (block.text.length > textBytes) throw new SessionProtectionUnavailable();
-        textBytes -= new TextEncoder().encode(block.text).byteLength;
+        // The block is parsed from the bytes that were counted: half of a surrogate pair is
+        // U+FFFD in both, so an escape in the block's own text cannot complete it.
+        const bytes = new TextEncoder().encode(block.text);
+        textBytes -= bytes.byteLength;
         if (textBytes < 0) throw new SessionProtectionUnavailable();
-        const text = unpadded(block.text);
+        const text = unpadded(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes));
         if (text.startsWith("{")) pending.push(parseAnswer(text));
       }
     }

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "minitest/mock"
 require_relative "test_helper"
 
 # A client with a session protection store: the declaration header, answers checked
@@ -639,6 +640,7 @@ class SessionProtectionTest < LoomTest
     '["\ud800\u0041"]' => "\ufffdA",
     '["\ud800 abcdef"]' => "\ufffd abcdef",
     '["\ud83d\ud83d\ude00"]' => "\ufffd\u{1F600}",
+    "[\"\u00e9\\ud800\"]" => "\u00e9\ufffd",
     '["\\\\ud800"]' => '\ud800'
   }.freeze
 
@@ -649,6 +651,56 @@ class SessionProtectionTest < LoomTest
         assert_equal [held], Loom::SessionProtection.decode_answer(tagged), "#{text} tagged #{tagged.encoding}"
       end
     end
+  end
+
+  # The call's error and the store, for a client with a store that is answered +body+.
+  def answered(body)
+    store = Store.new
+    @server.respond(200, body, { "Content-Type" => "application/json" })
+    [raised { client(session_protection: store).memory.get(memory_key: "k") }, store]
+  end
+
+  def test_objects_nested_512_deep_are_read_and_513_withheld
+    objects = ->(levels) { "#{'{"a":' * (levels - 1)}{}#{'}' * (levels - 1)}" }
+
+    assert_instance_of Hash, Loom::SessionProtection.decode_answer(objects.call(512))
+    assert_raises(JSON::NestingError) { Loom::SessionProtection.decode_answer(objects.call(513)) }
+
+    error, store = answered(objects.call(512))
+
+    assert_nil error
+    assert_equal [0, 0], [store.reads, store.marks]
+
+    error, store = answered(objects.call(513))
+
+    assert_withheld(error)
+    assert_equal [:protected, 1], [store.state, store.marks]
+  end
+
+  # The depth is counted while the answer is parsed, so every value of a key written
+  # twice counts: a first value nested past the bound withholds the answer.
+  def test_a_key_written_twice_is_withheld_for_a_first_value_nested_past_the_bound
+    error, store = answered("{\"a\":#{'[' * 512}#{']' * 512},\"a\":0}")
+
+    assert_withheld(error)
+    assert_equal [:protected, 1], [store.state, store.marks]
+  end
+
+  # An application's bundle may hold a parser that skips a leading byte order mark. The
+  # client checks for the mark itself, so the answer is withheld whatever the parser reads.
+  def test_a_body_led_by_a_byte_order_mark_is_withheld_whatever_the_parser_reads
+    mark = "\xEF\xBB\xBF".b
+    parse = JSON.method(:parse)
+    lenient = lambda do |text, **options|
+      parse.call(text.b.delete_prefix(mark).force_encoding(Encoding::UTF_8), **options)
+    end
+
+    assert_equal({ "found" => false }, lenient.call("#{mark}{\"found\": false}".b))
+
+    error, store = JSON.stub(:parse, lenient) { answered("#{mark}{\"found\": false}".b) }
+
+    assert_withheld(error)
+    assert_equal [:protected, 1], [store.state, store.marks]
   end
 
   def test_an_answer_with_half_of_a_surrogate_pair_is_returned_with_or_without_a_store

@@ -116,9 +116,11 @@ releasing its original bytes, including through raw buffered requests. Pending f
 are limited to 4 MiB; malformed or interrupted observations protect the family and
 withhold unconfirmed bytes. A body or frame that is not UTF-8, a body that starts with
 a byte order mark and one whose arrays and objects nest more than 512 deep are
-malformed; a number of any length is read. Bound assistant streams request identity
-encoding and refuse compressed responses before output. Unbound streams keep their
-existing behavior.
+malformed. The depth is counted in the decoded answer, where a key written twice holds
+its last value. An escape for half of a surrogate pair is read as that half, and a
+number of any length is read: an integer past the interpreter's digit limit is returned
+as a float infinity. Bound assistant streams request identity encoding and refuse
+compressed responses before output. Unbound streams keep their existing behavior.
 
 A marked response durably protects every known family before returning. A failed durable mark
 withholds the response. `with family.automatic():` classifies an application's callback;

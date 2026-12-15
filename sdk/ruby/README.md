@@ -143,7 +143,9 @@ With a store, the client reads every answer before it returns it:
 The two classes are not `Loom::Error` and carry no text of an answer.
 
 With or without a store, the client reads an answer whose arrays and objects nest up to
-512 deep, and reads an escape for half of a surrogate pair as U+FFFD.
+512 deep, and reads an escape for half of a surrogate pair as U+FFFD. The depth is
+bounded while the answer is parsed, so every value of a key written twice counts. A
+number of any length is read, and an integer keeps every digit.
 
 ## Calls
 

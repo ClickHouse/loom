@@ -51,9 +51,11 @@ class _Frames:
             if text == "[DONE]":
                 return
             value = decode_answer(text)
-            if not isinstance(value, dict):
-                self.refuse()
         except (ValueError, UnicodeError, RecursionError):
+            # The parser's error holds the frame, so the refusal is raised after this
+            # clause and carries no cause.
+            value = None
+        if not isinstance(value, dict):
             self.refuse()
         with observation_scope(self.roots):
             observe_response(value, None)
