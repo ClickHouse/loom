@@ -307,13 +307,14 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tupl
     2. `.` or `..`: the directory, read as a package's (`_in_directory`).
     3. A package name: the files the `imports` of the package `config` lies in map an
        entry that starts with `#` to (`_imported`), then the files that package's
-       `exports` map the entry to, when it starts with its name (`_own_package`); then,
-       unless the entry holds a `:`, which TypeScript takes for a URL, in each
-       node_modules up the tree, the files the package's `exports` map its subpath to
-       when it has them (`_exported`; without `ranged`, none under a `types@` key), else
-       the path, with the package's `tsconfig` field and `typesVersions`
-       (`_unexported`). TypeScript reads one it finds under node_modules at its real path
-       (`_read_at`).
+       `exports` map the entry to, when it starts with its name (`_own_package`), in two
+       passes: the `.json` file beside each `.js`, `.ts` or `.d.ts` target, then every
+       target (`_exported`); then, unless the entry holds a `:`, which TypeScript takes
+       for a URL, in each node_modules up the tree, the files the package's `exports` map
+       its subpath to when it has them (`_exported`; without `ranged`, none under a
+       `types@` key), else the path, with the package's `tsconfig` field and
+       `typesVersions` (`_unexported`). TypeScript reads one it finds under node_modules
+       at its real path (`_read_at`).
 
     A bare `imports` target, which TypeScript resolves as a module, is not followed
     (`_unfollowed`)."""
@@ -330,6 +331,11 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> tupl
     if own := _own_package(config, spec):
         exports = _manifest(own[0]).get("exports")
         if exports not in (None, False, ""):
+            # TypeScript resolves a self-reference twice, by the TypeScript and declaration
+            # extensions first, which a config lookup asks for none of, yet that pass reads
+            # the `.json` file beside a `.js`, `.ts` or `.d.ts` target
+            # (`loadModuleFromSelfNameReference`, `tryAddingExtensions`).
+            candidates += _exported(*own, exports, ranged, json_targets=False)
             candidates += _exported(*own, exports, ranged)
     in_place = len(candidates)
     if ":" in spec:
@@ -580,18 +586,21 @@ def _manifest(package: Path) -> dict[str, Any]:
         return {}
 
 
-def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> list[Path]:
+def _exported(
+    package: Path, subpath: str, exports: object, ranged: bool, *, json_targets: bool = True
+) -> list[Path]:
     """The configs the `exports` of the package in `package` maps `subpath` to
-    (`_looked_up`), by the key `./` and the subpath, or `.` for none; a target, or the
-    conditions of the package's root, stands for an object that maps `.` to it."""
+    (`_looked_up`, with `json_targets`), by the key `./` and the subpath, or `.` for none;
+    a target, or the conditions of the package's root, stands for an object that maps `.`
+    to it."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
         exports = {".": exports}
-    return _looked_up(package, key, exports, ranged)[0]
+    return _looked_up(package, key, exports, ranged, json_targets=json_targets)[0]
 
 
 def _looked_up(
-    package: Path, key: str, table: dict[str, Any], ranged: bool
+    package: Path, key: str, table: dict[str, Any], ranged: bool, *, json_targets: bool = True
 ) -> tuple[list[Path], list[str]]:
     """The configs the `exports` or `imports` object `table` of the package in `package`
     maps `key` to, in the order TypeScript tries them (`_targets`): a JSON target itself,
@@ -603,7 +612,9 @@ def _looked_up(
     none; then the pattern or folder key with the longest part before the star, or the
     longest folder key, a pattern before a folder key of that length (`_key_order`).
     Then the targets that start with no `./`, as written, which only an `imports` field
-    can resolve (`_imported`)."""
+    can resolve (`_imported`). Without `json_targets`, as in the first pass of a lookup
+    through the package's own `exports` (`_extends_candidates`), a JSON target names
+    none."""
     exact = key in table and "*" not in key and not key.endswith("/")
     entry, star, rest = table.get(key) if exact else None, None, ""
     expanding = sorted(
@@ -631,7 +642,7 @@ def _looked_up(
         if _UNEXPORTABLE.intersection([*target.split("/")[1:], *filled]):
             continue
         target = target + rest if star is None else target.replace("*", star)
-        if target.endswith(".json"):
+        if json_targets and target.endswith(".json"):
             configs.append(target)
         elif ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
             configs.append(target.removesuffix(ending) + ".json")

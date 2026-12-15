@@ -1492,6 +1492,48 @@ def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_expor
         assert select_projects_for_delta(projects, [changed], extended) == rebuilt, changed
 
 
+@pytest.mark.parametrize(
+    ("where", "fallback", "read", "unread"),
+    [
+        ("app", "./two.js", "two.json", "one.json"),
+        ("app", "./two.d.ts", "two.json", "one.json"),
+        ("app", {"default": "./two.ts"}, "two.json", "one.json"),
+        # no `.json` file stands beside a `.mjs` one
+        ("app", "./two.mjs", "one.json", "two.json"),
+        # a lookup under node_modules makes one pass
+        ("node_modules/app", "./two.js", "one.json", "two.json"),
+    ],
+    ids=["js", "d-ts", "condition", "mjs", "node-modules"],
+)
+def test_an_entry_its_own_package_exports_reads_the_json_beside_a_js_ts_or_d_ts_target_first(
+    tmp_path: Path, where: str, fallback: object, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves an entry through its own package's
+    `exports` in two passes: the first tries only the `.json` file beside each `.js`, `.ts`
+    or `.d.ts` target, the second every target in order. With `["./one.json", "./two.js"]`
+    and both files present it reads `two.json` and never looks for `one.json`, where a
+    lookup under node_modules reads `one.json`. A window that edits only the config it
+    reads rebuilds every member, and one that edits only the other rebuilds none."""
+    read, unread = f"{where}/{read}", f"{where}/{unread}"
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "package.json", json.dumps({"name": "root"}))
+    manifest = {"name": "app", "exports": {"./cfg": ["./one.json", fallback]}}
+    _write(tmp_path, f"{where}/package.json", json.dumps(manifest))
+    for name in (read, unread):
+        _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
+    project = "app/tsconfig.json" if where == "app" else "tsconfig.json"
+    _write(tmp_path, project, json.dumps({"extends": "app/cfg"}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD._extended_config(tmp_path / project, "app/cfg") == tmp_path / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for changed, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [changed], extended) == rebuilt, changed
+        out = _run("has-config", tmp_path, changed)
+        assert out.returncode == (0 if rebuilt else 1), (changed, out.stderr)
+
+
 def test_the_manifests_an_extends_entry_reads_are_the_ones_typescript_reads(
     tmp_path: Path,
 ) -> None:
