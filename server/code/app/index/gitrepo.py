@@ -1035,10 +1035,11 @@ async def missing_commits(
 
 async def not_contained(git_dir: str, shas: Iterable[str], tip: str) -> set[str]:
     """The commits of `shas` that `tip` does not contain (it contains itself and its
-    ancestors): one `cat-file --batch-check`, then one `rev-list` past `tip` from those
-    the clone holds as commits. One the clone does not hold as a commit counts as not
-    contained, since the clone cannot show that `tip` holds it; a value that is no sha is
-    left out. `tip` is an object id the clone holds (GitError otherwise)."""
+    ancestors): one `cat-file --batch-check` of their types, then the ancestry check of
+    those the clone holds as commits (`commits_outside`). One the clone does not hold as a
+    commit counts as not contained, since the clone cannot show that `tip` holds it; a
+    value that is no sha is left out. `tip` is an object id the clone holds (GitError
+    otherwise)."""
     tip = _object_id(tip)
     wanted = [
         x
@@ -1057,12 +1058,7 @@ async def not_contained(git_dir: str, shas: Iterable[str], tip: str) -> set[str]
     if len(kinds) != len(wanted):
         raise GitError(f"git cat-file --batch-check answered {len(kinds)} of {len(wanted)} names")
     held = [x for x, kind in zip(wanted, kinds, strict=True) if kind == "commit"]
-    beyond = set(wanted) - set(held)
-    if held:
-        payload = "".join([f"^{tip}\n", *(f"{x}\n" for x in held)]).encode()
-        reached = set((await _git(git_dir, "rev-list", "--stdin", stdin=payload)).split())
-        beyond |= reached.intersection(held)
-    return beyond
+    return (set(wanted) - set(held)) | await commits_outside(git_dir, tip, held)
 
 
 async def commits_outside(

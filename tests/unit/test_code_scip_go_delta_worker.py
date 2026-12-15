@@ -2053,6 +2053,33 @@ async def test_an_upload_s_window_the_bare_clone_cannot_read_stays_owed(
 
 
 @pytest.mark.asyncio
+async def test_an_upload_s_window_stays_owed_when_the_pass_stops_after_a_batch_moved_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The pass builds from an upload's watermark at `_B`, whose window's deletions it
+    retires after its build. While it builds, the next batch moves the watermark to `b2`,
+    then the build fails: the key already holds `_B`, so the next pass, which reads `b2`,
+    still retires `_B`'s window."""
+    b2 = "2" * 40
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B}
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
+    repo.paths_written_after.return_value = []
+
+    async def build_meets_a_batch(*_: Any) -> Unmasked:
+        await repo.set_state("org", "code-go", w.WATERMARK, b2, "batch-2")
+        raise RuntimeError("scip-go failed")
+
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", build_meets_a_batch)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    with pytest.raises(RuntimeError):
+        await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert state[w.WATERMARK] == b2 and json.loads(state[w.DELETED_SINCE]) == [_B]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("current", [True, False], ids=["current", "moves"])
 async def test_a_kept_window_the_bare_clone_cannot_read_stays_owed_and_a_read_one_ends(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, current: bool

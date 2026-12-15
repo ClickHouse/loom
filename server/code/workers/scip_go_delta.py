@@ -595,10 +595,16 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if (checkout := await _checkout_at(cfg, target, result)) is None:
         return False
     retry = await _known_retry(repo, cfg, checkout, retry)
-    # The windows whose deletions the pass retires after it built, just before it moves
-    # the watermark, so its first apply, which claims the tier's rows of the entry, comes
-    # after the build (`entry_lock.claim_tier_rows`).
+    # The windows whose deletions the pass retires after its builds, just before it moves
+    # the watermark, so its first build comes before its first apply, which claims the
+    # tier's rows of the entry (`entry_lock.claim_tier_rows`; a pass of more than one run
+    # holds them through its later runs' builds). The key holds an upload's commit first:
+    # a batch can move the watermark while the pass builds, and a pass that stops then
+    # still owes it.
     owing = sorted({*kept, batch_commit} - {""})
+    if set(owing) != set(kept):
+        await _keep_owed(repo, cfg, kept, owing)
+        kept = owing
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.

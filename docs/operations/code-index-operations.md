@@ -806,11 +806,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   package's `typesVersions` can map the entry to under any version range, and the entry's
   own path unless `*` maps it first), a package manifest or a lockfile converts the whole
   index of the project (of each selected member, under an umbrella root; of every member
-  when the changed config is an extended or a referenced one), since a `paths` alias or a
-  package's `exports` can retarget an import in a file that did not change. A window that
-  deletes a config a tsconfig still extends runs the indexer too, which cannot load that
-  tsconfig: one project's pass fails instead of moving the watermark past the change, and
-  under an umbrella root the member that extends it fails, so its files read stale.
+  when the changed config is an extended one, a referenced one or one a project is named
+  by), since a `paths` alias or a package's `exports` can retarget an import in a file
+  that did not change. A window that deletes a config a tsconfig still extends runs the
+  indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
+  the watermark past the change, and under an umbrella root the member that extends it
+  fails, so its files read stale.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit
@@ -1913,13 +1914,14 @@ compiler rows marked stale until its next batch applies. A native pass and a bat
 tier never write the entry's compiler rows at once in the process that runs the workers:
 from its first apply to the end of its run the pass holds them, so a batch waits for a
 later `code_scip_apply` pass, and while a batch applies and moves the watermark the pass's
-first apply waits for it. The pass builds, and a batch applies, while the other is not
-writing. A batch that publishes while a native pass builds keeps the watermark, so the
-next native pass runs every module again, and uploads that land more often than a full
-build takes keep the native tier building in full. Feed one entry's Go tier from one
-source to avoid all three: when a producer uploads it, name the entry's tiers in
-`scip_producer` and `scip_extra_producers` without `go`, since an entry that names none
-runs the Go tier for its `go.mod`.
+first apply waits for it. A batch applies while the pass builds, before its first apply; a
+Go pass of more than one run (a retry from an older base and the window) holds them
+through its later runs' builds. A batch that publishes while a native pass builds keeps
+the watermark, so the next native pass runs every module again, and uploads that land more
+often than a full build takes keep the native tier building in full. Feed one entry's Go
+tier from one source to avoid all three: when a producer uploads it, name the entry's
+tiers in `scip_producer` and `scip_extra_producers` without `go`, since an entry that
+names none runs the Go tier for its `go.mod`.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
 --tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.

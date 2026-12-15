@@ -52,7 +52,7 @@ from server.core.errors import caller_text
 from server.core.past_time import CLOCK_MARGIN_S, record_bound_ns
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
-from server.settings import settings
+from server.settings import WRITE_RECONNECTS_S, settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
 
@@ -770,20 +770,14 @@ def target_stamp() -> datetime:
     return naive_utc_now_seconds() - CLOCK_MARGIN
 
 
-# The reconnects between a statement's attempts: the `+ 60` the blob-age floor counts
-# (`Settings._check_blob_age_covers_a_write`), which reads no constant it could share.
-# not a setting: the reconnect allowance of the blob-age floor
-_RECONNECTS_S = 60
-
-
 def _landed_by(version: int, read_at: datetime) -> bool:
     """Whether every write that took `version` from ClickHouse's clock or past a row
     (`next_version`) has landed by `read_at`. The read that took it runs on to its
     deadline. The insert after it describes the table and sends the rows, each a ladder of
     every attempt the client makes (`ch_replica_bound_retries` more after the first, each
     after its pool wait and to its deadline), both again after a stale column cache, with
-    `_RECONNECTS_S` for the reconnects between attempts: the row insert the blob-age floor
-    counts. All of it on a clock up to the servers' margin behind
+    `WRITE_RECONNECTS_S` for the reconnects between attempts: the row insert the blob-age
+    floor counts. All of it on a clock up to the servers' margin behind
     (`past_time.CLOCK_MARGIN_S`). A ClickHouse class with no deadline bounds no write, and
     none has landed then."""
     read_s, write_s = settings.ch_timeout_read_s, settings.ch_timeout_write_s
@@ -791,7 +785,7 @@ def _landed_by(version: int, read_at: datetime) -> bool:
         return False
     pool_s = settings.ch_pool_wait_ms / 1000
     ladder_s = (1 + settings.ch_replica_bound_retries) * (read_s + pool_s + write_s + pool_s)
-    window_s = read_s + 2 * ladder_s + _RECONNECTS_S + CLOCK_MARGIN_S
+    window_s = read_s + 2 * ladder_s + WRITE_RECONNECTS_S + CLOCK_MARGIN_S
     return version <= record_bound_ns(read_at - timedelta(seconds=window_s))
 
 

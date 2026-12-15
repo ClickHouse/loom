@@ -85,9 +85,9 @@ server/code/app/index/scip_delta.py::_declaration_line_test::1                  
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
-server/code/app/index/scip_delta.py::_mirror_for::1                                    logged_only_nonanswer  # a compiler tier's revision check, a worker pass: with no mirror read a native check reads the rows by their age and a batch marks them
+server/code/app/index/scip_delta.py::_mirror_for::1                                    logged_only_nonanswer  # a compiler tier's revision check, a worker pass: with no mirror read the check marks each row of another commit
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
-server/code/app/index/scip_delta.py::_untied::1                                        logged_only_nonanswer  # a compiler tier's revision check, a worker pass: a failed mirror read leaves a native check's rows to their age and a batch marks them
+server/code/app/index/scip_delta.py::_untied::1                                        logged_only_nonanswer  # a compiler tier's revision check, a worker pass: a failed mirror read marks each row of another commit
 server/code/app/index/tier_lags.py::publish::1                                         write  # the tier_lags row a gauge reads; the ingest pass it follows is whole
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
