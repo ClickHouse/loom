@@ -54,6 +54,7 @@ from server.knowledge.app import (
     document_rules,
     drafts,
     hidden_reads,
+    legal_holds,
     links_read,
     list_living,
     marks_read,
@@ -83,6 +84,7 @@ from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
@@ -261,17 +263,26 @@ class _ListRenderer:
     facts: ListFacts = field(default_factory=ListFacts)
     living: Living | None = None
     stale_cursor: str | None = None  # the stale_since order's cursor past the page
+    # The held set of each namespace of the page the caller administers; None when the
+    # rows carry no hold fields.
+    held: Mapping[str, HeldSet] | None = None
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(
+        output = _list_output(
             self.selected(ordinary, mirrored),
             self.request,
             self.facts,
             self.living,
             self.stale_cursor,
         )
+        if self.held is not None:
+            for r in output.rows:
+                r.on_hold, r.hold_ids = legal_holds.document_hold_fields(
+                    self.held.get(r.namespace), r.source_uri, r.tags or ()
+                )
+        return output
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -349,7 +360,9 @@ async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutpu
     if input.delimiter is not None:
         from server.knowledge.app import list_directory
 
-        return await list_directory.list_directory(input)
+        listed = await list_directory.list_directory(input)
+        await legal_holds.fill_document_rows(input.org, listed.rows)
+        return listed
     checked = await checked_knowledge_list(input)
     source_publication.retain(checked.proofs)
     return checked.output
@@ -433,8 +446,13 @@ async def run_checked_list(
         merged = renderer.selected(ordinary, mirrored)
         if living:
             served = _servable(ordinary, merged, input.limit)
+            # The page's namespaces, and those of the ordinary page a lost mirror falls
+            # back to: one admin check and one held set each.
+            places = [r["namespace"] for r in (*merged, *ordinary[: input.limit])]
             renderer = replace(
-                renderer, living=await list_living.read_living(input.org, served, selection)
+                renderer,
+                living=await list_living.read_living(input.org, served, selection),
+                held=await legal_holds.admin_held_sets(input.org, places),
             )
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
@@ -982,6 +1000,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(output, row, drafts_task)
+        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+            await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         return output
     finally:
         _drop(marks_task)

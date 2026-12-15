@@ -279,6 +279,11 @@ def catalog(
 _COPY_RULE_PERSON = (
     "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
 )
+# It names no reading op: a read-only connection routes no admin op, so none would reach.
+_LEGAL_HOLD_PERSON = (
+    "only a namespace admin changes or releases a legal hold, on the Legal holds page or "
+    "with loom holds: tell the user"
+)
 # One text for both group edits: a maintainer makes them outside the chat.
 _REPO_GROUP_EDIT = (
     "a maintainer of every member edits repository groups on the Repositories page or "
@@ -298,6 +303,8 @@ _INSTEAD: dict[str, str] = {
     ),
     "memory.copy_rule.set": _COPY_RULE_PERSON,
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
+    "knowledge.legal_hold.update": _LEGAL_HOLD_PERSON,
+    "knowledge.legal_hold.release": _LEGAL_HOLD_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",

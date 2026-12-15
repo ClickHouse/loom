@@ -42,6 +42,7 @@ from server.knowledge.api.models_anchors import (
     ReplacedByOut,
     ReplacesOut,
 )
+from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -72,7 +73,7 @@ from server.memory.api.models_crud import CodeLink
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
-from server.operations.read_projection import ProjectedRow
+from server.operations.read_projection import ProjectedRow, project
 
 # ============================================================
 # Models
@@ -1149,7 +1150,8 @@ class KnowledgeGetOutput(BaseModel):
         if self.history_coverage is None:
             for name in _PAST_TIME_GET_FIELDS:
                 data.pop(name, None)
-        return data
+        # The hold fields ride only on an answer to a namespace admin.
+        return omit_none(data, ("on_hold", "hold_ids"))
 
     # False when no document matched; every other field except `source_uri` and
     # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
@@ -1282,6 +1284,12 @@ class KnowledgeGetOutput(BaseModel):
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+
+    # Legal holds, answered to a namespace admin only
+    # Whether a legal hold preserves the document: it can't be deleted or moved.
+    on_hold: bool | None = None
+    # The holds that preserve it ("H-7"), lowest first.
+    hold_ids: list[str] | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -1448,6 +1456,14 @@ class _KnowledgeListEntry(ProjectedRow):
     # The live document that replaces this one, as you may know of it; null when none
     # does.
     replaced_by: ReplacedByOut | None = None
+    # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
+    # only.
+    on_hold: bool | None = None
+    hold_ids: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return project(omit_none(handler(self), ("on_hold", "hold_ids")), self._projection)
 
 
 class DirectoryPrefix(BaseModel):
@@ -1713,7 +1729,9 @@ class KnowledgeBulkDeleteInput(BaseModel):
     that stamped an older version stored while the delete ran (for one with no document
     row, only those older than the orphan age; for one already deleted, only those up
     to its tombstone), 0 for one written again while the delete ran. A write that
-    stamped a later version keeps its own chunks.
+    stamped a later version keeps its own chunks. A document under legal hold refuses
+    the whole call (423 `LEGAL_HOLD`, `detail.held` naming every held address); nothing
+    is deleted.
     """
 
     org: str

@@ -21,6 +21,10 @@ export interface KnowledgeEntry {
   ingested_at: string;
   chunk_count: number;
   superseded: boolean;
+  /** Whether an active legal hold preserves the document, with the holds that do: answered
+   *  to a namespace admin alone. */
+  on_hold?: boolean;
+  hold_ids?: string[];
   /** True when the original uploaded file was preserved and is
    *  downloadable. False for plain-text uploads. */
   has_blob?: boolean;

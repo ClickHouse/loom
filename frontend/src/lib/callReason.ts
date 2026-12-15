@@ -40,6 +40,11 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.get": "viewer",
   "namespace.taxonomy": "viewer",
   "knowledge.list": "viewer",
+  // A legal hold's panel and its writes: namespace admins only.
+  "knowledge.legal_hold.get": "admin",
+  "knowledge.legal_hold.place": "admin",
+  "knowledge.legal_hold.update": "admin",
+  "knowledge.legal_hold.release": "admin",
   "facts.list": "viewer",
   "run.list": "viewer",
   "run.get": "viewer",

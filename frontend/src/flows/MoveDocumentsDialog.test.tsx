@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import type { KnowledgeMoveResult } from "../api";
+import { ApiError } from "../lib/errors";
 import { MoveDocumentsDialog, moveSummary, type MovePlace } from "./MoveDocumentsDialog";
 
 const api = vi.hoisted(() => ({ moveKnowledge: vi.fn() }));
@@ -235,6 +236,27 @@ describe("MoveDocumentsDialog", () => {
       expect.any(AbortSignal),
       expect.any(Function),
     );
+  });
+
+  it("keeps the words of a call refused under one document's claims, and drops what it moved", async () => {
+    const words =
+      "'B' was not moved; the call moved 1 of its 2 documents. A namespace admin has preserved this document.";
+    answers({
+      found: true,
+      results: [],
+      error: new ApiError({
+        status: 423,
+        code: "LEGAL_HOLD",
+        message: words,
+        detail: { namespace: "col-ingest", held: ["doc://b.md"], held_count: 1, moved: ["doc://a.md"] },
+      }),
+    });
+    dialog();
+    await pick("Engineering");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    // Move again sends only the refused one.
+    expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
   });
 
   it("hands on what each call moved as it lands", async () => {

@@ -165,6 +165,25 @@ ANSWER_NS_EQ = f"({NS_EQ} OR {MEMORY_NS_EQ})"
 # namespace list rewrites it to `IN` the same way.
 FROM_NS_EQ = "from_namespace = {ns:String}"
 COPY_RULE_NS_EQ = f"({NS_EQ} OR {FROM_NS_EQ})"
+# A lineage edge of a mined decision holds document text: its quotes, check flags and
+# section (loom.decision_sources).
+EDGE_TEXT = "(quotes != '[]' OR check_flags != '[]' OR section != '')"
+# An edge belongs to an erased namespace when its decision is there, or when it holds text
+# of the namespace's documents. EDGE_NS_EQ contains NS_EQ, so a namespace list rewrites it
+# to `IN` the same way.
+EDGE_NS_EQ = f"({NS_EQ} OR (doc_namespace = {{ns:String}} AND {EDGE_TEXT}))"
+USER_DOCS_SUBQ = (
+    "(SELECT namespace, source_uri FROM loom.documents "
+    "WHERE org = {org:String} AND user_id = {uid:String})"
+)
+# An edge holds a user's words when it quotes a document the user wrote. `doc_user_id`
+# finds it after the documents step deleted the user's documents; USER_DOCS_SUBQ reads
+# every version (no FINAL) while they exist, so a document the user wrote and another
+# writer replaced, or an edge written before `doc_user_id` was known, still counts.
+USER_DOC_EDGE_MATCH = (
+    f"(doc_user_id = {{uid:String}} OR (doc_namespace, source_uri) IN {USER_DOCS_SUBQ})"
+)
+USER_DOC_EDGES = f"({EDGE_TEXT} AND {USER_DOC_EDGE_MATCH})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of

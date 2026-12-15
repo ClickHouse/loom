@@ -33,7 +33,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceExcludeOutput,
 )
-from server.knowledge.app import source_retirements
+from server.knowledge.app import legal_holds, source_retirements
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
@@ -169,6 +169,9 @@ async def handle_knowledge_source_exclude(
             )
         after = exclusions.changed(before or (), copies.values(), remove)
         detail = _encoded(src, after)  # a list past a bound is refused before any write
+        # An excluded copy is deleted: one under legal hold refuses the call, which
+        # writes nothing.
+        await legal_holds.assert_not_held(src.org, src.namespace, list(copies), verb="delete")
         if listed.intersection(remove):
             # Before the list is written: a call that fails between the two writes is
             # sent again, and only a list that still holds the entries asks for the

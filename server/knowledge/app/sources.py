@@ -97,6 +97,7 @@ from server.knowledge.app import (
     copy_bounds,
     copy_freshness,
     document_rules,
+    legal_holds,
     source_access,
     source_probes,
     source_publication,
@@ -961,6 +962,7 @@ async def handle_knowledge_source_list(
             )
         )
     await _count_withheld(input.org, input.namespace, found, entries)
+    await legal_holds.fill_sources(input.org, input.namespace, entries)
     return KnowledgeSourceListOutput(
         accepts_sources=await _source_refusal(input.org, input.namespace) is None,
         sources=entries,
@@ -1055,6 +1057,7 @@ async def handle_knowledge_source_inspect(
                 output.permission_evidence = _permission_evidence(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
+            held = await legal_holds.fill_sources(src.org, src.namespace, [output])
             output.documents = [
                 KnowledgeSourceDocument(
                     source_uri=str(d.get("source_uri") or ""),
@@ -1066,6 +1069,10 @@ async def handle_knowledge_source_inspect(
                 )
                 for d in docs
             ]
+            for doc, d in zip(output.documents, docs, strict=True):
+                doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
+                    held, doc.source_uri, d.get("tags") or ()
+                )
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None

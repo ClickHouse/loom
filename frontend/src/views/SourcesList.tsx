@@ -72,6 +72,9 @@ import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
+import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import type { LegalHold } from "../api/legalHolds";
+import { holdLink, openHoldItems, placeHoldItems, useHoldFacts, usePlacement } from "../lib/legalHolds";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -91,6 +94,9 @@ const AddSourceToDestination = lazy(() =>
 );
 const CheckSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.CheckSourceDialog })),
+);
+const PlaceLegalHoldDialog = lazy(() =>
+  import("../flows/PlaceLegalHoldDialog").then((m) => ({ default: m.PlaceLegalHoldDialog })),
 );
 const SyncNowDialog = lazy(() => import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.SyncNowDialog })));
 const AcceptAbsentDialog = lazy(() =>
@@ -176,9 +182,26 @@ type Verb =
   | "edit-selection"
   | "edit-assignment"
   | "pause"
-  | "resume";
+  | "resume"
+  | "hold";
 
-function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
+function SourceRow({
+  s,
+  namespace,
+  items,
+  holdFacts,
+  onOpen,
+  onMenu,
+}: {
+  s: KnowledgeSource;
+  namespace: string;
+  items: RowMenuItem[];
+  /** The page's read of the namespace's holds, for the badge's tooltip. */
+  holdFacts: ReadonlyMap<string, LegalHold>;
+  onOpen: () => void;
+  /** The row's menu opens. */
+  onMenu?: () => void;
+}) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
   // its namespace, and a source worker's registration's to its owner and the place's
@@ -225,6 +248,11 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
+          {/* Answered to a namespace admin alone: a link to the hold that names it, opened
+              by keyboard from the row menu. */}
+          {s.on_hold && s.hold_ids?.length ? (
+            <LegalHoldBadge holdIds={s.hold_ids} namespace={namespace} facts={holdFacts} inRow />
+          ) : null}
           {assigned && (
             // Who syncs it, and the subject that assigned it, which alone edits, pauses and
             // retires it, here, from the API or from the CLI.
@@ -312,7 +340,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
         )}
       </div>
-      {items.length > 0 && <RowMenu name={s.name} items={items} />}
+      {items.length > 0 && <RowMenu name={s.name} items={items} onOpen={onMenu} />}
     </li>
   );
 }
@@ -390,6 +418,7 @@ function ScopedSourcesList({
   returned,
 }: SourcesListProps & { returned: string }) {
   const whoami = useStore((s) => s.whoami);
+  const navigate = useStore((s) => s.navigate);
   const subject = whoami?.subject;
   const canAdd = manageable || connectedManageable;
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -506,6 +535,13 @@ function ScopedSourcesList({
     platformAdmin: hasPlatformAdminClaim(whoami),
     closed,
   };
+  // Whether a namespace admin may place a legal hold here: read as a menu first opens.
+  const { placement, ask: askPlacement } = usePlacement({ org, namespace }, manageable);
+  // The facts behind the held sources' badges: one read of the namespace's holds.
+  const holdFacts = useHoldFacts(
+    org,
+    state.kind === "ready" && state.sources.some((s) => s.on_hold) ? [namespace] : [],
+  );
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
@@ -569,13 +605,20 @@ function ScopedSourcesList({
     // does not edit, and a mode or access a later build wrote is not served, so only Retire
     // remains.
     const served = s.credential_mode === "shared" && s.access === "namespace";
+    const opensHold = s.on_hold
+      ? openHoldItems(orderedHolds(s.hold_ids ?? []), (id) =>
+          navigate("admin:legal_holds", holdLink({ hold_id: id, namespace })),
+        )
+      : [];
     if (!connected) {
       if (!manageable) return [];
-      if (!served) return disable([retire]);
+      if (!served) return disable([...opensHold, retire]);
     }
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && served;
-    const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
+    // A hold names a source this build serves; its admin places it from here.
+    const hold = [...(served ? placeHoldItems(manageable, placement, act("hold")) : []), ...opensHold];
+    const items = closed ? [check, ...hold, retire] : [check, sync, ...(rotates ? [rotate] : []), ...hold, retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
     if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))
@@ -730,7 +773,15 @@ function ScopedSourcesList({
           aria-busy={reading || reloadingItems || undefined}
         >
           {state.sources.map((s) => (
-            <SourceRow key={s.name} s={s} items={menu(s)} onOpen={() => setDetails(s.name)} />
+            <SourceRow
+              key={s.name}
+              s={s}
+              namespace={namespace}
+              items={menu(s)}
+              holdFacts={holdFacts}
+              onOpen={() => setDetails(s.name)}
+              onMenu={askPlacement}
+            />
           ))}
         </ul>
       )}
@@ -773,6 +824,7 @@ function ScopedSourcesList({
             name={details}
             noun={place.noun}
             caller={caller}
+            holdFacts={holdFacts}
             // The row is read again for its count, and the page that lists the place's
             // documents is told: an exclusion retired a copy it may show.
             onChanged={() => {
@@ -860,6 +912,24 @@ function ScopedSourcesList({
               }}
               onUpdated={() => {
                 toast(`Updated ${acting.source.name}`, "ok");
+              }}
+            />
+          )}
+          {acting.verb === "hold" && (
+            <PlaceLegalHoldDialog
+              org={org}
+              namespace={namespace}
+              from={{ kind: "source", value: acting.source.name, title: acting.source.name }}
+              onClose={() => setActing(null)}
+              onPlaced={(placed) => {
+                setActing(null);
+                toast(`${acting.source.name} is on legal hold ${placed.hold_id}`, "ok", {
+                  action: {
+                    label: "Open the hold",
+                    run: () => navigate("admin:legal_holds", holdLink(placed)),
+                  },
+                });
+                reload();
               }}
             />
           )}

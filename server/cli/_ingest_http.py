@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from email.message import Message
 from typing import Any, Final
 
-from server.cli._client import error_line, renewed
+from server.cli._client import count_notes, error_line, renewed
 from server.cli._ingest_off_record import LedgerMark
 
 # not a setting: a 429 is refused before any work, so a resend is safe
@@ -114,6 +114,7 @@ def post_op(
         parsed = None
     if not isinstance(parsed, dict):
         return OpReply(status, {}, f"{op} answered {status} with no JSON object", 6)
+    count_notes(parsed)
     return OpReply(status, parsed, "", 0)
 
 
@@ -192,6 +193,7 @@ def post_turn(
         parsed = json.loads(raw_resp or b"{}")
     except ValueError:
         return 0, {}
+    count_notes(parsed)
     return 0, parsed if isinstance(parsed, dict) else {}
 
 

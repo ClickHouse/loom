@@ -56,6 +56,7 @@ import {
 import { readSuiteResults } from "../api/suiteResults";
 import { dayAt, dayBound } from "../components/DateRange";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
+import { holdLink } from "../lib/legalHolds";
 import { ingestClock } from "../lib/fileIngest";
 import { ApiError } from "../lib/errors";
 import { MAX_READ } from "../lib/folderUpload";
@@ -208,6 +209,56 @@ describe("AddDocumentDialog", () => {
     // One line, the committed write's, and no success toast beside it.
     expect(toastCommitted).toHaveBeenCalledTimes(1);
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("words a write a legal hold refused, or whose holds could not be read, and keeps the form", async () => {
+    vi.mocked(addKnowledge)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 423,
+          code: "LEGAL_HOLD",
+          message: "A namespace admin has preserved this document, so its source:* tags can't be changed now.",
+          detail: { held: ["kb://runbook"], held_count: 1 },
+        }),
+      )
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "HOLDS_UNREADABLE", message: "x" }));
+    const { dialog } = mount();
+    const user = await paste(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /^A namespace admin has preserved this document, so its source:\* tags can't be changed now\.$/,
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Loom couldn't check legal holds, so nothing was saved. Try again in a minute.",
+      ),
+    );
+    expect(within(dialog).getByLabelText("Content")).toHaveValue("Step 1: page the owner.");
+  });
+
+  it("a Replace a legal hold refused offers an admin the hold, and keeps the form until it is opened", async () => {
+    const message = "'Spec' is on legal hold H-7 (Matter 2026-14), so its source tags can't be removed.";
+    vi.mocked(ingestKnowledge).mockRejectedValueOnce(
+      new ApiError({
+        status: 423,
+        code: "LEGAL_HOLD",
+        message,
+        detail: { hold_ids: ["H-7"], held: ["kb://spec"], held_count: 1, namespace: "n" },
+      }),
+    );
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => undefined);
+    const { dialog, onOpenChange } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec" });
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const user = await pick("spec-v2.pdf");
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    expect(await within(dialog).findByText(message)).toBeInTheDocument();
+    expect(within(dialog).getByText("spec-v2.pdf")).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    await user.click(within(dialog).getByRole("button", { name: "Open the hold" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(navigate).toHaveBeenCalledWith("admin:legal_holds", holdLink({ hold_id: "H-7", namespace: "n" }));
+    navigate.mockRestore();
   });
 
   it("refuses a format no extractor reads before anything is sent", async () => {

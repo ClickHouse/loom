@@ -82,7 +82,7 @@ def _replaced(rows: list[dict[str, Any]], read: Mapping[str, MemoryRow] | None) 
     them changes its value, else None: a copy of a value the write ends on takes nothing
     from it. A row read without a hash is not compared."""
     row = (read or {}).get(str(rows[0]["memory_key"]))
-    if row is None or row.tombstoned_at is not None:
+    if row is None:
         return None
     sha = hash_text(row.content_sha256)
     newest = max(rows, key=lambda r: int(r["version"]))
@@ -108,8 +108,10 @@ def _kind(
         return "other"
     if hashes is None:
         return "other"
-    read = hashes.get((*key, int(replaced.version)))
-    return "copy" if read is not None and hashes.get((*key, version)) == read else "guarded"
+    read_hash = hashes.get((*key, int(replaced.version)))
+    if read_hash is not None and hashes.get((*key, version)) == read_hash:
+        return "copy"
+    return "guarded"
 
 
 async def _committed_above(
@@ -195,14 +197,14 @@ def _lift(
         lifted[(row["memory_key"], old)] = new
 
 
-async def lift_above_deletes(
+async def lift_before_insert(
     org: str,
     namespace: str,
     memory_rows: list[dict[str, Any]],
     embedding_rows: list[dict[str, Any]],
     *,
     conditional: bool = False,
-    read: Mapping[str, Any] | None = None,
+    read: Mapping[str, MemoryRow] | None = None,
     ch: Any = None,
 ) -> dict[tuple[str, int], int]:
     """Before the insert: new versions for the rows of each key whose committed versions
@@ -250,7 +252,7 @@ async def lift_after_insert(
     memory_rows: list[dict[str, Any]],
     embedding_rows: list[dict[str, Any]],
     *,
-    read: Mapping[str, Any] | None = None,
+    read: Mapping[str, MemoryRow] | None = None,
     ch: Any = None,
 ) -> dict[tuple[str, int], int]:
     """After the insert: the rows of each key that sit only under memory.delete_version

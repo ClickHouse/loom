@@ -86,6 +86,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
         "run_namespaces",
     ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
+    # each named namespace passes row_reach at admin; `["*"]` needs an org admin and
+    # reads only what its org-wide view may (`_org_wide_scope`)
+    ("knowledge.legal_hold.list", "namespaces"): "server.knowledge.app.legal_holds._named_scope",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
     ("memory.cross_promote", "from_namespace"): _PROMOTE,
     ("memory.cross_promote", "to_namespace"): _PROMOTE,

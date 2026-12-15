@@ -5720,6 +5720,47 @@ full stop covers it.
      checks the answer of a run with no live-state row; the mixed-version gate does not
      check this rule.
 
+295. **Legal holds** (`loom.legal_holds`, migration `244_legal_holds.sql`): N reads,
+     changes and releases holds and places none. `knowledge.legal_hold.place`, and
+     `knowledge.legal_hold.update` with `add_targets`, answer 409 `PRECONDITION_FAILED`
+     `detail.reason` `holds_not_in_release` (a dry run is answered), and
+     `knowledge.legal_hold.list` answers `placement` `not_in_release`. `update` without
+     `add_targets` and `release` answer 503 `OVERLOADED` until every server is at
+     `LEGAL_HOLDS_MIGRATION` (`machines.fleet_at`). N-1 never reads the table and has no
+     hold ops; with no hold placed, its deletes lose nothing. N's erasure step
+     `legal_holds.release_erased` has no N-1 counterpart, and a namespace with no hold
+     needs none. A rollback below the migration leaves rows nothing reads and held
+     documents deletable, so release holds before rolling back. The numbers rule: the file takes
+     the number one above the highest on `origin/main` when it merges, never a lower
+     unused one, since a lower number would read as reached on an N-1 replica whose
+     build carries a higher migration merged earlier. `tests/unit/test_legal_hold_ops.py`
+     checks the gates; the mixed-version gate does not check this rule.
+
+296. **Lineage edges of mined decisions** (`loom.decision_sources`, migration
+     `245_decision_sources.sql`): nothing is gated. N's extractor writes an edge for each
+     decision it records and reads its rows on a document through their edges; N-1 neither
+     writes nor reads the table. N's `decision_cascade` worker backfills an edge for every
+     standing extractor row without one of its own: a namespace with no edge yet is found
+     by a discovery read every six hours, and a namespace is backfilled after a write there
+     or every six hours, 2,000 rows a pass. N's extractor writes the same edge for a
+     document's rows that have none before it reads its rows there, so a row N-1 mined is
+     revised or retired as the extractor's own from N's first run on its document; a dry
+     run, which writes no edge, refuses until the edge is there. A frozen row whose
+     document was gone at the backfill gets a `kept` edge, which nothing in N releases
+     when the document comes back. A row N-1 revises keeps its edge, whose quotes and
+     section stay those of N's last run until N mines the document again; a row N-1
+     deletes keeps its edge, which names no served row and is replaced when the key is
+     mined again. N reads a quote field the JSON lacks as empty, so a later build may add
+     fields. N-1's erasure has no `decision_sources.delete` or `decision_sources.scrub`
+     step, so an erasure it completes leaves the edges in its scope:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes a
+     namespace's edges, stamps the other namespaces' edges quoting its documents and, for a
+     user, stamps the edges quoting the user's documents, found by `doc_user_id` since N-1
+     deleted the documents (rule 249), each up to the saga's census, and counts them again.
+     Every rewrite of a stored edge lands only over the version its writer read, and only N
+     writes edges. A rollback leaves the table, which N-1 ignores
+     ([decision lineage](decision-lineage.md)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
