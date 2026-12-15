@@ -4394,8 +4394,8 @@ class MemorySearchSettings(BaseModel):
     # key_dist) and reads both vector columns (measured 399 vs 203 MB/query on
     # a 30k-row namespace); "off" reads the value vector only; "auto" turns it
     # on per namespace when its key-reuse share is at or above
-    # memory_search_key_axis_auto_reuse_share (cached for
-    # memory_search_key_axis_auto_ttl_seconds; a failed probe reads as off).
+    # memory_search_key_axis_auto_reuse_share (re-read in the background once
+    # memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off).
     # A per-request `key_axis` wins.
     memory_search_key_axis: Annotated[Literal["auto", "on", "off"], CaseFolded, LIVE] = "auto"
     # "auto" key-axis threshold: share of a namespace's keys written more than
@@ -4403,7 +4403,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_key_axis_auto_reuse_share: Annotated[float, LIVE] = Field(
         default=0.05, ge=0.0, le=1.0
     )
-    # Seconds a namespace's "auto" key-axis probe result is cached before it is re-read.
+    # Seconds after which a namespace's "auto" key-axis probe is re-read in the background;
+    # the cached result decides searches until the new one lands.
     memory_search_key_axis_auto_ttl_seconds: Annotated[int, LIVE] = Field(default=600, ge=1)
     # No-probe fallback for the query-rewrite gate the calibration reports
     # (calibration.get's scalar row): ≈ question→fact P10 for

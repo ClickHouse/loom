@@ -442,6 +442,9 @@ working memory, profile, pins or a guide change.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
+- The `memories` section opens with one line, with no citation, for each name of the query that a person marked not an
+  entity: `('<name>' is marked not an entity in this namespace)`
+  ([a name's cluster](./entity-graph.md#a-names-cluster)). When the search prints no hit, those lines are the section.
 - A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
   carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
   a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no

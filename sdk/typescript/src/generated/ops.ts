@@ -6618,6 +6618,7 @@ export interface DraftOut {
   decided_channel?: string;
   decided_at?: string | null;
   published_revision?: number;
+  replaces?: string[];
   bytes?: number;
   created_at: string; // date-time
   updated_at: string; // date-time
@@ -6628,12 +6629,26 @@ export interface DraftOut {
 export interface DraftReviewOut {
   clears_marks?: MarkRef[];
   after_draft_marks?: MarkRef[];
+  replaces?: ReplacedByOut[];
+  derived_from?: DerivedFromOut[];
+  ends_replaces?: ReplacesOut[];
+  ends_derived_from?: DerivedFromOut[];
   outdates?: OpenDraftOut[];
+  writes_revision?: boolean;
   synced_from?: string;
   live_revision?: number;
   published_author?: string;
   published_author_kind?: "person" | "agent" | "worker" | "";
   published_at?: string | null;
+}
+
+export interface ReplacesOut {
+  readable: boolean;
+  declared_by: "field" | "frontmatter";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  live?: boolean;
 }
 
 export interface OpenDraftOut {
@@ -6728,15 +6743,6 @@ export interface KnowledgeGetInput {
   turns_cursor?: string | null;
   draft?: "mine" | null;
   draft_id?: string | null;
-}
-
-export interface ReplacesOut {
-  readable: boolean;
-  declared_by: "field" | "frontmatter";
-  namespace?: string;
-  source_uri?: string;
-  title?: string;
-  live?: boolean;
 }
 
 export interface DocumentPassage {
@@ -16456,6 +16462,7 @@ export interface ActiveRun {
   checks: CheckSummaryView[];
   presence_only?: boolean;
   intents?: IntentSummary | null;
+  open_questions?: number;
   user_id?: string | null;
   session_id?: string | null;
   head_sha?: string | null;
@@ -16468,6 +16475,7 @@ export interface ActiveRun {
   cwd?: string | null;
   pr_numbers?: number[] | null;
   visible_to?: VisibleTo[] | null;
+  oldest_question?: QuestionRef | null;
 }
 
 export interface IntentSummary {
@@ -16498,6 +16506,12 @@ export interface Overlap {
 export interface VisibleTo {
   kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
   name?: string;
+}
+
+export interface QuestionRef {
+  question_id: string;
+  inbox: string;
+  namespace: string;
 }
 
 export interface RepoRead {

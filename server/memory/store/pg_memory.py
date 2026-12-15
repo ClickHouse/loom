@@ -2131,13 +2131,16 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
 async def backlog(cap: int) -> pg_pipeline.Backlog:
     """The memory deliveries owed, for the pipeline gauges: those a search waits for (a
     memory row or a search document owed, not parked), counted up to `cap`; the parked
-    ones; and the age of the oldest of the first."""
+    ones; the age of the oldest of the first; and the owed ones sent alone (isolated), up
+    to `cap`."""
     row = await pg.fetchrow(
         "SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         f"  WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
         "  LIMIT $1) p) AS pending, "
         "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         "  WHERE lease_until = 'infinity' AND NOT settled LIMIT $1) k) AS parked, "
+        "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
+        "  WHERE NOT settled AND lease_until < 'infinity' AND isolate LIMIT $1) i) AS isolated, "
         "(SELECT extract(epoch FROM clock_timestamp() - min(r.committed_at)) "
         "  FROM (SELECT org, namespace, seq FROM loom.memory_deliveries "
         f"    WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
@@ -2145,7 +2148,7 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
         "  JOIN loom.memory_revisions r USING (org, namespace, seq)) AS oldest",
         cap + 1,  # one past the cap says the count stopped
     )
-    return pg_pipeline.backlog_from(row, cap)
+    return replace(pg_pipeline.backlog_from(row, cap), isolated=min(int(row["isolated"]), cap))
 
 
 async def outbox_backlog(cap: int) -> pg_pipeline.Backlog:
