@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
+from server.core.vectors import code_tables
 
 Severity = Literal["info", "warn", "error"]
 
@@ -255,10 +256,9 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "error",
                 f"A Quantized codec fixes its column's width when the table is created, so "
                 f"these writes fail: {columns}.",
-                "Change the model in Settings → Models & keys, which rebuilds the vector tables "
-                "at the new width. Setting LOOM_EMBEDDING_DIM (or the label's dim in "
-                "LOOM_CODE_VECTOR_TABLES) back to the stored width helps only a model that "
-                "can emit it.",
+                "Use a model that supports the stored width. Set LOOM_EMBEDDING_DIM for "
+                "the main model or the label's dim in LOOM_CODE_VECTOR_TABLES for a routed "
+                "code table. Recreate the container and check the widths again.",
                 source="runtime",
             )
         )
@@ -747,12 +747,17 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
-def _drift_problems(state: HealthState) -> list[Problem]:
+def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     """A process whose token keys or MUST_MATCH settings differ from the
     deployment's: it is not ready, so the load balancer sends it nothing."""
     if not state.config_drift:
         return []
+    # A routed code table has its own model width, independent of the deployment snapshot.
+    routed = set()
     if state.width_mismatches:
+        labels = code_tables.mapping(raw=settings.code_vector_tables)
+        routed = {table for table, dim in labels.values() if dim}
+    if any(column.rsplit(".", 1)[0] not in routed for column in state.width_mismatches):
         single = (
             "On one server, restore the published environment and recreate the container. "
             "Choose a model that supports the stored width. Settings → Models & keys can "
@@ -764,7 +769,7 @@ def _drift_problems(state: HealthState) -> list[Problem]:
             "model ID for a different embedding space. Inside the recreated loom container, "
             "run `loom deployment publish --yes`, then `loom reembed` for stored memories. "
             "For unexpected differences, restore the published environment including "
-            "LOOM_JWT_SECRET and restart. "
+            "LOOM_JWT_SECRET and recreate the container. "
         )
     return [
         Problem(
@@ -1346,7 +1351,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _keyring_problems(st)
         + _deployment_problems(settings, st)
         + _otel_problems(settings, st)
-        + _drift_problems(st)
+        + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)
         + _git_proxy_problems(settings, st)

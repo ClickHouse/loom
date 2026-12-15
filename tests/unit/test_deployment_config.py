@@ -157,6 +157,7 @@ def test_drift_recovery_distinguishes_one_server_from_replicas() -> None:
     assert "loom deployment publish --yes" in problem.fix
     assert "loom reembed" in problem.fix
     assert "distinct model ID" in problem.fix
+    assert "recreate the container" in problem.fix
 
     mismatch = HealthState(config_drift=change, width_mismatches={"embedding": (384, 3072)})
     [problem] = [p for p in collect_problems(settings, mismatch) if p.code == "config_drift"]
@@ -164,6 +165,20 @@ def test_drift_recovery_distinguishes_one_server_from_replicas() -> None:
     assert "local MergeTree" in problem.fix
     assert "Models & keys" in problem.fix
     assert "publish --yes" not in problem.fix
+
+
+def test_a_routed_code_width_does_not_block_the_main_embedding_change() -> None:
+    from server.observability.problems import HealthState, collect_problems
+
+    configured = _settings(code_vector_tables='{"small":{"table":"code_chunks_small","dim":256}}')
+    state = HealthState(
+        config_drift=("LOOM_EMBEDDING_MODEL differs",),
+        width_mismatches={"loom.code_chunks_small.embedding": (384, 256)},
+    )
+    problems = {p.code: p for p in collect_problems(configured, state)}
+    assert "LOOM_CODE_VECTOR_TABLES" in problems["coded_width_mismatch"].fix
+    assert "loom deployment publish --yes" in problems["config_drift"].fix
+    assert "loom reembed" in problems["config_drift"].fix
 
 
 # ---- publish --------------------------------------------------------------

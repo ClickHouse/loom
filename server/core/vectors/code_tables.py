@@ -50,9 +50,9 @@ def _mapping() -> dict[str, tuple[str, int]]:
     return _parse(settings.code_vector_tables)
 
 
-def mapping() -> dict[str, tuple[str, int]]:
-    """The configured label → (table, dim) map (a copy)."""
-    return dict(_mapping())
+def mapping(*, raw: str | None = None) -> dict[str, tuple[str, int]]:
+    """The label → (table, dim) map for the supplied configuration or the running server."""
+    return dict(_mapping() if raw is None else _parse(raw))
 
 
 def code_vector_table(label: str) -> str:
