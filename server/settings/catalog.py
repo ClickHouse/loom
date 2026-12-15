@@ -7218,9 +7218,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Four ClickHouse reads, two writes and the sampling. A remote embedder's probe
-    # calls are provider waits, which the budget does not judge; the local embedder runs
-    # in process, so under it raise `latency_budget_overrides` for code.calibrate.
+    # At the default probe count, five ClickHouse reads, two writes and the sampling. A
+    # remote embedder's probe calls are provider waits, which the budget does not judge;
+    # the local embedder runs in process, so under it raise `latency_budget_overrides`
+    # for code.calibrate.
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,
@@ -8345,8 +8346,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
     # "review_counts": `include_review_counts`, which counts the open document drafts and
-    # the open marks of the namespaces the caller publishes in, one grouped read each.
-    # Not measured.
+    # the open marks of the namespaces the caller publishes in, one grouped read each,
+    # side by side. The drafts count first reads the namespaces' copy stamps, their
+    # assigned sources and read states, kept 30 s. Not measured.
     "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and

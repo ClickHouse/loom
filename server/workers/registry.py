@@ -486,6 +486,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         first_pass_due="first_pass_due",
     ),
+    # Always on: the one-time identity pass keys every stored name, repairs the graph
+    # rows of reversed joins and sweeps the alias map, a namespace at a time; after its
+    # walk, a pass a minute catches up the orgs it stepped past.
+    _Worker(
+        "entity_redecide",
+        "server.memory.workers.entity_redecide",
+        None,
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -735,6 +745,9 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Backfills the lineage edge of each standing mined decision that has none; a
+    # namespace whose write mark has not moved costs no statement.
+    _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -1141,6 +1154,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "decision_cascade": _picks(
+        (
+            "server.memory.store.decision_sources.edge_namespaces",
+            "server.memory.store.decision_sources.extractor_namespaces",
+        ),
+        "server.memory.app.decision_cascade.sweep_namespace",
+    ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
@@ -1156,6 +1176,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.conflict_resolver._resolve_one",
     ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
+    "entity_redecide": _picks(
+        "server.memory.store.entity_identity.next_namespace",
+        "server.memory.app.entity_redecide._Pass",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",

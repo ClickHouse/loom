@@ -26,6 +26,7 @@ from server.memory.domain.temporal_sql import (
 )
 from server.memory.store import pg_memory
 from server.memory.store.pg_batch import own_write_published
+from server.memory.store.sql import final_sql, heads_sql
 
 log = logging.getLogger(__name__)
 
@@ -289,13 +290,20 @@ async def live_holders(
     *,
     ch: Any,
     rows: list[str] | None = None,
+    two_step: bool = False,
 ) -> LiveHolders:
     """`stated_by_live_rows`, with the rows holding each triple and the links owed for
-    what they carry (`LiveHolders`)."""
+    what they carry (`LiveHolders`). `two_step` reads the heads of the linked rows in two
+    steps by sort key (`heads_sql`), as the relink pass does for its `rows`; a write
+    reads them in one."""
     if not triples:
         return LiveHolders({}, [])
     await own_write_published()
     only_rows = "AND memory_id IN {rows:Array(UUID)}" if rows is not None else ""
+    columns = "memory_id, content_sha256, value, updated_at, agent, user_id, session_id, memory_key"
+    of_links = "memory_id IN (SELECT memory_id FROM links)"
+    holding = f"{of_links} AND {GRAPH_HOLDER_SQL}"
+    live = heads_sql(columns, of_links, holding) if two_step else final_sql(columns, holding)
     # A parameter's worth of triples at a time: long names make a long list.
     links = query_all_sliced(
         ch,
@@ -314,13 +322,7 @@ async def live_holders(
                m.memory_key AS memory_key,
                l.subject AS subject, l.relation AS relation, l.object AS object
         FROM links AS l
-        INNER JOIN (
-            SELECT memory_id, content_sha256, value, updated_at,
-                   agent, user_id, session_id, memory_key
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM links)
-              AND {GRAPH_HOLDER_SQL}
+        INNER JOIN ({live}
         ) AS m ON l.memory_id = m.memory_id
         SETTINGS select_sequential_consistency = 1
         """,
@@ -421,9 +423,10 @@ async def unlinked_holders(
     org: str, namespace: str, triples: list[tfr.Triple], *, ch: Any, rows: list[str]
 ) -> dict[tfr.Triple, set[Holder]]:
     """`held_by_unlinked_rows` for `triples` and the rows `rows`, with the rows holding
-    each triple."""
+    each triple: the relink pass's read, which takes the heads in two steps by sort key
+    (`heads_sql`)."""
     await own_write_published()
-    return await _unlinked_holders(org, namespace, triples, ch=ch, rows=rows)
+    return await _unlinked_holders(org, namespace, triples, ch=ch, rows=rows, two_step=True)
 
 
 async def _unlinked_holders(
@@ -433,8 +436,10 @@ async def _unlinked_holders(
     *,
     ch: Any,
     rows: list[str] | None = None,
+    two_step: bool = False,
 ) -> dict[tfr.Triple, set[Holder]]:
-    """`held_by_unlinked_rows`, with the rows holding each triple."""
+    """`held_by_unlinked_rows`, with the rows holding each triple. `two_step` reads the
+    heads in two steps by sort key (`heads_sql`); a write reads them in one."""
     if triples is None:
         # The triples of the rows' keys, as the follow matched them by text.
         wanted = """memory_key IN (
@@ -444,6 +449,13 @@ async def _unlinked_holders(
     else:
         wanted = "(subject, relation, object) IN {triples:Array(Tuple(String, String, String))}"
     only_rows = "AND memory_id IN {rows:Array(UUID)}" if rows is not None else ""
+    columns = "memory_id, memory_key, value, content_sha256, updated_at"
+    keyed = "memory_key IN (SELECT memory_key FROM keyed)"
+    holding = f"{GRAPH_HOLDER_SQL} {only_rows}"
+    if two_step:
+        live = heads_sql(columns, f"{keyed} {only_rows}", holding)
+    else:
+        live = final_sql(columns, f"{keyed} AND {holding}")
     sql = f"""
         WITH keyed AS (
             SELECT memory_key, subject, relation, object, max(seen_at) AS seen_at
@@ -452,13 +464,7 @@ async def _unlinked_holders(
               AND {wanted}
             GROUP BY memory_key, subject, relation, object
         ),
-        live AS (
-            SELECT memory_id, memory_key, value, content_sha256, updated_at
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key IN (SELECT memory_key FROM keyed)
-              AND {GRAPH_HOLDER_SQL}
-              {only_rows}
+        live AS ({live}
         ),
         -- When each value was first written: a pin, a lock or an Undo writes it again. A
         -- value older than the mirror has no version there, and joins as 0.

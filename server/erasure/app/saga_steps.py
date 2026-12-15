@@ -35,6 +35,7 @@ from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
@@ -439,6 +440,17 @@ async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
     return n + await living_steps.scrub_document_people(org, spellings)
 
 
+async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
+    return await lineage_steps.scrub_user_edges(org, user_id)
+
+
+async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
+    """Delete the edges of the namespace's decisions, then stamp the other namespaces'
+    edges quoting its documents."""
+    deleted = await lineage_steps.delete_edges_by_namespace(org, namespace)
+    return deleted + await lineage_steps.scrub_cross_edges(org, namespace)
+
+
 async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
     """Delete the uploaded originals of the namespace(s), stamp
     `blob_erased_at` on their documents, then delete the record of who
@@ -809,6 +821,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
+    # The lineage edges quoting the user's documents, stamped `erasure` with no text:
+    # after the chunks (nothing new is mined from them) and before the documents step,
+    # while the documents still name an edge written before its `doc_user_id` was known.
+    ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
     # After the documents, as the parse records: a draft held after this step is residue
     # the census finds, and a resumed saga runs it again.
@@ -882,6 +898,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_namespace),
     ("summaries.tombstone", graph_steps.delete_summaries_by_namespace),
     ("records.tombstone", graph_steps.delete_records_by_namespace),
+    # The lineage edges of the namespace's decisions, and the text other namespaces'
+    # edges quote of its documents.
+    ("decision_sources.delete", _step_delete_decision_sources_by_ns),
     ("entity_communities.delete", graph_steps.delete_entity_communities_by_namespace),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_namespace),
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_namespace),

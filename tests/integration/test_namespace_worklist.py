@@ -70,6 +70,7 @@ DISPUTE = "definition_dispute"
 CONTRADICTED = "user_contradicted"
 DRAFT = "skill_draft"
 SUITE = "suite_draft"
+DOC_DRAFT = "document_draft"
 REPORT = "report"
 CHANGED = EVIDENCE_CHANGED
 UPSTREAM = UPSTREAM_CHANGED
@@ -875,6 +876,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
         "proposal",
         ANSWER,
         DRAFT,
+        DOC_DRAFT,
         SUITE,
         CORRECTION,
     ]
@@ -909,6 +911,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         CONTRADICTED: 0,
         DRAFT: 0,
         SUITE: 0,
+        DOC_DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
         UPSTREAM: 0,
@@ -947,6 +950,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         CONTRADICTED: 0,
         DRAFT: 0,
         SUITE: 0,
+        DOC_DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
         UPSTREAM: 0,
@@ -975,6 +979,7 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         ("proposal", 0, False),
         (ANSWER, 0, False),
         (DRAFT, 0, False),
+        (DOC_DRAFT, 0, False),
         (SUITE, 0, False),
         (CORRECTION, 0, False),
     ]
@@ -983,12 +988,19 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill drafts and the corrections, which are
-    # their writers', and the reports, the curator's drafted answers and the suites whose
-    # draft cases wait, which are their admins'.
+    # Every reader lists every kind but the skill and document drafts and the corrections,
+    # which are their writers', and the reports, the curator's drafted answers and the
+    # suites whose draft cases wait, which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {DRAFT: "writer", SUITE: "admin", REPORT: "admin", ANSWER: "admin", CORRECTION: "writer"}
+    } == {
+        DRAFT: "writer",
+        DOC_DRAFT: "writer",
+        SUITE: "admin",
+        REPORT: "admin",
+        ANSWER: "admin",
+        CORRECTION: "writer",
+    }
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -1139,6 +1151,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         ("proposal", 1),
         (ANSWER, 0),
         (DRAFT, 0),
+        (DOC_DRAFT, 0),
         (SUITE, 0),
         (CORRECTION, 0),
     ]
@@ -1200,6 +1213,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         CONTRADICTED: 0,
         DRAFT: 0,
         SUITE: 0,
+        DOC_DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
         UPSTREAM: 0,
@@ -1234,7 +1248,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
     whole |= {CHANGED: 0, UPSTREAM: 0, SECTION: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
-    whole |= {SUITE: 0}
+    whole |= {SUITE: 0, DOC_DRAFT: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1323,6 +1337,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         STALE: 0,
         REVIEW: stewarded,
         DRAFT: drafted,
+        DOC_DRAFT: 0,
         # No suite holds a draft: the kind's one statement runs in every call all the same.
         SUITE: 0,
         REPORT: reported,
@@ -1445,11 +1460,12 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the three an admin lists and the two a writer lists.
+    # A viewer reads every kind but the three an admin lists and the three a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
         (ANSWER, "role"),
         (DRAFT, "role"),
+        (DOC_DRAFT, "role"),
         (SUITE, "role"),
         (CORRECTION, "role"),
     ]
@@ -1850,6 +1866,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
             {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
+            {"kind": DOC_DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
             {"kind": SUITE, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": CORRECTION, "cause": "role", "listing_role": "writer", "code": ""},
         ]

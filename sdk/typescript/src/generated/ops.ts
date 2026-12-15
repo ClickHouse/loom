@@ -6376,6 +6376,29 @@ export interface DraftOut {
   created_at: string; // date-time
   updated_at: string; // date-time
   content?: string | null;
+  review?: DraftReviewOut | null;
+}
+
+export interface DraftReviewOut {
+  clears_marks?: MarkRef[];
+  after_draft_marks?: MarkRef[];
+  outdates?: OpenDraftOut[];
+  synced_from?: string;
+  live_revision?: number;
+  published_author?: string;
+  published_author_kind?: "person" | "agent" | "worker" | "";
+  published_at?: string | null;
+}
+
+export interface OpenDraftOut {
+  draft_id: string;
+  author: string;
+  author_kind: "person" | "agent";
+  age_s: number;
+  clears_marks?: string[];
+  change_note?: string;
+  base_revision?: number;
+  bytes_delta?: number;
 }
 
 export interface KnowledgeDraftDecideOutput {
@@ -6795,6 +6818,8 @@ export interface DocumentRevision {
   recorded_at: string; // date-time
   retired_at?: string | null;
   passages: number;
+  change_note?: string;
+  published_by?: string;
 }
 
 export interface DerivedIntoOut {
@@ -7275,6 +7300,7 @@ export interface KnowledgeListEntry {
   tracks_code_in?: string[];
   steward?: string | null;
   responsible?: string | null;
+  open_drafts?: OpenDraftOut[] | null;
   hidden_checked?: boolean | null;
   holds_hidden_text?: boolean;
   hidden_new_since_review?: boolean;
@@ -11649,6 +11675,16 @@ export interface UserCorrectionWeek {
   per_session?: number | null;
 }
 
+export interface MemoryHealthIdentity {
+  pass_state: "pending" | "swept" | "not_needed";
+  healed?: number | null;
+  variant_groups?: number | null;
+  repaired_rows?: number | null;
+  not_rederived?: number | null;
+  residue_rows?: number | null;
+  swept_at?: string | null;
+}
+
 export interface MemoryHealthOutput {
   live: number;
   recalled_ever: number;
@@ -11665,6 +11701,7 @@ export interface MemoryHealthOutput {
   conflicted?: number | null;
   store_writes?: MemoryHealthStoreWrites | null;
   user_corrections?: UserCorrectionRate | null;
+  identity?: MemoryHealthIdentity | null;
 }
 
 export interface MemoryHistoryInput {
@@ -14851,6 +14888,7 @@ export interface NamespaceWorklistInput {
   limit?: number;
   kinds?: string[] | null;
   upstream_key?: string | null;
+  count_only?: boolean;
 }
 
 export interface WorklistKind {
@@ -14912,6 +14950,7 @@ export interface WorklistEntry {
   upstream?: UpstreamChange | null;
   upstream_changed_rows?: number | null;
   upstream_dependents_flagged?: number | null;
+  open_drafts?: OpenDraftOut[] | null;
 }
 
 export interface WorklistNotListed {
@@ -16220,6 +16259,13 @@ export interface CheckIn {
   subagent?: string;
 }
 
+export interface CommitIn {
+  sha: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string | null;
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -16241,6 +16287,8 @@ export interface RunCompleteInput {
   retain?: "" | "keep" | "demote" | "expire";
   summary?: RunSummary | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunCompleteOutput {
@@ -16261,6 +16309,7 @@ export interface RunCompleteOutput {
   demoted?: number;
   expiring?: number;
   checks_recorded?: number;
+  commits_recorded?: number;
 }
 
 export interface RunGetInput {
@@ -16351,6 +16400,40 @@ export interface IntentView {
   last_seen: string;
 }
 
+export interface RunCode {
+  commits?: RunCommit[];
+  prs?: RunPr[];
+  pending?: RunPending[];
+}
+
+export interface RunCommit {
+  sha: string;
+  repo_id: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string;
+  pr_number?: number;
+  state: "pending" | "linked" | "direct";
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+}
+
+export interface RunPr {
+  repo_id: string;
+  pr_number: number;
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+  merge_sha?: string;
+}
+
+export interface RunPending {
+  sha: string;
+  repo_id: string;
+  cause: "pr_history_off" | "repo_not_indexed" | "not_merged";
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -16372,6 +16455,7 @@ export interface RunGetOutput {
   check_runs?: CheckRowView[];
   intents?: IntentView[];
   intents_expired?: boolean;
+  code?: RunCode;
 }
 
 export interface RunGradeInput {
@@ -16492,12 +16576,15 @@ export interface RunProgressInput {
   base_commit?: string | null;
   task_id?: string | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunProgressOutput {
   run_id: string;
   state_recorded?: boolean;
   checks_recorded?: number;
+  commits_recorded?: number;
   live_signal_at?: string;
   skipped?: string[];
 }
@@ -17276,6 +17363,7 @@ export interface StewardshipItem {
   last_review?: StewardshipReview | null;
   rewritten_since_review?: boolean;
   open_marks?: number | null;
+  open_drafts?: number | null;
 }
 
 export interface StewardshipReview {

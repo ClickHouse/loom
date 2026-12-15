@@ -27,7 +27,7 @@ class _AnyRow(dict[str, Any]):
     def __missing__(self, key: str) -> str | int:
         # h is a cityHash64; version an int the summary read parses; n a count;
         # target_key the hash of a link target's address
-        return 1 if key in ("h", "version", "n", "target_key") else "x"
+        return 1 if key in ("h", "version", "n", "target_key", "top") else "x"
 
 
 class _TraceCH:
@@ -82,6 +82,10 @@ class _TraceCH:
             ]
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
+        # A lineage scrub's round: one key until its stamp is written.
+        if "AS top FROM loom.decision_sources" in sql:
+            stamped = (_STEP.get(), "loom.decision_sources") in self.rewritten
+            return [] if stamped else [_AnyRow()]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

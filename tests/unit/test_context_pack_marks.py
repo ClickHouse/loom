@@ -131,7 +131,7 @@ async def test_an_agents_passages_are_judged_by_rules_read_beside_their_document
     async def rules(_org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
         started.set()
         every = {"prefix": "", "set_by": "human:ada", "set_at": datetime(2026, 1, 2)}
-        return {ns: {"protected_prefixes": [every]} for ns in namespaces}
+        return {ns: {"protected_prefixes": [every], "document_review": "off"} for ns in namespaces}
 
     async def rows(_org: str, keys: list[tuple[str, str]]) -> list[PageDocument]:
         await asyncio.wait_for(started.wait(), 1)

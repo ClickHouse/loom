@@ -49,7 +49,7 @@ COLUMNS = [
 ACTIONS: dict[str, list[str]] = {
     "runs": [
         "Begin a run with repository, branch, head, task and presence",
-        "Report live state, waits and checks",
+        "Report live state, waits, checks, commits and a pull request",
         "Read one run",
         "Report checks from CI",
         "List active runs with their state",
@@ -60,7 +60,11 @@ ACTIONS: dict[str, list[str]] = {
 BEFORE = {"runs": "## Before you start"}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
 BEFORE_ROWS: dict[str, list[str]] = {
-    "runs": ["Live state of a run", "Radius overlaps and `changed_on_trunk`"]
+    "runs": [
+        "Live state of a run",
+        "Radius overlaps and `changed_on_trunk`",
+        "Commits and PRs linked to merged pull requests",
+    ]
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {

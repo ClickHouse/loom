@@ -290,6 +290,7 @@ async def test_probe_matches_document_pairs_and_query_document_pairs(monkeypatch
 async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch, tmp_path):
     from server.code.api.models_ingest import CodeCalibrateInput
     from server.code.app import admin
+    from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 
     positives = [0.50, 0.55, 0.60, 0.65, 0.70]
     distractors = [0.05, 0.10, 0.15, 0.20, 0.25]
@@ -325,15 +326,25 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
     monkeypatch.setattr("server.embedding.embedder.get_embedder", Asymmetric)
     monkeypatch.setattr(admin, "_PROBES_PATH", corpus)
 
+    stored: dict[str, str] = {}
+
     class NoDocumentedUnits:
         async def calibration_units(self, *args, **kwargs):
             return []
+
+        async def get_state(self, *args, **kwargs):
+            return ""  # no chunk stamp yet
+
+        async def set_state(self, org, ns, key, value):
+            stored[key] = value
 
     # a namespace with no documented functions is calibrated on the fixed corpus
     monkeypatch.setattr(admin, "CodeRepo", NoDocumentedUnits)
     monkeypatch.setattr(admin, "require_code_intel", lambda: None)
     monkeypatch.setattr(admin, "resolve_code_identity", lambda *args: ("org", "team"))
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    # no chunk stamp yet: the worker tries the fixed-corpus row again once one lands
+    assert stored == {CALIBRATION_SOURCE_KEY: "unstamped"}
     insert.assert_awaited_once()
     table, rows = insert.call_args.args
     assert table == "loom.namespace_calibration_result"

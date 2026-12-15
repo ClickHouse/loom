@@ -67,6 +67,7 @@ from server.memory.domain.entity_identity import (
 )
 from server.memory.domain.graph_quality import identifier_mismatch, is_single_valued_relation
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.upstream import claim_text
 from server.memory.store import entity_identity as store
 from server.observability import audit, degradations
 from server.settings import settings
@@ -664,4 +665,7 @@ async def _residue(ch: Any, org: str, namespace: str, pair: tuple[str, str]) -> 
     heads = await store.pair_residue_heads(ch, org=org, namespace=namespace, pair=pair)
     if len(heads) > store.RESIDUE_CAP:
         raise OverflowError(f"more than {store.RESIDUE_CAP} rows name the pair")
-    return sum(1 for value, entities in heads if algebra.is_residue(value, entities, pair))
+    # Judged on the decoded text, as the one-time pass judges a value (`entity_redecide`).
+    return sum(
+        1 for value, entities in heads if algebra.is_residue(claim_text(value), entities, pair)
+    )

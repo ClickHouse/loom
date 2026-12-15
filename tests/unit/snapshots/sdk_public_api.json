@@ -4397,7 +4397,9 @@
           "retain",
           "used_versions",
           "summary",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "get": [
           "run_id"
@@ -4446,7 +4448,9 @@
           "head_sha",
           "base_commit",
           "task_id",
-          "checks"
+          "checks",
+          "commits",
+          "pr_number"
         ],
         "reliance": [
           "run_id",

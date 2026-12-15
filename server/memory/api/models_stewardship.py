@@ -101,6 +101,10 @@ class StewardshipItem(ProjectedRow):
     # Open marks on a document target's sections; null for a memory target and when the
     # count could not be read.
     open_marks: int | None = None
+    # Agents' drafts of a document target waiting for a person, to a writer of the
+    # namespace on stewardship.list; null for a memory target, to another reader, and
+    # when the count was not read.
+    open_drafts: int | None = None
 
 
 class StewardshipAssignOutput(BaseModel):

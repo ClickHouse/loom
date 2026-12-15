@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Label } from "@clickhouse/click-ui/Label";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -15,11 +16,14 @@ import {
   type RevisionGuard,
   type Scope,
 } from "../api";
+import { authorLabel, type OpenDraft } from "../api/documentDrafts";
 import { dayAt, dayBound } from "../components/DateRange";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
 import { errorToastMs, type ToastAction, toast, toastError } from "../components/Toast";
 import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
+import { docsText } from "../lib/docsText";
+import { fmtInt } from "../lib/format";
 import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
@@ -104,10 +108,23 @@ interface Props {
     sourceModifiedAt?: string | null;
     /** A Replace of text Loom owns: the form opens on this text, as `live` was read. */
     text?: string;
+    /** The document's open drafts (a writer's `open_drafts`): the new revision outdates
+     *  them, which the form says above its fields. */
+    openDrafts?: readonly OpenDraft[];
   };
+  /** Review the draft: opens the review of an open draft the Replace outdates. */
+  onReviewDraft?: (draftId: string) => void;
   /** A Replace's conflict Reload: the page shows the document as it is now (`live` false:
    *  none is live). */
   onReload?: (live: boolean) => void;
+}
+
+/** What a Replace does to the document's open drafts: the new revision outdates each. */
+function outdatesLine(drafts: readonly OpenDraft[]): string {
+  const authors = drafts.map((d) => authorLabel(d.author, d.author_kind)).join(", ");
+  return drafts.length === 1
+    ? docsText("ui.review.replace_outdates_one", { authors })
+    : docsText("ui.review.replace_outdates", { n: fmtInt(drafts.length), authors });
 }
 
 /** Whether this browser offers a folder to the file input. */
@@ -163,9 +180,11 @@ export function AddDocumentDialog({
   initialDrop,
   onAdded,
   replaceMode,
+  onReviewDraft,
   onReload,
 }: Props) {
   const placeName = place || identity.namespace;
+  const outdated = replaceMode?.openDrafts ?? [];
   const [mode, setMode] = useState<"file" | "paste">("file");
   const [file, setFile] = useState<File | null>(null);
   // More than one file picked or dropped: each goes as its own document (BatchUpload).
@@ -694,6 +713,26 @@ export function AddDocumentDialog({
           }}
         >
           <div className="space-y-4">
+            {outdated.length > 0 && (
+              <Alert
+                state="warning"
+                text={
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>{outdatesLine(outdated)}</span>
+                    {onReviewDraft && (
+                      <Link
+                        component="button"
+                        type="button"
+                        size="sm"
+                        onClick={() => onReviewDraft(outdated[0].draft_id)}
+                      >
+                        {docsText("ui.callout.review_draft")}
+                      </Link>
+                    )}
+                  </span>
+                }
+              />
+            )}
             <Tabs
               value={mode}
               onValueChange={(v) => busy === null && reading === null && setMode(v === "paste" ? "paste" : "file")}

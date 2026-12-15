@@ -252,6 +252,8 @@ describe("Review queue in the rail", () => {
     // A viewer and a writer read conflicts and proposals; an administrator the skill drafts too.
     expect(counted(badges({ conflicts: 2, proposals: 3 }))).toMatchObject({ badge: 5, icon: "warning" });
     expect(counted(badges({ conflicts: 2, proposals: 3, skillDrafts: 4 }))).toMatchObject({ badge: 9 });
+    // A writer's document drafts join it.
+    expect(counted(badges({ conflicts: 0, proposals: 0, documentDrafts: 2 }))).toMatchObject({ badge: 2 });
     // A count that is not known adds nothing, and with no open conflict the icon does not warn.
     expect(counted(badges({ conflicts: null, proposals: 1, skillDrafts: null }))).toMatchObject({
       badge: 1,

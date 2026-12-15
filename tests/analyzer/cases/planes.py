@@ -2149,6 +2149,56 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.chosen_rows(ORG, NS, [pin], ch=ch)
 
 
+async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of the lineage edge store (`server.memory.store.decision_sources`)
+    and the document head read the lineage takes (`documents.head_facts`)."""
+    from server.knowledge.store import documents
+    from server.memory.domain.lineage import LineageEdge
+    from server.memory.store import decision_sources as store
+
+    key = (NS, "loom-decisions", "-", "-", "k1")
+    edge = LineageEdge(
+        org=ORG,
+        key=key,
+        doc_namespace=NS,
+        source_uri="a.md",
+        memory_id=_UUID,
+        section="Intro",
+        doc_revision=1,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="p",
+        version=5,
+    )
+    await store.write_edges([edge], ch=ch)
+    await store.edges_of_decisions(ORG, [key], ch=ch)
+    await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
+    await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
+    await store.set_edge_state(
+        [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch
+    )
+    await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
+    await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
+    await store.rewrite_edges([(edge, 5)], ch=ch)
+    await store.drop_edges(ORG, [edge], ch=ch)
+    await store.kept_ids(ORG, [_UUID], ch=ch)
+    await store.kept_edges(ORG, NS, 20, ch=ch)
+    await store.edge_namespaces(refused=["x"], ch=ch)
+    await store.extractor_namespaces(refused=["x"], ch=ch)
+    await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
+    await store.unbacked_keys(ORG, NS, 500, doc=(NS, "a.md"), ch=ch)
+    await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
+    await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
+
+
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
     then what the reports on one of the namespace's own items state; then the open
@@ -2947,6 +2997,9 @@ def cases() -> list[Case]:
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
+    out.append(
+        Case("decision_sources", "server.memory.store.decision_sources", _decision_sources, {})
+    )
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})

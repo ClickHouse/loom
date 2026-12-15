@@ -52,6 +52,7 @@ _DATA_TABLES = frozenset(
         "loom.code_repo_groups",
         "loom.code_repos",
         "loom.code_review_briefs",
+        "loom.code_run_links",
         "loom.code_scip_batches",
         "loom.code_scip_parts",
         "loom.code_search_memo",

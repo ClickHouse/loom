@@ -5736,6 +5736,77 @@ full stop covers it.
      build carries a higher migration merged earlier. `tests/unit/test_legal_hold_ops.py`
      checks the gates; the mixed-version gate does not check this rule.
 
+296. **Lineage edges of mined decisions** (`loom.decision_sources`, migration
+     `245_decision_sources.sql`): nothing is gated. N's extractor writes an edge for each
+     decision it records and reads its rows on a document through their edges; N-1 neither
+     writes nor reads the table. N's `decision_cascade` worker backfills an edge for every
+     standing extractor row without one of its own: a namespace with no edge yet is found
+     by a discovery read every six hours, and a namespace is backfilled after a write there
+     or every six hours, 2,000 rows a pass. N's extractor writes the same edge for a
+     document's rows that have none before it reads its rows there, so a row N-1 mined is
+     revised or retired as the extractor's own from N's first run on its document; a dry
+     run, which writes no edge, refuses until the edge is there. A frozen row whose
+     document was gone at the backfill gets a `kept` edge, which nothing in N releases
+     when the document comes back. A row N-1 revises keeps its edge, whose quotes and
+     section stay those of N's last run until N mines the document again; a row N-1
+     deletes keeps its edge, which names no served row and is replaced when the key is
+     mined again. N reads a quote field the JSON lacks as empty, so a later build may add
+     fields. N-1's erasure has no `decision_sources.delete` or `decision_sources.scrub`
+     step, so an erasure it completes leaves the edges in its scope:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes a
+     namespace's edges, stamps the other namespaces' edges quoting its documents and, for a
+     user, stamps the edges quoting the user's documents, found by `doc_user_id` since N-1
+     deleted the documents (rule 249), each up to the saga's census, and counts them again.
+     Every rewrite of a stored edge lands only over the version its writer read, and only N
+     writes edges. A rollback leaves the table, which N-1 ignores
+     ([decision lineage](decision-lineage.md)).
+
+297. **Draft review** (no migration): nothing is gated and nothing stored changes. N's
+     `knowledge.list` rows and `namespace.worklist` `stale_section` entries carry
+     `open_drafts`, its `knowledge.get` `draft` carries `review` for a writer who names
+     it, its `stewardship.list` document items carry `open_drafts`, and its
+     `knowledge.inspect` revisions `change_note` and `published_by`; N-1 serves none of
+     them, and the dashboard and `loom docs` read an absent field as not served. N-1's
+     `namespace.worklist` names `count_only` in `ignored_args` and answers the whole
+     worklist, with `document_draft` in `unknown_kinds`, so the Review queue's badge
+     counts no document draft from it. A reminder N-1 posts has no
+     `document_drafts_pending` and `document_drafts_oldest_days` keys and is not posted
+     for a waiting draft alone; the week's create key is the same, so the fleet posts one
+     reminder a week either way. A rollback leaves nothing behind.
+
+298. **Commit and PR links are written and resolved by N only** (`loom.code_run_links`,
+     migration `246_code_run_links.sql`): N-1 stores the other fields of a
+     `run.progress` or `run.complete` and names `commits` and `pr_number` in
+     `ignored_args`, so the commits a client reports to N-1 are lost unless it sends them
+     again once N answers, which stores each sha once. N-1's `run.get` answers no
+     `code`, which a client reads as none. The release carries a migration, so an N
+     replica takes the worker lease (rule 6) and only N's `code_pr_history` pass records
+     trailers and resolves pending commits. A pull request N-1 synced before the
+     hand-over has no trailer marker, and its body is not read again; the run's commits
+     still resolve by branch, by head or as a direct push. A commit stays pending for
+     its 30 days, so one recorded while N-1 led is resolved by N's next pass. N-1's
+     erasure has no step for `loom.code_run_links`, and `loom erasure-re-verify` runs no
+     step of a completed saga again, so file an erasure N-1 ran again once every process
+     runs N: that deletes the links in its scope. A rollback leaves the rows, which N-1
+     neither reads nor writes, and an erasure N-1 completes after the rollback leaves the
+     links in its scope too: once N serves again, file again every erasure N-1 ran since
+     the rollback. The mixed-version gate does not check this rule.
+
+299. **The one-time identity pass** (the `entity_redecide` worker; no migration): gated
+     on rule 290's migration. Its walk starts only once every live replica, in every
+     deployment, runs migration 240 or later (`fleet_at`), so no process that maps a name
+     without keys or stores a canonical name writes beside it, and the walk sees every row
+     N-1 wrote. Two N processes may both run it during a lease handover: every row it
+     writes is keyed by its content or a fixed id, a resumed pass starts from the
+     furthest cursor either left, and a second runner's delete waits behind the first's
+     unfinished mutation. `memory.health` answers `identity` on N; N-1 does not send the
+     field, which a client reads as null. A rollback leaves what the pass wrote. A build of
+     rule 290 or later reads the flattened and variant map rows and the re-derived links
+     as N does, and every build reads past the `upgrade_separated` entries; an older build
+     can re-point a map row the pass healed, and the pass, which runs once, does not heal
+     it again: a walk that starts over once its cursor expires with the status rows, as
+     after a rollback longer than their retention, passes every namespace it has swept.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
