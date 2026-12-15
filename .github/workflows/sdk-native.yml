@@ -142,7 +142,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/java
+          sparse-checkout: |
+            sdk/java
+            sdk/testdata
       - name: Install the declared Java target
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

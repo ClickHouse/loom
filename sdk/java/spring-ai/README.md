@@ -67,6 +67,13 @@ of the thread, the server answers 403 (an admin of the namespace can delete it) 
 repository throws `LoomException`. See
 [the conversation operations](../../../docs/reference/operations/conversation.md).
 
+## Session protection
+
+On a client built with a session protection store, `saveAll` is automatic capture: once
+the store reads anything but clean it throws `AutomaticCaptureSuppressedException` and
+sends nothing, while reading and deleting messages go on. See
+[session protection](../README.md#session-protection).
+
 ## Build and test
 
 ```bash

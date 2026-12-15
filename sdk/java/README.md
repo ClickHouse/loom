@@ -6,9 +6,11 @@ A minimal client for Loom's memory ops (`memory.set`, `memory.get`, `memory.sear
 SDK ([#53](https://github.com/ClickHouse/loom/issues/53)); the Python and TypeScript SDKs
 cover every op.
 
-The client holds no knowledge operation and sends no session protection declaration. A
-deployment with mirrored sources on refuses its session-content calls (`memory.set`,
-`memory.search` and `conversation.append`) with 409 `SESSION_PROTECTION_REQUIRED`.
+The client holds no knowledge operation. A deployment with mirrored sources on refuses
+the session-content calls (`memory.set`, `memory.search`, `conversation.append` and
+`conversation.create`) of a client that sends no declaration with 409
+`SESSION_PROTECTION_REQUIRED`. A client built with a store and the declaration sends it
+([session protection](#session-protection)).
 
 Two chat memory modules build on it, each its own Maven project so the client keeps no
 framework dependency:
@@ -109,6 +111,98 @@ The id is trimmed with `String.strip()`. An id that is then empty, or that holds
 outside printable ASCII, sends no header: the calls run unlabelled, and none fails because
 of the label.
 
+## Session protection
+
+`.declareSessionProtection(true)` sends `X-Loom-Session-Protection: v1` with every
+request, a `withRun` copy's included. The header is a promise: text of a mirrored source
+reaches nothing the client sends later on its own
+([the session rule](../../docs/architecture/document-sources.md#the-session-rule)). The
+store keeps the promise, so the declaration without a store throws
+`IllegalStateException` from `build()`, and a store alone sends no header.
+
+The application owns the store and gives the same one to every client of a conversation.
+`read()` throws for a state it did not find. `mark()` returns after the state is durable,
+and also runs for an answer the client cannot check, so it succeeds on a protected state.
+The state never goes back to clean. A store call that blocks holds the call, which the
+client's timeout does not bound.
+
+```java
+final class ConversationProtection implements SessionProtectionStore {
+  private final DataSource db;
+  private final String conversationId;
+
+  ConversationProtection(DataSource db, String conversationId) {
+    this.db = db;
+    this.conversationId = conversationId;
+  }
+
+  @Override
+  public State read() {
+    try (Connection c = db.getConnection();
+        PreparedStatement q =
+            c.prepareStatement("SELECT protected FROM conversation_state WHERE id = ?")) {
+      q.setString(1, conversationId);
+      try (ResultSet row = q.executeQuery()) {
+        if (!row.next()) { // never CLEAN for a row that is not there
+          throw new IllegalStateException("the conversation has no protection state");
+        }
+        return row.getBoolean(1) ? State.PROTECTED : State.CLEAN;
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException("the protection state could not be read", e);
+    }
+  }
+
+  @Override
+  public void mark() {
+    try (Connection c = db.getConnection();
+        PreparedStatement u =
+            c.prepareStatement("UPDATE conversation_state SET protected = TRUE WHERE id = ?")) {
+      c.setAutoCommit(false);
+      u.setString(1, conversationId);
+      if (u.executeUpdate() != 1) {
+        throw new IllegalStateException("the conversation has no protection state");
+      }
+      c.commit(); // returns only after the commit
+    } catch (SQLException e) {
+      throw new IllegalStateException("the protection state could not be stored", e);
+    }
+  }
+}
+
+LoomClient loom = LoomClient.builder().baseUrl("http://localhost:7777")
+    .org("dev").namespace("local").agent("java-demo")
+    .sessionProtection(new ConversationProtection(db, conversationId))
+    .declareSessionProtection(true)
+    .build();
+```
+
+With a store, the client:
+
+- marks the store before it returns a `mirrored: true` answer, and withholds the answer
+  when the mark cannot be confirmed;
+- withholds an answer it cannot check and marks the store: a body that is not one JSON
+  object, that is not UTF-8 or starts with a byte order mark, whose arrays and objects
+  nest more than 512 deep, that did not arrive whole (a call interrupted once the answer
+  began included), or whose mark is not a Boolean;
+- refuses what the application sends on its own once the store reads anything but
+  `CLEAN`. Such calls go through `loom.withAutomaticCapture()`: each call of that client,
+  a read included, throws `AutomaticCaptureSuppressedException`, and
+  `SessionProtectionUnavailableException` when the client has no store. A read the
+  application sends on its own that carries nothing of the session goes through the plain
+  client;
+- treats the chat memory modules' writes as such calls whenever their client holds a
+  store: after protection `updateMessages` and `saveAll` throw, and the application keeps
+  the rest of the conversation elsewhere.
+
+Calls of the plain client go on after protection. The two exceptions are not
+`LoomException` and carry no text of an answer.
+
+The client has one route and reads each answer whole, so it reads no event stream,
+downloads no document and sends no call twice. A request the application sends with its
+own `HttpClient`, as the run example above does, carries no declaration and its answer is
+not checked.
+
 ## Errors
 
 A non-2xx answer throws `LoomException`. Match on `code()` (`NOT_FOUND`,
@@ -129,7 +223,9 @@ try {
 
 ## Tests
 
-The tests run against a local fake HTTP server; they need no running Loom.
+The tests run against a local fake HTTP server; they need no running Loom. The vector
+test reads `sdk/testdata/` of this repository, so the tests run from a checkout that
+holds it.
 
 ```bash
 mvn -f sdk/java verify
