@@ -19,7 +19,6 @@ import asyncio
 import functools
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
@@ -41,7 +40,7 @@ from server.knowledge.api.models_citations import (
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
 from server.knowledge.app import copy_freshness, discussion_hits, hidden_reads
 from server.knowledge.app.document_reads import document_heads
-from server.knowledge.domain import citation_pointer, discussion, source_fields
+from server.knowledge.domain import citation_pointer, discussion
 from server.knowledge.domain.citations import (
     compared_text,
     holds,
@@ -52,7 +51,6 @@ from server.knowledge.domain.citations import (
     token_start,
 )
 from server.knowledge.domain.discussion import CitedSpan
-from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -328,7 +326,7 @@ async def _compared(
     the bytes that were read. Quotes are compared with, and passages cut from, the text
     without the passages the original hid (`hidden_text.served`): a quote inside one is
     not found. With `turns`, each found quote of a meeting or chat is placed in the
-    document's text (`_placed`)."""
+    document's text (`_cited_span`)."""
     # served: hidden_text.served
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
@@ -356,11 +354,13 @@ async def _compared(
                     row.hidden_visible,
                     op="knowledge.citations.check",
                 ).text
+                kind = discussion_hits.kind_of(row) if turns else ""
                 # A quote is placed in the compared text, so only when it is the
-                # document's own: one with a hidden passage left out counts otherwise.
-                kind = discussion_hits.kind_of(row) if turns and text == row.content else ""
+                # document's own: one with a hidden passage left out counts otherwise,
+                # and its answer names the meeting or chat but no turn.
+                place = bool(kind) and text == row.content
                 compared = await asyncio.to_thread(
-                    functools.partial(_verdicts, kind=kind),
+                    functools.partial(_verdicts, place=place),
                     document.citing,
                     text,
                     row.revision,
@@ -369,7 +369,7 @@ async def _compared(
                 for answer in compared.values():
                     if answer.verdict == "found":
                         answer._doc_sha256 = row.content_sha256
-                        _placed(answer, row, kind)
+                        answer._cited = _cited_span(answer, row, kind)
                     if answer.verdict != "unchecked":
                         # The row holds the cited text. Its writer wrote the cited
                         # revision only when the row is that revision: a hash names
@@ -381,17 +381,17 @@ async def _compared(
                 answers.update(compared)
 
 
-def _placed(answer: CitationAnswer, row: DocumentRow, kind: discussion.Kind | Literal[""]) -> None:
-    """Record, off the wire, where a found quote of a meeting or chat stands in `row`'s
-    text and what the row says of its document; nothing for any other document."""
+def _cited_span(
+    answer: CitationAnswer, row: DocumentRow, kind: discussion.Kind | Literal[""]
+) -> CitedSpan | None:
+    """Where a found quote of a meeting or chat stands in `row`'s text (nowhere when it
+    was not placed, `_quote_doc_span`) and what the row says of its document; None for
+    any other document."""
     if not kind:
-        return
+        return None
     span = answer._quote_doc_span
-    meta = json_object(row.metadata)
-    link, date = source_fields.served(
-        meta.get(source_fields.LINK_KEY), meta.get(source_fields.DATE_KEY)
-    )
-    answer._cited = CitedSpan(
+    link, item_time = discussion_hits.row_source(row)
+    return CitedSpan(
         namespace=row.namespace,
         source_uri=row.source_uri,
         revision=row.revision,
@@ -403,7 +403,7 @@ def _placed(answer: CitationAnswer, row: DocumentRow, kind: discussion.Kind | Li
         kind=kind,
         title=row.title,
         source_link=link,
-        item_time=datetime.fromisoformat(date) if date else None,
+        item_time=item_time,
     )
 
 
@@ -448,13 +448,13 @@ def _verdicts(
     revision: int,
     passages: bool = False,
     *,
-    kind: str = "",
+    place: bool = False,
 ) -> dict[int, CitationAnswer]:
     """The answers for the citations of one text that was read. The text hash decides
     whether it is the cited text when a reference carries one, else the revision. A
     quote that is not found carries `partial_word` when its characters stand in the
     text: the matcher's first look for them told that, so no text is searched twice.
-    With `passages`, each `found` answer carries the text around its quote. With `kind`
+    With `passages`, each `found` answer carries the text around its quote. With `place`
     (the text is a meeting's or chat's), each `found` answer carries where its quote
     stands in `content` (`_quote_doc_span`), from one index of the text."""
     canonical = compared_text(content)
@@ -480,7 +480,7 @@ def _verdicts(
         if token and passages:
             answers[index]._passage, answers[index]._quote_spans = passage(canonical, token)
     found = [(i, token) for i, (token, _) in places.items() if token]
-    if kind and found:
+    if place and found:
         raw = discussion.raw_index(content, canonical)
         for i, token in found:
             start, length = token_start(token), token_length(token)

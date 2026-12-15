@@ -3449,7 +3449,9 @@ export interface ContextUseGuidance {
 }
 
 export interface ContextDiscussion {
+  /** The rendered section the item is in (`knowledge`). */
   section: string;
+  /** The citation the item's line prints in its bracket. */
   citation: string;
   /** Zero-based item index within the rendered section. */
   item_index: number;
@@ -3483,7 +3485,7 @@ export interface DiscussionHit {
   turn_count?: number;
   /** Who speaks in the cited text: each distinct speaker label of the cited turns in the order they first speak, at most 20; empty when the turns name none. */
   speakers?: string[];
-  /** True when more cited turns exist than `turns` lists (at most 20). */
+  /** With include_turns or narrow_spans, true when over 20 turns are cited and `turns` lists 20; without them false, `turns` holding the first and last cited turns. */
   turns_truncated?: boolean;
 }
 

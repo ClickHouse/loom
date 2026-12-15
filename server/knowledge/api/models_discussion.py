@@ -137,7 +137,9 @@ class DiscussionHit(_DiscussionFields):
     )
     turns_truncated: bool = Field(
         default=False,
-        description="True when more cited turns exist than `turns` lists (at most 20).",
+        description="With include_turns or narrow_spans, true when over 20 turns are cited "
+        "and `turns` lists 20; without them false, `turns` holding the first and last cited "
+        "turns.",
     )
 
 

@@ -275,7 +275,8 @@ call. It is the same search with the identity explicit:
 A knowledge hit of a meeting or chat carries `discussion`: who said the passage and when
 ([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)). `include_turns: true` lists every
 cited turn, up to 20, instead of the first and last; the MCP tool's schema does not name it, and its text prints the
-same `speaker=`, `at=`, `offset=` and `link=` labels in each hit's bracket, with one legend under the hits header.
+same `date=`, `speaker=`, `at=`, `offset=` and `link=` labels in each hit's bracket, with one legend under the hits
+header.
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in

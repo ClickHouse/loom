@@ -234,8 +234,8 @@ class ContextUseGuidance(BaseModel):
 
 
 class ContextDiscussion(BaseModel):
-    section: str
-    citation: str
+    section: str = Field(description="The rendered section the item is in (`knowledge`).")
+    citation: str = Field(description="The citation the item's line prints in its bracket.")
     item_index: int = Field(description="Zero-based item index within the rendered section.")
     # Who said the passage the item cites and when: its meeting's or chat's fields and its
     # first and last cited turns, their char ranges in the passage.

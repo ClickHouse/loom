@@ -491,6 +491,22 @@ def test_a_recording_link_prints_and_wins_over_the_source_link() -> None:
     assert labels.endswith(f" link={rec}")
 
 
+def test_a_link_the_line_prints_elsewhere_is_not_labelled_again() -> None:
+    """Fails when a line that already prints the recording link prints it again as
+    `link=`, or when a recording link that extends the printed link loses its label or
+    keeps only its tail."""
+    rec = "https://zoom.us/rec/share/xyz"
+
+    def labels(recording_link: str) -> str:
+        d = discussion_hits.hit_discussion(
+            _map(_speakers("Ben"), recording_link=recording_link), _span(0, 100), all_turns=False
+        )
+        return discussion_hits.evidence_labels(d, printed_link=rec)
+
+    assert labels(rec) == " speaker=Ben at=14:01Z offset=1:00"
+    assert labels(rec + "/play") == f" speaker=Ben at=14:01Z offset=1:00 link={rec}/play"
+
+
 def test_said_day_falls_back_to_the_item_time() -> None:
     d = discussion_hits.hit_discussion(None, _span(0, 10, item_time=WHEN), all_turns=False)
     assert discussion_hits.said_day(d) == WHEN.isoformat()

@@ -205,12 +205,23 @@ A cited text is placed by where it stands in its document's text:
   (`compared_text`), so `discussion.raw_index` maps a place in that form back to whole
   words of the raw text, one index per document whatever the number of quotes; a text
   whose words do not fold to the compared form maps nowhere, and a quote checked in a
-  text with a hidden passage left out is not placed. Its ranges count the document's
-  text.
+  text with a hidden passage left out is not placed: its answer carries the meeting's or
+  chat's fields with no turn. Its ranges count the document's text.
 
 The map is read by the revision the cited text was read as, in one keyed read of every
 cited revision on the page (at most one granule of each column per revision: about 32
-MB uncompressed for 50 hour-long meetings, `test_discussion_turns_read_cost.py`). `synthesize`, which reads no document fields, reads the kind, title, link and date from the documents' rows first, one keyed read with no text; `context.pack` takes them from the rows its passages' marks are read from (`hit_marks.mark_passages`), so its passages read their documents once. A map read that fails fails the request, and in a pack the knowledge section, which the pack leaves out and notes as `knowledge_dropped`: an answer without its speakers would misstate who said the text. A failed document read in a pack serves its passages' code and sources as unknown and names no speaker. A search hit with no link takes its document's recording link.
+MB uncompressed for 50 hour-long meetings, `test_discussion_turns_read_cost.py`). The
+read has the consistency of the search that found the hits: a replica behind a revision
+just written serves its hit at `section` precision. `synthesize`, which reads no
+document fields, reads the kind, title, link and date from the documents' rows first,
+one keyed read with no text; `context.pack` takes them from the rows its passages'
+marks are read from (`hit_marks.mark_passages`), so its passages read their documents
+once. A map read that fails fails the request, and in a pack the knowledge section,
+which the pack leaves out and notes as `knowledge_dropped`: an answer without its
+speakers would misstate who said the text. A failed document read in a pack serves its
+passages' code and sources as unknown and names no speaker; a failed marks or rules
+read keeps the rows, so its passages still name their speakers. A search hit with no
+link takes its document's recording link.
 
 Agent text carries the turns as bracket labels after `date=` (the day the first cited
 turn was said): ` speaker=` (the cited speakers, three at most), ` at=` (the UTC time the
@@ -219,6 +230,8 @@ N of several) and ` link=` (the recording, a chat's first cited message, else th
 document's link), each left out when unknown. Names pass through `label_part`, so a
 name's own comma does not split the list. The legend explains each label in its own part
 (`served_label.LEGEND_PARTS`), printed only with a line that carries the label.
+`loom_search` prints the same labels after the hit's address, `date=` first, and leaves
+out a `link=` that is the source link the line already prints.
 
 ## People's names and speaker keys
 

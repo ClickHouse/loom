@@ -20,7 +20,7 @@ from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
-from server.knowledge.app.discussion_hits import evidence_labels
+from server.knowledge.app.discussion_hits import evidence_labels, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
@@ -38,7 +38,6 @@ from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
     dispute_item_line,
-    label_part,
     place_dispute_items,
     unshown_note,
     unshown_notes,
@@ -1198,14 +1197,16 @@ def _conversation_lines(
 
 
 def _discussion_labels(h: dict[str, Any]) -> str:
-    """The bracket labels of a knowledge hit of a meeting or chat (`evidence_labels`),
-    without the `link=` of the source link `document_part` already prints; '' for any
-    other hit."""
+    """The bracket labels of a knowledge hit of a meeting or chat: ` date=`, the UTC day
+    its first cited turn was said (`said_day`), which `at=` is read on, then
+    `evidence_labels` without a `link=` to the source link `document_part` already
+    prints; '' for any other hit."""
     if not (said := h.get("discussion")):
         return ""
-    link = str(h.get("source_link") or "")
-    labels = evidence_labels(DiscussionHit.model_validate(said), source_link=link)
-    return labels.replace(f" link={label_part(link)}", "") if link else labels
+    d = DiscussionHit.model_validate(said)
+    day = said_day(d)[:10]
+    labels = evidence_labels(d, printed_link=str(h.get("source_link") or ""))
+    return f" date={day}{labels}" if day else labels
 
 
 def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> list[str]:

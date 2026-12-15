@@ -1222,11 +1222,30 @@ def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:
     header = lines.index(HITS_HEADER.strip())
     assert lines[header + 1] == served_label.legend([" speaker=Ben at=14:12Z offset=12:34"])
     assert lines[header + 2] == (
-        f"  - [zoom://abc speaker=Ben,Ana at=14:12Z offset=12:34] Weekly sync ({link}) "
-        "Ben: drop the cache"
+        f"  - [zoom://abc date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34] Weekly sync "
+        f"({link}) Ben: drop the cache"
     )
     assert lines[header + 3] == "  - [docs/a.md] Ben: drop the cache"
     # a page with no meeting or chat hit prints no legend
     plain = {**payload, "knowledge": {"results": [hit("docs/a.md", None)]}}
     text = search_answer(plain, {"query": "q"}, "team", "")["content"][0]["text"]
     assert served_label.SPEAKER_PART not in text
+    # A turn said after midnight UTC of a meeting dated the day before prints its own
+    # day: `at=` is read on `date=`, never on the meeting's date the title part prints.
+    late = said.model_copy(
+        update={
+            "turns": [
+                said.turns[0].model_copy(
+                    update={"said_at": datetime(2026, 11, 4, 0, 20, tzinfo=UTC)}
+                )
+            ]
+        }
+    )
+    dated = hit("zoom://abc", late) | {"source_modified_at": "2026-11-03T23:30:00+00:00"}
+    text = search_answer(
+        {**payload, "knowledge": {"results": [dated]}}, {"query": "q"}, "team", ""
+    )["content"][0]["text"]
+    assert (
+        f"  - [zoom://abc date=2026-11-04 speaker=Ben,Ana at=00:20Z offset=12:34] Weekly sync "
+        f"({link}, 2026-11-03) Ben: drop the cache"
+    ) in text.splitlines()

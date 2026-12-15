@@ -2280,8 +2280,8 @@ a section) names no turn.
 The link a hit carries depends on its document: a meeting hit with no link of its own
 takes its recording's, which opens at the recording's start (`offset_text` says where to
 go); a chat hit's first cited turn has its message's `permalink`; a Meet export keeps its
-Drive file's link. The item time is the meeting's start or the chat's first message, and
-it is the date the date filters and `order: "recent"` read.
+Drive file's link. The item time is the meeting's start or the time of the chat's last
+message, and it is the date the date filters and `order: "recent"` read.
 
 `knowledge.synthesize`'s `cited_chunks` and `knowledge.citations.check`'s `found`
 answers carry the same field (with `include_turns` on both); their ranges count the

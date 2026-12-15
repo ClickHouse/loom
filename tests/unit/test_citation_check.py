@@ -1599,7 +1599,7 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
     monkeypatch.setattr(discussion, "raw_index", counted)
     quotes = ["Redis session cache", "final build drops it", "ship on Tuesday", "not said here"]
     citing = [_pending(i, quotes[i % 4]) for i in range(50)]
-    answers = app._verdicts(citing, _MEETING, 3, kind="meeting")
+    answers = app._verdicts(citing, _MEETING, 3, place=True)
     assert built == [len(_MEETING)]
     assert sorted(answers) == list(range(50))
     canonical = compared_text(_MEETING)
@@ -1619,8 +1619,8 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
 
 
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
-    """`_placed` records the stored address, revision and served link and date of a found
-    meeting quote, and nothing for a document that is no meeting or chat."""
+    """`_cited_span` records the stored address, revision and served link and date of a
+    found meeting quote, and nothing for a document that is no meeting or chat."""
     from types import SimpleNamespace
 
     row = SimpleNamespace(
@@ -1631,9 +1631,8 @@ def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
         metadata='{"discussion_kind": "meeting", "source_link": "http://insecure", '
         '"source_modified_at": "2026-11-03T14:00:00+00:00"}',
     )
-    answer = app._verdicts([_pending(0, "ship on Tuesday")], _MEETING, 3, kind="meeting")[0]
-    app._placed(answer, row, "meeting")
-    cited = answer._cited
+    answer = app._verdicts([_pending(0, "ship on Tuesday")], _MEETING, 3, place=True)[0]
+    cited = app._cited_span(answer, row, "meeting")
     assert cited is not None
     assert (cited.namespace, cited.source_uri, cited.revision) == (
         "team",
@@ -1648,5 +1647,36 @@ def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
         "2026-11-03T14:00:00+00:00"
     )
     plain = app._verdicts([_pending(0, "ship on Tuesday")], _MEETING, 3)[0]
-    app._placed(plain, row, "")
-    assert plain._cited is None
+    assert app._cited_span(plain, row, "") is None
+
+
+async def test_a_quote_checked_without_a_hidden_passage_names_its_meeting_and_no_turn(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a found quote of a transcript whose hidden passage the check left out
+    answers as if it came from an ordinary document. Its place in the compared text is
+    not its place in the document's, so it names no turn, but it names the meeting."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import discussion_hits
+
+    uri = "https://api.zoom.us/v2/meetings/abc/recordings"
+    docs.put(uri, _MEETING, revision=3)
+    docs.texts[(NS, uri)]["metadata"] = '{"ingested_format": "transcript"}'
+    docs.install(monkeypatch)
+    hidden = "[00:00:09] Ana: The ﬁnal  build drops it.\n"
+    monkeypatch.setattr(
+        app.hidden_reads,
+        "served",
+        lambda content, *_a, **_k: SimpleNamespace(text=content.replace(hidden, "")),
+    )
+    cited = _input(_cite(uri, "ship on Tuesday", version=3)).citations
+    [answer] = (await app.check_citations(ORG, NS, cited, turns=True)).citations
+    assert answer.verdict == "found" and answer._cited is not None
+    assert (answer._cited.kind, answer._cited.doc_start, answer._cited.doc_end) == (
+        "meeting",
+        -1,
+        -1,
+    )
+    said = discussion_hits.hit_discussion(None, answer._cited, all_turns=False)
+    assert (said.kind, said.turns) == ("meeting", [])

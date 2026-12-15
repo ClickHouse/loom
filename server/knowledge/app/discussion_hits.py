@@ -100,10 +100,19 @@ def turns_start(row: DocumentRow, cursor: str | None) -> int:
     return int(fields["t"])
 
 
-def _source_date(row: DocumentRow) -> datetime | None:
-    """The document's source date, the item time of a discussion document."""
-    _link, date = source_fields.served(None, json_object(row.metadata).get(source_fields.DATE_KEY))
+def _source_time(date: str | None) -> datetime | None:
+    """A served source date (`source_fields.served`) as a time: the item time of a
+    discussion document."""
     return datetime.fromisoformat(date) if date else None
+
+
+def row_source(row: DocumentRow) -> tuple[str | None, datetime | None]:
+    """The link and source date `row`'s metadata serves (`source_fields.served`)."""
+    meta = json_object(row.metadata)
+    link, date = source_fields.served(
+        meta.get(source_fields.LINK_KEY), meta.get(source_fields.DATE_KEY)
+    )
+    return link, _source_time(date)
 
 
 def _spans_in(
@@ -146,7 +155,7 @@ async def document_discussion(
     tm = found.get(key)
     if tm is None:
         return DiscussionDocument(
-            kind=kind, title=row.title, time_precision="section", item_time=_source_date(row)
+            kind=kind, title=row.title, time_precision="section", item_time=row_source(row)[1]
         )
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
@@ -168,11 +177,6 @@ async def document_discussion(
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
     )
-
-
-def _source_time(date: str | None) -> datetime | None:
-    """A served source date (`source_fields.served`) as a time."""
-    return datetime.fromisoformat(date) if date else None
 
 
 def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
@@ -238,10 +242,9 @@ def hit_discussion(
     `MAX_HIT_TURNS`, with `all_turns`, else the first and last), every speaker among them
     and where the first starts. With no map (a revision no map was written for) or no
     place in the text, the document's fields alone, at `section` precision without a
-    map. `span` names a meeting or chat (`kind`)."""
+    map."""
     kind = span.kind
-    if not kind:
-        raise ValueError("a cited span of a document that is no meeting or chat")
+    assert kind, "attach_discussion passes only spans of a meeting or chat"
     if turn_map is None:
         return DiscussionHit(
             kind=kind, title=span.title, item_time=span.item_time, time_precision="section"
@@ -278,7 +281,7 @@ def hit_discussion(
     )
 
 
-async def _placed(
+async def _with_rows(
     org: str, spans: list[CitedSpan], rows: Mapping[tuple[str, str], PageDocument] | None
 ) -> list[CitedSpan]:
     """`spans` with each one whose document's metadata is not read yet (`kind` None)
@@ -317,9 +320,12 @@ async def attach_discussion(
     placed = [(h, s) for h in hits if (s := _span_of(h, narrow=narrow)) is not None]
     if not placed:
         return
-    spans = await _placed(org, [s for _, s in placed], rows)
+    spans = await _with_rows(org, [s for _, s in placed], rows)
     cited = [(h, s) for (h, _), s in zip(placed, spans, strict=True) if s.kind]
     keys = [(s.namespace, s.source_uri, s.revision) for _, s in cited if s.revision]
+    # Not under own_write_reads(), unlike a document read: hits are read with the
+    # consistency of the search that found them, and a replica behind a revision just
+    # written serves its hit at `section` precision, never another revision's turns.
     maps = await discussion_turns.turn_maps_many(org, keys)
     for h, s in cited:
         found = maps.get((s.namespace, s.source_uri, s.revision)) if s.revision else None
@@ -328,13 +334,16 @@ async def attach_discussion(
             h.source_link = s.source_link or h.discussion.recording_link
 
 
-def evidence_labels(d: DiscussionHit, *, source_link: str | None = None) -> str:
+def evidence_labels(
+    d: DiscussionHit, *, source_link: str | None = None, printed_link: str = ""
+) -> str:
     """The bracket labels of an agent text line cited from a meeting or chat:
     ` speaker=` (the cited text's speakers, `TURN_SPEAKERS_SHOWN` at most), ` at=` (the
     UTC time the first cited turn starts), ` offset=` (where it starts in a meeting's
     recording, `N/m:ss` in recording file N of several) and ` link=` (the recording, a
-    chat's first cited message, else `source_link`), each left out when unknown. Names
-    and links go through `label_part`, so a name's own comma does not split it."""
+    chat's first cited message, else `source_link`), each left out when unknown, and
+    `link=` when it is the `printed_link` the line prints elsewhere. Names and links go
+    through `label_part`, so a name's own comma does not split it."""
     first = d.turns[0] if d.turns else None
     labels = []
     if d.speakers:
@@ -348,7 +357,7 @@ def evidence_labels(d: DiscussionHit, *, source_link: str | None = None) -> str:
         labels.append(f" offset={first.recording_file}/{clock}" if several else f" offset={clock}")
     permalink = first.permalink if d.kind == "chat" and first is not None else ""
     link = d.recording_link or permalink or source_link or ""
-    if link:
+    if link and link != printed_link:
         labels.append(f" link={label_part(link)}")
     return "".join(labels)
 
@@ -372,6 +381,7 @@ __all__ = [
     "evidence_labels",
     "hit_discussion",
     "kind_of",
+    "row_source",
     "said_day",
     "turns_start",
     "wire_turn",

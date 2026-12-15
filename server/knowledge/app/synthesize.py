@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, get_args
 import pydantic
 
 from server.core import request_tail
-from server.core.ch import set_query_tag
+from server.core.ch import query_tag, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, ValidationError
@@ -146,13 +146,15 @@ async def _synthesize(
     # Punctuation or list markers left by the removed citations are no answer either.
     if not any(ch.isalnum() for ch in answer):
         answer = ""
-    located = _located(
-        input.namespace,
-        by_key,
-        [k for k in cs.cited_chunks(cited, read) if k in by_key],
-        code_states,
+    located = await _discussed(
+        input,
+        _located(
+            input.namespace,
+            by_key,
+            [k for k in cs.cited_chunks(cited, read) if k in by_key],
+            code_states,
+        ),
     )
-    await discussion_hits.attach_discussion(input.org, located, include_turns=input.include_turns)
     from server.knowledge.app import source_publication
 
     source_publication.retain(proofs)
@@ -428,6 +430,19 @@ def _located(
             item_time=None,
         )
         located.append(out)
+    return located
+
+
+async def _discussed(
+    input: KnowledgeSynthesizeInput, located: list[_CitedChunk]
+) -> list[_CitedChunk]:
+    """`located` with the `discussion` of each cited chunk of a meeting or chat
+    (`discussion_hits.attach_discussion`), its reads tagged as their own stage: the map
+    stage's tag is still the task's."""
+    with query_tag("knowledge.synthesize.discussion"):
+        await discussion_hits.attach_discussion(
+            input.org, located, include_turns=input.include_turns
+        )
     return located
 
 

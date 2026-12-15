@@ -173,7 +173,7 @@ def passage(canonical: str, token: str) -> tuple[str, list[list[int]]]:
     `PASSAGE_AROUND` characters before the quote to as many after it, cut back at each
     end to a word boundary, so it starts and ends on whole words. `canonical` holds the
     token (`holds`)."""
-    start = int(token.split(":")[0])
+    start = token_start(token)
     end = start + token_length(token)
     low = max(0, start - PASSAGE_AROUND)
     high = min(len(canonical), end + PASSAGE_AROUND)
@@ -203,9 +203,7 @@ def joined_passages(
     # Each excerpt by where it starts in the text: the token's start less the quote's
     # start in the excerpt.
     placed = sorted(
-        (int(token.split(":")[0]) - spans[0][0], text, spans[0])
-        for token, text, spans in found
-        if spans
+        (token_start(token) - spans[0][0], text, spans[0]) for token, text, spans in found if spans
     )
     joined = ""
     # Where the excerpt being written starts in the text and in `joined`, and its end.
