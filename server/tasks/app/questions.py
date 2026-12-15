@@ -20,6 +20,7 @@ from dataclasses import dataclass, fields
 from typing import Any, Final, cast
 
 from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.call_identity import own_actor_spellings
 from server.core import leases
 from server.core.ch import get_client
@@ -763,9 +764,11 @@ def _next(status: str, question_id: str, inbox: str, answer: QuestionAnswer | No
         ns = answer.decision_namespace if answer else ""
         if answer is None or not answer.label:
             return (
-                f"A person already decided this (decision {key} in {ns}), but you cannot read "
-                "that decision now: call question.ask again later, or ask with force and "
-                "another idempotency_key to put the question to a person."
+                f"A person already decided this (decision {key} in {ns}), but its answer cannot "
+                "be read here. If degraded names identity: question_reads_unverified, call "
+                f'question.ask again later with question_id "{question_id}" and to "{inbox}"; '
+                "otherwise ask with force and another idempotency_key to put the question to "
+                "a person."
             )
         return f"A person already decided this (decision {key} in {ns}): act on answer.label."
     if status == "answered":
@@ -819,7 +822,13 @@ async def _reads_decisions(task: TaskRow, ns: str) -> bool:
     another namespace only for a reader of it."""
     if ns == str(task["namespace"]):
         return True
-    return await _reads(str(task["org"]), ns, "question_reads_unverified")
+    # A poll names its question by id, and a settled answer's label is the decision's
+    # alone: an unread grant leaves nothing to act on, so it marks the request too.
+    reach = await authz.row_reach(str(task["org"]), ns, Role.VIEWER)
+    if reach is None:
+        degradations.partial("identity", "question_reads_unverified")
+        note_answered_unverified()
+    return bool(reach)
 
 
 # ---------------------------------------------------------------- question.answer

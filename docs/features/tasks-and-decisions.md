@@ -834,12 +834,12 @@ another within about 2 s. The asking fields a poll does not use are named in `ig
 
 `run_ended` is true once the asking run is no longer active, and `next` says what to do next. `answer` holds `choice`,
 `label`, `text` (an `other` answer's own words), `note`, `answered_by`, `answered_via`, `answered_at`, `decision_key`,
-`decision_namespace` and `decision_record_id`. The label of an `other` answer, the text, the note and the answerer are
-read from the decision record version that answer wrote: a later answer to the same question text revises the
-decision, and each question still serves its own answer. Once that version is erased, they read empty. A settled
-question's decision can be in another namespace; for a caller who cannot read it they read empty too, as does a
-settled answer's label, and when the caller's grant there cannot be read, `degraded` names
-`identity: question_reads_unverified`.
+`decision_namespace` and `decision_record_id`. The label of an `other` or a settled answer, the text, the note and
+the answerer are read from the decision record version that answer wrote: a later answer to the same question text
+revises the decision, and each question still serves its own answer. Once that version is erased, they read empty. A
+settled question's decision can be in another namespace; for a caller who cannot read it they read empty too, and when
+the caller's grant there cannot be read, `degraded` names `identity: question_reads_unverified`. A settled answer
+with an empty label has a `next` that says so instead of naming the label.
 
 The SDK's `Question.wait()` polls until the question closes; the blocking client waits with
 `questions.wait(question_id, inbox=...)`. `agent.questions.list(namespaces=[...])` lists the open questions for you in those namespaces.

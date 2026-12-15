@@ -1276,7 +1276,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (the trunk ledger a release-branch namespace's `code.why` horizon reads beside its
         # own: `identity: why_trunk_unverified`)
         ("server/code/app/why.py", "ledger_horizon", never),
-        # (an inbox owner's settled questions an ask searches, a run's questions in other
+        # (an inbox owner's settled questions an ask searches, and a run's questions in other
         # namespaces and the decisions of their answers: `identity: question_precedents_unverified`
         # and `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads", never),
@@ -1314,6 +1314,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        # (a polled question's settled answer, whose label is the decision's alone; the
+        # verdict is also named in `degraded`: `identity: question_reads_unverified`)
+        ("server/tasks/app/questions.py", "_reads_decisions", cond),
         # The namespace an apply everywhere names with a key: an unverified verdict marks.
         ("server/memory/app/apply_everywhere.py", "_resolve", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),

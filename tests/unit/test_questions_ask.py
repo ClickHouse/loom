@@ -24,6 +24,8 @@ import pytest
 from fastapi import HTTPException
 
 import server.auth.authz as authz
+from server.auth import fail_closed
+from server.core import request_work
 from server.core.errors import (
     LoomServerError,
     NotAQuestionInboxError,
@@ -393,13 +395,16 @@ async def test_a_settled_answer_from_a_namespace_the_reader_cannot_read_has_no_l
     for verdict in (False, None):  # refused, then a grant that cannot be read
         reach["elsewhere"] = verdict
         degradations.begin()
+        request_work.begin()
         polled = await ask(question_id=settled.question_id, to=settled.inbox)
         assert polled.answer is not None and polled.answer.decision_namespace == "elsewhere"
         assert (polled.answer.label, polled.answer.answered_by) == ("", "")
         assert world.version_reads == []
-        assert "cannot read that decision" in polled.next and "act on" not in polled.next
+        assert "cannot be read here" in polled.next and "act on" not in polled.next
         unread = "identity: question_reads_unverified" in degradations.current()
-        assert unread is (verdict is None)
+        # the poll named its question, and nothing is left to act on: an unread grant is
+        # the server's failure
+        assert unread is fail_closed.answered_unverified() is (verdict is None)
 
 
 async def test_force_skips_the_search_and_a_failed_search_asks(world: World) -> None:
@@ -560,17 +565,22 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
 
     monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    for verdict in (True, False, None):  # read, refused, a grant that cannot be read
-        reach.update({"ops": verdict, "elsewhere": verdict})
-        world.version_reads.clear()
-        degradations.begin()
-        listed = {q.question_id for q in await questions.questions_for_run(ORG, NS, RUN)}
-        assert settled.question_id in listed
-        assert (away.question_id in listed) is (verdict is True)
-        read_elsewhere = any(ns == "elsewhere" for ns, _ in world.version_reads)
-        assert read_elsewhere is (verdict is True)
-        unread = "identity: question_reads_unverified" in degradations.current()
-        assert unread is (verdict is None)
+    # the inbox's namespace, then the decision's, each read, refused and unread alone
+    for which in ("ops", "elsewhere"):
+        for verdict in (True, False, None):
+            reach.clear()
+            reach[which] = verdict
+            world.version_reads.clear()
+            degradations.begin()
+            request_work.begin()
+            listed = {q.question_id for q in await questions.questions_for_run(ORG, NS, RUN)}
+            assert settled.question_id in listed
+            assert (away.question_id in listed) is (which != "ops" or verdict is True)
+            read_elsewhere = any(ns == "elsewhere" for ns, _ in world.version_reads)
+            assert read_elsewhere is (which != "elsewhere" or verdict is True)
+            unread = "identity: question_reads_unverified" in degradations.current()
+            assert unread is (verdict is None)
+            assert not fail_closed.answered_unverified()  # a listing marks nothing
 
 
 async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(
