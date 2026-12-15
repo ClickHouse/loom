@@ -39,8 +39,8 @@ _ACTIVE_RUN: ContextVar[RunScope | None] = ContextVar("loom_active_run", default
 
 def current_run() -> RunScope | None:
     """The scope of the run the caller is inside, or None. Inside a `SyncAgent` scope it
-    is that `SyncRunScope`, whose `progress`, `check`, `note`, `append_note` and `trace`
-    block."""
+    is that `SyncRunScope`, whose `progress`, `check`, `intent`, `note`, `append_note` and
+    `trace` block."""
     return _ACTIVE_RUN.get()
 
 
@@ -436,6 +436,46 @@ class RunClient:
         if checks:
             payload["checks"] = [dict(c) for c in checks]
         return await self._agent.transport.post("/v1/run.progress", payload)
+
+    async def intent(
+        self,
+        run_id: str = "",
+        *,
+        paths: Sequence[str] | None = None,
+        symbols: Sequence[str] | None = None,
+        diff: str = "",
+        summary: str = "",
+        source: Literal["edited", "declared"] = "declared",
+        repo: str = "",
+        branch: str = "",
+        subagent: str = "",
+    ) -> dict[str, Any]:
+        """Record what a run is changing (repository-relative `paths`, qualified
+        `symbols`, a unified `diff`) and hear of the other active runs on the same
+        code. `run_id` "" names the run the ambient run header names. `source`
+        "declared" is what the run plans, with a one-sentence `summary`; "edited" is
+        what it has changed. Returns {recorded, run_id, overlaps, changed_on_trunk,
+        cause, truncated}: each overlap names its `kind` (`same_path`,
+        `same_symbol`, `radius`), the file or symbol, and the other run;
+        `changed_on_trunk` lists, on a declared call, the files that changed on trunk
+        since the run's base commit."""
+        fields: dict[str, Any] = {
+            "run_id": run_id,
+            "paths": list(paths or []),
+            "symbols": list(symbols or []),
+            "diff": diff,
+            "summary": summary,
+            "repo": repo,
+            "branch": branch,
+            "subagent": subagent,
+        }
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "source": source,
+            **{k: v for k, v in fields.items() if v},
+        }
+        return await self._agent.transport.post("/v1/run.intent", payload)
 
     async def complete(
         self,
@@ -1042,6 +1082,33 @@ class RunScope:
         # RunScope's own report: a blocking scope's `progress` would block the loop this
         # runs on.
         return await RunScope.progress(self, checks=[reported])
+
+    async def intent(
+        self,
+        *,
+        paths: Sequence[str] | None = None,
+        symbols: Sequence[str] | None = None,
+        diff: str = "",
+        summary: str = "",
+        source: Literal["edited", "declared"] = "declared",
+        repo: str = "",
+        branch: str = "",
+        subagent: str = "",
+    ) -> dict[str, Any]:
+        """Record what this run is changing and hear of the other active runs on the
+        same code (the fields and answer of `RunClient.intent`). Unlike `progress`,
+        a failure raises: the answer is what the caller asked for."""
+        return await self._client.intent(
+            self.run_id,
+            paths=paths,
+            symbols=symbols,
+            diff=diff,
+            summary=summary,
+            source=source,
+            repo=repo,
+            branch=branch,
+            subagent=subagent,
+        )
 
     def _next_signal(self) -> int:
         """A signal_seq above the last one this scope took: the clock, in milliseconds."""

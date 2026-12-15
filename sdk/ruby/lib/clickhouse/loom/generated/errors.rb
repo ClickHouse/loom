@@ -990,6 +990,16 @@ module ClickHouse
       CODE = "RUN_CHECKS_LIMIT"
     end
 
+    # `RUN_NOT_YOURS`: HTTP 409. 409 — the run is another principal's: only the run's own person, or any writer for a service run, may write this.
+    class RunNotYours < Error
+      CODE = "RUN_NOT_YOURS"
+    end
+
+    # `RUN_REQUIRED`: HTTP 422. 422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this namespace: pass run_id.
+    class RunRequired < Error
+      CODE = "RUN_REQUIRED"
+    end
+
     # `SANDBOX_UNAVAILABLE`: Server code
     class SandboxUnavailable < Error
       CODE = "SANDBOX_UNAVAILABLE"
@@ -1464,6 +1474,8 @@ module ClickHouse
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
+      "RUN_NOT_YOURS" => RunNotYours,
+      "RUN_REQUIRED" => RunRequired,
       "SANDBOX_UNAVAILABLE" => SandboxUnavailable,
       "SCHEMA_ACTIVE" => SchemaActive,
       "SCHEMA_NOT_FOUND" => SchemaNotFound,

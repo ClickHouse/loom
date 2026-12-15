@@ -251,6 +251,23 @@ class UnknownBranchError(LoomServerError):
         super().__init__(message, repository=repository, branch=branch, branches=branches or [])
 
 
+class RunRequiredError(LoomServerError):
+    """422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this
+    namespace: pass run_id. The header is a claim, not an address: a claimed run that is
+    absent or closed answers this, never 404."""
+
+    code = "RUN_REQUIRED"
+    status_code = 422
+
+
+class RunNotYoursError(LoomServerError):
+    """409 — the run is another principal's: only the run's own person, or any writer for
+    a service run, may write this. The message names what to do instead."""
+
+    code = "RUN_NOT_YOURS"
+    status_code = 409
+
+
 class DocumentLockedError(LoomServerError):
     """423 — nothing was stored because what the call changes is locked: a memory under a
     lock (only its user unlocks it), a document mirrored from a repository file (edit that

@@ -156,6 +156,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.structured",
             "run.begin",
             "run.complete",
+            "run.intent",
             "run.progress",
             "session.brief_save",
             "task.heartbeat",

@@ -486,6 +486,7 @@ OpName = Literal[
     "run.complete",
     "run.get",
     "run.grade",
+    "run.intent",
     "run.list",
     "run.progress",
     "run.reliance",
@@ -1004,6 +1005,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.complete",
     "run.get",
     "run.grade",
+    "run.intent",
     "run.list",
     "run.progress",
     "run.reliance",
@@ -6391,6 +6393,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         800,
         True,
+        False,
+    ),
+    "run.intent": OpSpec(
+        "run.intent",
+        "RunIntentInput",
+        "RunIntentBody",
+        "RunIntentOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        False,
         False,
     ),
     "run.list": OpSpec(
@@ -29820,6 +29834,8 @@ class RunGetOutput(TypedDict, total=False):
     own: NotRequired[bool]
     checks: NotRequired[list["CheckSummaryView"]]
     check_runs: NotRequired[list["CheckRowView"]]
+    intents: NotRequired[list["IntentView"]]
+    intents_expired: NotRequired[bool]
 
 
 class RunRow(TypedDict, total=False):
@@ -29900,6 +29916,16 @@ class CheckRowView(TypedDict, total=False):
     actor: NotRequired[str]
 
 
+class IntentView(TypedDict, total=False):
+    repo_id: Required[str]
+    path: Required[str]
+    symbol: NotRequired[str]
+    source: Required[str]
+    kind: Required[str]
+    first_seen: Required[str]
+    last_seen: Required[str]
+
+
 class RunGradeInput(TypedDict, total=False):
     "A verdict on a CLOSED run, usually days after it \u2014"
 
@@ -29940,6 +29966,82 @@ class RunGradeProposal(TypedDict, total=False):
     decision: Required[Literal["accept", "reject"]]
     passes: Required[int]
     fails: Required[int]
+
+
+class RunIntentInput(TypedDict, total=False):
+    "Record what a run is changing (files, symbols, a diff) and hear of the other active"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    paths: NotRequired[list[str]]
+    symbols: NotRequired[list[str]]
+    diff: NotRequired[str]
+    summary: NotRequired[str]
+    source: NotRequired[Literal["edited", "declared"]]
+    subagent: NotRequired[str]
+
+
+class RunIntentBody(TypedDict, total=False):
+    "Record what a run is changing (files, symbols, a diff) and hear of the other active"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    paths: NotRequired[list[str]]
+    symbols: NotRequired[list[str]]
+    diff: NotRequired[str]
+    summary: NotRequired[str]
+    source: NotRequired[Literal["edited", "declared"]]
+    subagent: NotRequired[str]
+
+
+class RunIntentOutput(TypedDict, total=False):
+    recorded: NotRequired[int]
+    run_id: Required[str]
+    overlaps: NotRequired[list["Overlap"]]
+    changed_on_trunk: NotRequired[list["TrunkChange"]]
+    cause: NotRequired[
+        Literal["", "repo_not_indexed", "no_repository", "run_not_active", "off_record"]
+    ]
+    truncated: NotRequired[bool]
+
+
+class Overlap(TypedDict, total=False):
+    "Another active run working on the same code."
+
+    kind: Required[Literal["same_path", "same_symbol", "radius"]]
+    direction: NotRequired[Literal["", "calls", "called_by"]]
+    path: NotRequired[str]
+    symbol: NotRequired[str]
+    hidden: NotRequired[bool]
+    presence_only: NotRequired[bool]
+    run_id: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    agent: NotRequired[Optional[str]]
+    client: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    last_activity_at: NotRequired[Optional[str]]
+    their_paths: NotRequired[Optional[list[str]]]
+    summary: NotRequired[Optional[str]]
+    own: NotRequired[Optional[bool]]
+
+
+class TrunkChange(TypedDict, total=False):
+    path: Required[str]
+    pr_number: NotRequired[int]
+    merged_at: NotRequired[str]
 
 
 class RunListInput(TypedDict, total=False):

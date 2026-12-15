@@ -86,6 +86,7 @@ _procedure_runs: Any = None
 _procedure_evolve: Any = None
 _run_progress_parts: Any = None
 _run_active_rows: Any = None
+_run_intent_overlaps: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -434,7 +435,7 @@ def _init_procedure_instruments(meter: Any) -> None:
 
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
-    global _run_progress_parts, _run_active_rows
+    global _run_progress_parts, _run_active_rows, _run_intent_overlaps
     # The parts of each run.progress call (its live state, its checks), by whether they were
     # applied: a rising share not applied means clients report on runs that are closed or
     # not theirs, or past a run's limit of checks.
@@ -448,6 +449,12 @@ def _init_run_instruments(meter: Any) -> None:
     _run_active_rows = meter.create_counter(
         name="loom.run.active.rows",
         description="Runs run.active answers, by state and tier",
+        unit="1",
+    )
+    # The overlaps run.intent answers, by kind and by how much of the other run is shown.
+    _run_intent_overlaps = meter.create_counter(
+        name="loom.run.intent.overlaps",
+        description="Overlaps run.intent answered, by kind and tier",
         unit="1",
     )
 
@@ -1352,6 +1359,18 @@ def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
     try:
         for state, n in states.items():
             _run_active_rows.add(n, attributes={"state": state, "tier": tier})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_intent_overlap(*, kind: str, tier: str) -> None:
+    """Count one overlap run.intent answered, by kind (`same_path`, `same_symbol`,
+    `radius`) and tier (`full`)."""
+    if _run_intent_overlaps is None:
+        return
+    try:
+        _run_intent_overlaps.add(1, attributes={"kind": kind, "tier": tier})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
