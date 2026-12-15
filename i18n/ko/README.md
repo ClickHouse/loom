@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
 > 이 페이지는 [영어 원문](https://github.com/ClickHouse/loom/blob/main/README.md)을 기계 번역한 것이며, 영어 원문이 기준입니다.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -25,7 +25,7 @@
 문제. `CLAUDE.md` 의 규칙과 아키텍처 메모는 코드가 바뀌면서 오래되고, 에이전트가 그중 하나를 따를 때까지 아무도 눈치채지 못한다. 에이전트는 세션마다 같은 코드베이스를 다시 배우고, 그 과정에서 컨텍스트를 쓴다.
 
 <p align="center">
-  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="billing.py 의 fetch_page() 를 바꾸라는 세션. Loom 이 교훈을 출력하고, 파일은 url 을 strip 하며, 편집은 그 코드를 남긴다">
+  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="billing.py 를 고치기 전에 Loom 이 교훈을 출력하고, 어떤 커밋 이후 바뀌었다고 표시한다">
 </p>
 
 기억, 코드 색인, 문서. 서버는 직접 돌리는 하나다. 한 사람은 Loom Lite 를 로컬호스트에서 돌리며 Docker 도 로그인도 없다. 팀은 계정으로 같은 서버를 돌린다.
@@ -183,4 +183,4 @@ Loom 이 그 머신에서 쓸모 있다면, [스타](https://github.com/ClickHou
   <!-- /languages -->
 </p>
 
-녹화는 [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) 와 [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) 이며, 이 저장소로 빌드한 서버에서 찍었다.
+녹화는 [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) 와 [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) 이며, 이 저장소로 빌드한 서버에서 찍었다.

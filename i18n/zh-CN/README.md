@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
 > 本页由机器从[英文原文](https://github.com/ClickHouse/loom/blob/main/README.md)翻译，内容以英文原文为准。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -25,7 +25,7 @@
 问题。`CLAUDE.md` 里的规则和架构说明会随着代码变化而过时，直到代理按其中一条行动，才有人发现。代理每次会话都重新学习同一套代码库，并把上下文耗在这上面。
 
 <p align="center">
-  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="一次会话要求修改 billing.py 中的 fetch_page()：Loom 打印出教训，文件对 url 做了 strip，编辑保留了这段代码">
+  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="编辑 billing.py 之前，Loom 打印这条教训，并标出它自某次提交以来已变化">
 </p>
 
 记忆、代码索引和文档，在你运行的一台服务器上。一个人在本机运行 Loom Lite，无需 Docker，也无需登录。团队用账号运行同一台服务器。
@@ -183,4 +183,4 @@ flowchart LR
   <!-- /languages -->
 </p>
 
-这些录制是 [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) 和 [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs)，对着从本仓库构建的服务器录的。
+这些录制是 [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) 和 [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs)，对着从本仓库构建的服务器录的。

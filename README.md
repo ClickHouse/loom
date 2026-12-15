@@ -21,7 +21,7 @@
 The problem. Rules in `CLAUDE.md` and architecture notes go stale as the code changes, and nobody notices until the agent acts on one. Agents re-learn the same codebase every session and burn context doing it.
 
 <p align="center">
-  <img src="./docs/assets/readme/agent-edit.gif" width="100%" alt="A session asked to change fetch_page() in billing.py: Loom prints the lesson, the file strips the url, and the edit leaves that code">
+  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, Loom prints the lesson and marks it changed since a commit">
 </p>
 
 Memory, a code index and documents, on one server you run. One person runs Loom Lite on localhost, with no Docker and no login. A team runs the same server with accounts.
@@ -156,4 +156,4 @@ If Loom is useful on your machine, a [star](https://github.com/ClickHouse/loom/s
   <!-- /languages -->
 </p>
 
-The captures are [`agent-edit.tape`](./docs/assets/readme/tapes/agent-edit.tape) and [`record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.
+The captures are [`before-edit.tape`](./docs/assets/readme/tapes/before-edit.tape) and [`record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.

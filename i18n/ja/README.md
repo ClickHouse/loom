@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
 > このページは[英語の原文](https://github.com/ClickHouse/loom/blob/main/README.md)の機械翻訳です。内容は英語の原文が優先されます。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -25,7 +25,7 @@
 問題。`CLAUDE.md` の規則とアーキテクチャのメモは、コードが変わるにつれて古くなり、エージェントがその一つに従って動くまで誰も気づかない。エージェントはセッションのたびに同じコードベースを学び直し、そのためにコンテキストを使う。
 
 <p align="center">
-  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="billing.py の fetch_page() を変えるよう頼まれたセッション。Loom が教訓を出し、ファイルは url を strip し、編集はそのコードを残す">
+  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="billing.py を編集する前に、Loom がその教訓を出し、あるコミット以降に変わったと印を付ける">
 </p>
 
 記憶、コード索引、文書。動かすサーバーは一台。一人は Loom Lite を localhost で動かし、Docker もログインも要らない。チームはアカウント付きで同じサーバーを動かす。
@@ -183,4 +183,4 @@ Loom がそのマシンで役に立つなら、[スター](https://github.com/Cl
   <!-- /languages -->
 </p>
 
-収録は [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) と [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) で、このリポジトリから構築したサーバーに対して録った。
+収録は [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) と [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) で、このリポジトリから構築したサーバーに対して録った。

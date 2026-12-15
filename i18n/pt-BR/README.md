@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
 > Esta página é uma tradução automática da [página em inglês](https://github.com/ClickHouse/loom/blob/main/README.md), que prevalece.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -25,7 +25,7 @@
 O problema. Regras no `CLAUDE.md` e notas de arquitetura envelhecem conforme o código muda, e ninguém percebe até o agente agir com base em uma. Os agentes reaprendem o mesmo código a cada sessão e gastam contexto com isso.
 
 <p align="center">
-  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="Uma sessão pediu para mudar fetch_page() em billing.py: o Loom imprime a lição, o arquivo faz strip na url, e a edição deixa esse código">
+  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="Antes de editar billing.py, o Loom imprime a lição e a marca como alterada desde um commit">
 </p>
 
 Memória, um índice de código e documentos, num servidor que você executa. Uma pessoa executa o Loom enxuto em localhost, sem Docker e sem login. Uma equipe executa o mesmo servidor com contas.
@@ -183,4 +183,4 @@ Se o Loom for útil na sua máquina, uma [estrela](https://github.com/ClickHouse
   <!-- /languages -->
 </p>
 
-As capturas são [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) e [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs), gravadas contra um servidor construído deste repositório.
+As capturas são [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) e [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs), gravadas contra um servidor construído deste repositório.
