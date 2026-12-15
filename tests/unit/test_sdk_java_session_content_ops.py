@@ -50,13 +50,15 @@ def _check_window(source: str) -> None:
     # The scan above reads one spelling of a call. A method reference, a call split over
     # two lines and a call through another variable are none of it, so each use of a
     # method name is one of the calls found and the class holds a client in no third
-    # variable.
+    # variable, declared with its type or initialised from one of the two.
     for method in METHOD_OPS:
         uses = len(re.findall(rf"\b{method}\b", code))
         found = sum(1 for _, name in calls if name == method)
         assert uses == found, f"{method} is used {uses} times and called {found} times"
     declared = set(re.findall(r"\bLoomClient\s+(\w+)", code))
     assert declared <= CLIENT_VARIABLES, f"a client in {sorted(declared - CLIENT_VARIABLES)}"
+    copied = re.search(r"=\s*(?:this\.)?(?:client|writer)\s*;", code)
+    assert copied is None, f"a variable holds a client: {copied.group(0) if copied else ''}"
 
     marked = set(session_content_ops())
     by_client = {METHOD_OPS[method] for field, method in calls if field == "client"}
@@ -100,6 +102,10 @@ POINTER_WRITE = "    writer.conversationCreate(threadId, extra);\n"
         pytest.param(
             '    LoomClient plain = client;\n    plain.call("conversation.create", extra);\n',
             id="a-third-client-variable",
+        ),
+        pytest.param(
+            '    var plain = client;\n    plain.call("conversation.create", extra);\n',
+            id="an-inferred-third-client-variable",
         ),
     ],
 )

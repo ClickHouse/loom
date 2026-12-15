@@ -207,8 +207,8 @@ With a store, the client:
   conversation's client, or give every client the same store.
 
 Calls of the plain client go on after protection. The two exceptions are not
-`LoomException` and carry no text of an answer. A call that fails before an answer began
-marks nothing and throws `LoomException` with `status()` 0; with a store, the error of an
+`LoomException` and carry no text of an answer. With a store, a call that fails before an
+answer began marks nothing and throws `LoomException` with `status()` 0; the error of an
 I/O failure other than a timeout, and of an unchecked exception of the `HttpClient`, has
 the code `UNREACHABLE`, names the failure's class and holds neither the runtime's message
 nor a cause.

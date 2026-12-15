@@ -463,9 +463,10 @@ public final class LoomClient {
    * handler of a client with a store once an answer began, and is null without a store. With a
    * store, an answer that began and did not arrive whole, and an answer that is not HTTP, mark
    * the store and are withheld. Every other failure marks nothing. With a store, an I/O failure
-   * or an unchecked exception before the answer began is a {@link LoomException} that names the
-   * failure's class and holds neither its message nor a cause, since the runtime's message can
-   * quote what the peer sent; without a store it keeps both.
+   * other than a timeout, or an unchecked exception, before the answer began is a
+   * {@link LoomException} that names the failure's class and holds neither its message nor a
+   * cause, since the runtime's message can quote what the peer sent; without a store it keeps
+   * both.
    */
   private <T> HttpResponse<T> send(
       String op,
