@@ -302,6 +302,38 @@ async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monke
     assert ("code-a", "scip_full_done_at") not in state
 
 
+@pytest.mark.asyncio
+async def test_a_run_a_batch_superseded_waits_the_weekly_clock(tmp_path, monkeypatch) -> None:
+    """A batch moved `scip_commit` while the run built, so its first apply gave the build
+    up (`BuildSuperseded`): the next run waits a week, as after a run that applied, not
+    the retry window, which would build the tree again within hours."""
+    from server.code.app.index.entry_lock import BuildSuperseded
+
+    now = int(time.time())
+    start = now - 8 * 3600
+    state = {("code-a", "git_head"): "b" * 40, ("code-a", "scip_commit"): "b" * 40}
+    superseded = AsyncMock(side_effect=BuildSuperseded("scip_commit moved while the pass built"))
+    monkeypatch.setattr(full_index_app, "_index_and_apply", superseded)
+    ticks = [float(start), float(now)]
+    monkeypatch.setattr(
+        full_index_app.time, "time", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+    )
+    with pytest.raises(BuildSuperseded):
+        await full_index_app.full_index(
+            _repo(state),
+            _cfg(tmp_path, "code-a"),
+            tmp_path,
+            tmp_path,
+            tmp_path,
+            "a" * 40,
+            timeout_s=1,
+        )
+    assert state[("code-a", "scip_full_at")] == str(start)
+    assert state[("code-a", "scip_full_done_at")] == str(now)
+    _, run = await _full_pass(tmp_path, monkeypatch, state, [_cfg(tmp_path, "code-a")])
+    assert run.await_count == 0
+
+
 def test_harness_tools_write_their_temp_files_beside_the_delta(tmp_path) -> None:
     import subprocess
     import sys

@@ -39,8 +39,10 @@ CALIBRATION_SOURCE_KEY = "calibration_source"
 # exclude globs changed). The Go tier marks a changed file of a module it moved past
 # without building it the same way, and every file of it with rows in a full run or when
 # the window changed the module's own `go.mod` or `go.sum`, holding `unbuilt:` and the
-# base of that run, which a later run from that base that builds the module also empties
-# (`scip_go_delta`), and an uploaded Go batch marks, at its commit, a changed file it does
+# base of that run, in place of a revision mark (below), which a later run from that base
+# that builds the module also empties, or turns into its target's revision mark when the
+# file's row holds bytes the target lacks (`scip_go_delta`), and an uploaded Go batch
+# marks, at its commit, a changed file it does
 # not hold (`scip_apply`). A build that writes no marks never empties one, and lists them
 # in its whole-namespace state reads.
 # A build also marks a file it applied, and one whose row its watermark's move reads

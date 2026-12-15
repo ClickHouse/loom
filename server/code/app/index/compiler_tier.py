@@ -168,7 +168,9 @@ async def run_tier[R: TierResult](
         except (FileRowsHeld, BuildSuperseded) as e:
             # Held, or a batch published a later build while the pass built: not failed,
             # the record stays and the next pass moves the watermark.
-            result.skipped.append(f"{cfg.namespace}: {_held_text(e)}")
+            result.skipped.append(
+                f"{cfg.namespace}: {FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else e}"
+            )
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
@@ -220,12 +222,6 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
-
-
-def _held_text(e: FileRowsHeld | BuildSuperseded) -> str:
-    """What a pass notes for an entry it left to the next one: its file-rows fence held
-    (`settle_file_rows`), or a build a batch superseded (`claim_tier_rows`)."""
-    return FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else str(e)
 
 
 def _will_not_fit(tier: str, cfg: RepoConfig) -> str:

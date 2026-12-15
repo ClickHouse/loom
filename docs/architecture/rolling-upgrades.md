@@ -6060,8 +6060,10 @@ full stop covers it.
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
-     mark, also for a file whose change was reverted, which no apply names. N-1 reads the
-     mark as in force, as it reads any non-empty one, and empties it when it applies the
+     mark, also for a file whose change was reverted, which no apply names, unless the
+     file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
+     target's revision mark (rule 315), one an unbuilt mark may have replaced. N-1 reads
+     the mark as in force, as it reads any non-empty one, and empties it when it applies the
      file. A base build older than rule 150 neither reads nor empties any mark, and reads
      the file as it reads every Go file. Neither base build writes such a mark, nor ends
      one when it builds the module without applying the file: a file N marked whose
@@ -6114,7 +6116,8 @@ full stop covers it.
      pass whose read of the mirror fails, mark, at the apply and the move, each such row
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
-     holding the bytes of the mark's commit. N's fast tier stamps every live file row,
+     holding the bytes of the mark's commit; a Go module that does not build replaces the
+     mark with its unbuilt one (rule 314). N's fast tier stamps every live file row,
      and inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and
      each N move takes and gives up that fence after it chose its stamp and before it
@@ -6161,8 +6164,8 @@ full stop covers it.
      another process (a `loom code scip-full` run, or N-1's workers while they hand over)
      and a batch can still overlap from the pass's first apply to its move, as N-1's always
      can: a native pass that applies between a batch's apply and its move leaves its older
-     rows, which read current under the batch's watermark until an apply of the file. A rollback leaves the marks,
-     which read stale as above until an apply of the file.
+     rows, which read current under the batch's watermark until an apply of the file. A
+     rollback leaves the marks, which read stale as above until an apply of the file.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence,
      the version an N batch takes past a pass's write and the stamp a restamp leaves on a
      row ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the rows
