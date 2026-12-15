@@ -1623,6 +1623,7 @@ CREATE TABLE IF NOT EXISTS loom.control_state
     `key` String,
     `rev` UInt64 DEFAULT 1,
     `by` String DEFAULT '',
+    `gen` String DEFAULT '',
     `body` String DEFAULT ''
 )
 ENGINE = KeeperMap('/loom/control_state')

@@ -1,12 +1,14 @@
 """The control-state contract (`server.core.control_state.ControlStore`) on every backend: a key
-changes only by compare-and-set, and two writers racing on one key resolve by it.
+changes only by compare-and-set on its revision and incarnation, and two writers racing on one
+key resolve by it.
 
 One suite, two worlds: the KeeperMap backend on the ClickHouse the run points at (a server with
 Keeper, or, under `tests/integration/_lite_server.py` with `LOOM_IT_LITE=1`, Loom Lite's embedded
 chDB through its HTTP shim: the same test, no chDB code here) and the Postgres backend on a
 database of its own (`LOOM_PG_DSN`: skipped without one). A write that read an older value than
 the key holds changes nothing; of two writers that read one value one lands and the other decides
-again, with no lost update.
+again, with no lost update. A key deleted and created again is another incarnation: a write or
+delete that read the first one is refused.
 """
 
 from __future__ import annotations
@@ -82,16 +84,39 @@ async def test_a_key_is_created_once_and_a_write_that_read_an_older_value_change
     key = _key()
     assert await store.read(key) is None
     assert await store.create(key, {"n": 0}) is True
+    created = await store.read(key)
+    assert created is not None and created.rev == 1 and created.gen
     assert await store.create(key, {"n": 99}) is False, "a second create loses"
-    assert await store.cas(key, 1, {"n": 1}) is True
-    assert await store.cas(key, 1, {"n": 2}) is False, "read at rev 1, key at rev 2"
-    assert await store.cas(_key(), 1, {"n": 3}) is False, "no such key"
+    assert await store.cas(key, 1, created.gen, {"n": 1}) is True
+    assert await store.cas(key, 1, created.gen, {"n": 2}) is False, "read at rev 1, key at rev 2"
+    assert await store.cas(_key(), 1, created.gen, {"n": 3}) is False, "no such key"
     got = await store.read(key)
-    assert got is not None and (got.rev, got.body["n"]) == (2, 1)
+    assert got is not None and (got.rev, got.gen, got.body["n"]) == (2, created.gen, 1)
     assert [v.key for v in await store.read_prefix(key)] == [key]
     assert await store.read_prefix(key + "-no") == []
-    assert await store.delete_if(key, 1) is False, "gone only at the revision read"
-    assert await store.delete_if(key, 2) is True and await store.read(key) is None
+    assert await store.delete_if(key, 1, created.gen) is False, "gone only at the revision read"
+    assert await store.delete_if(key, 2, created.gen) is True and await store.read(key) is None
+
+
+async def test_a_recreated_key_is_another_incarnation_and_stale_writes_are_refused(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+    first = await store.read(key)
+    assert first is not None and first.gen
+    assert await store.delete_if(key, first.rev, first.gen) is True
+    assert await store.create(key, {"n": 5})
+    second = await store.read(key)
+    assert second is not None and second.rev == 1
+    assert second.gen != first.gen, "erase and recreate is another incarnation"
+    assert await store.cas(key, first.rev, first.gen, {"n": 9}) is False
+    assert await store.delete_if(key, first.rev, first.gen) is False
+    now = await store.read(key)
+    assert now is not None and now.gen == second.gen and now.body["n"] == 5
+    assert await store.cas(key, second.rev, second.gen, {"n": 6}) is True
+    final = await store.read(key)
+    assert final is not None and final.rev == 2 and final.body["n"] == 6
 
 
 async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_again(
@@ -128,9 +153,9 @@ async def test_many_writers_on_one_key_lose_no_update(store: ControlStore) -> No
     lost = 0
     real = type(store).cas
 
-    async def counting(self: Any, k: str, rev: int, body: dict[str, Any]) -> bool:
+    async def counting(self: Any, k: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         nonlocal lost
-        landed = await real(self, k, rev, body)
+        landed = await real(self, k, rev, gen, body)
         lost += 0 if landed else 1
         return landed
 
