@@ -16770,6 +16770,7 @@ class DraftOut(TypedDict, total=False):
     decided_channel: NotRequired[str]
     decided_at: NotRequired[Optional[str]]
     published_revision: NotRequired[int]
+    replaces: NotRequired[list[str]]
     bytes: NotRequired[int]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
@@ -16782,12 +16783,28 @@ class DraftReviewOut(TypedDict, total=False):
 
     clears_marks: NotRequired[list["MarkRef"]]
     after_draft_marks: NotRequired[list["MarkRef"]]
+    replaces: NotRequired[list["ReplacedByOut"]]
+    derived_from: NotRequired[list["DerivedFromOut"]]
+    ends_replaces: NotRequired[list["ReplacesOut"]]
+    ends_derived_from: NotRequired[list["DerivedFromOut"]]
     outdates: NotRequired[list["OpenDraftOut"]]
+    writes_revision: NotRequired[bool]
     synced_from: NotRequired[str]
     live_revision: NotRequired[int]
     published_author: NotRequired[str]
     published_author_kind: NotRequired[Literal["person", "agent", "worker", ""]]
     published_at: NotRequired[Optional[str]]
+
+
+class ReplacesOut(TypedDict, total=False):
+    "One document this one replaces, as you may know of it."
+
+    readable: Required[bool]
+    declared_by: Required[Literal["field", "frontmatter"]]
+    namespace: NotRequired[str]
+    source_uri: NotRequired[str]
+    title: NotRequired[str]
+    live: NotRequired[bool]
 
 
 class OpenDraftOut(TypedDict, total=False):
@@ -16973,17 +16990,6 @@ class KnowledgeGetOutput(TypedDict, total=False):
     discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
-
-
-class ReplacesOut(TypedDict, total=False):
-    "One document this one replaces, as you may know of it."
-
-    readable: Required[bool]
-    declared_by: Required[Literal["field", "frontmatter"]]
-    namespace: NotRequired[str]
-    source_uri: NotRequired[str]
-    title: NotRequired[str]
-    live: NotRequired[bool]
 
 
 class DocumentPassage(TypedDict, total=False):
@@ -30353,6 +30359,7 @@ class ActiveRun(TypedDict, total=False):
     checks: Required[list["CheckSummaryView"]]
     presence_only: NotRequired[bool]
     intents: NotRequired[Optional["IntentSummary"]]
+    open_questions: NotRequired[int]
     user_id: NotRequired[Optional[str]]
     session_id: NotRequired[Optional[str]]
     head_sha: NotRequired[Optional[str]]
@@ -30365,6 +30372,7 @@ class ActiveRun(TypedDict, total=False):
     cwd: NotRequired[Optional[str]]
     pr_numbers: NotRequired[Optional[list[int]]]
     visible_to: NotRequired[Optional[list["VisibleTo"]]]
+    oldest_question: NotRequired[Optional["QuestionRef"]]
 
 
 class IntentSummary(TypedDict, total=False):
@@ -30399,6 +30407,14 @@ class Overlap(TypedDict, total=False):
 class VisibleTo(TypedDict, total=False):
     kind: Required[Literal["you", "namespace_readers", "repo_maintainers", "repo_readers"]]
     name: NotRequired[str]
+
+
+class QuestionRef(TypedDict, total=False):
+    "An open question, by what `question.answer` needs to answer it."
+
+    question_id: Required[str]
+    inbox: Required[str]
+    namespace: Required[str]
 
 
 class RepoRead(TypedDict, total=False):

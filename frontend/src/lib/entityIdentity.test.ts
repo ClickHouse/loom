@@ -54,6 +54,12 @@ describe("entity identity words", () => {
 
   it("names a removed account and drops an emptied reason with its punctuation", () => {
     expect(E.decidedLine(decision())).toBe(`Ana@x on ${day}: two files`);
+    // The server names a person `human:<subject>`, a service account `process:sa:<name>`.
+    expect(E.decidedLine(decision({ actor: "human:ana@x" }))).toBe(`Ana@x on ${day}: two files`);
+    expect(E.revokedLine({ revoked_by: "human:bo@x", revoked_at: AT, revoke_reason: "" })).toBe(
+      `Revoked by bo@x on ${day}`,
+    );
+    expect(E.who("process:sa:importer-1a2b3c4d")).toBe("Importer bot");
     expect(E.decidedLine(decision({ actor: "<erased>", reason: "" }))).toBe(`A removed account on ${day}`);
     expect(E.revokedLine({ revoked_by: "<erased>", revoked_at: AT, revoke_reason: "" })).toBe(
       `Revoked by a removed account on ${day}`,

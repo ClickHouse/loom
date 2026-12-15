@@ -75,14 +75,19 @@ run, half addressed to a person) in the namespaces' `questions-` inboxes and the
 ordinary tasks in one work inbox a namespace, every status; then `--history-days` days of
 closed questions, `--questions-per-day` a day in each namespace, in the same question
 inboxes. Each task is one row, as a merged table holds it, and each namespace's two inboxes
-are registered in `loom.task_inboxes`. Then it reads `--point-reads` seeded runs' open
+are registered in `loom.task_inboxes`. Every run that asked an open question gets an active
+live-state row, and every other one of them names an ordinary task (`task_id` and its
+`task_inbox`), of every status in turn. Then it reads `--point-reads` seeded runs' open
 questions (`open_for_run`, `question.ask`'s limit) and questions (`for_run`, `run.get`),
 `--point-reads` open questions by id as a poll does (`fetch_task` in the question's inbox)
-and by id alone as a poll whose inbox hint missed does, and `--fleet-reads` times each
-namespace's worklist read (`open_for_namespace`) and the counts of twenty namespaces at once
-(`question_counts`), each reported from `system.query_log` with its p95, and the same
-worklist read over every question inbox of the org for comparison. It ends with
-`EXPLAIN indexes = 1` of a run's read (the `q_run_id` bloom index) and of a poll's read.
+and by id alone as a poll whose inbox hint missed does, `--point-reads` times the open
+questions of 5 and of 200 runs at once and the tasks of 200 runs' rows as `run.active`
+reads what its runs wait on (`open_counts_by_run`, `task_waits`), and `--fleet-reads`
+times each namespace's worklist read (`open_for_namespace`) and the counts of twenty
+namespaces at once (`question_counts`), each reported from `system.query_log` with its
+p95, and the same worklist read over every question inbox of the org for comparison. It
+ends with `EXPLAIN indexes = 1` of a run's read (the `q_run_id` bloom index), of a poll's
+read, of the open questions of 200 runs and of the tasks of 200 runs.
 
 `--table board` measures `run.active` against a server as the Active board calls it,
 at `--active` active runs (of `--runs`) over `--namespaces` namespaces and `--repos`
@@ -1560,6 +1565,7 @@ async def _seed_tasks(args: argparse.Namespace) -> dict[str, Any]:
     written, batch = 0, []
     open_runs: dict[tuple[str, str], None] = {}
     asked: list[tuple[str, str]] = []
+    work: list[tuple[str, str]] = []
     for row in task_rows(
         args.org,
         args.tasks,
@@ -1573,6 +1579,8 @@ async def _seed_tasks(args: argparse.Namespace) -> dict[str, Any]:
             brief = json.loads(row["brief"])
             open_runs[(brief["run_namespace"], brief["run_id"])] = None
             asked.append((str(row["inbox"]), str(row["task_id"])))
+        elif row["kind"] != QUESTION_KIND and len(work) < len(open_runs):
+            work.append((str(row["inbox"]), str(row["task_id"])))
         batch.append(row)
         if len(batch) == _BATCH:
             await ch.insert("loom.tasks", batch, settings={"async_insert": 0})
@@ -1580,6 +1588,7 @@ async def _seed_tasks(args: argparse.Namespace) -> dict[str, Any]:
     if batch:
         await ch.insert("loom.tasks", batch, settings={"async_insert": 0})
         written += len(batch)
+    named = await _insert_asking_runs(args.org, list(open_runs), work, now)
     await _merges_idle("tasks")
     table = await ch.query_one(
         "SELECT count() AS rows, countIf(kind = 'question') AS questions, "
@@ -1600,28 +1609,64 @@ async def _seed_tasks(args: argparse.Namespace) -> dict[str, Any]:
         **{k: int(v) for k, v in (table or {}).items()},
         "table_granules": int((granules or {}).get("granules") or 0),
         "reads": await _question_reads(
-            args.org, list(open_runs), asked, namespaces, args.point_reads, args.fleet_reads
+            args.org,
+            list(open_runs),
+            asked,
+            named,
+            namespaces,
+            args.point_reads,
+            args.fleet_reads,
         ),
     }
+
+
+async def _insert_asking_runs(
+    org: str, runs: list[tuple[str, str]], work: list[tuple[str, str]], now: datetime
+) -> list[tuple[str, str]]:
+    """An active live-state row for each run that asked a question, every other one
+    naming one of the ordinary tasks `work` as `run.begin` stores a task the run may read;
+    the `(task_inbox, task_id)` pairs the rows name."""
+    named: list[tuple[str, str]] = []
+    rows = []
+    for i, (ns, run_id) in enumerate(runs):
+        last = now - timedelta(minutes=i % 60)
+        row = {**_state_row(org, ns, run_id, "active", last), "task_id": "", "task_inbox": ""}
+        if i % 2 == 0 and i // 2 < len(work):
+            inbox, task_id = work[i // 2]
+            row |= {"task_id": task_id, "task_inbox": inbox}
+            named.append((inbox, task_id))
+        rows.append(row)
+    for at in range(0, len(rows), _BATCH):
+        await get_client().insert(
+            "loom.run_state", rows[at : at + _BATCH], settings={"async_insert": 0}
+        )
+    await _merges_idle("run_state")
+    return named
 
 
 async def _question_reads(
     org: str,
     runs: list[tuple[str, str]],
     asked: list[tuple[str, str]],
+    named: list[tuple[str, str]],
     namespaces: list[str],
     n: int,
     fleet: int,
 ) -> dict[str, Any]:
     """The question reads at the seeded scale, from the query log: `n` runs' open
-    questions and questions, `n` polls by id in the question's inbox and by id alone,
-    `fleet` rounds of every namespace's worklist read, in its own inboxes and over every
-    question inbox of the org, and of the counts of twenty namespaces; then the plans of
-    a run's read and a poll's read."""
+    questions and questions, `n` polls by id in the question's inbox and by id alone, `n`
+    reads of the open questions of 5 and of 200 runs at once and of the tasks 200 runs'
+    rows name (`named`), as `run.active` reads them, `fleet` rounds of every namespace's
+    worklist read, in its own inboxes and over every question inbox of the org, and of
+    the counts of twenty namespaces; then the plans of a run's read, a poll's read and
+    `run.active`'s two."""
     ch = get_client()
     rand = random.Random(0)
     sample_runs = rand.sample(runs, min(n, len(runs)))
     sample_ids = rand.sample(asked, min(n, len(asked)))
+    run_ids = [rid for _, rid in runs]
+    bound = {k: [rand.sample(run_ids, min(k, len(run_ids))) for _ in range(n)] for k in (5, 200)}
+    pairs = [rand.sample(named, min(200, len(named))) for _ in range(n)]
     me = [_READER]
     reads: list[tuple[str, Any]] = [
         (
@@ -1641,6 +1686,18 @@ async def _question_reads(
         (
             "bench.questions_poll_by_id",
             lambda: [task_repo.fetch_task(org, tid, ch=ch) for _, tid in sample_ids],
+        ),
+        (
+            "bench.questions_open_counts_5_runs",
+            lambda: [question_store.open_counts_by_run(org, ids, ch=ch) for ids in bound[5]],
+        ),
+        (
+            "bench.questions_open_counts_200_runs",
+            lambda: [question_store.open_counts_by_run(org, ids, ch=ch) for ids in bound[200]],
+        ),
+        (
+            "bench.task_waits_200_runs",
+            lambda: [task_repo.task_waits(org, some, ch=ch) for some in pairs],
         ),
         (
             "bench.questions_worklist",
@@ -1692,6 +1749,11 @@ async def _question_reads(
         "AND inbox = {inbox:String} AND task_id = {tid:UUID} AND is_deleted = 0 LIMIT 1",
         {"org": org, "inbox": box, "tid": tid},
     )
+    recorded = _Recorded(ch)
+    await question_store.open_counts_by_run(org, bound[200][0], ch=recorded)  # type: ignore[arg-type]
+    out["explain_open_counts_by_run"] = await _explain(recorded.sql, recorded.params)
+    await task_repo.task_waits(org, pairs[0], ch=recorded)  # type: ignore[arg-type]
+    out["explain_task_waits"] = await _explain(recorded.sql, recorded.params)
     return out
 
 

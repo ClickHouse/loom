@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.core.datetimes import to_naive_utc
+from server.core.errors import ValidationError
 from server.memory.domain.decision_provenance import PERSON_ANSWERED
 from server.memory.domain.trust import fold_principal
 
@@ -30,7 +31,7 @@ QUESTION_INBOX_CREATOR: Final = "process:question_inbox"
 # The `owner_agent` of a default inbox: no agent pulls it, a person answers.
 QUESTION_INBOX_AGENT: Final = "questions"
 # The open questions one run may hold; the next ask is refused.
-MAX_OPEN_PER_RUN: Final = 5
+MAX_OPEN_PER_RUN: Final = 5  # not a setting: the documented limit `QUESTION_LIMIT` names
 # The brief's shape; a brief of another version is not a question this build reads.
 BRIEF_VERSION: Final = 1
 # Choices that name no option: `other` takes the answer's own text.
@@ -61,7 +62,7 @@ SETTLED_OUTCOME_KEYS: Final = (
     "answered_via",
 )
 # The longest inbox name (`InboxRegisterInput.inbox`).
-INBOX_MAX: Final = 128
+INBOX_MAX: Final = 128  # not a setting: the wire field's length; `_KEPT` derives from it
 # The characters an inbox name takes (`InboxRegisterInput.inbox`), and those it refuses.
 _INBOX_CHARS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
 _REFUSED = re.compile(r"[^A-Za-z0-9._:-]")
@@ -230,18 +231,22 @@ def question_status(
 
 def resolve_choice(brief: Brief, choice: str, text: str) -> tuple[str, str]:
     """The answer's (choice id, label): `recommended` reads as the recommended option,
-    `other` as the answer's own `text`, an option id as that option. ValueError for
-    `other` without text and for an id no option has."""
+    `other` as the answer's own `text`, an option id as that option. ValidationError on
+    `choice` for `other` without text and for an id no option has."""
     if choice == "recommended":
         choice = brief.recommended
     if choice == "other":
         if not text.strip():
-            raise ValueError("choice 'other' needs text: the answer in your own words")
+            raise ValidationError(
+                "choice 'other' needs text: the answer in your own words", field="choice"
+            )
         return "other", text.strip()
     option = brief.option(choice)
     if option is None:
         ids = ", ".join(o.id for o in brief.options)
-        raise ValueError(f"choice {choice!r} names no option; choose one of {ids}, or other")
+        raise ValidationError(
+            f"choice {choice!r} names no option; choose one of {ids}, or other", field="choice"
+        )
     return option.id, option.label
 
 

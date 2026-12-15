@@ -1291,7 +1291,10 @@ in.
   `ignored_args`.
   Injects only unseen records, only when memory is not abstaining and
   retrieval_confidence ≥ `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), within
-  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). The text is one header line,
+  `LOOM_PROMPT_RECALL_MAX_CHARS` (1600). A memories section that cites no
+  memory, which holds the line for each name of the prompt a person marked
+  not an entity, gates no plane; its lines open the records, in the room
+  they leave. The text is one header line,
   `Loom recall for this prompt:`, and one recalled-data block: its two
   tags, one line of note, and the records, each plane's under its tag;
   memories that answer alone are under none, and memories that show the

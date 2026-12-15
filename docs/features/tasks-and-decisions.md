@@ -361,17 +361,19 @@ superseded in the record plane and does not keep the record.
 - **Retires the record**: `memory.delete` or `memory.delete_version` of the writer's decision row, including
   `memory.apply` with `action="delete"`, which deletes through `memory.delete_version` (under Postgres through
   `memory.delete`, held to the version the call names); `memory.move` with `keep_redirect=false`, which tombstones the
-  source row itself; `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone; `blacklist.add` with
-  `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop serving it,
-  and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that race can each
-  write a tombstoned version, so history may list the tombstone twice.
+  source row itself; the row a `conflicts.resolve` `contract` tombstones; `memory.dedup_resolve` for the side it
+  tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and
+  `decision.outcome` stop serving it, and `memory.record.history` shows the last version with `status="tombstoned"`.
+  Two retirements that race can each write a tombstoned version, so history may list the tombstone twice.
 - **After a retirement**: a reversible automatic retirement can be restored, but this revives the row without the
   record; call `decision.record` again. A row moved with `keep_redirect=false` is no longer a decision: its new key
   has no record, and `decision.record` with the same category and scenario records it again under its derived key.
 - **Leaves the record active**: a delete of another identity's row; `memory.clear` and `namespace.rollback`, which
   tombstone rows another way; `memory.move` with `keep_redirect=true`, whose redirect row still counts as the
   writer's live row under the old key; a `memory.set` under the writer's identity that rewrites the key with another
-  `memory_type`; the expiry sweep's tombstone of an expired writer row.
+  `memory_type`; the expiry sweep's tombstone of an expired writer row; a supersession of the writer's row, by the
+  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.chain` keeps
+  serving the record and `decision.outcome` answers not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
   `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
@@ -381,8 +383,8 @@ superseded in the record plane and does not keep the record.
   leaves the row's value as it was, so the outcome also checks the writer's record before its row write and again
   before its record write, and answers the same 409 when it moved; caught at the second check, the row holds the
   outcome's statement and outcome tags until the call is made again, and that call counts as a restatement of the
-  row. The condition is on the row's value, not its pin: a `memory.unpin` that lands between the outcome's read and
-  its write is undone, as the outcome writes the row pinned again.
+  row. The condition is on the row's value, not its pin or status: a `memory.unpin` or a supersession that lands
+  between the outcome's read and its write is undone, as the outcome writes the row pinned and serves it again.
 
 | Operation             | Role   | Does                                                                                                                                                           |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -801,7 +803,8 @@ optional `why`), `recommended` (an option's id), `recommended_reason`, `links` (
   `open_questions` names the five; wait for an answer, or dismiss one with `task.cancel`.
 - **Precedents.** Unless `force`, the ask searches the decisions answered to earlier questions (category `question`) in
   the run's namespace, and in the inbox's namespace when the caller reads it. The answer lists the three most similar
-  in `precedents`.
+  in `precedents`. When the caller's grant on the inbox's namespace cannot be read, only the run's namespace is
+  searched and `degraded` names `identity: question_precedents_unverified`.
 
 The most similar decided precedent settles the question, without asking, when all of these hold:
 
@@ -833,9 +836,12 @@ another within about 2 s. The asking fields a poll does not use are named in `ig
 
 `run_ended` is true once the asking run is no longer active, and `next` says what to do next. `answer` holds `choice`,
 `label`, `text` (an `other` answer's own words), `note`, `answered_by`, `answered_via`, `answered_at`, `decision_key`,
-`decision_namespace` and `decision_record_id`. The label of an `other` answer, the text, the note and the answerer are
-read from the decision record version that answer wrote: a later answer to the same question text revises the
-decision, and each question still serves its own answer. Once that version is erased, they read empty.
+`decision_namespace` and `decision_record_id`. The label of an `other` or a settled answer, the text, the note and
+the answerer are read from the decision record version that answer wrote: a later answer to the same question text
+revises the decision, and each question still serves its own answer. Once that version is erased, they read empty. A
+settled question's decision can be in another namespace; for a caller who cannot read it they read empty too, and when
+the caller's grant there cannot be read, `degraded` names `identity: question_reads_unverified`. A settled answer
+with an empty label has a `next` that says so instead of naming the label.
 
 The SDK's `Question.wait()` polls until the question closes; the blocking client waits with
 `questions.wait(question_id, inbox=...)`. `agent.questions.list(namespaces=[...])` lists the open questions for you in those namespaces.

@@ -95,6 +95,14 @@ PY_CLASSES = {
 # The sentences the pages quote, each printed by a surface as one literal.
 SURFACE_SENTENCES = (
     "No run you can read is linked. Runs are shared through a team namespace or a grant.",
+    "No run you can read has this id.",
+    "Couldn't read this run's live state.",
+    "Written when the run ends.",
+    "Not recorded: conversation recording is off for this session.",
+    "No summary recorded.",
+    "Couldn't read this run's checks, or which requirements they cover.",
+    "Edited paths are kept for 30 days.",
+    "It waits on a question in an inbox you do not read.",
 )
 # Where a surface prints them: the Python SDK's commands, the dashboard and the plugin.
 _SURFACE_SOURCES = (
