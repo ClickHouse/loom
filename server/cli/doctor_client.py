@@ -68,6 +68,7 @@ from server.cli.install_hooks import (
     written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
+from server.code.domain.index.remote import without_user_info
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
@@ -792,7 +793,8 @@ def duplicate_registration_check(name: str, entry: dict[str, Any]) -> Check:
 
 
 def _checkout_slug(cwd: Path) -> str:
-    """owner/name of the checkout's origin remote, "" outside a git repo."""
+    """owner/name of the checkout's origin remote, read without the user info of its
+    URL; "" outside a git repo."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -803,7 +805,7 @@ def _checkout_slug(cwd: Path) -> str:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", url)
+    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", without_user_info(url))
     return f"{m.group(1)}/{m.group(2)}" if m else ""
 
 

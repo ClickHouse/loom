@@ -529,6 +529,7 @@ module ClickHouse
         "tracker.source.set_mapping" => OpSpec.new("tracker.source.set_mapping", "tracker", "source_set_mapping", true, false, "writer", "experimental", %w[org name mapping dry_run].freeze, %w[org name].freeze),
         "tracker.test_signal" => OpSpec.new("tracker.test_signal", "tracker", "test_signal", true, true, "viewer", "experimental", %w[org namespace test_name window_days code_namespace include_churn pr_number include_smells].freeze, %w[namespace test_name].freeze),
         "ui.vitals" => OpSpec.new("ui.vitals", "ui", "vitals", true, false, "viewer", "experimental", %w[org namespace agent route lcp_ms long_task_ms inp_ms dom_nodes api_calls api_ms build cold].freeze, %w[org namespace route].freeze),
+        "usage.month" => OpSpec.new("usage.month", "usage", "month", true, false, "platform_admin", "experimental", %w[month orgs bill].freeze, %w[month].freeze),
         "webhook.deliveries" => OpSpec.new("webhook.deliveries", "webhook", "deliveries", true, false, "admin", "experimental", %w[org namespace webhook_id status limit].freeze, %w[org namespace].freeze),
         "webhook.list" => OpSpec.new("webhook.list", "webhook", "list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "webhook.register" => OpSpec.new("webhook.register", "webhook", "register", true, false, "admin", "experimental", %w[org namespace url secret_ref events].freeze, %w[org namespace url secret_ref].freeze),
@@ -4151,6 +4152,15 @@ module ClickHouse
         end
       end
 
+      # The `usage.*` operations.
+      class UsageOps < OpGroup
+        # `usage.month` (platform_admin, Idempotency-Key, experimental).
+        # Required: month.
+        def month(body = nil, request_options: nil, **fields)
+          call_op("usage.month", body, fields, request_options)
+        end
+      end
+
       # The `webhook.*` operations.
       class WebhookOps < OpGroup
         # `webhook.deliveries` (admin, Idempotency-Key, experimental).
@@ -4272,6 +4282,7 @@ module ClickHouse
         "task" => TaskOps,
         "tracker" => TrackerOps,
         "ui" => UiOps,
+        "usage" => UsageOps,
         "webhook" => WebhookOps,
         "working_memory" => WorkingMemoryOps,
       }.freeze
@@ -4464,6 +4475,10 @@ module ClickHouse
 
         def ui
           op_group("ui")
+        end
+
+        def usage
+          op_group("usage")
         end
 
         def webhook

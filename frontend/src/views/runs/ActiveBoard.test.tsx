@@ -309,6 +309,18 @@ describe("the Active board", () => {
     expect(await screen.findByText("PR #812")).toBeInTheDocument();
   });
 
+  // A run's PR opens its review brief by the run's repository, above the row's open button.
+  it("opens a run's PR by its repository, without opening the run", async () => {
+    const onOpenPr = vi.fn();
+    vi.mocked(activeRuns).mockResolvedValue(answer([run({ pr_numbers: [812] })]));
+    render(<ActiveBoard onOpenRun={onOpenRun} onShowHistory={onShowHistory} onOpenPr={onOpenPr} />);
+    const link = await screen.findByRole("button", { name: "PR #812" });
+    expect(link).toHaveClass("list-row-control");
+    await userEvent.click(link);
+    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812);
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
   // Fails when a server that ignores pr_number has its every run shown as the PR's.
   it("lists no run for a PR the server could not filter by", async () => {
     vi.mocked(activeRuns).mockImplementation(async (_org, req) =>

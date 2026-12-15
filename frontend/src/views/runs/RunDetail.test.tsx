@@ -210,6 +210,25 @@ describe("RunDetailSections", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // A PR of the run's repository opens its review brief by that repository; without a way
+  // to open one, or for another repository's PR, the number stays text.
+  it("opens a PR's review brief by the run's repository", async () => {
+    const user = userEvent.setup();
+    const onOpenPr = vi.fn();
+    const other = {
+      ...full,
+      code: { ...full.code!, prs: [...full.code!.prs, { ...full.code!.prs[0], repo_id: "999", pr_number: 77 }] },
+    };
+    render(<RunDetailSections detail={other} namespace="team" status="active" onOpenPr={onOpenPr} />);
+    await user.click(screen.getByRole("button", { name: "PR #812" }));
+    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812);
+    expect(screen.queryByRole("button", { name: "PR #77" })).toBeNull();
+    expect(screen.getByText("PR #77")).toBeInTheDocument();
+    cleanup();
+    sections(full);
+    expect(screen.queryByRole("button", { name: "PR #812" })).toBeNull();
+  });
+
   // Fails when two runs' sections on one screen share the list id each disclosure controls.
   it("lists every check result behind a disclosure", async () => {
     render(

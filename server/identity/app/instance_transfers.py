@@ -14,11 +14,9 @@ import json
 from typing import Any
 
 from server.auth import authz, machines, tenancy
-from server.auth.context import current_auth
 from server.core import ch, leases, pg
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
-    AuthInsufficientError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -42,7 +40,6 @@ from server.identity.domain.instance_map import load_map, named_orgs, org_refusa
 from server.identity.store import instance_transfers as store
 from server.identity.store import pg_transfers
 from server.memory.app.provenance import writer_actor
-from server.operations.base import Role
 from server.settings import settings
 
 # The kinds of transfer that store a bundle.
@@ -61,18 +58,9 @@ def lease_name(transfer_id: str) -> str:
 def _admin() -> str:
     """The requesting platform admin's actor: a token that wields `platform_admin`
     (`AuthorizationClaims.wielded_roles`); refused for anyone else, and with auth off."""
-    auth = current_auth()
-    if (
-        not settings.auth_actually_required()
-        or auth is None
-        or not auth.has_role(Role.PLATFORM_ADMIN)
-    ):
-        refused = (
-            "instance transfers need a token that wields platform_admin, on a server with auth on"
-        )
-        raise AuthInsufficientError(
-            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
-        )
+    authz.require_platform_admin(
+        "instance transfers need a token that wields platform_admin, on a server with auth on"
+    )
     return writer_actor()
 
 

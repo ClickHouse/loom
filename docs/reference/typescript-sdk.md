@@ -45,7 +45,10 @@ session is used only for the server it signed in to.
 
 `login(server?, { profile })` signs in with the OAuth device flow and stores
 the session in the file the Python SDK and the CLI share; `logout(profile?)`
-revokes it and `whoami(profile?)` asks the server who it says you are. A
+revokes it and `whoami(profile?)` asks the server who it says you are.
+`login()` takes the server's address alone, an `@` in its path written `%40`,
+and refuses any other before it sends a request: one that holds a
+`user:password@`, a query or a fragment. A
 refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the
 Python SDK takes too. A process takes it by renaming a private directory that
 holds an owner file (its pid and host) onto that path, and touches it every
@@ -60,6 +63,10 @@ A blank or whitespace key counts as no key, so an exported-but-empty
 variable does not become `Authorization: Bearer `. The key is held in an
 ECMAScript private field: `JSON.stringify` shows `apiKey: "…1234"` and
 `util.inspect` shows no key at all.
+
+An error message, `JSON.stringify` and `util.inspect` of a client, its
+transport or a login, a log line, the lines `login()` prints and the `server`
+of `whoami()` name a server without any `user:password@`, query or fragment.
 
 ## Quick example
 
@@ -422,8 +429,9 @@ the server sent):
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
   field, but a write was already made without it;
-- a `baseUrl` fetch cannot send to (not an http(s) URL, or with credentials in it) is
-  refused when the transport is built, with an `input` `LoomError`, not retryable;
+- a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
+  fragment or an `@` in its path (written `%40`), is refused when the transport is built,
+  with an `input` `LoomError`, not retryable, whose message holds no part of it;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store), `auth` when the caller is
   not signed in, else `input`. A sign-in the server or identity provider could not

@@ -105,6 +105,23 @@ function verifyAssertion(
 
 describe("MachineLogin with a key", () => {
   it.each([
+    "https://ci:made-up@loom.example/base?key=word#frag",
+    "https://loom.example/base?key=word",
+    "https://loom.example/base#frag",
+  ])("refuses baseUrl %s when it is built, with a text that holds no part of it", (baseUrl) => {
+    let err: unknown;
+    try {
+      new MachineLogin({ baseUrl, clientId: "bot1" });
+    } catch (e) {
+      err = e;
+    }
+    expect([(err as LoomError).category, (err as LoomError).retryable]).toEqual(["input", false]);
+    expect((err as LoomError).message).toBe(
+      "MachineLogin: baseUrl must be an http(s) URL without user:password@, query or fragment",
+    );
+  });
+
+  it.each([
     ["ec", "ES256"],
     ["ed25519", "EdDSA"],
     ["rsa", "RS256"],

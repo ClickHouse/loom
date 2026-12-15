@@ -90,13 +90,17 @@ CALLEES_REFUSAL = (
     "(code.callers) or impact (code.impact)"
 )
 _NO_OTHER = "no other indexed repository in the group"
+# What the index holds, never what the target serves: a reader that gives a route up writes
+# no row, so a handler whose route was skipped looks like one that serves none.
 _NO_KEYS = (
-    "the target serves no HTTP route, defines no IDL type or method and is not in a "
-    "published package"
+    "the index holds no HTTP route, IDL type or method, or published package for the "
+    "target; the index does not see a route it skipped, such as one in a file it could "
+    "not fully parse"
 )
 _NO_KEYS_CUT = (
-    f"the first {MAX_TARGETS} targets serve no HTTP route, define no IDL type or method "
-    "and are in no published package; the rest were not keyed"
+    "the index holds no HTTP route, IDL type or method, or published package for the "
+    f"first {MAX_TARGETS} targets, and the rest were not keyed; the index does not see a "
+    "route it skipped, such as one in a file it could not fully parse"
 )
 _PAST_DEADLINE = "the cross-repository leg ran past its deadline"
 _FAILED = "the cross-repository leg failed"
@@ -450,7 +454,10 @@ async def _registered_routes(
     """The keys of the routes whose registration line passes a handler target as an
     argument (`_passes`): the namespace's route sites outside every target's span, and per
     name (at most `MAX_REGISTRATION_NAMES`, each long enough for the n-gram index to
-    narrow) one chunk read of the sites' lines that hold it."""
+    narrow) one chunk read of the sites' lines that hold it. `route_sites` reads no `.java`
+    site: a Java annotation route keys its handler through the handler's span, and a word on
+    its line, such as `method` in
+    `@RequestMapping(value = "/u/{id}", method = RequestMethod.GET)`, names no handler."""
     classes: dict[str, set[str]] = {}
     for t in targets:
         if t.get("kind") in _HANDLER_KINDS:

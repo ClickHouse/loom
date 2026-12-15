@@ -163,14 +163,14 @@ async def run_drafts(args: argparse.Namespace, agent: Agent) -> int:
             )
         )
         if not args.json:
+            key, named = _row_text(d)
             say(
-                "cli.review.draft_row_new" if creates(d) else "cli.review.draft_row",
+                key,
+                **named,
                 n=n,
                 uri=d["source_uri"],
                 id=d["draft_id"][:ID_CHARS],
-                author=actor_label(d["author"], d.get("author_kind", "")),
                 age=age(d["created_at"]),
-                base=d.get("base_revision", 0),
                 replaces=", ".join(d.get("replaces") or []),
                 size=_size(deltas.get(d["draft_id"]), d.get("bytes", 0)),
                 note=_invisible.escape(d.get("change_note") or ""),
@@ -203,8 +203,29 @@ async def run_drafts(args: argparse.Namespace, agent: Agent) -> int:
 
 
 def creates(draft: Mapping[str, Any]) -> bool:
-    """Whether the draft is a new document: base revision 0 with documents it replaces."""
-    return not draft.get("base_revision") and bool(draft.get("replaces"))
+    """Whether publishing the draft creates its document, as the server reads it."""
+    return bool(draft.get("creates"))
+
+
+def from_code(draft: Mapping[str, Any]) -> bool:
+    """Whether Loom drafted it from code, at its author's request."""
+    return draft.get("drafted_from") == "code"
+
+
+def _row_text(d: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The `drafts` line of draft `d` and the fields only it names: a code draft names Loom
+    and its requester, and whether it is a new document; another its author, and its base
+    revision or, for a new document, what it replaces."""
+    if from_code(d):
+        base = (
+            CLI_TEXT["cli.review.row_base_new"]
+            if creates(d)
+            else CLI_TEXT["cli.review.row_base"].format(base=d.get("base_revision", 0))
+        )
+        return "cli.review.draft_row_code", {"author": actor_label(d["author"], ""), "base": base}
+    key = "cli.review.draft_row_new" if creates(d) else "cli.review.draft_row"
+    author = actor_label(d["author"], d.get("author_kind", ""))
+    return key, {"author": author, "base": d.get("base_revision", 0)}
 
 
 def _size(delta: int | None, size: int) -> str:
@@ -385,7 +406,15 @@ class _DraftRead:
         d = self.draft
         if d.get("change_note"):
             say_text(args, "cli.review.change_note", note=_invisible.escape(d["change_note"]))
-        say_text(args, "cli.review.authors", draft=self.draft_label, published=self.published_label)
+        if from_code(d):
+            requester = actor_label(d["author"], "")
+            say_text(
+                args, "cli.review.authors_code", author=requester, published=self.published_label
+            )
+        else:
+            say_text(
+                args, "cli.review.authors", draft=self.draft_label, published=self.published_label
+            )
         base_key = "cli.review.base_new" if creates(d) else "cli.review.base"
         say_text(args, base_key, base=d.get("base_revision", 0), age=age(d["created_at"]))
         if self.state == "open":

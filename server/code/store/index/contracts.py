@@ -160,8 +160,11 @@ class ContractsMixin(CodeRepoBase):
         return [(str(r["path"]), str(r["name"])) for r in rows]
 
     async def route_sites(self, org: str, ns: str) -> list[dict[str, Any]]:
-        """The namespace's HTTP routes (path, line, name), page and websocket routes left
-        out, at most 2,001: where a handler registered away from its definition is named."""
+        """The namespace's HTTP routes (path, line, name), page and websocket routes and
+        those of `.java` files left out, at most 2,001: where a handler registered away from
+        its definition is named. A Java annotation route keys its handler through the
+        handler's span, so its line names none, and leaving it out here keeps it from filling
+        the limit."""
         return await self._ch.query_all(
             f"""
             SELECT path, line, name
@@ -169,6 +172,7 @@ class ContractsMixin(CodeRepoBase):
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND facet_kind = '{HTTP_ROUTE}' AND tombstoned_at IS NULL
               AND NOT startsWith(name, 'PAGE ') AND NOT startsWith(name, 'WS ')
+              AND NOT endsWith(path, '.java')
             ORDER BY path, line
             LIMIT {{limit:UInt32}}
             """,

@@ -560,6 +560,7 @@ OpName = Literal[
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
+    "usage.month",
     "webhook.deliveries",
     "webhook.list",
     "webhook.register",
@@ -1089,6 +1090,7 @@ OP_NAMES: tuple[str, ...] = (
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
+    "usage.month",
     "webhook.deliveries",
     "webhook.list",
     "webhook.register",
@@ -7300,6 +7302,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         50,
+        False,
+        False,
+    ),
+    "usage.month": OpSpec(
+        "usage.month",
+        "UsageMonthInput",
+        "UsageMonthBody",
+        "UsageMonthOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        10000,
         False,
         False,
     ),
@@ -16946,7 +16960,7 @@ class KnowledgeDraftDecideOutput(TypedDict, total=False):
 
 
 class DraftOut(TypedDict, total=False):
-    "A draft of a document: an agent's edit held for a person under Agent drafts."
+    "A draft of a document: an agent's edit held for a person under Agent drafts, or a"
 
     draft_id: Required[str]
     namespace: Required[str]
@@ -16970,6 +16984,8 @@ class DraftOut(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     content: NotRequired[Optional[str]]
     review: NotRequired[Optional["DraftReviewOut"]]
+    creates: NotRequired[bool]
+    drafted_from: NotRequired[Literal["", "code"]]
 
 
 class DraftReviewOut(TypedDict, total=False):
@@ -17012,6 +17028,7 @@ class OpenDraftOut(TypedDict, total=False):
     change_note: NotRequired[str]
     base_revision: NotRequired[int]
     bytes_delta: NotRequired[int]
+    drafted_from: NotRequired[Literal["", "code"]]
 
 
 class KnowledgeFormatsInput(TypedDict, total=False):
@@ -33849,6 +33866,60 @@ class UiVitalsBody(TypedDict, total=False):
 class UiVitalsOutput(TypedDict, total=False):
     recorded: NotRequired[bool]
     route: NotRequired[str]
+
+
+class UsageMonthInput(TypedDict, total=False):
+    month: Required[str]
+    orgs: NotRequired[list[str]]
+    bill: NotRequired[Optional["UsageLines"]]
+
+
+class UsageLines(TypedDict, total=False):
+    "Dollars on each line of a cell's bill: the cell's invoice in `bill`, an org's share"
+
+    clickhouse_compute: NotRequired[float]
+    clickhouse_storage: NotRequired[float]
+    postgres: NotRequired[float]
+    loom_workers: NotRequired[float]
+    loom_web: NotRequired[float]
+    bucket: NotRequired[float]
+    network: NotRequired[float]
+
+
+class UsageMonthBody(TypedDict, total=False):
+    month: Required[str]
+    orgs: NotRequired[list[str]]
+    bill: NotRequired[Optional["UsageLines"]]
+
+
+class UsageMonthOutput(TypedDict, total=False):
+    month: Required[str]
+    cell: Required[str]
+    store_shares: Required[bool]
+    note: NotRequired[str]
+    law: NotRequired[Optional["UsageLaw"]]
+    unattributed_cpu_fraction: Required[float]
+    fallback_lines: NotRequired[list[str]]
+    partial_hours: Required[list[str]]
+    unproven: Required[list[str]]
+    orgs: Required[list["UsageOrg"]]
+
+
+class UsageLaw(TypedDict, total=False):
+    "The residual law an answer's ClickHouse compute shares were computed with: server"
+
+    read_statement_us: Required[float]
+    read_mib_us: Required[float]
+    insert_us: Required[float]
+
+
+class UsageOrg(TypedDict, total=False):
+    org: Required[str]
+    meters: Required[dict[str, int]]
+    model_spend_usd: Required[float]
+    shares: Required[dict[str, float]]
+    dollars: NotRequired[Optional["UsageLines"]]
+    total_usd: NotRequired[Optional[float]]
 
 
 class WebhookDeliveriesInput(TypedDict, total=False):

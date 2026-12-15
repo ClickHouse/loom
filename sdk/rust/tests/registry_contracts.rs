@@ -8461,6 +8461,31 @@ fn cost_agent_summary() {
     assert!(encoded.is_object());
 }
 #[test]
+fn usage_month() {
+    let value: clickhouse_loom::UsageMonthInput =
+        serde_json::from_str("{\"month\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::UsageMonthOutput = serde_json::from_str("{\"month\":\"sample\",\"cell\":\"sample\",\"store_shares\":false,\"unattributed_cpu_fraction\":1.0,\"partial_hours\":[],\"unproven\":[],\"orgs\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "usage.month:note"
+    );
+    assert_eq!(
+        encoded["law"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "usage.month:law"
+    );
+    assert_eq!(
+        encoded["fallback_lines"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "usage.month:fallback_lines"
+    );
+}
+#[test]
 fn insights_query() {
     let value: clickhouse_loom::InsightsQueryInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"sql\":\"sample\"}")

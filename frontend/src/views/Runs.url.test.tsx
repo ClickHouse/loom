@@ -34,6 +34,21 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+// The review brief drawer reads on its own (its own tests cover it): here, what it is opened with.
+vi.mock("./code/ReviewBriefDrawer", () => ({
+  ReviewBriefDrawer: (p: {
+    open: boolean;
+    prNumber: number;
+    target: { repo: string };
+    layer?: string;
+    onOpenChange: (v: boolean) => void;
+  }) =>
+    p.open ? (
+      <button type="button" onClick={() => p.onOpenChange(false)}>
+        {`Close the brief of PR #${p.prNumber} in ${p.target.repo} (${p.layer})`}
+      </button>
+    ) : null,
+}));
 
 const row = (over: Partial<RunRow>): RunRow => ({
   run_id: "r-listed",
@@ -126,6 +141,19 @@ describe("Runs keeps the open run in its address", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(list()).toHaveFocus());
     expect(address()).toBe(HOME);
+  });
+
+  // Fails when a PR the address names opens no brief, or one under the run it was opened over.
+  it("opens the PR's review brief the address names, over the run, and closing drops it", async () => {
+    show(`${HOME}&run=r-linked&pr=812&pr_repo=acme/api`);
+    await screen.findByRole("dialog", { name: "restore the backup" });
+    const close = await screen.findByRole("button", {
+      name: "Close the brief of PR #812 in acme/api (confirm)",
+    });
+    // The stub stands outside the run's dialog, which leaves no pointer to the page under it.
+    act(() => close.click());
+    await waitFor(() => expect(address()).toBe(`${HOME}&run=r-linked`));
+    expect(screen.getByRole("dialog", { name: "restore the backup" })).toBeInTheDocument();
   });
 
   // Fails when a refused read draws anything a missing run does not: a notice of its own,
