@@ -394,7 +394,8 @@ class Stubs:
         }
         for name in self.answers:
             monkeypatch.setattr(store, name, self._stub(name))
-        # The two reads behind a listed document's revisions.
+        # The reads behind a listed document's revisions: its ingestions, their
+        # retirements, and their change notes (the live row's, the published drafts').
         self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
@@ -405,6 +406,10 @@ class Stubs:
         }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
+        self.answers["head_notes"] = {("docs/b.md", 3): ("Says the new limit", "human:dana")}
+        monkeypatch.setattr(store, "head_notes", self._stub("head_notes"))
+        self.answers["published_notes"] = {("docs/b.md", 0): ("never numbered", "human:bo")}
+        monkeypatch.setattr(ki.document_drafts, "published_notes", self._stub("published_notes"))
 
         async def derived_into(org: str, docs: Any) -> Any:
             return {k: ([], False) for k in docs}
@@ -521,6 +526,9 @@ async def test_a_listed_document_carries_its_ingestions_newest_first(stubs: Stub
             "recorded_at": datetime(2026, 1, 2, tzinfo=UTC),
             "retired_at": None,
             "passages": 4,
+            # The live revision's, from its row.
+            "change_note": "Says the new limit",
+            "published_by": "human:dana",
         },
         {
             "doc_version": V_FIRST,
@@ -528,6 +536,9 @@ async def test_a_listed_document_carries_its_ingestions_newest_first(stubs: Stub
             "recorded_at": datetime(2026, 1, 1, tzinfo=UTC),
             "retired_at": T1.replace(tzinfo=UTC),
             "passages": 2,
+            # An earlier one's, from the draft published as it.
+            "change_note": "never numbered",
+            "published_by": "human:bo",
         },
     ]
     assert v2.revisions == [] and b.deleted_at is None
@@ -562,8 +573,8 @@ async def test_a_report_of_one_document_reads_no_other_section(
     (doc,) = out.listed
     assert (doc.source_uri, doc.deleted_at) == ("docs/b.md", T1.replace(tzinfo=UTC))
     assert [r.doc_version for r in doc.revisions or []] == [V_LIVE, V_FIRST]
-    # its revisions, its marks and its links: the edges it declares and the pages built
-    # from it; and the document check over it
+    # its revisions with their change notes, its marks and its links: the edges it
+    # declares and the pages built from it; and the document check over it
     assert set(stubs.calls) == {
         "one_document",
         "document_ingestions",
@@ -572,6 +583,8 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "page_links",
         "serve",
         "run_checks",
+        "head_notes",
+        "published_notes",
     }
     # a history names no tracking section, so none is read; its `replaced` closes name
     # their replacers

@@ -1606,6 +1606,11 @@ class CodeSettings(BaseModel):
     # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
+    # Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index)
+    # waits, instead of its interval, after it ended before an entry whose last run
+    # would not fit the time the pass had left; the next pass starts at that entry
+    # (1 to 300).
+    code_tier_behind_interval_seconds: int = Field(default=5, ge=1, le=300)
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -3286,8 +3291,9 @@ class MemorySettings(BaseModel):
     # many definitions memory.definitions.disputes compares, the first by key
     # (docs/concepts/identities-and-namespaces.md).
     memory_shared_definitions_max: Annotated[int, LIVE] = Field(default=500, ge=1)
-    # How much longer memory.search waits for its term leg once the other legs are done;
-    # past it the leg adds nothing (docs/concepts/identities-and-namespaces.md).
+    # How much longer memory.search waits for its term leg once the other legs are done,
+    # and knowledge.search for its `glossary` match once its ordinary search is done; past
+    # it nothing is added (docs/concepts/identities-and-namespaces.md).
     memory_term_leg_wait_ms: Annotated[int, LIVE] = Field(default=100, ge=1)
 
     # ---- prompt safety and search priors ----
@@ -8336,8 +8342,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
     # "review_counts": `include_review_counts`, which counts the open document drafts and
-    # the open marks of the namespaces the caller publishes in, one grouped read each.
-    # Not measured.
+    # the open marks of the namespaces the caller publishes in, one grouped read each,
+    # side by side. The drafts count first reads the namespaces' copy stamps, their
+    # assigned sources and read states, kept 30 s. Not measured.
     "namespace.list_mine": {"review_counts": 180},
     # "document_rules": a call that sets the namespace's document rules, which takes the
     # rules lease, reads the stored rules, waits for its insert to be committed and

@@ -625,6 +625,14 @@ Raised in `server/memory/app/verify.py`.
 
 HTTP 503, raised as `server.core.errors.GatewayRequiredError`. 503 — a model call named a host LOOM_INFERENCE_GATEWAY_HOSTS does not list while the gateway is required (`LOOM_INFERENCE_GATEWAY_REQUIRED`, or a workload token); the message names the host. Category `configuration`, retryable: no.
 
+#### `GLOSSARY_NEEDS_LEXICAL`
+
+HTTP 422, raised as `server.core.errors.GlossaryNeedsLexicalError`. 422 — a `knowledge.search` sends `glossary` with `search_mode: "semantic"`: send `"hybrid"` or `"lexical"`, or leave `glossary` out. Category `input`, retryable: no.
+
+#### `GLOSSARY_ORDER_RECENT`
+
+HTTP 422, raised as `server.core.errors.GlossaryOrderRecentError`. 422 — a `knowledge.search` sends `glossary` with `order: "recent"`: send `order: "relevance"`, or leave `glossary` out. Category `input`, retryable: no.
+
 #### `GRANT_BUSY`
 
 HTTP 503, raised as `server.core.errors.GrantBusyError`. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.

@@ -147,6 +147,7 @@ READS: dict[str, frozenset[str]] = {
             "extraction_by_format",
             "extraction_health",
             "format_unavailable_sources",
+            "head_notes",
             "hidden_text_by_reason",
             "hidden_text_health",
             "ingestion_health",
@@ -296,6 +297,12 @@ APPLIES = frozenset(
 # Readers that do not: name -> reason, and for `inner` the listed functions every chain
 # of calls that reaches it ends at (`chain_ends`).
 EXEMPT: dict[str, str | tuple[str, ...]] = {
+    # the revisions of documents `listed` and `one` served, which applied the bound
+    "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops.rechunk_namespace": "offline",
@@ -317,6 +324,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a docs check plans a mirror's writes over the heads they would replace, in the
+    # repository's code namespace, and answers only the texts sent
+    "knowledge.app.document_checks._parsed": "mirror",
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
     "knowledge.app.document_rules._protections": "writer",

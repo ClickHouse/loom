@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache
 from typing import Final, Literal
 
 from server.memory.domain.graph_quality import (
@@ -34,6 +35,25 @@ NAMESPACE_LOOM: Final = uuid.uuid5(uuid.NAMESPACE_URL, "loom://entity-identity")
 HOPS: Final = 3
 # not a setting: the names one read binds for a name's cluster (the entity_filter contract)
 READABLE_CAP: Final = 256
+
+# Why the identifier gate keeps two names apart.
+GateReason = Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]
+_GATE_REASONS: Final[dict[str, GateReason]] = {
+    "file": "file_paths",
+    "url": "urls",
+    "error": "error_names",
+    "commit": "identifiers",
+    "version": "identifiers",
+}
+
+
+def gate_reason(mention: str, canonical: str) -> GateReason | None:
+    """Why `identifier_mismatch` refuses the pair: the kind of identifier they name two of,
+    or `digit_runs` for two plain names whose digit runs differ; None when it allows it."""
+    if not identifier_mismatch(mention, canonical):
+        return None
+    kind = identifier_kind(mention) or identifier_kind(canonical)
+    return _GATE_REASONS[kind] if kind else "digit_runs"
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,11 +133,12 @@ class Cluster:
         return tuple(n for n in self.names if n not in self.hidden)[:cap]
 
 
-def _walk(facts: Facts, name: str, hops: int) -> list[str]:
-    """The names a walk from `name` passes: it follows forward rows, at most `hops` of
-    them, and stops before a row the identifier gate refuses. A walk that meets a name
-    already on it ends at the smallest name of that cycle, cut back to that name's place,
-    so every name of a cycle a race left reads one head."""
+def _walk(facts: Facts, name: str, hops: int) -> tuple[list[str], bool]:
+    """The names a walk from `name` passes, and whether a cycle ended it: it follows
+    forward rows, at most `hops` of them, and stops before a row the identifier gate
+    refuses. A walk that meets a name already on it ends at the smallest name of that
+    cycle, cut back to that name's place, so every name of a cycle a race left reads one
+    head."""
     path = [name]
     for _ in range(hops):
         here = path[-1]
@@ -126,9 +147,16 @@ def _walk(facts: Facts, name: str, hops: int) -> list[str]:
             break
         if row.canonical in path:
             smallest = min(path[path.index(row.canonical) :])
-            return path[: path.index(smallest) + 1]
+            return path[: path.index(smallest) + 1], True
         path.append(row.canonical)
-    return path
+    return path, False
+
+
+def walk_end(facts: Facts, name: str, hops: int = HOPS) -> tuple[str, bool]:
+    """The last name of the walk `star` folds back, and whether a cycle ended it (the
+    last name is then the cycle's smallest)."""
+    path, cycle = _walk(facts, name, hops)
+    return path[-1], cycle
 
 
 def star(facts: Facts, name: str, hops: int = HOPS) -> str:
@@ -136,7 +164,7 @@ def star(facts: Facts, name: str, hops: int = HOPS) -> str:
     keeps the head of the name it points at unless the identifier gate refuses that pair,
     and is then its own head. For a walk that ends within `hops`, `star(x)` is `x` or
     `star(next(x))`, so `star(star(x)) == star(x)`."""
-    path = _walk(facts, name, hops)
+    path, _cycle = _walk(facts, name, hops)
     head = path[-1]
     for earlier in reversed(path[:-1]):
         if identifier_mismatch(earlier, head):
@@ -394,6 +422,8 @@ def strategy_label(strategy: str) -> str:
     return _STRATEGY_LABELS.get(strategy, strategy.replace("_", " "))
 
 
+# not a setting: the names whose spellings one process keeps worked out
+NAMES_KEPT: Final = 16_384
 # Separators a text and a name are compared across: `payments-ledger`, `payments_ledger`,
 # `payments ledger` and `payments/ledger` read alike.
 _ALIKE: Final = re.compile(r"[-_ /]+")
@@ -403,16 +433,21 @@ def _alike(text: str) -> str:
     return _ALIKE.sub(" ", fold_case(text))
 
 
+@lru_cache(maxsize=NAMES_KEPT)
+def _named(name: str) -> re.Pattern[str] | None:
+    """`name`'s spellings (`entity_spellings`, else the name itself), case-folded and
+    separators alike, as one pattern matched at word boundaries; None when none is left."""
+    forms = sorted({_alike(s) for s in entity_spellings(name) or [name]} - {""})
+    if not forms:
+        return None
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, forms))})(?!\w)")
+
+
 def names_in_text(text: str, names: Iterable[str]) -> frozenset[str]:
     """Those of the stored `names` that `text` names: some spelling of one
     (`entity_spellings`), case-folded, separators alike, at word boundaries."""
     folded = _alike(text)
-    found = set()
-    for name in names:
-        forms = {_alike(s) for s in entity_spellings(name) or [name]}
-        if any(re.search(rf"(?<!\w){re.escape(f)}(?!\w)", folded) for f in forms if f):
-            found.add(name)
-    return frozenset(found)
+    return frozenset(n for n in names if (named := _named(n)) and named.search(folded))
 
 
 def is_residue(text: str, entities: Iterable[str], pair: tuple[str, str]) -> bool:

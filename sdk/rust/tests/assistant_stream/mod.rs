@@ -1021,6 +1021,63 @@ async fn a_stream_event_that_is_not_a_json_object_is_withheld_and_protects() {
     }
 }
 
+#[tokio::test]
+async fn an_event_nested_to_the_decoders_bound_is_released_and_a_deeper_one_withheld() {
+    use session_protection::{protected_client, TestStore, DECODER_DEPTH};
+
+    // A text event with one more key: the event's object, then arrays in `extra`.
+    let nested = |levels: usize| {
+        let arrays = levels - 1;
+        let chunk = r#""object": "chat.completion.chunk", "id": "run-1", "choices": [{"delta": {"content": "text"}}]"#;
+        sse(&format!(
+            "data: {{{chunk}, \"extra\": {}{}}}\n\ndata: [DONE]\n\n",
+            "[".repeat(arrays),
+            "]".repeat(arrays)
+        ))
+    };
+    let server = Server::new(vec![nested(DECODER_DEPTH), nested(DECODER_DEPTH + 1)]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("text".into())
+    );
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Answer(_)
+    ));
+    assert_eq!(store.marks(), 0);
+
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    refused(
+        &mut stream,
+        &store,
+        "an event nested past the decoder's bound",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_event_with_an_unpaired_surrogate_escape_is_released() {
+    use session_protection::{protected_client, TestStore};
+
+    let event = r#"{"object": "chat.completion.chunk", "id": "run-1", "model": "model", "choices": [{"delta": {"content": "x \ud800 y"}}]}"#;
+    let server = Server::new(vec![sse(&format!("data: {event}\n\ndata: [DONE]\n\n"))]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("x \u{fffd} y".into())
+    );
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Answer(_)
+    ));
+    assert_eq!(store.marks(), 0);
+}
+
 /// The stream's next item is the refusal, the store was marked once and the stream
 /// has ended.
 async fn refused(

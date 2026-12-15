@@ -16444,6 +16444,33 @@ class DraftOut(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     content: NotRequired[Optional[str]]
+    review: NotRequired[Optional["DraftReviewOut"]]
+
+
+class DraftReviewOut(TypedDict, total=False):
+    "What publishing a draft does, as a person reviewing it reads it."
+
+    clears_marks: NotRequired[list["MarkRef"]]
+    after_draft_marks: NotRequired[list["MarkRef"]]
+    outdates: NotRequired[list["OpenDraftOut"]]
+    synced_from: NotRequired[str]
+    live_revision: NotRequired[int]
+    published_author: NotRequired[str]
+    published_author_kind: NotRequired[Literal["person", "agent", "worker", ""]]
+    published_at: NotRequired[Optional[str]]
+
+
+class OpenDraftOut(TypedDict, total=False):
+    "An open draft of a document, waiting for a person to publish or reject it."
+
+    draft_id: Required[str]
+    author: Required[str]
+    author_kind: Required[Literal["person", "agent"]]
+    age_s: Required[int]
+    clears_marks: NotRequired[list[str]]
+    change_note: NotRequired[str]
+    base_revision: NotRequired[int]
+    bytes_delta: NotRequired[int]
 
 
 class KnowledgeFormatsInput(TypedDict, total=False):
@@ -17040,6 +17067,8 @@ class DocumentRevision(TypedDict, total=False):
     recorded_at: Required[str]  # date-time as ISO-8601 text
     retired_at: NotRequired[Optional[str]]
     passages: Required[int]
+    change_note: NotRequired[str]
+    published_by: NotRequired[str]
 
 
 class DerivedIntoOut(TypedDict, total=False):
@@ -17649,6 +17678,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     tracks_code_in: NotRequired[list[str]]
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
+    open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
     hidden_checked: NotRequired[Optional[bool]]
     holds_hidden_text: NotRequired[bool]
     hidden_new_since_review: NotRequired[bool]
@@ -18552,6 +18582,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    glossary: NotRequired[bool]
+    glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     include_hidden: NotRequired[bool]
 
@@ -18591,6 +18623,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    glossary: NotRequired[bool]
+    glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     include_hidden: NotRequired[bool]
 
@@ -18609,6 +18643,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     live: NotRequired[Optional["KnowledgeLiveResults"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
+    glossary: NotRequired[Optional["GlossaryResult"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -18642,6 +18677,7 @@ class SearchHit(TypedDict, total=False):
     block_type: NotRequired[str]
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
+    glossary_name: NotRequired[str]
     noise: NotRequired[bool]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     code_state: NotRequired[
@@ -18719,6 +18755,19 @@ class LiveSourceOutcome(TypedDict, total=False):
     status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
     hits: NotRequired[int]
     reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
+
+
+class GlossaryResult(TypedDict, total=False):
+    status: Required[Literal["expanded", "no_match", "ambiguous", "capped", "timed_out", "failed"]]
+    definitions: NotRequired[list["GlossaryDefinition"]]
+
+
+class GlossaryDefinition(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    version: Required[int]
+    promotion_event: Required[str]
+    content_sha256: Required[str]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -23371,6 +23420,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     conflicted: NotRequired[Optional[int]]
     store_writes: NotRequired[Optional["MemoryHealthStoreWrites"]]
     user_corrections: NotRequired[Optional["UserCorrectionRate"]]
+    identity: NotRequired[Optional["MemoryHealthIdentity"]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -23458,6 +23508,18 @@ class UserCorrectionWeek(TypedDict, total=False):
     corrections: Required[int]
     per_100_turns: NotRequired[Optional[float]]
     per_session: NotRequired[Optional[float]]
+
+
+class MemoryHealthIdentity(TypedDict, total=False):
+    "Where the one-time identity pass stands in the namespace, and what it changed."
+
+    pass_state: Required[Literal["pending", "swept", "not_needed"]]
+    healed: NotRequired[Optional[int]]
+    variant_groups: NotRequired[Optional[int]]
+    repaired_rows: NotRequired[Optional[int]]
+    not_rederived: NotRequired[Optional[int]]
+    residue_rows: NotRequired[Optional[int]]
+    swept_at: NotRequired[Optional[str]]
 
 
 class MemoryHistoryInput(TypedDict, total=False):
@@ -28187,6 +28249,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
+    count_only: NotRequired[bool]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -28198,6 +28261,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
     upstream_key: NotRequired[Optional[str]]
+    count_only: NotRequired[bool]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -28282,6 +28346,7 @@ class WorklistEntry(TypedDict, total=False):
     upstream: NotRequired[Optional["UpstreamChange"]]
     upstream_changed_rows: NotRequired[Optional[int]]
     upstream_dependents_flagged: NotRequired[Optional[int]]
+    open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
 
 
 class WorklistNotListed(TypedDict, total=False):
@@ -30018,6 +30083,8 @@ class RunCompleteInput(TypedDict, total=False):
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunReflection(TypedDict, total=False):
@@ -30051,6 +30118,13 @@ class CheckIn(TypedDict, total=False):
     subagent: NotRequired[str]
 
 
+class CommitIn(TypedDict, total=False):
+    sha: Required[str]
+    branch: NotRequired[str]
+    subject: NotRequired[str]
+    committed_at: NotRequired[Optional[str]]
+
+
 class RunCompleteBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -30072,6 +30146,8 @@ class RunCompleteBody(TypedDict, total=False):
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunCompleteOutput(TypedDict, total=False):
@@ -30092,6 +30168,7 @@ class RunCompleteOutput(TypedDict, total=False):
     demoted: NotRequired[int]
     expiring: NotRequired[int]
     checks_recorded: NotRequired[int]
+    commits_recorded: NotRequired[int]
 
 
 class RunGetInput(TypedDict, total=False):
@@ -30127,6 +30204,7 @@ class RunGetOutput(TypedDict, total=False):
     check_runs: NotRequired[list["CheckRowView"]]
     intents: NotRequired[list["IntentView"]]
     intents_expired: NotRequired[bool]
+    code: NotRequired["RunCode"]
 
 
 class RunRow(TypedDict, total=False):
@@ -30215,6 +30293,42 @@ class IntentView(TypedDict, total=False):
     kind: Required[str]
     first_seen: Required[str]
     last_seen: Required[str]
+
+
+class RunCode(TypedDict, total=False):
+    "The commits and pull requests a run produced."
+
+    commits: NotRequired[list["RunCommit"]]
+    prs: NotRequired[list["RunPr"]]
+    pending: NotRequired[list["RunPending"]]
+
+
+class RunCommit(TypedDict, total=False):
+    sha: Required[str]
+    repo_id: Required[str]
+    branch: NotRequired[str]
+    subject: NotRequired[str]
+    committed_at: NotRequired[str]
+    pr_number: NotRequired[int]
+    state: Required[Literal["pending", "linked", "direct"]]
+    source: NotRequired[str]
+    merged: NotRequired[bool]
+    merged_at: NotRequired[str]
+
+
+class RunPr(TypedDict, total=False):
+    repo_id: Required[str]
+    pr_number: Required[int]
+    source: NotRequired[str]
+    merged: NotRequired[bool]
+    merged_at: NotRequired[str]
+    merge_sha: NotRequired[str]
+
+
+class RunPending(TypedDict, total=False):
+    sha: Required[str]
+    repo_id: Required[str]
+    cause: Required[Literal["pr_history_off", "repo_not_indexed", "not_merged"]]
 
 
 class RunGradeInput(TypedDict, total=False):
@@ -30410,6 +30524,8 @@ class RunProgressInput(TypedDict, total=False):
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunProgressBody(TypedDict, total=False):
@@ -30429,12 +30545,15 @@ class RunProgressBody(TypedDict, total=False):
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
     checks: NotRequired[list["CheckIn"]]
+    commits: NotRequired[list["CommitIn"]]
+    pr_number: NotRequired[Optional[int]]
 
 
 class RunProgressOutput(TypedDict, total=False):
     run_id: Required[str]
     state_recorded: NotRequired[bool]
     checks_recorded: NotRequired[int]
+    commits_recorded: NotRequired[int]
     live_signal_at: NotRequired[str]
     skipped: NotRequired[list[str]]
 
@@ -31535,6 +31654,7 @@ class StewardshipItem(TypedDict, total=False):
     last_review: NotRequired[Optional["StewardshipReview"]]
     rewritten_since_review: NotRequired[bool]
     open_marks: NotRequired[Optional[int]]
+    open_drafts: NotRequired[Optional[int]]
 
 
 class StewardshipReview(TypedDict, total=False):

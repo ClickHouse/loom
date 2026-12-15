@@ -51,12 +51,12 @@ log = logging.getLogger(__name__)
 WORKER: Final = "decision_cascade"
 # not a setting: pass bounds
 ROWS_PER_NAMESPACE: Final = 2000
-BACKFILL_BATCH: Final = 500
+BACKFILL_BATCH: Final = 500  # not a setting: pass bound
 DISCOVERY_EVERY: Final = timedelta(hours=6)
 DISCOVERY_RETRY: Final = timedelta(minutes=30)  # after a failed discovery
 FORCED_SWEEP_EVERY: Final = timedelta(hours=6)
 STOP_SHARE: Final = 0.8  # no namespace starts past 80% of the deadline
-NAMESPACE_LEASE_TTL_S: Final = 120
+NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's pass holds
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
 PUBLIC: Final = frozenset({"retired", "deleted", "kept", "backfilled", "namespaces"})

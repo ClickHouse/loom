@@ -48,6 +48,13 @@ Each method takes an optional dictionary of the op's other input fields (`tags`,
 [the operations reference](../../docs/reference/operations/memory.md) names them, and a
 `CancellationToken`. Each result keeps the whole response as `Raw`.
 
+The client reads an answer whose arrays and objects nest up to 512 inside one another, with or
+without a [session protection](#session-protection) store. A deeper answer is not read. Without a
+store, a 2xx one throws `LoomException` with code `BAD_RESPONSE`, and an error throws
+`LoomException` with an empty `Code` and the start of the body as its message. With a store it is
+withheld. `Deserialize<T>()` on a returned element uses the serializer's own `MaxDepth`, 64 unless
+the caller passes options.
+
 ## Runs
 
 `loom.WithRun(runId)` returns a client that sends the `X-Loom-Run-Id` header on every call it

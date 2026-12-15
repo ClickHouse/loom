@@ -167,8 +167,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // their replays.
   memories: ["memory"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
-  // which the page reads once as the document opens and drops), the place it shows
-  // (`?collection=`, or `?place=all`), whether its Sources section is open
+  // which the page reads once as the document opens and drops), the draft reviewed over
+  // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
+  // it shows (`?collection=`, or `?place=all`), whether its Sources section is open
   // (`?sources=open`), whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
   // once and drops), the list's date range (`from`, `to`) and the filter row of its
@@ -176,6 +177,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   knowledge: [
     "doc",
     "mark",
+    "draft",
+    "has_draft",
     "collection",
     "place",
     "sources",
@@ -377,6 +380,8 @@ export const SWITCH_CLEARS = [
   "ref",
   "doc",
   "mark",
+  // A draft under review in the Library is one namespace's document's.
+  "draft",
   "task",
   "key",
   "report",
@@ -520,6 +525,7 @@ export interface AdminBadges {
   conflicts: number | null;
   proposals?: number | null;
   skillDrafts?: number | null;
+  documentDrafts?: number | null;
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
@@ -795,6 +801,8 @@ export const useStore = create<AppState>((set, get) => ({
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
       arriveFocus: opts.arriveFocus ?? null,
+      // A Library address that names a document opens it, as a link to one does.
+      ...(view === "knowledge" && opts.query?.doc ? { pendingDocSourceUri: opts.query.doc } : {}),
     }));
   },
   bootView: (view) => {
@@ -869,12 +877,10 @@ export const useStore = create<AppState>((set, get) => ({
     set({ memoryTagFilter: tag });
   },
   setMemoryTagFilter: (tag) => set({ memoryTagFilter: tag }),
-  openDocument: (sourceUri, { mark, collection } = {}) => {
+  openDocument: (sourceUri, { mark, collection } = {}) =>
     get().navigate("knowledge", {
       query: { ...(collection ? { collection } : {}), doc: sourceUri, ...(mark ? { mark } : {}) },
-    });
-    set({ pendingDocSourceUri: sourceUri });
-  },
+    }),
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
   openConversationThread: (threadId, namespace) => {
     get().navigate("sessions", { query: { thread: threadId }, namespace });

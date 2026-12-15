@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field, replace
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
@@ -208,6 +208,41 @@ class _Work:
         return _first_name(query, folded, prepared)
 
 
+MatchStatus = Literal["complete", "capped", "empty", "timed_out"]
+
+
+@dataclass
+class NamedDefinitions:
+    """The governed definitions of one namespace that a query names, in query order, each
+    with its full value, `version`, `promotion_event` and content hash; `status` says how
+    much of the namespace was matched."""
+
+    status: MatchStatus
+    definitions: list[SharedDefinition] = field(default_factory=list)
+    # By `memory_key`: the names each definition holds, as written, without those a
+    # definition promoted later took from it.
+    names: dict[str, list[str]] = field(default_factory=dict)
+
+
+async def named_definitions(
+    org: str,
+    namespace: str,
+    query: str,
+    excluded: set[str] | None = None,
+    *,
+    reviewed_only: bool = False,
+) -> NamedDefinitions:
+    """The governed definitions of `namespace` whose term or alias `query` names, keys in
+    `excluded` left out; `timed_out` and none when the work bound is spent. Under
+    `reviewed_only` only those whose source passes the review rule."""
+    try:
+        return await _read_bounded(
+            org, namespace, query, excluded or set(), reviewed_only=reviewed_only
+        )
+    except TimeoutError:  # the work bound (`_Work`), a constant
+        return NamedDefinitions("timed_out")
+
+
 async def _read(
     org: str,
     namespace: str,
@@ -219,40 +254,28 @@ async def _read(
     whole: bool = False,
     reviewed_only: bool = False,
 ) -> TermLeg:
-    try:
-        return await _read_bounded(
-            org,
-            namespace,
-            query,
-            excluded,
-            query_vec,
-            model,
-            whole=whole,
-            reviewed_only=reviewed_only,
-        )
-    except TimeoutError as e:  # the leg's work bound (`_Work`), a constant
-        degradations.partial("memory.search", "term_definitions_withheld", e)
+    named = await named_definitions(org, namespace, query, excluded, reviewed_only=reviewed_only)
+    if named.status == "timed_out":
+        degradations.partial("memory.search", "term_definitions_withheld", TimeoutError())
         return TermLeg("timed_out")
+    hits = [_hit(d, namespace, whole=whole) for d in named.definitions]
+    for hit in hits:
+        # A governed copy holds its source's text, and that source passed the rule.
+        hit._reviewed = reviewed_only
+    await _score(hits, org, namespace, query_vec, model)
+    return TermLeg(named.status, hits)
 
 
 async def _read_bounded(
-    org: str,
-    namespace: str,
-    query: str,
-    excluded: set[str],
-    query_vec: list[float] | None,
-    model: str,
-    *,
-    whole: bool,
-    reviewed_only: bool = False,
-) -> TermLeg:
+    org: str, namespace: str, query: str, excluded: set[str], *, reviewed_only: bool
+) -> NamedDefinitions:
     work = _Work()
     work.charge(32 * len(query))
     ceiling = settings.memory_shared_definitions_max
     rows = await shared_repo.shared_definitions(org, namespace, ceiling + 1, strong=False)
     if not rows:
-        return TermLeg("empty")
-    status: TermLegStatus = "capped" if len(rows) > ceiling else "complete"
+        return NamedDefinitions("empty")
+    status: MatchStatus = "capped" if len(rows) > ceiling else "complete"
     query_chars = joined_chars(query_text(query))
     folded_query = "".join(query_chars).casefold()
     named: list[_Candidate] = []
@@ -269,7 +292,7 @@ async def _read_bounded(
         if work.first_name(query_chars, folded_query, c.names) is not None:
             named.append(c)
     if not named:
-        return TermLeg(status)
+        return NamedDefinitions(status)
     # A definition that shares a name with a named one may hold that name, whether the
     # query matched it or not (another case, or excluded): it is judged too.
     named_keys = {c.definition.memory_key for c in named}
@@ -282,6 +305,7 @@ async def _read_bounded(
     governed = await _governed(org, namespace, [c.definition for c in judged], work, reviewed)
     lost = lost_names(list(governed.values()))
     matches: list[tuple[_Match, SharedDefinition]] = []
+    names: dict[str, list[str]] = {}
     for c in named:
         d = governed.get(c.definition.memory_key)
         if d is None or (reviewed is not None and not reviewed.get(d.memory_key)):
@@ -292,15 +316,11 @@ async def _read_bounded(
         kept = [n for n in written_names(d.value) if fold_name(n) not in lost_folds]
         if (m := work.first_name(query_chars, folded_query, kept)) is not None:
             matches.append((m, d))
+            names[d.memory_key] = kept
     # Query order; at one start the longer name, then the latest promotion.
     matches.sort(key=lambda md: (md[1].promoted_at, md[1].promotion_event), reverse=True)
     matches.sort(key=lambda md: (md[0].start, -md[0].length))
-    hits = [_hit(d, namespace, whole=whole) for _, d in matches]
-    for hit in hits:
-        # A governed copy holds its source's text, and that source passed the rule.
-        hit._reviewed = reviewed_only
-    await _score(hits, org, namespace, query_vec, model)
-    return TermLeg(status, hits)
+    return NamedDefinitions(status, [d for _, d in matches], names)
 
 
 def _candidate(row: dict[str, Any], org: str, namespace: str) -> _Candidate | None:

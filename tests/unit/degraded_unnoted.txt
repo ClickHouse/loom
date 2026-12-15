@@ -96,8 +96,8 @@ server/code/app/index_status.py::_publish_status_snapshot::1                    
 server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
 server/code/app/index_status.py::_table_summary_cached::2                              write
 server/code/app/index_status.py::published_status_snapshot::1                          cache_fallback
+server/code/app/ingest.py::_one_refresh::1                                            write
 server/code/app/ingest.py::_settled::1                                                write
-server/code/app/ingest.py::handle_code_refresh._one_pass::1                            write
 server/code/app/outcome.py::handle_code_outcome::1                                     write
 server/code/app/outcome.py::handle_code_outcome::2                                     write
 server/code/app/prose_candidates.py::discover_candidates::1                            logged_only_nonanswer
@@ -112,6 +112,7 @@ server/code/app/review_brief.py::_mark_found_nothing::1                         
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
+server/code/app/run_links.py::resolve_pending::1                                       logged_only_nonanswer  # the PR history worker's link step: the links stay pending and the error is the pass's
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
@@ -374,6 +375,7 @@ server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key:
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
 server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
+server/memory/app/entity_redecide.py::_Pass._erasing::1                                logged_only_nonanswer  # an unread erasure ledger fences the page: the pass ends and waits
 server/memory/app/entity_resolution.py::_in_window::1                                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
@@ -506,6 +508,7 @@ server/memory/app/search/telemetry.py::_staged::1                               
 server/memory/app/search/telemetry.py::_start_actual_work::1                           telemetry
 server/memory/app/search/telemetry.py::_trace_operation::1                             telemetry
 server/memory/app/search/telemetry.py::search_shape_sha256::1                          telemetry
+server/memory/app/search/term_leg.py::named_definitions::timeout::1                    noted_by_caller  # returns timed_out: term_leg._read notes memory.search: term_definitions_withheld, glossary_search._outcome notes knowledge.search: glossary_withheld
 server/memory/app/search/user_contradicted.py::_load::1                                logged_only_nonanswer  # the deferred load of the contradicted map, shared by the namespace's readers and bound to no op: a failed read marks nothing and is not cached
 server/memory/app/search/verdict.py::_flag_below_threshold::1                          full_answer_fallback
 server/memory/app/search_tag_filter.py::stamp_row_tags::1                              full_answer_fallback

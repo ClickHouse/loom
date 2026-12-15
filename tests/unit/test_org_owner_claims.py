@@ -476,6 +476,9 @@ class _Names:
         self.checked_under.append(list(self.held))
         return (org, namespace) in self.taken
 
+    async def holds(self, org: str, namespace: str) -> bool:
+        return (org, namespace) in self.taken
+
     async def refuse_empowered(self, ch: Any, org: str, namespace: str) -> None:
         from server.auth.self_signup import _name_claimed
 
@@ -488,13 +491,14 @@ class _Names:
 
 @pytest.fixture
 def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
-    from server.auth import self_signup
+    from server.auth import jit, self_signup
 
     fake = _Names()
     monkeypatch.setattr(self_signup, "refuse_empowered", fake.refuse_empowered)
     monkeypatch.setattr(self_signup, "signup_claims", fake.claims)
     monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
     monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
+    monkeypatch.setattr(jit, "holds_state", fake.holds)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     return fake
 
@@ -936,8 +940,8 @@ async def test_an_idp_redeem_racing_a_jit_sign_in_spends_nothing_and_its_retry_b
 
     walk = jit.free_name
 
-    async def _jit_lands_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
-        found, name = await walk(org, ident, base, **kw)
+    async def _jit_lands_after_the_walk(org: str, ident: str, base: str) -> Any:
+        found, name = await walk(org, ident, base)
         identities.add(org, f"{base}-0a1b2c3d", ident)  # a random name, not the walked one
         return found, name
 
@@ -1035,8 +1039,8 @@ async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
 
     walk = jit.free_name
 
-    async def _taken_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
-        found, name = await walk(org, ident, base, **kw)
+    async def _taken_after_the_walk(org: str, ident: str, base: str) -> Any:
+        found, name = await walk(org, ident, base)
         if taken_by == "data":
             names.taken.add((org, name))
         else:
@@ -1053,6 +1057,67 @@ async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
     assert page.status_code == 200, page.body
     [account] = cell_writes.accounts
     assert account["subject"] == f"{_base()}-2"
+
+
+@pytest.mark.parametrize("first", ["jit", "redeem"])
+async def test_jit_and_an_idp_redeem_pass_a_name_holding_data_alike(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    names: _Names,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+) -> None:
+    # The email's first name holds data with no account: whichever runs first, the
+    # person's account is the next name, and the redeem makes it the org admin.
+    from server.auth import jit
+
+    monkeypatch.setattr(settings, "oidc_jit_provision", True)
+    monkeypatch.setattr(settings, "oidc_jit_org", "acme")
+    monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
+    memory_claims(monkeypatch)  # the email's claim
+    names.taken.add(("acme", _base()))
+    if first == "jit":
+        identity = await jit.jit_provision_for_email("owner@x.com")
+        assert identity is not None and identity[0] == f"{_base()}-2"
+    page = await _idp_redeem(directory)
+    assert page.status_code == 200, page.body
+    if first == "redeem":
+        identity = await jit.jit_provision_for_email("owner@x.com")
+        assert identity is not None and identity[0] == f"{_base()}-2"
+    [account] = cell_writes.accounts
+    assert account["subject"] == f"{_base()}-2"
+    assert cell_writes.admins == {("acme", f"{_base()}-2"): True}
+
+
+async def test_an_idp_redeem_walk_reads_the_registry_and_asks_holds_state_once(
+    directory: _Directory,
+    identities: _Accounts,
+    names: _Names,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The walk reads the name's registry row once and asks `jit.holds_state` once; only
+    # the check under the sign-up claims reads the name again.
+    from server.auth import jit
+
+    read: list[tuple[str, str]] = []
+    asked: list[tuple[str, str]] = []
+
+    async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
+        read.append((org, namespace))
+        return await identities.registry_row(org, namespace)
+
+    async def holds(org: str, namespace: str) -> bool:
+        asked.append((org, namespace))
+        return await names.holds(org, namespace)
+
+    monkeypatch.setattr(jit, "registry_row", registry_row)
+    monkeypatch.setattr(jit, "holds_state", holds)
+    page = await _idp_redeem(directory)
+    assert page.status_code == 200, page.body
+    assert read == [("acme", _base())]
+    assert asked == [("acme", _base())]
+    assert names.checked_under == [[("acme", _base(), "owner@x.com")]]
 
 
 async def test_jit_never_takes_a_name_holding_a_live_admin_row(
@@ -2024,6 +2089,9 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
     async def _no_row(*_a: Any) -> None:
         return None
 
+    async def _holds_nothing(*_a: Any) -> bool:
+        return False
+
     async def _row(org: str) -> dict[str, Any]:
         return {"version": 1, "cell": ""}
 
@@ -2040,6 +2108,7 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
         ("auth.org_owner_ungrant_failed", {"org": "acme", "namespace": "ann"})
     ]
     monkeypatch.setattr(jit, "registry_row", _no_row)
+    monkeypatch.setattr(jit, "holds_state", _holds_nothing)
     assert await jit.free_name("acme", "ann@x.com", "ann") == (jit.Name.FREE, "ann-2")
 
     monkeypatch.setattr(org_claims, "directory_row", _row)

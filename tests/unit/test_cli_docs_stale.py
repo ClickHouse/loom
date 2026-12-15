@@ -620,6 +620,7 @@ def test_listing_saved_for_row(
             "seen_sources": [],
             "unavailable": False,
             "changed_at": "2026-12-01T10:00:00Z",
+            "draft_ids": [],
         },
         {
             "n": 2,
@@ -634,6 +635,7 @@ def test_listing_saved_for_row(
             "seen_sources": [],
             "unavailable": False,
             "changed_at": "2026-12-01T10:00:00Z",
+            "draft_ids": [],
         },
         {
             "n": 3,
@@ -650,6 +652,7 @@ def test_listing_saved_for_row(
             ],
             "unavailable": True,
             "changed_at": "2026-12-01T10:00:00Z",
+            "draft_ids": [],
         },
     ]
     # A listing of nothing replaces it: no row of an older listing is confirmed.

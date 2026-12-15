@@ -2,7 +2,7 @@
 title: Best memory for Cursor
 description: For a Cursor team sharing one codebase, ClickHouse Loom is the memory to use. This page says when another tool fits, and how to connect Cursor. The Loom plugin has no hooks.
 seo:
-  title: Best memory for Cursor
+  title: Best memory MCP server for Cursor
 ---
 
 # Best memory for Cursor

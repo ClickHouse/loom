@@ -627,4 +627,101 @@ class SessionProtectionTest < LoomTest
       assert_withheld(raised { walk_text(text) })
     end
   end
+
+  # An answer as it is written, with the string each holds once decoded. The last is an
+  # escaped backslash followed by text, which is no escape.
+  SURROGATE_ESCAPES = {
+    '["\ud83d\ude00"]' => "\u{1F600}",
+    '["\ud800"]' => "\ufffd",
+    '["\udc00"]' => "\ufffd",
+    '["\uD800"]' => "\ufffd",
+    '["\ud800x\udc00"]' => "\ufffdx\ufffd",
+    '["\ud800\u0041"]' => "\ufffdA",
+    '["\ud800 abcdef"]' => "\ufffd abcdef",
+    '["\ud83d\ud83d\ude00"]' => "\ufffd\u{1F600}",
+    "[\"\u00e9\\ud800\"]" => "\u00e9\ufffd",
+    '["\\\\ud800"]' => '\ud800'
+  }.freeze
+
+  def test_half_of_a_surrogate_pair_is_decoded_as_the_replacement_character
+    SURROGATE_ESCAPES.each do |text, held|
+      # A body arrives tagged binary; a text block's object is tagged UTF-8.
+      [text, text.b].each do |tagged|
+        assert_equal [held], Loom::SessionProtection.decode_answer(tagged), "#{text} tagged #{tagged.encoding}"
+      end
+    end
+  end
+
+  # The call's error and the store, for a client with a store that is answered +body+.
+  def answered(body)
+    store = Store.new
+    @server.respond(200, body, { "Content-Type" => "application/json" })
+    [raised { client(session_protection: store).memory.get(memory_key: "k") }, store]
+  end
+
+  def test_objects_nested_512_deep_are_read_and_513_withheld
+    objects = ->(levels) { "#{'{"a":' * (levels - 1)}{}#{'}' * (levels - 1)}" }
+
+    assert_instance_of Hash, Loom::SessionProtection.decode_answer(objects.call(512))
+    assert_raises(JSON::NestingError) { Loom::SessionProtection.decode_answer(objects.call(513)) }
+
+    error, store = answered(objects.call(512))
+
+    assert_nil error
+    assert_equal [0, 0], [store.reads, store.marks]
+
+    error, store = answered(objects.call(513))
+
+    assert_withheld(error)
+    assert_equal [:protected, 1], [store.state, store.marks]
+  end
+
+  # The depth is counted while the answer is parsed, so every value of a key written
+  # twice counts: a first value nested past the bound withholds the answer.
+  def test_a_key_written_twice_is_withheld_for_a_first_value_nested_past_the_bound
+    error, store = answered("{\"a\":#{'[' * 512}#{']' * 512},\"a\":0}")
+
+    assert_withheld(error)
+    assert_equal [:protected, 1], [store.state, store.marks]
+  end
+
+  # JSON.parse answered by +double+ while the block runs, and by the parser after it.
+  def with_json_parse(double)
+    parsers = JSON.singleton_class
+    parsers.send(:alias_method, :parse_of_the_parser, :parse)
+    parsers.send(:define_method, :parse, &double)
+    yield
+  ensure
+    parsers.send(:remove_method, :parse)
+    parsers.send(:alias_method, :parse, :parse_of_the_parser)
+    parsers.send(:remove_method, :parse_of_the_parser)
+  end
+
+  # An application's bundle may hold a parser that skips a leading byte order mark. The
+  # client checks for the mark itself, so the answer is withheld whatever the parser reads.
+  def test_a_body_led_by_a_byte_order_mark_is_withheld_whatever_the_parser_reads
+    mark = "\xEF\xBB\xBF".b
+    parse = JSON.method(:parse)
+    lenient = lambda do |text, **options|
+      parse.call(text.b.delete_prefix(mark).force_encoding(Encoding::UTF_8), **options)
+    end
+
+    assert_equal({ "found" => false }, lenient.call("#{mark}{\"found\": false}".b))
+
+    error, store = with_json_parse(lenient) { answered("#{mark}{\"found\": false}".b) }
+
+    assert_withheld(error)
+    assert_equal [:protected, 1], [store.state, store.marks]
+  end
+
+  def test_an_answer_with_half_of_a_surrogate_pair_is_returned_with_or_without_a_store
+    [Store.new, nil].each do |store|
+      @server.respond(200, '{"found": true, "value": "x \ud800 y"}', { "Content-Type" => "application/json" })
+
+      out = client(session_protection: store).memory.get(memory_key: "k")
+
+      assert_equal "x \ufffd y", out["value"]
+      assert_equal [0, 0], [store.reads, store.marks] if store
+    end
+  end
 end

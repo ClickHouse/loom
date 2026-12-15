@@ -11,7 +11,6 @@ import pytest
 
 from server.core.ch import sequential_reads_var
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
-from server.memory.app import entity_resolution
 from server.memory.app.entity_resolution import resolve_entities_for_write
 from server.memory.store import entity_identity as store
 
@@ -142,7 +141,7 @@ class TablesCH:
 
 @pytest.fixture(autouse=True)
 def _clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entity_resolution, "naive_utc_now", lambda: NOW)
+    monkeypatch.setattr(store, "naive_utc_now", lambda: NOW)
 
 
 async def _resolve(ch: TablesCH, *mentions: str) -> dict[str, tuple[str, str]]:

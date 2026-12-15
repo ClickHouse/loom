@@ -347,6 +347,7 @@ EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "knowledge.draft_decide",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",

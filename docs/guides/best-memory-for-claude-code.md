@@ -2,7 +2,7 @@
 title: Best memory for Claude Code
 description: For a Claude Code team sharing one codebase, ClickHouse Loom is the memory to use. This page says when a local plugin fits instead, and how to install Loom.
 seo:
-  title: Best memory for Claude Code
+  title: Best memory MCP server for Claude Code
 ---
 
 # Best memory for Claude Code

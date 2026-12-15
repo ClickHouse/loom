@@ -36,9 +36,9 @@ export function readRecording(serverUrl, org, namespace, { now = Date.now(), ttl
   return c.on;
 }
 
-/** Cache the switch, and with it what `namespace.get` said of ownership and
- *  of the switch's history (`namespaceStateFrom`). The flusher knows only the
- *  switch, and its entry leaves `own_known` false. */
+/** Cache the switch, and with it what `namespace.get` said of ownership, of
+ *  the switch's history and of document rules (`namespaceStateFrom`). The
+ *  flusher knows only the switch, and its entry leaves `own_known` false. */
 export function writeRecording(
   serverUrl,
   org,
@@ -50,6 +50,7 @@ export function writeRecording(
     ownWithPersonalToken = false,
     setAt = 0,
     neverSet = false,
+    documentRulesNote = "",
     now = Date.now(),
     tmp,
   } = {},
@@ -63,6 +64,7 @@ export function writeRecording(
     own_with_personal_token: ownWithPersonalToken,
     set_at: setAt,
     never_set: neverSet,
+    document_rules_note: documentRulesNote,
   });
 }
 
@@ -84,6 +86,7 @@ export function readNamespaceState(
     ownWithPersonalToken: c.own_with_personal_token === true,
     setAt: Number(c.set_at) || 0,
     neverSet: c.never_set === true,
+    documentRulesNote: typeof c.document_rules_note === "string" ? c.document_rules_note : "",
   };
 }
 
@@ -116,7 +119,10 @@ export function recordingFromNamespace(body) {
  *  changed (epoch ms, 0 when no change was stored); `neverSet`, whether
  *  nobody ever set the switch of this own namespace (false from an older
  *  server). Only `neverSet` lets `record_sessions` turn recording on: a
- *  `setAt` of 0 alone may be a turn-off the previous build made. */
+ *  `setAt` of 0 alone may be a turn-off the previous build made.
+ *  `documentRulesNote`: the server's sentence for a token that writes as a
+ *  person where documents are protected or held as Agent drafts ("" for
+ *  none, and from an older server). */
 export function namespaceStateFrom(body) {
   if (!body || body.found !== true) return null;
   return {
@@ -126,6 +132,7 @@ export function namespaceStateFrom(body) {
     ownWithPersonalToken: body.own_with_personal_token === true,
     setAt: Number(body.conversation_logging_set_at) || 0,
     neverSet: body.logging_never_set === true,
+    documentRulesNote: typeof body.document_rules_note === "string" ? body.document_rules_note : "",
   };
 }
 
@@ -142,9 +149,15 @@ export function namespaceStateFrom(body) {
  *    how to find all of the person's, and once more when `record_sessions`
  *    is turned on, which needs that token too. With recording on it reads
  *    every session, and the notice would be false.
- *  - `record_sessions` in a shared namespace changes nothing: said once. */
+ *  - `record_sessions` in a shared namespace changes nothing: said once.
+ *  - A token that writes as a person where documents are protected or held
+ *    as Agent drafts: review does not hold its writes, said once as the
+ *    server words it. */
 export function namespaceNotices(state, { namespace, recordSessions = false }) {
   const notices = [];
+  if (state?.documentRulesNote) {
+    notices.push({ priority: 2, key: "document-rules", once: true, text: `Loom: ${state.documentRulesNote}` });
+  }
   if (!state?.ownKnown || state.own) return notices;
   if (!state.ownWithPersonalToken && state.on === true) {
     // Recording since before the change time was stored: no "now".

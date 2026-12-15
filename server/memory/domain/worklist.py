@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from server.knowledge.domain.drafts import OpenDraft
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
@@ -42,6 +43,9 @@ STALE_SECTION = "stale_section"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
+# The kind of the agents' document drafts waiting for a person, listed by the knowledge
+# plane.
+DOCUMENT_DRAFT = "document_draft"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -196,6 +200,18 @@ KINDS: tuple[Kind, ...] = (
         ),
         settle_op="skill.decide",
         settle_role="admin",
+        row=False,
+        listing_role="writer",
+    ),
+    Kind(
+        kind=DOCUMENT_DRAFT,
+        reason=(
+            "An agent's edit to a published document, or its new document that replaces one, "
+            "is held as a draft: readers get the published revision until a person with "
+            "writer role publishes the draft, or rejects it with a note."
+        ),
+        settle_op="knowledge.draft_decide",
+        settle_role="writer",
         row=False,
         listing_role="writer",
     ),
@@ -404,6 +420,9 @@ class Entry:
     upstream: Mapping[str, Any] | None = None
     upstream_changed_rows: int | None = None
     upstream_dependents_flagged: int | None = None
+    # On a stale section, to a writer of the namespace: the document's open drafts, each
+    # with the marks publishing it clears; None to another reader and on other kinds.
+    open_drafts: tuple[OpenDraft, ...] | None = None
 
 
 @dataclass(frozen=True)

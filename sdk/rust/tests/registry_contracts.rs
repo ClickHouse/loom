@@ -3677,6 +3677,11 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.health:user_corrections"
     );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:identity"
+    );
 }
 #[test]
 fn memory_reindex() {
@@ -4303,6 +4308,11 @@ fn knowledge_search() {
         encoded["code_note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.search:code_note"
+    );
+    assert_eq!(
+        encoded["glossary"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:glossary"
     );
 }
 #[test]
@@ -11774,6 +11784,11 @@ fn run_complete() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:checks_recorded"
     );
+    assert_eq!(
+        encoded["commits_recorded"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:commits_recorded"
+    );
 }
 #[test]
 fn run_progress() {
@@ -11795,6 +11810,11 @@ fn run_progress() {
         encoded["checks_recorded"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.progress:checks_recorded"
+    );
+    assert_eq!(
+        encoded["commits_recorded"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.progress:commits_recorded"
     );
     assert_eq!(
         encoded["live_signal_at"],
@@ -11947,6 +11967,12 @@ fn run_get() {
         encoded["intents_expired"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.get:intents_expired"
+    );
+    assert_eq!(
+        encoded["code"],
+        serde_json::from_str::<serde_json::Value>("{\"commits\":[],\"prs\":[],\"pending\":[]}")
+            .unwrap(),
+        "run.get:code"
     );
 }
 #[test]

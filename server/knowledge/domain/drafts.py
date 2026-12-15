@@ -7,6 +7,11 @@ everywhere before any write persists it. Each version stores its publish dry run
 (mark, part) pairs publishing closes, the marks it leaves open and the commit each code
 namespace was anchored at, so the publish addresses what the draft addressed and nothing
 else. Pure: `server.knowledge.app.drafts` reads and writes the rows.
+
+A person reviews what the dry run stored: the open marks publishing clears whole
+(`clears`), and apart the ones the draft does not address, opened or given a part after it
+was written (`after_draft`). Every list of a document's open drafts (`OpenDraft`) names the
+marks each clears.
 """
 
 from __future__ import annotations
@@ -14,8 +19,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import urlencode
+
+from server.knowledge.domain.marks import Mark, open_parts, section_address
+from server.knowledge.domain.sections import SectionLookup
 
 DRAFT_KEEP_DAYS = 30  # not a setting: decided drafts are kept, listed and purged by it
 AUTHOR_DRAFTS_MAX = 20  # not a setting: waiting drafts per author per namespace
@@ -64,6 +72,53 @@ class DraftRow:
     updated_at: datetime
     version: int
     bytes: int  # the size of `content` in bytes, read without the text
+
+
+@dataclass(frozen=True)
+class OpenRow:
+    """An effective-open draft as the listers read it, without its text: its author, its
+    base and change note, its size and the live revision's, and its stored dry run."""
+
+    namespace: str
+    source_uri: str
+    draft_id: str
+    actor: str
+    session_id: str
+    base_revision: int
+    change_note: str
+    created_at: datetime
+    bytes: int
+    live_bytes: int  # the live revision's text in bytes; 0 when none is live
+    clears: tuple[tuple[str, str], ...]  # (mark_id, part key) the dry run closes
+    keeps_open: tuple[str, ...]
+
+
+class OpenCounts(NamedTuple):
+    """A namespace's effective-open drafts: how many, how many one author wrote, and when
+    the oldest was written."""
+
+    total: int
+    mine: int
+    oldest: datetime
+
+
+@dataclass(frozen=True)
+class OpenDraft:
+    """An open draft of a document as a list row, a stale row, a worklist entry and the
+    stewardship list name it: who wrote it, how long it has waited, what it builds on and
+    changes, and the open marks publishing it clears, each as (mark_id, section address),
+    the address a read of the document's marks names the section by."""
+
+    namespace: str
+    source_uri: str
+    draft_id: str
+    author: str
+    session_id: str
+    age_s: int
+    base_revision: int
+    change_note: str
+    bytes_delta: int  # the draft's bytes minus the live revision's
+    clears: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -185,6 +240,53 @@ def publish_inputs(row: DraftRow) -> tuple[dict[str, str], frozenset[tuple[str, 
     """What the publish of `row` anchors at and closes: the commit each code namespace was
     anchored at by the dry run, and the (mark, part) pairs it closed."""
     return dict(row.anchor_commits), frozenset(row.clears)
+
+
+def _closes_whole(mark: Mark, closed: set[tuple[str, str]]) -> bool:
+    parts = {(mark.mark_id, p["key"]) for p in open_parts(mark)}
+    return mark.open and bool(parts) and parts <= closed
+
+
+def clears_of(closes: Sequence[tuple[str, str]], marks: Sequence[Mark]) -> list[Mark]:
+    """The open marks of `marks` a publish that closes the (mark_id, part key) pairs
+    `closes` closes: those every open part of which is in it. A mark that gained a part
+    after the dry run is not one: publishing leaves that part open."""
+    closed = set(closes)
+    return [m for m in marks if _closes_whole(m, closed)]
+
+
+def clears(row: DraftRow, marks: Sequence[Mark]) -> list[Mark]:
+    """The open marks publishing `row` clears (`clears_of` its stored dry run)."""
+    return clears_of(row.clears, marks)
+
+
+def after_draft(row: DraftRow, marks: Sequence[Mark]) -> list[Mark]:
+    """The open marks `row` does not address: neither cleared whole by its dry run nor
+    left open by it, so opened (or given a part) after the draft was written."""
+    addressed = {m.mark_id for m in clears(row, marks)} | set(row.keeps_open)
+    return [m for m in marks if m.open and m.mark_id not in addressed]
+
+
+def open_draft(
+    row: OpenRow, marks: Sequence[Mark], lookup: SectionLookup | None, *, now: datetime
+) -> OpenDraft:
+    """`row` as the listers serve it at `now`, against its document's open `marks`, whose
+    sections `lookup` (the document's sections; None for no parse record) names."""
+    return OpenDraft(
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        draft_id=row.draft_id,
+        author=row.actor,
+        session_id=row.session_id,
+        age_s=max(0, int((now - row.created_at).total_seconds())),
+        base_revision=row.base_revision,
+        change_note=row.change_note,
+        bytes_delta=row.bytes - row.live_bytes,
+        clears=tuple(
+            (m.mark_id, section_address(m.section_key, m.section_path, lookup))
+            for m in clears_of(row.clears, marks)
+        ),
+    )
 
 
 def review_path(namespace: str, source_uri: str, draft_id: str, *, collection: bool) -> str:

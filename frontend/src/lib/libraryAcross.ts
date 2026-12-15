@@ -40,6 +40,8 @@ export interface AcrossPage {
   hiddenIgnored: boolean;
   /** The server ignored `protected` (a build a release behind): the rows are every document. */
   protectedIgnored: boolean;
+  /** The server ignored `has_open_draft` (a build a release behind): the rows are every document. */
+  draftIgnored: boolean;
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -83,6 +85,7 @@ export async function listAcross(
       checked: [],
       hiddenIgnored: false,
       protectedIgnored: false,
+      draftIgnored: false,
     };
   }
   const read = (names: string[]) =>
@@ -106,6 +109,7 @@ export async function listAcross(
       checked: page.checked ?? [],
       hiddenIgnored: ignored.includes("holds_hidden_text"),
       protectedIgnored: ignored.includes("protected"),
+      draftIgnored: ignored.includes("has_open_draft"),
     };
   };
   try {
