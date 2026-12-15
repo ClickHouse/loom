@@ -866,7 +866,8 @@ def _real_embeddings(
 
     inserted: list[dict[str, Any]] = []
 
-    async def _insert(rows, *, ch=None):
+    async def _insert(rows, *, ch=None, delivered=False):
+        assert not delivered  # a sweep's retirement keeps its fence
         inserted.extend(rows)
         return list(rows)
 

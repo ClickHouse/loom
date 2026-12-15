@@ -64,6 +64,7 @@ import { fileURLToPath } from "node:url";
 import { OFF_PROGRESS_KEYS } from "../../lib/off-record-gate.mjs";
 import { sessionView } from "../../lib/session-lineage.mjs";
 import { tmpStatePath } from "../../lib/tmp-state.mjs";
+import { appServer, jsonLines } from "./codex-app-server.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const TOKEN = "loom-e2e-token";
@@ -424,20 +425,6 @@ function hideNode(env, home) {
     delete env[k];
   }
   return bin;
-}
-
-/** The JSON objects among an agent's output lines. */
-function jsonLines(text) {
-  const out = [];
-  for (const line of text.split("\n")) {
-    if (!line.startsWith("{")) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      /* a log line that starts with a brace */
-    }
-  }
-  return out;
 }
 
 export function baseEnv(home) {
@@ -807,81 +794,6 @@ async function claudeSwitch(opts, box, url, fake) {
   return { problems, notes, transcript: outputs.join("\n") };
 }
 
-/** `codex app-server` over stdio, the protocol Codex's TUI runs on. `call`
- *  answers a request's result, `turn` runs one prompt of a thread to its end,
- *  `close` ends the server and answers what it printed. A request still
- *  waiting when the server exits fails. */
-function appServer(bin, { env, cwd, timeoutMs = 180000 }) {
-  const child = spawn(bin, ["app-server"], { env, cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-  // A request's id, or `turn:<thread id>` for the end of its running turn.
-  const waiting = new Map();
-  let next = 0;
-  let out = "";
-  let partial = "";
-  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-  const exited = new Promise((resolve) => {
-    const stop = (error) => {
-      clearTimeout(timer);
-      for (const [, reject] of waiting.values()) reject(new Error(`the app-server exited: ${error?.message ?? ""}`));
-      waiting.clear();
-      resolve();
-    };
-    child.on("error", stop);
-    child.on("close", () => stop());
-  });
-  // A write after the server exited: its requests fail as it exits.
-  child.stdin.on("error", () => {});
-  child.stderr.on("data", (d) => (out += d));
-  child.stdout.on("data", (d) => {
-    out += d;
-    const lines = (partial + d).split("\n");
-    partial = lines.pop();
-    for (const m of jsonLines(lines.join("\n"))) {
-      // A notification or a request of the server's, but for a turn's end, waits on nothing.
-      const key = m.method === "turn/completed" ? `turn:${m.params?.threadId}` : m.method ? null : m.id;
-      const [resolve, reject] = waiting.get(key) ?? [];
-      waiting.delete(key);
-      if (m.error) reject?.(new Error(JSON.stringify(m.error)));
-      else resolve?.(m.result ?? m.params);
-    }
-  });
-  const wait = (key) => new Promise((resolve, reject) => waiting.set(key, [resolve, reject]));
-  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
-  const call = (method, params) => {
-    const answer = wait(++next);
-    send({ id: next, method, params });
-    return answer;
-  };
-  return {
-    call,
-    /** Initializes the connection and trusts every hook, as the person would
-     *  in /hooks: no flag of the app-server skips hook trust. */
-    async open() {
-      await call("initialize", { clientInfo: { name: "loom-e2e", version: "0" } });
-      send({ method: "initialized" });
-      const { data } = await call("hooks/list", { cwds: [cwd] });
-      const edits = data
-        .flatMap((c) => c.hooks)
-        .filter((h) => h.trustStatus !== "trusted")
-        .map((h) => ({
-          keyPath: `hooks.state.${JSON.stringify(h.key)}.trusted_hash`,
-          value: h.currentHash,
-          mergeStrategy: "replace",
-        }));
-      await call("config/batchWrite", { edits });
-    },
-    turn(threadId, text) {
-      const done = wait(`turn:${threadId}`);
-      return Promise.all([call("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] }), done]);
-    },
-    async close() {
-      child.stdin.end();
-      await exited;
-      return out;
-    },
-  };
-}
-
 /** The --switch turns under Codex: `exec` and `exec resume` for the greeting
  *  and the off line, then one app-server for the rest, as in Codex's TUI: a
  *  prompt of the resumed thread (Codex runs a thread's SessionStart with its
@@ -914,7 +826,7 @@ async function codexSwitch(opts, box, url, fake) {
   const server = appServer(opts.bin, { env, cwd: box.work });
   const params = { cwd: box.work, approvalPolicy: "never", sandbox: "danger-full-access" };
   try {
-    await server.open();
+    await server.open({ trustHooks: true });
     await server.call("thread/resume", { threadId: thread, ...params });
     for (const [phase, prompt] of SWITCH_TURNS.slice(2)) {
       fake.state.phase = phase;

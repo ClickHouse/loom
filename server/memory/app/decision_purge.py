@@ -5,10 +5,11 @@ when the document they were mined from is removed for privacy or a speaker is er
 Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read
 first; then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the
 Postgres authority's rows and then every ClickHouse table of `DECISION_PURGE_TABLES`;
-then a residue check, and only for the keys with nothing left are the lineage edges
-written `deleted`. A key whose rows are still readable (a running mutation, a fence that
-was busy) keeps its edges and is answered unconfirmed, for the caller's next call. No
-content refusal is recorded: a purged decision is not refused.
+then a residue check, of the Postgres heads too, and only for the keys with nothing left
+are the lineage edges written `deleted`. A key whose rows are still readable (a running
+mutation, a fence that was busy, a delivery that landed during the deletes) keeps its
+edges and is answered unconfirmed, for the caller's next call. No content refusal is
+recorded: a purged decision is not refused.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
 from server.memory.store import decision_sources, memory_rows_by_identity_keys, pg_memory, refusals
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
+from server.memory.store.rows import IdentityKey
 
 log = logging.getLogger(__name__)
 
@@ -155,7 +157,7 @@ async def _purge_group(
         await webhooks.announce(
             [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
         )
-    return await _confirm(org, namespace, parts, ids, cause=cause, pass_id=pass_id)
+    return await _confirm(org, namespace, parts, ids, identities, cause=cause, pass_id=pass_id)
 
 
 def _ids_of(part: Sequence[str], ids: Mapping[str, Collection[str]]) -> dict[str, Collection[str]]:
@@ -204,16 +206,21 @@ async def _confirm(
     namespace: str,
     parts: Sequence[list[str]],
     ids: Mapping[str, Collection[str]],
+    identities: Sequence[IdentityKey],
     *,
     cause: str,
     pass_id: str,
 ) -> int:
     """The residue check, a part at a time as the deletes bound them, then the edges of
     the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
-    its key is readable. Answers the keys confirmed."""
-    left: dict[str, int] = {}
+    its key is readable. Under Postgres a head the authority still holds counts too.
+    Answers the keys confirmed."""
+    left: set[str] = set()
     for part in parts:
-        left |= await store.residue(org, namespace, part, _ids_of(part, ids))
+        left.update(await store.residue(org, namespace, part, _ids_of(part, ids)))
+    if pg.enabled():
+        heads = await pg_memory.heads_by_keys(identities, include_tombstoned=True)
+        left.update(ident[5] for ident in heads)
     clean = [
         (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
     ]

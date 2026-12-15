@@ -2390,12 +2390,15 @@ versions.
   mutation is sent only once no entity table holds a row of the key's ids: until it
   finishes, the history is what names every id the key held. The decision purge runs its
   deletes inside the rule-256 fence a forget takes (the namespace's gate and every
-  stripe), so no write of the extractor's namespace lands between them. The document
-  purge stops each pass while a table it purges has an unfinished mutation. Both read
-  the residue after their deletes, and only a clean residue marks a record `purged` or
-  an edge `deleted`. `loom.document_removals` has no TTL: its finished records are
-  deleted by key, every version changed before the selection's cut, so a TTL merge never
-  leaves an older version of a key the `FINAL` winner.
+  stripe). Under the ClickHouse authority no write of the extractor's namespace lands
+  between them. Under Postgres a delivery's send holds no stripe: the purge waits out the
+  leases of the deliveries it removes, but one it did not remove, of a key committed again
+  or an id its first read missed, can land between the deletes, so the purge's residue check
+  also counts the keys' Postgres heads. The document purge stops each pass while a table it
+  purges has an unfinished mutation. Both read the residue after their deletes, and only a
+  clean residue marks a record `purged` or an edge `deleted`. `loom.document_removals` has
+  no TTL: its finished records are deleted by key, every version changed before the
+  selection's cut, so a TTL merge never leaves an older version of a key the `FINAL` winner.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the

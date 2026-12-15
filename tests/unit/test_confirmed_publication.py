@@ -196,7 +196,10 @@ def lane(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def documents(claims: list[Any], *, stub: bool = False) -> list[dict[str, Any]]:
         return [dict(c.row) for c in claims]
 
-    async def admit(rows: list[dict[str, Any]], *, ch: Any) -> list[dict[str, Any]]:
+    async def admit(
+        rows: list[dict[str, Any]], *, ch: Any, delivered: bool
+    ) -> list[dict[str, Any]]:
+        assert delivered  # a delivery's send: no fence
         return rows
 
     async def complete_each(clears: list[pg_memory.Clear]) -> None:
@@ -276,7 +279,7 @@ async def test_a_send_cut_in_its_confirm_or_its_documents_clears_its_rows_with_m
             await pg_delivery._publish([_claim(_row("k", 3))], confirm=True)
     assert lane["completed"] == [pg_memory.MEMORY_ROW] and lane["cleared"] == []
 
-    async def refused(rows: list[dict[str, Any]], *, ch: Any) -> list[dict[str, Any]]:
+    async def refused(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
         raise RuntimeError("documents refused")
 
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", refused)

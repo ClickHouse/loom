@@ -422,7 +422,7 @@ which reads `loom.agent_events`:
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
    the server's own runs, an MCP session's and a curator's, have no row
    ([live state](#live-state)).
-   Status, close time, task, client, actor and repository are mutable, so their
+   Status, close time, task, client, actor, repository and branch are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
    not read as active, and one begun again is, and the read covers the closed rows the
    table keeps for 30 days as well as the active ones. Over 100,000 rows of 20
@@ -1423,8 +1423,11 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
   `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
 - `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
-  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
-  `mirror_trailers`, `resolve_pending`.
+  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `prs_of_runs` (a run's
+  PRs in the order it linked them), `record_trailers`, `mirror_trailers`,
+  `resolve_pending`.
+- `server/tasks/app/branch_runs.py` — `runs_on_branch`, the caller's own recent runs on
+  one repository's branch.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`, and `link_tiers`, its tiers by link, which `run.active` with `pr_number`
   also calls;
