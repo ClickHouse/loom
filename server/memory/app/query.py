@@ -742,10 +742,9 @@ async def _list_by_score(
 async def _score_entries(
     input: MemoryListInput, rows: list[dict[str, Any]], refs: dict[str, list[InstructionRef]]
 ) -> list[_MemoryListEntry]:
-    """The score list's entries, a decision's with its trust fields. Its rows are the
-    namespace's, and their statement does not select it."""
+    """The score list's entries, a decision's with its trust fields."""
     entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
-    pairs = [(e, {**r, "namespace": input.namespace}) for e, r in zip(entries, rows, strict=True)]
+    pairs = list(zip(entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     return entries
 

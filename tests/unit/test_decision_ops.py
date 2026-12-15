@@ -1362,6 +1362,36 @@ def test_a_precedent_names_its_row_and_where_it_came_from(env) -> None:
     assert {"origin", "check_flags", "quote", "memory_id", "content_sha256"} <= set(dumped)
 
 
+def test_precedents_read_trust_for_the_served_rows_alone(env, monkeypatch) -> None:
+    """The trust read, with its links, is made for the `top_k` precedents served; a record
+    whose writer's row is gone gives its place to the next."""
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+    from server.memory.app import decision_trust
+
+    ch, _calls, h = env
+    keys = [
+        asyncio.run(h.handle_decision_record(record_input(scenario=s))).memory_key
+        for s in ("Roll back the image?", "Pin the runner image?", "Spill the join?")
+    ]
+    ch.deleted.add(keys[0])
+    read: list[list[str]] = []
+    real = decision_trust.trust_fields
+
+    async def counted(org: str, rows: list[Any], **kw: Any) -> Any:
+        read.append([r.memory_key for r in rows])
+        return await real(org, rows, **kw)
+
+    monkeypatch.setattr(decision_trust, "trust_fields", counted)
+    out = asyncio.run(
+        h.handle_decision_precedents(
+            DecisionPrecedentsInput(org="o", namespace="n", query="q", top_k=1)
+        )
+    )
+    assert [p.memory_key for p in out.precedents] == [keys[1]]
+    assert out.precedents[0].memory_id == f"id-{keys[1]}"
+    assert read == [[keys[1]]]
+
+
 def test_a_chain_node_whose_writer_row_is_gone_keeps_its_place(env) -> None:
     from server.memory.api.models_decision import DecisionChainInput
 

@@ -8,8 +8,8 @@ import { listTimeTitle } from "../lib/format";
 import { Alert } from "./ui";
 
 // Where a decision came from, who said its outcome and when, and the link to the words.
-// Every offset printed here is the server's `offset_text`; none is formatted from a raw
-// offset.
+// Every offset printed here is the server's `offset_text` except the "then go to" hint
+// beside a recording link, which `goToText` formats from `offset_start_ms`.
 
 /** Where the decision came from, as a badge beside its type. */
 export function OriginBadge({ origin }: { origin: DecisionOrigin }) {

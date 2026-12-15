@@ -79,7 +79,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, conflict_with, sensitivity, source_resource_id,
+               pinned, created_at, conflict_with, sensitivity,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}

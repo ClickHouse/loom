@@ -47,6 +47,7 @@ from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
@@ -1220,14 +1221,16 @@ async def _pack_decisions_from_hits(
             upstream=getattr(h, "upstream_change", None),
             scope=printed_scope_label(h),
         )
-        turn = _turn_labels(t)
+        quote = _turn_quote(t)
+        turn = _turn_labels(t, quote)
         labels.append(label + turn)
         served = served_label.text(
             excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
         )
         scenario = str(rec.get("scenario") or "").strip() or served
         # One date per line: the said day in the bracket replaces the record's after it.
-        made = "" if " date=" in turn else str(rec.get("made_at") or "")[:10]
+        said = quote is not None and quote.said_at is not None
+        made = "" if said else str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{turn}]"
         # The event's or upstream label is the line's one parenthetical: no code note
@@ -1286,11 +1289,19 @@ async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[Trus
     return [trust.get(str(r["memory_id"])) if r else None for r in rows]
 
 
-def _turn_labels(t: TrustFields | None) -> str:
-    """The day, speaker, time, offset and link labels of a meeting or chat decision whose
-    outcome quote was located in a turn; '' for any other."""
+def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
+    """The outcome quote of a meeting or chat decision, when it was located in a turn: the
+    quote its line labels; None for any other decision."""
     q = t.quote if t is not None else None
     if t is None or t.origin not in ("meeting", "chat") or q is None or q.turn_id is None:
+        return None
+    return q
+
+
+def _turn_labels(t: TrustFields | None, q: QuoteOut | None) -> str:
+    """The day, speaker, time, offset and link labels of `q`, the `_turn_quote` of `t`;
+    '' without one."""
+    if t is None or q is None:
         return ""
     return turn_labels(
         speaker=q.speaker,

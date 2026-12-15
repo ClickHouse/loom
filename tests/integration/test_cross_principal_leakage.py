@@ -23,7 +23,6 @@ suite is a CI gate: it is asserted to be zero.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import dataclasses
 import json
@@ -44,6 +43,7 @@ from tests.integration import _in_process
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
+    eventually,
     overrides_adopted_sync,
     registry_change_adopted,
     wait_until,
@@ -2869,14 +2869,22 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
                 "get_by_id": await call(token, "memory.get_by_id", {"memory_id": memory_id}),
             }
             query = {"query": "ship the export on Friday", "top_k": 5}
-            for _ in range(60):
+
+            async def served() -> dict[str, dict[str, Any]] | None:
                 found = await call(token, "decision.precedents", query)
                 mine = [p for p in found["precedents"] if p["memory_key"] == key]
                 pack = await call(token, "context.pack", {"agent": "a", **query})
                 if mine and "speaker=Ben" in pack["rendered"]:
-                    return {**got, "precedent": mine[0], "pack": pack}
-                await asyncio.sleep(1)
-            raise AssertionError(f"the decision never reached precedents and the pack: {pack}")
+                    return {"precedent": mine[0], "pack": pack}
+                return None
+
+            found = await eventually(
+                served,
+                max_wait=60,
+                interval=1.0,
+                description="the decision in precedents and the pack",
+            )
+            return {**got, **found}
 
         alone = await reads(person([ns_y]))
         for name, out in alone.items():

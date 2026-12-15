@@ -8405,7 +8405,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.evidence": {"audited": 200},
     # "decision": the row is a decision the extractor mined and its trust fields were
     # read: the row's edges, and the cited document's facts (two statements) beside them.
-    # "audited_decision": both, the audit-row wait and the trust read.
+    # 200 calls against a local server, timed over HTTP after 20 warm-up calls, on a
+    # namespace of 1,000 decisions (500 mined from 50 transcripts, each with an edge
+    # holding a located quote) measured p99 53 ms for memory.get and 71 ms for
+    # memory.get_by_id. "audited_decision": both, the audit-row wait and the trust read:
+    # the "audited" figure plus what "decision" adds to the base budget. Not measured.
     "memory.get": {"audited": 75, "decision": 60, "audited_decision": 110},
     "memory.get_by_id": {"audited": 100, "decision": 90, "audited_decision": 140},
     "memory.history": {"audited": 130},

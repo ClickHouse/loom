@@ -175,32 +175,47 @@ async def _decision_records(
     return out
 
 
+async def _writer_heads(
+    org: str, namespace: str, recs: Mapping[str, dict[str, Any]]
+) -> dict[str, MemoryRow]:
+    """The live row of each record's writer, by memory key, in one read. A record whose
+    writer's row is gone, or lies outside the read scope, is absent: that row is never
+    read, since its id would tell of it."""
+    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
+    scope = request_scope()
+    found = await memory_rows_by_identity_keys(
+        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
+    )
+    return {key: found[i] for key, i in idents.items() if i in found}
+
+
 async def _decision_rows(
-    org: str, namespace: str, recs: Mapping[str, dict[str, Any]], sims: Mapping[str, float]
+    org: str,
+    namespace: str,
+    recs: Mapping[str, dict[str, Any]],
+    sims: Mapping[str, float],
+    heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
     """The decisions read from `recs` with their writers' live rows' ids and trust fields:
-    one read of those rows and one `trust_fields` call for the page. A record whose
-    writer's row is gone, or lies outside the read scope, serves `memory_id` '', and its
-    origin from its edges when the extractor wrote it."""
+    one `trust_fields` call for the page, over `heads` (`_writer_heads` of `recs`, read
+    here when None). A record with no head serves `memory_id` '', and its origin from its
+    edges when the extractor wrote it."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
-    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
-    # A writer's row outside the read scope is never read: its id would tell of the row.
-    scope = request_scope()
-    heads = await memory_rows_by_identity_keys(
-        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
-    )
+    if heads is None:
+        heads = await _writer_heads(org, namespace, recs)
+    headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
     trust, unread = await asyncio.gather(
-        trust_fields(org, list(heads.values()), with_links=True),
-        unread_row_origins(org, [i[1:] for i in idents.values() if i not in heads]),
+        trust_fields(org, [heads[key] for key in recs if key in heads], with_links=True),
+        unread_row_origins(org, list(headless.values())),
     )
     rows: dict[str, DecisionRow] = {}
     for key, rec in recs.items():
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
-        head = heads.get(idents[key])
+        head = heads.get(key)
         if head is None:
-            apply_trust(row, unread.get(idents[key][1:]))
+            apply_trust(row, unread.get(headless[key]))
             continue
         row.memory_id, row.version = str(head.memory_id), head.version
         row.content_sha256 = served_sha256(head)
@@ -720,10 +735,12 @@ async def _precedents_in(
         for key in sims
         if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
     }
-    rows = await _decision_rows(input.org, namespace, kept, sims)
-    # A record whose writer's row is gone is no precedent to act on.
-    found = [row for row in rows.values() if row.memory_id]
-    return found[: input.top_k], res.embedding_model
+    heads = await _writer_heads(input.org, namespace, kept)
+    # A record whose writer's row is gone is no precedent to act on. The trust read, with
+    # its links, is made for the served `top_k` alone.
+    served = [key for key in kept if key in heads][: input.top_k]
+    rows = await _decision_rows(input.org, namespace, {k: kept[k] for k in served}, sims, heads)
+    return list(rows.values()), res.embedding_model
 
 
 async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutput:

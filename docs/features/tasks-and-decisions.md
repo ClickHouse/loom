@@ -456,9 +456,9 @@ same schema, on its next `decision.record` or `decision.outcome`.
 Every read that serves a decision row says where the decision came from in `origin`: `memory.get`,
 `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`,
 `memory.stack`, `memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance`
-entries of `context.pack`, each decision `decision.precedents`, `decision.chain` and `run.get` serve, and the
-precedents `question.ask` finds (a poll serves the stored references, without them). A read that serves rows of every
-type answers these fields on its decision rows only.
+entries of `context.pack`, each decision `decision.precedents`, `decision.chain` and `run.get` serve, the decisions of
+the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll serves the stored
+references, without them). A read that serves rows of every type answers these fields on its decision rows only.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
@@ -483,9 +483,9 @@ names `decision_trust` in `degraded`.
 `check_flags`, the words of a meeting decision to check against its recording, is served empty.
 
 `memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
-that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve answers `quote`, and
-names its live row's `memory_id`, `content_sha256` and `version`, which `memory.get_by_id` takes with no other read
-(empty and 0 when the row was not read).
+that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve, and each decision of a
+run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`, `content_sha256` and
+`version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not read).
 
 - **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
   `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
