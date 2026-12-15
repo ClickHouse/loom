@@ -504,7 +504,8 @@ through `loom_op` with the operation's name, gets the section in `rendered`.
 
 A knowledge line cited from a meeting or chat is dated by the day its first cited turn was said and carries the
 same labels in its bracket; `discussion` lists, per such line, its `section`, `citation`, `item_index` and the hit's
-`discussion` ([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)).
+`discussion` ([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)). The Python SDK's pack
+carries the list as `pack.discussion`.
 
 ### A pack of reviewed rows only
 

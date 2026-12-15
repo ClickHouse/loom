@@ -685,37 +685,85 @@ def _passage(uri: str, content: str, discussion: Any = None, **fields: Any) -> _
     return hit
 
 
-def test_a_meeting_passage_names_who_said_it_and_when() -> None:
-    """Fails when a pack line cited from a meeting leaves out the day it was said, its
-    speakers, the time and offset of its first turn or its link, or when the output's
-    `discussion` list does not match the line it describes."""
-    from server.memory.api.models_context import ContextPackInput
-    from server.memory.app.context_pack import _PackState, _put_knowledge, _render_checked_pack
+_ZOOM = "https://api.zoom.us/v2/meetings/{}/recordings"
 
-    meeting = _said(recording_link="https://zoom.us/rec/share/xyz")
-    st = _PackState(ContextPackInput(org="o", namespace="ns", agent="a"), {})
+
+def _meeting_lines(st: Any, runbook: str = "page the on-call") -> tuple[Any, Any]:
+    """A handbook passage, a meeting's, a runbook passage and a second meeting's, in that
+    order of score: the two meeting lines are items 1 and 3 of the section."""
+    from server.memory.app.context_pack import _put_knowledge
+
+    first = _said(recording_link="https://zoom.us/rec/share/xyz")
+    second = _said(recording_link="https://zoom.us/rec/share/uvw")
     _put_knowledge(
         st,
         [
-            _passage(
-                "https://api.zoom.us/v2/meetings/abc/recordings", "Ben: drop the cache", meeting
-            ),
             _passage("kb://handbook", "deploy on tuesdays"),
+            _passage(_ZOOM.format("abc"), "Ben: drop the cache", first),
+            _passage("kb://runbook", runbook),
+            _passage(_ZOOM.format("def"), "Ben: keep the queue", second),
         ],
     )
+    return first, second
+
+
+def _items(section: str) -> list[str]:
+    return [line for line in section.splitlines() if line.startswith("- ")]
+
+
+def test_a_meeting_passage_names_who_said_it_and_when() -> None:
+    """Fails when a pack line cited from a meeting leaves out the day it was said, its
+    speakers, the time and offset of its first turn or its link, or when an entry of the
+    output's `discussion` list does not give the index of the line it describes among
+    every line of the section, plain passages counted."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import _PackState, _render_checked_pack
+
+    st = _PackState(ContextPackInput(org="o", namespace="ns", agent="a"), {})
+    first, second = _meeting_lines(st)
     out = _render_checked_pack(st, None, None)
-    lines = st.sections["knowledge"].splitlines()
-    assert lines[0].startswith("speaker=: who speaks in the cited text")
-    assert lines[1] == (
-        "- [knowledge:ns/https://api.zoom.us/v2/meetings/abc/recordings source=knowledge "
-        "date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 "
-        "link=https://zoom.us/rec/share/xyz] Ben: drop the cache"
+    knowledge = st.sections["knowledge"]
+    assert knowledge.startswith("speaker=: who speaks in the cited text")
+    items = _items(knowledge)
+    assert items == [
+        "- [knowledge:ns/kb://handbook source=knowledge] deploy on tuesdays",
+        f"- [knowledge:ns/{_ZOOM.format('abc')} source=knowledge date=2026-11-03 "
+        "speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/xyz] "
+        "Ben: drop the cache",
+        "- [knowledge:ns/kb://runbook source=knowledge] page the on-call",
+        f"- [knowledge:ns/{_ZOOM.format('def')} source=knowledge date=2026-11-03 "
+        "speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/uvw] "
+        "Ben: keep the queue",
+    ]
+    assert [(e.section, e.item_index, e.discussion) for e in out.discussion] == [
+        ("knowledge", 1, first),
+        ("knowledge", 3, second),
+    ]
+    for entry in out.discussion:
+        assert items[entry.item_index].startswith(f"- [{entry.citation} ")
+
+
+def test_a_cut_pack_lists_the_meeting_lines_it_kept() -> None:
+    """The pack's budget cuts it inside the runbook passage, after the first meeting line:
+    fails when `discussion` still lists the second meeting, whose line is not served."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import _PackState, _render_checked_pack
+
+    asked = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        token_budget=500,
+        section_token_budgets={"knowledge": 3000},
     )
-    assert lines[2] == "- [knowledge:ns/kb://handbook source=knowledge] deploy on tuesdays"
-    [entry] = out.discussion
-    assert (entry.section, entry.item_index) == ("knowledge", 0)
-    assert entry.citation == "knowledge:ns/https://api.zoom.us/v2/meetings/abc/recordings"
-    assert entry.discussion == meeting
+    st = _PackState(asked, {})
+    first, _ = _meeting_lines(st, runbook="page the on-call " * 200)
+    out = _render_checked_pack(st, None, None)
+    # The section holds all four lines; the pack prints only the first two in full.
+    assert len(_items(st.sections["knowledge"])) == 4
+    assert out.truncated and "Ben: keep the queue" not in out.rendered
+    assert "Ben: drop the cache" in out.rendered
+    assert [(e.item_index, e.discussion) for e in out.discussion] == [(1, first)]
 
 
 def test_a_meet_export_passage_links_its_drive_file() -> None:

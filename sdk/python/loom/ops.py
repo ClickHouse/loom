@@ -12404,6 +12404,8 @@ class ContextUseGuidance(TypedDict, total=False):
 
 
 class ContextDiscussion(TypedDict, total=False):
+    "Who said the passage a pack line cites from a meeting or chat, and when."
+
     section: Required[str]
     citation: Required[str]
     item_index: Required[int]

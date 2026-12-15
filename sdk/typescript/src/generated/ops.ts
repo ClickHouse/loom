@@ -3455,6 +3455,7 @@ export interface ContextDiscussion {
   citation: string;
   /** Zero-based item index within the rendered section. */
   item_index: number;
+  /** Who said the passage the item cites and when: the meeting's or chat's fields and its first and last cited turns, their char ranges in the passage. */
   discussion: DiscussionHit;
 }
 
