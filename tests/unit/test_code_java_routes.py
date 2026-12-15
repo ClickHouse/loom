@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("tree_sitter_java")
+
 from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_parse import _facets_ride_symbols, parse_for_ingest
 from server.code.domain import contracts
@@ -229,16 +231,19 @@ def test_constants_resolve_within_the_file_only() -> None:
 
 
 def test_a_constant_chain_past_the_depth_is_unread() -> None:
-    depth = java_annotations.MAX_CONSTANT_DEPTH
-    chain = " ".join(f'static final String C{i} = C{i + 1} + "/c";' for i in range(depth))
-    deep = f'{chain} static final String C{depth} = "";'
-    src = SPRING + f"@RestController\nclass A {{\n  {deep}\n  @GetMapping(C0) void x() {{}}\n}}\n"
-    assert _names(src) == []
-    shallow = 'static final String C0 = C1 + "/c"; static final String C1 = "/b";'
-    src = (
-        SPRING + f"@RestController\nclass A {{\n  {shallow}\n  @GetMapping(C0) void x() {{}}\n}}\n"
-    )
-    assert _names(src) == ["GET /b/c"]
+    def chain(n: int) -> list[str]:
+        """`C0 = C1 + "/c"` … `C{n-1} = "/b"`: n constants, `/b` then n - 1 `/c`."""
+        links = "".join(f'static final String C{i} = C{i + 1} + "/c"; ' for i in range(n - 1))
+        fields = f'{links}static final String C{n - 1} = "/b";'
+        return _names(
+            SPRING
+            + f"@RestController\nclass A {{\n  {fields}\n  @GetMapping(C0) void x() {{}}\n}}\n"
+        )
+
+    # each constant spends two of the depth's nodes, its name and its value
+    reads = java_annotations.MAX_CONSTANT_DEPTH // 2
+    assert chain(reads) == ["GET /b" + "/c" * (reads - 1)]
+    assert chain(reads + 1) == []
 
 
 def test_constants_follow_java_scope() -> None:
@@ -248,24 +253,17 @@ def test_constants_follow_java_scope() -> None:
         "  @GetMapping(BASE) void x() {}\n}\n"
     )
     assert _names(inner_constant) == []
-    outer = SPRING + (
-        'class Outer {\n  static final String BASE = "/x";\n'
-        "  @RestController static class Inner {heritage}{{ @GetMapping(BASE) void x() {{}} }}\n}}\n"
-    )
-    assert _names(outer.replace("{heritage}", "").replace("{{", "{").replace("}}", "}")) == [
-        "GET /x"
-    ]
+
+    def nested(heritage: str = "", own: str = "") -> str:
+        return SPRING + (
+            f'class Outer {{\n  static final String BASE = "/x";\n'
+            f"  @RestController {own}static class Inner {heritage}{{ @GetMapping(BASE) void x() {{}} }}\n}}\n"
+        )
+
+    assert _names(nested()) == ["GET /x"]
     # an inherited `BASE` would shadow the outer one; with no mapping of its own the class is
     # skipped anyway, so it carries one
-    inherited = outer.replace("{heritage}", "extends Base ").replace("{{", "{").replace("}}", "}")
-    assert (
-        _names(
-            inherited.replace(
-                "@RestController static", '@RestController @RequestMapping("/i") static'
-            )
-        )
-        == []
-    )
+    assert _names(nested("extends Base ", '@RequestMapping("/i") ')) == []
     implements = SPRING + (
         '@RestController\n@RequestMapping("/c")\nclass A implements Api {\n  @GetMapping(BASE) void x() {}\n}\n'
     )

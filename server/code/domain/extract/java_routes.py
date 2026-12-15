@@ -158,7 +158,7 @@ class _Controller:
         if self._prefixes is None:
             keys, default = _PREFIXES[self.framework]
             found = (
-                _values(self.mapping, keys, source, self.scope, header=True)
+                _element_strings(self.mapping, keys, source, self.scope, header=True)
                 if self.mapping is not None
                 else []
             ) or default
@@ -253,18 +253,24 @@ class _JavaRoutes:
                     continue
                 verbs = list(dict.fromkeys([*verbs, *controller.verbs(source)]))
                 if _HTTP_VERBS.issuperset(verbs):
-                    paths = _values(a, ("value", "path"), source, controller.scope) or [""]
+                    paths = _element_strings(a, ("value", "path"), source, controller.scope) or [""]
                     self._add(verbs or ["ANY"], controller, paths, a.line)
         elif framework is JAX_RS:
             path = next((a for a in anns if a.name == "Path"), None)
-            paths = [""] if path is None else _values(path, ("value",), source, controller.scope)
+            paths = (
+                [""]
+                if path is None
+                else _element_strings(path, ("value",), source, controller.scope)
+            )
             for a in anns:
                 if a.name in _HTTP_VERBS:
                     self._add([a.name], controller, paths, a.line)
         else:
             for a in anns:
                 if a.name in _MICRONAUT_VERBS:
-                    paths = _values(a, ("value", "uri", "uris"), source, controller.scope) or ["/"]
+                    paths = _element_strings(
+                        a, ("value", "uri", "uris"), source, controller.scope
+                    ) or ["/"]
                     self._add([_MICRONAUT_VERBS[a.name]], controller, paths, a.line)
 
     def _add(
@@ -279,7 +285,7 @@ class _JavaRoutes:
                     self.out.add(verb, route_join(prefix, path), line, 1.0)
 
 
-def _values(
+def _element_strings(
     annotation: Annotation,
     keys: tuple[str, ...],
     source: bytes,

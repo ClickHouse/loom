@@ -2,11 +2,11 @@
 live ClickHouse and real git repositories indexed by an in-process `loom code backfill`.
 
 A TypeScript call of a Python route, of a Laravel route registered away from its
-controller method, or of a Spring annotation route, shows as a caller of the route's handler, a change to a protobuf
-message lists the Python and Go repositories that use it, and a call without `repo_group`
-names the group it did not search. A renamed, edited or deleted client file leaves no
-caller at its old path. The group is a stored row; the caller reads every configured
-namespace, since authorization is the group tests' subject.
+controller method, or of a Spring annotation route, shows as a caller of the route's
+handler, a change to a protobuf message lists the Python and Go repositories that use it,
+and a call without `repo_group` names the group it did not search. A renamed, edited or
+deleted client file leaves no caller at its old path. The group is a stored row; the
+caller reads every configured namespace, since authorization is the group tests' subject.
 
 Skips without LOOM_CH_HOST (house rule).
 """

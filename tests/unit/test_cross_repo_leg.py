@@ -570,6 +570,7 @@ async def test_a_java_annotation_line_is_no_registration() -> None:
 async def test_a_given_up_java_route_says_the_index_holds_none() -> None:
     """A handler in a file the parser does not fully read has no route row, so no key: the
     note says what the index holds, never that the handler serves no route."""
+    pytest.importorskip("tree_sitter_java")
     src = SPRING_CONTROLLER.replace(
         b"package com.acme.web;\n", b"package com.acme.web;\nimport module java.base;\n"
     )

@@ -281,11 +281,11 @@ The index reads Java routes with these limits:
 - **Files the parser does not fully read.** The index reads no route from a Java file
   holding syntax its parser does not read, such as an `import module` declaration, a
   statement before `super(…)`, or a template's `${…}` placeholders or `<#…>` directives: in
-  a partly read file it cannot tell that a clause or a statement it checks for is absent. `code.index_errors` does not list such a file,
-  because its parse succeeds and its symbols and calls are read. Across a repository
-  group, `code.callers` and `code.impact` on a handler whose route the index skipped answer
-  the `cross_repo.note` that the index holds no route for it and does not see a route it
-  skipped, never that it serves none.
+  a partly read file it cannot tell that a clause or a statement it checks for is absent.
+  `code.index_errors` does not list such a file, because its parse succeeds and its symbols
+  and calls are read. Across a repository group, `code.callers` and `code.impact` on a
+  handler whose route the index skipped answer the `cross_repo.note` that the index holds
+  no route for it and does not see a route it skipped, never that it serves none.
 - **Prefixes set outside the file.** The index does not read the context path,
   `@ApplicationPath` on another class, Micronaut's `context-path` or Spring's
   `addPathPrefix`, and writes the routes under such a prefix without it.

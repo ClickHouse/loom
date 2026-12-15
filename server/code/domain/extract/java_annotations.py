@@ -23,7 +23,9 @@ from server.code.domain.extract.lane_tree import MAX_ROUTE_PATH
 from server.code.domain.extract.lang_java import java_string_value
 from server.code.domain.extract.treesitter import node_text
 
-MAX_CONSTANT_DEPTH = 8  # not a setting: a `+` chain of constants is read this deep, then unread
+# each `+`, parenthesis, array element and constant's value counts one node
+# not a setting: a value is read this many nodes deep, then unread
+MAX_CONSTANT_DEPTH = 8
 
 _ANNOTATION_NODES = frozenset({"annotation", "marker_annotation"})
 _FIELD_NODES = frozenset({"field_declaration", "constant_declaration"})
