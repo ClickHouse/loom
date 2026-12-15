@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, Final, cast
 
+from server.auth import authz
 from server.code.app.call_identity import own_actor_spellings
 from server.core import leases
 from server.core.ch import get_client
@@ -760,6 +761,12 @@ def _next(status: str, question_id: str, inbox: str, answer: QuestionAnswer | No
         )
     if status == "settled_by_precedent":
         ns = answer.decision_namespace if answer else ""
+        if answer is None or not answer.label:
+            return (
+                f"A person already decided this (decision {key} in {ns}), but you cannot read "
+                "that decision now: call question.ask again later, or ask with force and "
+                "another idempotency_key to put the question to a person."
+            )
         return f"A person already decided this (decision {key} in {ns}): act on answer.label."
     if status == "answered":
         return f"Act on answer.label; it is recorded as decision {key}."
@@ -1040,8 +1047,6 @@ async def _reads(org: str, ns: str, unverified: str) -> bool:
     """Whether the caller reads `ns`, a namespace whose rows add to an answer the caller
     gets either way. A grant that cannot be read answers no and is named in `degraded`
     (`identity: <unverified>`), since the answer may then be short."""
-    from server.auth import authz
-
     reach = await authz.row_reach(org, ns, Role.VIEWER)
     if reach is None:
         degradations.partial("identity", unverified)

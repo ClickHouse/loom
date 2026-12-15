@@ -382,6 +382,7 @@ async def test_a_settled_answer_from_a_namespace_the_reader_cannot_read_has_no_l
     ]
     settled = await ask()
     assert settled.status == "settled_by_precedent"
+    assert "act on answer.label" in settled.next
 
     reach: dict[str, bool | None] = {"elsewhere": False}
 
@@ -396,6 +397,7 @@ async def test_a_settled_answer_from_a_namespace_the_reader_cannot_read_has_no_l
         assert polled.answer is not None and polled.answer.decision_namespace == "elsewhere"
         assert (polled.answer.label, polled.answer.answered_by) == ("", "")
         assert world.version_reads == []
+        assert "cannot read that decision" in polled.next and "act on" not in polled.next
         unread = "identity: question_reads_unverified" in degradations.current()
         assert unread is (verdict is None)
 
@@ -525,6 +527,50 @@ async def test_a_to_question_is_checked_against_the_owners_blacklist_then_search
     (searched,) = world.searched
     assert (searched.namespace, searched.namespaces) == (NS, ["ops"])
     assert world.fake.tasks[asked.question_id]["namespace"] == "ops"
+
+
+async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_grant_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.precedents = [
+        _precedent(namespace="elsewhere", outcome="Secret choice", similarity=0.9),
+    ]
+    settled = await ask()
+    assert settled.status == "settled_by_precedent"
+    world.precedents = []
+    world.fake.inboxes[(ORG, "questions-ops")] = {
+        "org": ORG,
+        "inbox": "questions-ops",
+        "owner_namespace": "ops",
+        "owner_agent": "questions",
+        "posters": [],
+        "accept_disclosure": ["internal"],
+        "created_by": QUESTION_INBOX_CREATOR,
+        "is_deleted": 0,
+    }
+    away = await ask(to="questions-ops", question="Which runner image does the release use?")
+
+    async def for_run(org: str, namespace: str, run_id: str, *, limit: int) -> list[Any]:
+        return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
+
+    reach: dict[str, bool | None] = {}
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return reach.get(ns, True)
+
+    monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    for verdict in (True, False, None):  # read, refused, a grant that cannot be read
+        reach.update({"ops": verdict, "elsewhere": verdict})
+        world.version_reads.clear()
+        degradations.begin()
+        listed = {q.question_id for q in await questions.questions_for_run(ORG, NS, RUN)}
+        assert settled.question_id in listed
+        assert (away.question_id in listed) is (verdict is True)
+        read_elsewhere = any(ns == "elsewhere" for ns, _ in world.version_reads)
+        assert read_elsewhere is (verdict is True)
+        unread = "identity: question_reads_unverified" in degradations.current()
+        assert unread is (verdict is None)
 
 
 async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(
