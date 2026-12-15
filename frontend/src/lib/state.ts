@@ -167,8 +167,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
-  // their replays.
-  memories: ["memory"],
+  // their replays. Memories also carries the Status a link sets (`stage=proposed` is
+  // Undecided) and its tag filter (`tag`).
+  memories: ["memory", "stage", "tag"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the draft reviewed over
   // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place

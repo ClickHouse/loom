@@ -23,6 +23,7 @@ import {
   type WhoAmI,
 } from "./api";
 import { hasPlatformAdminClaim } from "./lib/role";
+import { useTrunkRepository } from "./lib/trunkRepository";
 import {
   authOffLanding,
   canReadNamespace,
@@ -791,9 +792,11 @@ export default function App() {
 }
 
 export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view"] }) {
+  const org = useStore((s) => s.identity?.org ?? "");
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
+  const trunk = useTrunkRepository(org, namespace, mine, view === "memories");
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
   if (denied && view !== "connected-accounts" && view !== "worker-connect")
@@ -803,8 +806,11 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   // that holds no memories. One empty state, one place, says what the namespace is and
   // where its data lives.
   // The Library still mounts: on such a namespace it reads only the collections it lists.
+  // Memories mounts on a repository's trunk too, for its review: a trunk is known only once
+  // code.repos answers, so until then it says it is loading, never that this is an index.
   if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
-    return <MemoryScopeMissing view={view} />;
+    if (view === "memories" && trunk.loading) return <Loading label="Loading memories" />;
+    if (view !== "memories" || !trunk.repository) return <MemoryScopeMissing view={view} />;
   }
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.

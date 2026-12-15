@@ -4,11 +4,13 @@ import { type KnowledgeEntry, listKnowledge, type MyNamespaceEntry } from "../ap
 import type { MarkOut } from "../api/knowledge";
 import { confirmSections } from "../api/livingDocs";
 import { COMMIT, FIRST, mark } from "../components/docs/fixtures";
+import { needsMaintainer } from "../lib/callReason";
 import { ApiError } from "../lib/errors";
 import { needsRole, resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
+import { useTrunkWriterReason } from "./RepoDocumentsPanel";
 import { groupByCommit, RepoStaleByCommit } from "./RepoStaleByCommit";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -49,6 +51,12 @@ const roles = (rows: [string, MyNamespaceEntry["role"]][]) =>
 
 const ACTION = "Still accurate for every moved section of this commit";
 
+/** The stale list as the card's panel mounts it, on the trunk of acme/shop. */
+function Stale() {
+  const writerReason = useTrunkWriterReason("code-acme-api", "acme/shop");
+  return <RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" writerReason={writerReason} />;
+}
+
 describe("RepoStaleByCommit", () => {
   beforeEach(() => {
     resetNamespaceRoleCache();
@@ -65,7 +73,7 @@ describe("RepoStaleByCommit", () => {
   });
 
   it("lists the stale sections by commit, oldest mark first, the built-from marks last, with no axe violation", async () => {
-    const { container } = render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    const { container } = render(<Stale />);
     expect(await screen.findByText(`Commit ${COMMIT.slice(0, 12)}`)).toBeInTheDocument();
     expect(listKnowledge).toHaveBeenCalledWith(
       { org: "acme", namespace: "code-acme-api" },
@@ -87,7 +95,7 @@ describe("RepoStaleByCommit", () => {
 
   it("sends the group confirm only for the documents the caller writes, and names the others", async () => {
     vi.mocked(confirmSections).mockResolvedValue({ outcome: "updated", confirm_results: [] });
-    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: ACTION }));
     const dialog = await screen.findByRole("dialog", { name: ACTION });
     expect(within(dialog).getByText("Left out, needs writer: Runbook")).toBeInTheDocument();
@@ -112,7 +120,7 @@ describe("RepoStaleByCommit", () => {
       ],
       next_cursor: null,
     });
-    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: "Confirm all back to anchored text (2)" }));
     const dialog = await screen.findByRole("dialog", { name: "Confirm all back to anchored text (2)" });
     expect(within(dialog).getByText("Left out, needs writer: Runbook")).toBeInTheDocument();
@@ -123,15 +131,31 @@ describe("RepoStaleByCommit", () => {
       ["team", "viewer"],
       ["ops", "viewer"],
     ]);
-    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    render(<Stale />);
     const action = await screen.findByRole("button", { name: ACTION });
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription(needsRole("writer", "team"));
   });
 
+  it("a reader's Still accurate on the card names the maintainer", async () => {
+    roles([
+      ["code-acme-api", "viewer"],
+      ["team", "writer"],
+    ]);
+    vi.mocked(listKnowledge).mockResolvedValue({
+      rows: [row("code-acme-api", "Setup", [moved({ mark_id: "t-1", section: "Install" })])],
+      next_cursor: null,
+    });
+    render(<Stale />);
+    const action = await screen.findByRole("button", { name: ACTION });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(needsMaintainer("acme/shop"));
+    expect(screen.queryByText(/Needs writer/)).toBeNull();
+  });
+
   it("says a server that ignores the stale filter listed nothing", async () => {
     vi.mocked(listKnowledge).mockResolvedValue({ rows: ROWS, next_cursor: null, ignored_args: ["stale", "repo"] });
-    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    render(<Stale />);
     expect(await screen.findByText("This server does not support stale; nothing was listed.")).toBeInTheDocument();
     expect(screen.queryByText("Install")).toBeNull();
   });
@@ -139,7 +163,7 @@ describe("RepoStaleByCommit", () => {
   it("adds no page a server that ignores the stale filter answers to Load more", async () => {
     vi.mocked(listKnowledge).mockResolvedValueOnce({ rows: ROWS.slice(0, 1), next_cursor: "c2" });
     vi.mocked(listKnowledge).mockResolvedValueOnce({ rows: ROWS.slice(1), next_cursor: "c3", ignored_args: ["stale"] });
-    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
     expect(await screen.findByText("This server does not support stale; nothing was listed.")).toBeInTheDocument();
     expect(listKnowledge).toHaveBeenLastCalledWith(
@@ -159,7 +183,7 @@ describe("RepoStaleByCommit", () => {
       ],
       next_cursor: null,
     });
-    const { container } = render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    const { container } = render(<Stale />);
     expect(await screen.findByText("Commit not shown")).toBeInTheDocument();
     expect(screen.getByText(note)).toBeInTheDocument();
     expect(screen.queryByText("Built from a source")).toBeNull();
@@ -171,7 +195,7 @@ describe("RepoStaleByCommit", () => {
     vi.mocked(listKnowledge).mockRejectedValue(
       new ApiError({ status: 422, detail: { code: "VALIDATION_FAILED", errors: [{ loc: ["order"] }] } }),
     );
-    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    render(<Stale />);
     expect(await screen.findByText("This server does not support order; nothing was listed.")).toBeInTheDocument();
   });
 });

@@ -384,6 +384,7 @@ export const DOCS_TEXT = {
   "ui.review.title": "Draft of {uri}",
   "ui.review.draft_loading": "Loading the draft",
   "ui.review.gone": "This draft is gone: decided more than 30 days ago, or erased",
+  "ui.review.gone_trunk": "This draft is gone, or only maintainers of {repository} can review it.",
   "ui.review.draft_not_served": "This server does not review document drafts; update it to publish or reject one here.",
   "ui.review.changed": "The draft changed since you read it: read it again, then decide.",
   "ui.review.change_note": "Change note",

@@ -150,3 +150,36 @@ describe("sharedTagVocabulary", () => {
     }
   });
 });
+
+describe("knownCodeRepos", () => {
+  // Fails if a page mounted after another one read code.repos waits a frame for an answer
+  // the shared read already holds, or is handed one past its time or after a write.
+  it("answers what sharedCodeRepos resolved, until it expires or is forgotten", async () => {
+    const { knownCodeRepos, sharedCodeRepos } = await import("./sharedReads");
+    const repos = [
+      { org: "acme", namespace: "code-shop", repo: "github.com/acme/shop", primary_namespace: "code-shop" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ repos }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ),
+    );
+    try {
+      const read = sharedCodeRepos("acme");
+      expect(knownCodeRepos("acme")).toBeUndefined();
+      await read;
+      expect(knownCodeRepos("acme")).toEqual(repos);
+      expect(knownCodeRepos("other")).toBeUndefined();
+      invalidateShared("repos:");
+      expect(knownCodeRepos("acme")).toBeUndefined();
+      vi.useFakeTimers();
+      await sharedCodeRepos("acme");
+      vi.advanceTimersByTime(120_001);
+      expect(knownCodeRepos("acme")).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
