@@ -156,6 +156,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.structured",
             "run.begin",
             "run.complete",
+            "run.intent",
             "run.progress",
             "session.brief_save",
             "task.heartbeat",
@@ -218,6 +219,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
         "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
         "with values from their identity provider's console",
+    ),
+    dict.fromkeys(
+        ("org.domain.add", "org.domain.list", "org.domain.remove", "org.domain.verify"),
+        "an org admin verifies the org's mail domain once, from the API or an SDK, and "
+        "publishes the TXT record it answers in their DNS provider's console",
     ),
     dict.fromkeys(
         ("org.issuers.delete", "org.issuers.get", "org.issuers.set"),
@@ -329,6 +335,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
+        ),
+        "entity.decide": (
+            "Experimental: the dashboard has no identity view yet; a namespace admin "
+            "records identity decisions with loom call"
+        ),
+        "entity.history": (
+            "Experimental: the dashboard has no identity view yet; loom call lists a name's "
+            "cluster and the decisions on it"
         ),
     },
 )

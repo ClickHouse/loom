@@ -1,14 +1,16 @@
 """bench/run_coordination_seed.py: the live-state rows it writes are whole rows of the
 table, each with its own version, spread over the namespaces and repositories asked for;
 the check rows are whole rows too, with failing streaks and requirements, inside the
-window the server clamps `ran_at` to."""
+window the server clamps `ran_at` to; the intent rows are whole rows inside the table's
+TTL."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from bench.run_coordination_seed import check_rows, state_rows
+from bench.run_coordination_seed import check_rows, intent_rows, state_rows
 from server.tasks.store.run_checks import RUN_CHECK_COLUMNS
+from server.tasks.store.run_intents import RUN_INTENT_COLUMNS
 from server.tasks.store.run_state import RUN_STATE_COLUMNS
 
 NOW = datetime(2026, 6, 1, 12, 0, 0)
@@ -54,3 +56,15 @@ def test_a_run_reports_a_few_names_with_failing_streaks_and_requirements() -> No
     assert len({r["name"] for r in rows}) == 3
     assert {"fail", "pass", "skipped", "error"} <= {r["result"] for r in rows}
     assert any(r["requirement"] for r in rows) and any(not r["requirement"] for r in rows)
+
+
+def test_every_intent_row_carries_every_column_inside_the_ttl() -> None:
+    """An AggregatingMergeTree reads a column a row leaves out as its default, and a row
+    past the 30-day TTL would be dropped before a read: the finished runs of every day
+    asked for are inside it."""
+    states, rows = intent_rows("o", "aaaaaaaaaa", 3, 4, 30, now=NOW)
+    assert len(states) == 3 + 30 * 50
+    assert len(rows) == 3 * 4 + 30 * 50 * 40
+    assert all(set(r) == set(RUN_INTENT_COLUMNS) for r in rows)
+    assert all(timedelta(0) <= NOW - r["last_seen"] < timedelta(days=30) for r in rows)
+    assert {r["kind"] for r in rows if r["run_id"].startswith("done-")} == {"radius"}

@@ -1982,6 +1982,22 @@
               "body",
               "options"
             ],
+            "domain_add": [
+              "body",
+              "options"
+            ],
+            "domain_list": [
+              "body",
+              "options"
+            ],
+            "domain_remove": [
+              "body",
+              "options"
+            ],
+            "domain_verify": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -2168,6 +2184,10 @@
               "options"
             ],
             "grade": [
+              "body",
+              "options"
+            ],
+            "intent": [
               "body",
               "options"
             ],
@@ -4369,6 +4389,17 @@
           "source",
           "reason",
           "ref"
+        ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
         ],
         "list": [
           "agent",

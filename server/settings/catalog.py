@@ -334,6 +334,14 @@ class AuthSettings(BaseModel):
     # "Platform sign-in"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL,
     # LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
     oidc_jit_org_mode: Literal["fixed", "personal"] = "fixed"
+    # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a first
+    # sign-in joins the org that verified that domain (org.domain.verify): `hd` when the ID
+    # token's `hd` claim is the email's domain; `issuer` always (the IdP signs only addresses
+    # of domains it administers); `off` never.
+    oidc_domain_authority: Literal["hd", "issuer", "off"] = "hd"
+    # Comma-separated mail domains that no org may verify, beside the built-in public ones
+    # (gmail.com and the like): domains whose addresses unrelated people hold.
+    platform_public_email_domains: Annotated[str, LIVE] = ""
     # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
     # that stopped at its budget with orgs of the round left (1 to 3600).
     identity_index_reconcile_behind_interval_seconds: int = Field(default=60, ge=1, le=3600)
@@ -6796,6 +6804,10 @@ class TaskSettings(BaseModel):
     # Failing results (fail or error) of one check name in a row, over its 50 newest, that
     # make a run read stuck (reason repeated_failure; 0 = off).
     run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
+    # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+    # run.intent before the first edit of a file only while it is on. No plugin calls
+    # run.intent, and the op answers either way.
+    run_intent_hook_enabled: Annotated[bool, LIVE] = True
 
 
 # ===== Tracker ================================================================
@@ -7403,6 +7415,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "decision.outcome": 1500,
     "decision.precedents": 800,
     "decision.record": 1500,
+    # A strict identity read of the names (150 ms), the preview counts in the 150 ms
+    # left; a commit adds the audit row, the identity key and the decision's rows.
+    "entity.decide": 300,
+    # The cluster's identity read, then its decisions by name; namespace-wide, one page
+    # of each list the call answers.
+    "entity.history": 150,
     # Multi-table scan; not on hot path.
     "erasure.export": 2000,
     "erasure.list": 150,
@@ -7926,6 +7944,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.create": 300,
     "org.delete": 300,
     "org.get": 100,
+    # add: an HMAC; list, remove: one router call; verify: a TXT lookup and a router call.
+    "org.domain.add": 50,
+    "org.domain.list": 400,
+    "org.domain.remove": 400,
+    "org.domain.verify": 1500,
     # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.
     "org.issuers.delete": 200,
     "org.issuers.get": 100,
@@ -7987,11 +8010,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
     "run.complete": 800,
-    # The run row; then its live state, its checks (one grouped read of the run's key
-    # prefix and one of its newest 200 rows), its decisions and the reads of what it
-    # wrote, observed and recalled, concurrent; then its cost.
+    # The run row; then its live state and then its intents (by the run_id bloom index
+    # inside the repository), its checks (one grouped read of the run's key prefix and one
+    # of its newest 200 rows), its decisions and the reads of what it wrote, observed and
+    # recalled, concurrent; then its cost.
     "run.get": 400,
     "run.grade": 800,
+    # Two point reads with sequential consistency (the run row and its live state), one
+    # batched insert, then two concurrent overlap reads with sequential consistency over
+    # the repository's leading key and the live state of the runs holding rows on those
+    # keys; the code-index reads stop at their own 0.38 s deadline.
+    "run.intent": 400,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
     # concurrent; two Keeper transactions each); with checks, one count of the run's check

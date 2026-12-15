@@ -41,7 +41,7 @@ from typing import Any
 from loom import cli_apply_everywhere, cli_memory_health, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
-from loom.cli_output import print_notes
+from loom.cli_output import print_notes, printed_command, session_words
 from loom.errors import NETWORK_ERROR_CODE, BackendUnavailable, Overloaded
 
 APPLY_DOC = """`loom memory apply`: preview one change over a set of memories, save the rows that
@@ -591,9 +591,11 @@ def _run_preview(args: argparse.Namespace, base_url: str | None) -> int:
         text, count = plan_text(args, org, request, answer)
         Path(args.out).write_bytes(text.encode("utf-8"))
         lines.append(f"wrote {count} rows to {_line(args.out)}")
+        apply = ["loom", "memory", "apply", "--namespace", args.namespace]
+        apply += ["--from", args.out, "--apply"]
         lines.append(
-            "dry run: nothing was written; apply this plan with `loom memory apply "
-            f"--namespace {_line(args.namespace)} --from {_line(args.out)} --apply`"
+            "dry run: nothing was written; apply this plan with "
+            f"`{printed_command(apply, session_words(args))}`"
         )
     if args.json:
         print(json.dumps(answer, indent=2, default=str))

@@ -77,9 +77,10 @@ import asyncio
 import json
 import shlex
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes
@@ -392,19 +393,14 @@ def _print_notes(answer: Mapping[str, Any]) -> None:
         print(note, file=sys.stderr)
 
 
-def _session_words(args: argparse.Namespace) -> list[str]:
-    """`--org`, `--server` and `--profile` with their values, each when it was given."""
-    words: list[str] = []
-    for name in ("org", "server", "profile"):
-        if getattr(args, name):
-            words += [f"--{name}", str(getattr(args, name))]
-    return words
-
-
-def _command(args: argparse.Namespace, action: str, words: list[str]) -> str:
+def _command(
+    args: argparse.Namespace, action: str, words: list[str], after: Sequence[str] = ()
+) -> str:
     """A command of this family as one line a shell takes: the family as it was run, in
-    its own words, then the action and its arguments."""
-    return _line(shlex.join([*args.command.split(), action, *words]))
+    its own words, then the action and its arguments, the session options the run was
+    given, and the arguments in `after`."""
+    named = [*args.command.split(), action, *words]
+    return cli_output.printed_command(named, cli_output.session_words(args), after)
 
 
 def _disputes(args: argparse.Namespace, base_url: str | None) -> int:
@@ -459,6 +455,8 @@ def _named_dispute(args: argparse.Namespace, answer: Mapping[str, Any]) -> Mappi
     by_keys = (
         "; a pair is removed by its keys with: loom call conflicts.allowlist_remove "
         f"memory_key_a=<key> memory_key_b=<key> --namespace {_line(shlex.quote(args.namespace))}"
+        # Text, not words: a shell quote would change the `<key>` placeholders.
+        + cli_output.session_tail(cli_output.session_words(args))
         if args.action == "withdraw"
         else ""
     )
@@ -514,7 +512,7 @@ def _one_record(args: argparse.Namespace, dispute: Mapping[str, Any]) -> _Record
 
 def _changed(args: argparse.Namespace) -> str:
     """What a decision refused for a hash says: the read to make again."""
-    words = ["--namespace", args.namespace, "--term", args.term, *_session_words(args)]
+    words = ["--namespace", args.namespace, "--term", args.term]
     return (
         "a definition changed after it was read, so nothing was recorded. Read the name "
         "again and decide on the text as it reads now:\n"
@@ -549,11 +547,11 @@ def _would_decide(
         for (flag, value), key, read in zip(given, keys, hashes, strict=True)
         if value and value != read
     ]
-    words = [args.term, "--namespace", args.namespace, *_session_words(args), "--keys", *keys]
-    words += ["--reason", args.reason, "--sha256", hashes[0], "--peer-sha256", hashes[1], "--apply"]
+    after = ["--keys", *keys, "--reason", args.reason]
+    after += ["--sha256", hashes[0], "--peer-sha256", hashes[1], "--apply"]
     send += [
         "nothing was sent. To record it for these two texts, run:",
-        f"  {_command(args, args.action, words)}",
+        f"  {_command(args, args.action, [args.term, '--namespace', args.namespace], after)}",
     ]
     return shown, send
 

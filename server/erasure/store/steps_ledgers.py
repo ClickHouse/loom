@@ -1257,9 +1257,10 @@ async def _delete_run_claims(
 
 # What Loom keeps about runs beside their run row. Each row carries the run's identity
 # tuple, and in `actor` the run's person (live state) or the principal that reported the
-# row (a check: the run's person, or a CI job's token). A plugin run's `user_id` is '-', so
-# the `actor` arm of `CODE_CALLER` is what finds a person's rows.
-_RUN_LEDGER_TABLES = ("loom.run_state", "loom.run_checks")
+# row (a check: the run's person, or a CI job's token; an intent: the run's person, or any
+# writer on a service run, each in a row of their own). A plugin run's `user_id` is '-',
+# so the `actor` arm of `CODE_CALLER` is what finds a person's rows.
+_RUN_LEDGER_TABLES = ("loom.run_state", "loom.run_checks", "loom.run_intents")
 
 
 async def delete_run_ledger_by_namespace(

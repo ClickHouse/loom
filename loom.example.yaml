@@ -810,6 +810,16 @@ settings:
   # [restart]
   # oidc_jit_org_mode: "fixed"
 
+  # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a
+  # first sign-in joins the org that verified that domain (org.domain.verify): `hd` when
+  # the ID token's `hd` claim is the email's domain; `issuer` always (the IdP signs only
+  # addresses of domains it administers); `off` never. [restart]
+  # oidc_domain_authority: "hd"
+
+  # Comma-separated mail domains that no org may verify, beside the built-in public ones
+  # (gmail.com and the like): domains whose addresses unrelated people hold. [live]
+  # platform_public_email_domains: ""
+
   # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
   # that stopped at its budget with orgs of the round left (1 to 3600). [restart]
   # identity_index_reconcile_behind_interval_seconds: 60
@@ -6652,6 +6662,11 @@ settings:
   # Failing results (fail or error) of one check name in a row, over its 50 newest, that
   # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
+
+  # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+  # run.intent before the first edit of a file only while it is on. No plugin calls
+  # run.intent, and the op answers either way. [live]
+  # run_intent_hook_enabled: true
 
   # ===== The tracker plane: records, duplicate checks, bisect =====
 

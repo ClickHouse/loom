@@ -351,6 +351,9 @@ RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTi
 # The rows the user's runs recorded beside their live state (their checks), by when the
 # server stored each one, up to the second the erasure was recorded in.
 RUN_ROW_CALLER_UP_TO = f"({CODE_CALLER} AND recorded_at <= {{recorded_at:DateTime}})"
+# The same for the intents of the user's runs, by when each key was first reported: a row
+# written after the step is a new key or a key the step deleted, written again.
+RUN_INTENT_CALLER_UP_TO = f"({CODE_CALLER} AND first_seen <= {{recorded_at:DateTime}})"
 # The same for a code hook's events, by when the server stored each one: an event's `ts` is
 # the hook's clock, and a hook posts events it judged before the erasure after it.
 HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"

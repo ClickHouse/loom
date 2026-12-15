@@ -43,6 +43,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
+    RUN_INTENT_CALLER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
@@ -595,6 +596,14 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.run_checks",
         RUN_ROW_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
+    # What a run is changing, the same way, by when each key was first reported.
+    Substrate(
+        "loom.run_intents",
+        RUN_INTENT_CALLER_UP_TO,
         "run_ledger.delete",
         "run_ledger.delete",
         session_step="run_ledger.delete",

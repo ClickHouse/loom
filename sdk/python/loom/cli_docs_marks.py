@@ -65,7 +65,6 @@ from loom.cli_docs import (
     add_command,
     address,
     client_channel,
-    command_line,
     confirm_on_terminal,
     knowledge_address,
     line,
@@ -80,7 +79,7 @@ from loom.cli_docs import (
     text_out,
     warn,
 )
-from loom.cli_output import notes, print_note_lines, print_notes
+from loom.cli_output import notes, print_note_lines, print_notes, session_words, shell_command
 from loom.errors import LoomError, NotAppliedError, ValidationError
 
 if TYPE_CHECKING:
@@ -321,7 +320,8 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     elif listed.mine_note:
         print(line(listed.mine_note))
     copies = here.copies(listed.checked)
-    rows = _print_rows(_grouped(marks) if args.by_commit else [("", marks)], roles, copies)
+    groups = _grouped(marks) if args.by_commit else [("", marks)]
+    rows = _print_rows(groups, roles, copies, session_words(args))
     _save_listing(
         StaleListing(
             server=agent.transport.base_url,
@@ -501,10 +501,12 @@ def _print_rows(
     groups: Sequence[tuple[str, Sequence[Marked]]],
     roles: Mapping[str, str],
     copies: _Copies,
+    session: Sequence[str],
 ) -> list[StaleListingRow]:
     """Each mark as a numbered block: its location and class, the server's note, the
     commit's author, what this checkout's copy of the section means for it, and the line
-    to act on it; the rows as printed."""
+    to act on it; the rows as printed. `session` holds the session options the run was
+    given, which a confirm command carries."""
     listed: list[StaleListingRow] = []
     for header, pairs in groups:
         if header:
@@ -526,7 +528,7 @@ def _print_rows(
             act = (
                 CLI_TEXT["cli.stale_fixed_confirm"]
                 if verdict == "changes"
-                else _act_line(row, mark, roles)
+                else _act_line(row, mark, roles, session)
             )
             if act:
                 print(line(INDENT + act))
@@ -626,17 +628,24 @@ def _gone_name(part: Mapping[str, Any]) -> str:
     return str(was["name"]) if part.get("state") in ("moved", "changed") and renamed else ""
 
 
-def _act_line(row: Mapping[str, Any], mark: Mapping[str, Any], roles: Mapping[str, str]) -> str:
+def _act_line(
+    row: Mapping[str, Any],
+    mark: Mapping[str, Any],
+    roles: Mapping[str, str],
+    session: Sequence[str],
+) -> str:
     """What the reader can do about the mark: who can check a change they cannot read,
-    who can confirm when they cannot write the document, else the confirm line."""
+    who can confirm when they cannot write the document, else the confirm line, whose
+    command ends with `session`. Each word is quoted for a shell: a heading or an address
+    holding a backtick, `$`, a quote or a space reaches the command as written."""
     if not mark.get("change_readable", True):
         return str(mark.get("cannot_check_note") or "")
     if roles.get(row["namespace"]) == "viewer":
         return CLI_TEXT["cli.stale_needs_writer"].format(namespace=row["namespace"])
     if mark.get("cause") == "source":
-        cmd = command_line(source_confirm_argv(row, mark))
+        cmd = shell_command(source_confirm_argv(row, mark), session)
         return CLI_TEXT["cli.stale_confirm_source"].format(cmd=cmd)
-    return CLI_TEXT["cli.stale_confirm"].format(cmd=command_line(confirm_argv(row, mark)))
+    return CLI_TEXT["cli.stale_confirm"].format(cmd=shell_command(confirm_argv(row, mark), session))
 
 
 def confirm_argv(row: Mapping[str, Any], mark: Mapping[str, Any]) -> list[str]:
