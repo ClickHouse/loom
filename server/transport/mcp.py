@@ -301,7 +301,7 @@ async def _dispatch_request(
         }
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile
+                auth, toolset, schema_profile=schema_profile, client_name=client_name
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.

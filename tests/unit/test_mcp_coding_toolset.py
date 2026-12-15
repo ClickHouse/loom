@@ -948,6 +948,8 @@ def test_memory_scoped_primers_set_the_task_pack_order() -> None:
     )
     assert f"Skip it when {FIRST_STEP_HOOK}." in rules
     assert "For one fact, rule 2's search alone is enough." in rules
+    # the bundle already carries the task's memories: a second recall call repeats them
+    assert "so search after it only for what it lacks." in rules
     summary = first_sentence(TOOL_DESCRIPTIONS["context.pack"])
     assert summary == "Retrieve task context by passing the task as `query`."
     assert mcp_op._purpose(OPERATIONS_BY_NAME["context.pack"]) == summary

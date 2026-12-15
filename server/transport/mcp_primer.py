@@ -435,7 +435,8 @@ def _loom_rules(
         task_context = (
             f"With a default memory namespace, call {tool['context.pack']} first with the task "
             "as `query`, for the memories, decisions and procedures that bear on it in one "
-            f"bounded bundle. Skip it when {FIRST_STEP_HOOK}. "
+            "bounded bundle. It holds the memories a search for the task returns, so search "
+            f"after it only for what it lacks. Skip it when {FIRST_STEP_HOOK}. "
         )
     elif defaults and defaults.get("namespace"):
         task_context = _linked_history_guidance(tool["context.pack"])
@@ -571,7 +572,11 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
 
 
 async def _initialize_instructions(
-    auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+    auth: Any,
+    toolset: str | None = None,
+    *,
+    schema_profile: str | None = None,
+    client_name: str | None = None,
 ) -> str:
     """Session-start instructions for the `initialize` result: the rules, the
     code scope, the workspace, then the profile. Coding connections use fixed
@@ -580,7 +585,8 @@ async def _initialize_instructions(
     code tools alone (`code_only_listing`) carries no memory, workspace or
     `loom_op` text, and a coding-agent plugin's (`_plugin_instructions`) one
     paragraph, since its hooks carry the routing. Clients control display and
-    context limits. The profile comes only with a verified
+    context limits. ``client_name`` names the agent the workspace line reports, the
+    one the session's writes carry. The profile comes only with a verified
     bearer: an anonymous probe (discovery_only / open modes) must not read
     profile content. A plugin's connection in code mode reads no memory at
     `initialize`, so its paragraph is the whole text (`inlines_profile`).
@@ -590,7 +596,7 @@ async def _initialize_instructions(
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     if assistant_connection(toolset):
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
-    defaults = await _caller_defaults(auth)
+    defaults = await _caller_defaults(auth, client_name)
     coding = "coding" in toolset_parts(toolset)
     if plugin_listing(toolset, schema_profile):
         inlined = auth is not None and inlines_profile(toolset, schema_profile)

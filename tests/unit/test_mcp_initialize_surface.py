@@ -179,7 +179,11 @@ def test_initialize_instructions_gate_profile_on_auth(monkeypatch: pytest.Monkey
 
 def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _instr(
-        auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
     ) -> str:
         return "SESSION-START-PRIMER"
 
@@ -197,9 +201,63 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
     assert "tools" in result["capabilities"]
 
 
+def test_initialize_passes_the_client_name_to_the_instructions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str | None] = []
+
+    async def _instr(
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
+    ) -> str:
+        seen.append(client_name)
+        return "SESSION-START-PRIMER"
+
+    monkeypatch.setattr(mcp, "_initialize_instructions", _instr)
+    asyncio.run(
+        handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            auth=None,
+            client_name="claude-code",
+        )
+    )
+    assert seen == ["claude-code"]
+
+
+def test_initialize_names_the_agent_the_session_writes_as(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The workspace line reports the agent the server fills in from the client's
+    name, not the default an unnamed client gets."""
+    from server.transport.mcp_identity import _client_name_to_agent
+
+    async def _defaults(auth: Any, client_name: str | None = None, **_: Any) -> dict[str, Any]:
+        return {"org": "o", "namespace": "ns", "agent": _client_name_to_agent(client_name)}
+
+    async def _empty(*a: Any, **k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_primer, "_profile_section", _empty)
+    monkeypatch.setattr(mcp_primer, "_mentor_line", _empty)
+    out = asyncio.run(
+        mcp_primer._initialize_instructions(object(), "core", client_name="claude-code")
+    )
+    assert "agent=`claude-code`" in out
+    unnamed = asyncio.run(mcp_primer._initialize_instructions(object(), "core"))
+    assert f"agent=`{_client_name_to_agent(None)}`" in unnamed
+
+
 def test_initialize_survives_instructions_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _boom(
-        auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
     ) -> str:
         raise RuntimeError("CH down")
 
@@ -221,7 +279,11 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     workspace; an anonymous one (no profile) records nothing."""
 
     async def _instr(
-        auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
     ) -> str:
         return "PRIMER-WITH-PROFILE"
 
@@ -269,7 +331,11 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
 
 def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _instr(
-        auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
     ) -> str:
         return "PRIMER"
 
@@ -303,7 +369,11 @@ def _mcp_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "identity_provider", "single-user", raising=False)
 
     async def _instr(
-        auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
     ) -> str:
         return ""
 
