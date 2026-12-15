@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings
+from server.core.ch_writes import async_insert_settings, batched_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
@@ -18,6 +18,10 @@ TABLE = "loom.read_receipts"
 
 # The migration that adds the table; an older replica's erasure has no step for it.
 MIGRATION = 122  # tests/unit/test_read_receipts.py ties it to the file
+# The table's TTL in days, in that migration (tests/unit/test_read_receipts_cursor.py
+# checks the two agree): a read bound by it holds exactly the rows a merge would keep,
+# whatever whole monthly parts still hold past it.
+RECEIPT_TTL_DAYS = 190  # not a setting: migration 122's TTL fixes it
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,41 @@ async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> 
     await (ch or _default_client()).insert(
         TABLE, rows, settings=async_insert_settings(background=True)
     )
+
+
+async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Write a position's receipt and wait for it: the caller answers that it is kept, and
+    reads it back on the next call."""
+    from server.core.repo_base import _default_client
+
+    await (ch or _default_client()).insert(TABLE, rows, settings=batched_insert_settings())
+
+
+async def cursor_watermark(
+    org: str, namespace: str, kind: str, item_key: str, actor: str, *, ch: _CHClient | None = None
+) -> int:
+    """The highest version of `actor`'s receipts of one item inside the table's TTL: the
+    newest position kept for it, 0 for none. One range of the sort key."""
+    from server.core.repo_base import _default_client
+
+    row = await (ch or _default_client()).query_one(
+        """
+        SELECT max(version) AS watermark
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+          AND item_key = {key:String} AND actor = {actor:String}
+          AND ts >= now() - toIntervalDay({ttl:UInt32})
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "kind": kind,
+            "key": item_key,
+            "actor": actor,
+            "ttl": RECEIPT_TTL_DAYS,
+        },
+    )
+    return int((row or {}).get("watermark") or 0)
 
 
 # The most items one request match names: the hits of a report's search reference.

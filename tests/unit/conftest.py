@@ -913,6 +913,16 @@ def _seeding_read_stubbed(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     common.seeding_each = real
 
+@pytest.fixture(autouse=True)
+def _one_clickhouse_server() -> Iterator[None]:
+    """Each test starts as a process on one ClickHouse server, whose listing is read: no
+    confirm and no unconfirmed marker. A test of a replicated one sets the listing."""
+    from server.core import unconfirmed
+
+    unconfirmed._listing = None
+    yield
+    unconfirmed._listing = None
+
 
 @pytest.fixture(autouse=True)
 def _tier_health_unheld() -> Iterator[None]:

@@ -752,6 +752,16 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Purges the documents removed for privacy (retention, store deletion, exclusion rules,
+    # channel changes, opt-outs, erasure handoffs): every version and copy, within 24 h.
+    # A pass that left due records is followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_document_purge",
+        "server.knowledge.workers.document_purge",
+        None,
+        600,
+        behind_interval="knowledge_document_purge_behind_interval_seconds",
+    ),
     # Backfills the lineage edge of each standing mined decision that has none; a
     # namespace whose write mark has not moved costs no statement.
     _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
@@ -1110,6 +1120,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"
         " documents derive, by age"
+    ),
+    "knowledge_document_purge": (
+        "purges documents removed for privacy, at their owner's instruction"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",

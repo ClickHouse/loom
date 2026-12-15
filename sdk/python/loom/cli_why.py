@@ -41,14 +41,13 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from loom import _checkout
 from loom.cli_curator import _session_options
 from loom.cli_docs import EXIT_FAILED, _escaped, line, refuse_not_applied
 from loom.cli_output import print_note_lines, print_notes
-from loom.cli_person import TEXT, ago, day, person_session, refused, require_op
+from loom.cli_person import TEXT, ago, day_text, person_session, refused, require_op
 from loom.errors import LoomError, NotAppliedError, ValidationError
 
 if TYPE_CHECKING:
@@ -159,7 +158,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     path, first, last = parsed
     repo, at, pushed, differs = args.repo or "", args.at or "", False, False
     checkout = _checkout.find()
-    if checkout is not None and _reads_checkout(repo, args.namespace, checkout):
+    if checkout is not None and _checkout.reads_checkout(checkout, repo, args.namespace):
         try:
             path = _checkout.relative_path(checkout, path)
         except ValueError as e:
@@ -179,21 +178,6 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return _usage(f"pass --repo; {where}")
     ask = _Ask(path, (first, last), repo, at, pushed=pushed, differs=differs)
     return asyncio.run(_run(args, base_url, ask))
-
-
-def _reads_checkout(repo: str, namespace: str | None, checkout: _checkout.Checkout) -> bool:
-    """Whether the path and commit come from `checkout`: `--repo` names the checkout's
-    origin (its host/owner/name, or its owner/name when it names no host), or neither
-    `--repo` nor `--namespace` is given. A code namespace, named by either, or another
-    repository is read as outside a checkout: the server resolves its repository."""
-    if not repo:
-        return not namespace
-    if not checkout.remote:
-        return False
-    full = _checkout.canonical_remote(repo)
-    if full:
-        return full == checkout.remote
-    return _checkout.owner_name(repo) == _checkout.owner_name(checkout.remote)
 
 
 async def _run(args: argparse.Namespace, base_url: str | None, ask: _Ask) -> int:
@@ -261,7 +245,7 @@ async def _why(agent: Agent, args: argparse.Namespace, ask: _Ask) -> dict[str, A
 def cause_words(cause: str, since: str = "") -> str:
     """The sentence a cause prints."""
     if cause == "before_pr_history":
-        return TEXT[cause].format(since=_day_text(since) or since)
+        return TEXT[cause].format(since=day_text(since) or since)
     if cause in _TEXT_CAUSES:
         return TEXT[cause]
     return WHY_CAUSE_WORDS.get(cause) or WHY_FALLBACK.format(cause=cause)
@@ -279,13 +263,6 @@ def _unworded(causes: object) -> list[str]:
     the answer that were not read."""
     named = causes if isinstance(causes, list) else []
     return [str(c) for c in named if c not in WHY_CAUSE_WORDS]
-
-
-def _day_text(text: object) -> str:
-    try:
-        return day(date.fromisoformat(str(text)[:10]))
-    except ValueError:
-        return ""
 
 
 def render(answer: Mapping[str, Any], asked: tuple[int, int]) -> list[str]:
@@ -311,10 +288,10 @@ def render(answer: Mapping[str, Any], asked: tuple[int, int]) -> list[str]:
     runs = [r for r in answer.get("runs") or [] if isinstance(r, Mapping)]
     for pr in answer.get("prs") or []:
         out.extend(_pr_lines(pr))
-        out.extend(_runs_lines([r for r in runs if r.get("pr_number") == pr.get("pr_number")]))
+        out.extend(runs_lines([r for r in runs if r.get("pr_number") == pr.get("pr_number")]))
     if direct := [r for r in runs if not r.get("pr_number")]:
         out.append("Pushed straight to the default branch:")
-        out.extend(_runs_lines(direct))
+        out.extend(runs_lines(direct))
     if verdict == "no_readable_run":
         out.append(TEXT["no_readable_run"])
     out.extend(WHY_CAUSE_WORDS[c] for c in causes if c in WHY_CAUSE_WORDS)
@@ -325,7 +302,7 @@ def render(answer: Mapping[str, Any], asked: tuple[int, int]) -> list[str]:
 
 
 def _pr_lines(pr: Mapping[str, Any]) -> list[str]:
-    merged = _day_text(pr.get("merged_at"))
+    merged = day_text(pr.get("merged_at"))
     when = f", merged {merged}" if merged else ""
     head = (
         f"#{pr.get('pr_number')} {pr.get('title') or ''} ({pr.get('author') or '-'}{when}) "
@@ -334,7 +311,11 @@ def _pr_lines(pr: Mapping[str, Any]) -> list[str]:
     return [head, *([f"  {pr['url']}"] if pr.get("url") else [])]
 
 
-def _runs_lines(runs: Sequence[Mapping[str, Any]]) -> list[str]:
+def runs_lines(runs: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Linked runs as lines, each indented under its pull request: who started it, its
+    client, start, outcome and link; then, as far as the run carries them, its goal,
+    summary, decisions, checks and uncovered requirements. A presence-only run prints its
+    checks and the hidden-details sentence instead."""
     out: list[str] = []
     for r in runs:
         client = f" ({r['client']})" if r.get("client") else ""

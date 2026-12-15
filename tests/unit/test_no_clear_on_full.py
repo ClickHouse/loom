@@ -84,7 +84,6 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,
     "server/code/app/index/id_seed.py::_SEEDS": "per-mirror: one seed per indexed namespace built from a base, bounded by the registry and replaced whole by each refresh",
     "server/code/app/index/compiler_tier.py::_last_runs": "code-keyed: a configured entry a compiler tier runs here, pruned to them at each pass",
-    "server/code/app/index/ingest_resolve.py::_IN_FLIGHT": _IN_FLIGHT,
     "server/code/app/index/maintainers.py::_UNSYNCED": "code-keyed: an operator entry whose sync waited for the registry's first read",
     "server/code/app/index/mirrors.py::_QUEUED": "in-flight: a mirror leaves when its clone starts",
     "server/code/app/index/mirrors.py::_MERGE_BELOW": "per-mirror: a ledger-merge cursor per mirror and entry on this host",

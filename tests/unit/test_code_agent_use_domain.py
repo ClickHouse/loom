@@ -456,7 +456,7 @@ def test_client_notes_follow_the_registry() -> None:
     assert ("follow_by_tool_unmeasured", "codex") not in by_code
     assert not {c for code, c in by_code if c == "claude-code"}
     experimental = next(n for n in notes if n.code == "client_experimental")
-    assert experimental.detail == {"checked_versions": "3.34.14"}
+    assert experimental.detail == {"checked_versions": "3.34.14, 3.34.23"}
 
 
 def test_no_own_sessions_only_for_a_reader_without_any() -> None:

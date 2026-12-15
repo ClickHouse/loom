@@ -55,6 +55,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.backport_gaps",
             "code.bisect_candidates",
             "code.blame_range",
+            "code.branch.diff",
+            "code.catch_up",
             "code.conventions",
             "code.coverage_claim",
             "code.edit_context",
@@ -155,6 +157,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.render",
             "profile.replace",
             "profile.structured",
+            # an agent asks a person and waits for the answer
+            "question.ask",
             "run.begin",
             "run.complete",
             "run.intent",
@@ -203,6 +207,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
+            # an orchestrator answers its workers' questions; a person answers through
+            # an SDK or `loom call`
+            "question.answer",
             # an orchestrator, the SDK and `loom call` poll the fleet of runs
             "run.active",
             "run.retract_credit",

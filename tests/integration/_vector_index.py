@@ -2,10 +2,13 @@
 straight into `loom.chunk_vector_state` for a test that needs an index on a namespace
 below the size `knowledge.vector_search_set` offers one from, and the build's turns for
 that one namespace, run in the test's process against the test's ClickHouse. Each is
-called inside `tests.integration._in_process`, which connects the client.
+called inside `tests.integration._in_process`, which connects the client. `audit_due`
+makes the ready index's hourly audit due at its next turn.
 """
 
 from __future__ import annotations
+
+import json
 
 from server.core import instances
 from server.core.ch import get_client
@@ -55,3 +58,21 @@ async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.Index
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
+
+
+async def audit_due(org: str, namespace: str) -> None:
+    """Write the namespace's ready row again as it reads two hours on: its audit is due,
+    and no fill statement of the build can still commit."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    assert state.build == vi.READY
+    row = await get_client().query_one("SELECT toString(now64(3, 'UTC') - toIntervalHour(2)) AS t")
+    assert row is not None
+    old = row["t"]
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        vi.READY,
+        detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
+        actor="test",
+    )
