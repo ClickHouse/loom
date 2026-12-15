@@ -165,8 +165,8 @@ def heads_sql(columns: str, found: str, kept: str) -> str:
 
 def final_sql(columns: str, where: str) -> str:
     """A read of `columns` of the heads that match `where` in one step, FINAL over the
-    namespace. A write reads its own few rows this way: it measured faster for them than
-    `heads_sql`."""
+    namespace. A write reads its own few rows this way: `heads_sql` measured slower for them
+    in a small namespace, the chain read included."""
     return f"""
             SELECT {columns}
             FROM loom.memory FINAL

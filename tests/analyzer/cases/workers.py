@@ -506,11 +506,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.triple_links_of(ch, **scope, rows=[row])
     await store.values_of(ch, **scope, rows=[row])
     await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
-    page = SimpleNamespace(**scope)
+    space = SimpleNamespace(**scope)
     winner = "0b5e7c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f"
     await graph_holders.unlinked_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[row])
-    await triple_projections.link_carried_facts(page, [row], ch=ch, two_step=True)
-    await triple_follow.kept_links(page, [(row, winner)], ch=ch)
+    await triple_projections.link_carried_facts(space, [row], ch=ch, two_step=True)
+    await triple_follow.kept_links(space, [(row, winner)], ch=ch)
 
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:

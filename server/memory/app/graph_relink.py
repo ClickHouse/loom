@@ -44,8 +44,9 @@ stops where it is, so the sweep passes no active org.
 A page reads its heads under FINAL in two steps: the sort keys of its rows, then the
 heads of those keys, so the merge covers only their granules (`store.sql.heads_sql`).
 Its own reads do, and so does the write path's judgement it calls on a page with
-candidates (`two_step`). A write runs that judgement with one FINAL read, which measured
-faster for its few rows (`store.sql.final_sql`).
+candidates (`two_step`). A write runs that judgement with one FINAL read
+(`store.sql.final_sql`): two steps measured slower for its few rows in a small namespace,
+the chain read included.
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""

@@ -422,8 +422,8 @@ its own reads and in the write path's judgement it calls on a page with candidat
 keys of the stored versions that match, without `FINAL`, then the heads of those keys under
 `FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. A key's head
 can carry another id than an older version of that key, so a condition on ids is tested
-again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: it
-measured faster for them, except for a retirement's chain in a large namespace.
+again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: two
+steps measured slower for them in a small namespace, the chain read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
