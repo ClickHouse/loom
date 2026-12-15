@@ -6679,6 +6679,18 @@ settings:
   # run.intent, and the op answers either way. [live]
   # run_intent_hook_enabled: true
 
+  # --- questions ---
+
+  # Similarity at or above which a person's decided precedent settles a new question
+  # without asking anyone. The search scores a precedent's whole decision statement
+  # against the question; a precedent recorded for the same question text counts as 1.
+  # [live]
+  # question_precedent_min_similarity: 0.85
+
+  # Whether a precedent an agent answered (over MCP or an agent's shell) also settles
+  # questions: for a factory whose orchestrator answers its workers. [live]
+  # question_precedent_from_agents: false
+
   # ===== The tracker plane: records, duplicate checks, bisect =====
 
   # --- tracker record, read live ---

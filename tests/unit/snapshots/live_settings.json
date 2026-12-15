@@ -430,6 +430,8 @@
  "platform_public_email_domains",
  "policy_namespace_rows_ttl_seconds",
  "provider_check_timeout_s",
+ "question_precedent_from_agents",
+ "question_precedent_min_similarity",
  "ratelimit_subject_fraction",
  "read_receipts_enabled",
  "readiness_check_timeout_s",

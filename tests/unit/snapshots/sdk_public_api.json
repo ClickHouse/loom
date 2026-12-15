@@ -2197,6 +2197,19 @@
             ]
           }
         },
+        "question": {
+          "class": "QuestionOps",
+          "methods": {
+            "answer": [
+              "body",
+              "options"
+            ],
+            "ask": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "run": {
           "class": "RunOps",
           "methods": {
@@ -3423,7 +3436,9 @@
           "revision",
           "include_hidden",
           "include_turns",
-          "turns_cursor"
+          "turns_cursor",
+          "draft",
+          "draft_id"
         ],
         "grep": [
           "pattern",
@@ -4182,7 +4197,8 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
-          "coverage_sweep"
+          "coverage_sweep",
+          "document_review"
         ],
         "register_category": [
           "name",
@@ -4362,6 +4378,54 @@
         ]
       }
     },
+    "questions": {
+      "class": "QuestionsClient",
+      "methods": {
+        "answer": [
+          "question_id",
+          "choice",
+          "text",
+          "note",
+          "namespace"
+        ],
+        "ask": [
+          "question",
+          "options",
+          "recommended",
+          "run_id",
+          "recommended_reason",
+          "context",
+          "links",
+          "to",
+          "deadline",
+          "force",
+          "idempotency_key",
+          "wait_seconds"
+        ],
+        "dismiss": [
+          "question_id",
+          "reason",
+          "namespace"
+        ],
+        "get": [
+          "question_id",
+          "inbox"
+        ],
+        "list": [
+          "all",
+          "namespaces",
+          "statuses",
+          "inboxes",
+          "limit",
+          "newest_first"
+        ],
+        "wait": [
+          "question_id",
+          "inbox",
+          "timeout_s"
+        ]
+      }
+    },
     "run": {
       "class": "RunClient",
       "methods": {
@@ -4526,7 +4590,8 @@
         "cancel": [
           "task_id",
           "reason",
-          "fence"
+          "fence",
+          "namespace"
         ],
         "claim": [
           "task_id",
@@ -4539,7 +4604,8 @@
           "note"
         ],
         "counts": [
-          "inbox"
+          "inbox",
+          "question_namespaces"
         ],
         "create": [
           "inbox",
@@ -4586,7 +4652,9 @@
           "kinds",
           "owner",
           "limit",
-          "fields"
+          "fields",
+          "newest_first",
+          "for_me"
         ],
         "list_inboxes": [
           "mine_everywhere",
@@ -4856,6 +4924,7 @@
     "OpsClient",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Question",
     "ROLE_RANK",
     "RateLimit",
     "RateLimited",

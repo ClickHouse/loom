@@ -25,6 +25,7 @@ Pass the run_id on writes (memory.set, memory.update, observe.record). On a read
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 import uuid
 from collections.abc import Coroutine, Mapping, Sequence
@@ -315,6 +316,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from loom.agent import Agent
+    from loom.questions import Question
 
 
 class RunClient:
@@ -1150,6 +1152,42 @@ class RunScope:
             branch=branch,
             subagent=subagent,
         )
+
+    async def ask(
+        self,
+        question: str,
+        options: Sequence[Mapping[str, str]],
+        recommended: str,
+        *,
+        recommended_reason: str = "",
+        context: str = "",
+        links: Mapping[str, Any] | None = None,
+        to: str = "",
+        deadline: datetime | str | None = None,
+        force: bool = False,
+        idempotency_key: str = "",
+    ) -> Question:
+        """Ask a person on this run (`QuestionsClient.ask`) and report it as the run's
+        last action. The `Question` is bound to the scope: once its `wait()` sees it
+        closed, that is reported too."""
+        asked = await self._client._agent.questions.ask(
+            question,
+            options,
+            recommended,
+            run_id=self.run_id,
+            recommended_reason=recommended_reason,
+            context=context,
+            links=links,
+            to=to,
+            deadline=deadline,
+            force=force,
+            idempotency_key=idempotency_key,
+        )
+        asked = dataclasses.replace(asked, _scope=self)
+        # RunScope's own report: a blocking scope's `progress` would block the loop this
+        # runs on.
+        await RunScope.progress(self, last_action="asked a question")
+        return asked
 
     def _next_signal(self) -> int:
         """A signal_seq above the last one this scope took: the clock, in milliseconds."""

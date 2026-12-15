@@ -37,6 +37,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `checks`, `check_runs`             | stored            | `run.progress` and `run.complete`: the checks the run ran, in `loom.run_checks`, read as one summary a check name and the newest 200 ([checks](#checks))                                                                                                                                                                                                                                                                                                                     |
 | `intents`, `intents_expired`       | stored            | `run.intent`: the files and symbols the run reported changing, each with its `repo_id`, in the repository of its live state, or in any repository when it has no live state naming one, the most recently reported first ([intents and overlaps](#intents-and-overlaps)), with the rows the code index placed only when you read that repository's code index; `intents_expired` is true for a run begun more than 30 days ago that lists none: any it reported have expired |
 | `code`                             | stored            | `run.progress` and `run.complete`: the commits the run made and the pull requests they resolved to, in `loom.code_run_links` ([commits and pull requests](#commits-and-pull-requests))                                                                                                                                                                                                                                                                                       |
+| `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace                                                                                                                                                                                                            |
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
 
@@ -510,6 +511,31 @@ answers runs without it. A server that does not filter by pull request answers e
 of the namespaces read and names `pr_number` in `ignored_args`: a client checks
 `ignored_args` before it shows the list as the pull request's, and the Python and
 TypeScript SDKs raise `NotAppliedError`.
+
+### Which namespaces a person's view reads
+
+A view of a person's runs and questions across their namespaces (a board, a badge, a
+count of open questions, a command-line listing) reads the namespaces this rule picks
+from the person's memberships (`namespace.list_mine`):
+
+1. Keep a namespace whose name is a valid namespace name (never `*` or empty), that does
+   not start with `col-`, whose membership is active, and whose kind is not `code`,
+   `tracker`, `qa`, `collection` or `personal`. A row with no kind reads as a memory
+   namespace.
+2. Count a namespace listed twice once.
+3. Put the selected namespace (the dashboard's) or the configured one (the command line's,
+   a plugin's) first when it is kept, then the rest by name in code-point order, never in
+   a locale's order.
+4. Read the first 20. With more, the view says "Showing 20 of N namespaces" and offers a
+   namespace filter.
+
+Until the membership list is known, and when the rule keeps no namespace, the view reads
+nothing. When the membership read fails, it reads the selected namespace alone, when that
+is a memory namespace. A namespace the person no longer reads does not break the view:
+`run.active` (`namespaces`) and `task.counts` (`question_namespaces`) leave one the
+caller cannot read out of `namespaces_read` and `question_namespaces_read` instead of
+refusing the call. The cases every implementation of the rule is tested against are in
+`tests/fixtures/fleet_namespaces.json`.
 
 ## Intents and overlaps
 
@@ -2042,7 +2068,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | [`run.progress`](../reference/operations/run.md#runprogress)           | writer | Report a run's [live state](#live-state): `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`; its [checks](#checks), `checks`; and its [commits and pull request](#commits-and-pull-requests), `commits` and `pr_number`. Omitted fields keep. Experimental.                                                                                                                                                                                    |
 | [`run.intent`](../reference/operations/run.md#runintent)               | writer | Record what a run is changing (`paths`, `symbols`, `diff`, `source`, `summary`) and answer the other active runs on the same code ([intents and overlaps](#intents-and-overlaps)). Experimental.                                                                                                                                                                                                                                                                                                                  |
 | `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`, `commits`, `pr_number`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                                                                                    |
-| `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements with their coverage, its `checks` and `check_runs`, its `code` (commits and pull requests), the decisions recorded under it, its live `state`, whether it is the caller's `own`, its `intents` and whether they expired (`intents_expired`).                                                                                                                                                                                                     |
+| `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements with their coverage, its `checks` and `check_runs`, its `code` (commits and pull requests), the decisions recorded under it, its live `state`, whether it is the caller's `own`, its `intents` and whether they expired (`intents_expired`), and the `questions` it asked.                                                                                                                                                                       |
 | [`run.active`](../reference/operations/run.md#runactive)               | viewer | The runs of the namespace and of the `namespaces` named, each with its state, reason and checks, the caller's own first, filtered by `repos`, `states`, `mine`, `actors`, `clients` and `task_id` ([active runs](#active-runs)). Experimental.                                                                                                                                                                                                                                                                    |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                                                                                                                                |
 | [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                                                                                                                                                 |

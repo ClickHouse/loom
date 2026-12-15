@@ -16206,6 +16206,94 @@ export interface ProfileSchemaSetInput {
   json_schema: Record<string, unknown>;
 }
 
+export interface QuestionAnswerInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  question_id: string;
+  choice: string;
+  text?: string;
+  note?: string;
+}
+
+export interface QuestionAnswer {
+  choice?: string;
+  label?: string;
+  text?: string;
+  note?: string;
+  answered_by?: string;
+  answered_via?: string;
+  answered_at?: string | null;
+  decision_key?: string;
+  decision_namespace?: string;
+  decision_record_id?: string;
+}
+
+export interface QuestionAnswerOutput {
+  question_id: string;
+  status: "answered";
+  answer: QuestionAnswer;
+  next?: string;
+  ignored_args?: string[];
+}
+
+export interface QuestionOption {
+  id: string;
+  label: string;
+  why?: string;
+}
+
+export interface QuestionLinks {
+  files?: string[];
+  pr_number?: number;
+  urls?: string[];
+}
+
+export interface QuestionAskInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  run_id?: string;
+  question?: string;
+  context?: string;
+  options?: QuestionOption[];
+  recommended?: string;
+  recommended_reason?: string;
+  links?: QuestionLinks;
+  to?: string;
+  deadline?: string | null;
+  force?: boolean;
+  question_id?: string;
+  idempotency_key?: string;
+  wait_seconds?: number;
+}
+
+export interface QuestionPrecedent {
+  memory_key: string;
+  namespace: string;
+  scenario?: string;
+  outcome?: string;
+  similarity?: number;
+  decision_maker?: string;
+  answered_via?: string;
+  addressed_to?: string;
+  made_at?: string;
+}
+
+export interface QuestionAskOutput {
+  question_id: string;
+  inbox?: string;
+  run_id: string;
+  addressed_to?: string;
+  status: "settled_by_precedent" | "open" | "answered" | "expired" | "dismissed";
+  precedents?: QuestionPrecedent[];
+  answer?: QuestionAnswer | null;
+  run_ended?: boolean;
+  next?: string;
+  waited_ms?: number;
+  ignored_args?: string[];
+}
+
 export interface RunActiveInput {
   org: string;
   namespace: string;
@@ -16599,6 +16687,18 @@ export interface RunPending {
   cause: "pr_history_off" | "repo_not_indexed" | "not_merged";
 }
 
+export interface QuestionSummary {
+  question_id: string;
+  title: string;
+  status: "settled_by_precedent" | "open" | "answered" | "expired" | "dismissed";
+  inbox: string;
+  inbox_namespace: string;
+  addressed_to?: string;
+  asked_at: string;
+  deadline?: string;
+  answer?: QuestionAnswer | null;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -16621,6 +16721,7 @@ export interface RunGetOutput {
   intents?: IntentView[];
   intents_expired?: boolean;
   code?: RunCode;
+  questions?: QuestionSummary[];
 }
 
 export interface RunGradeInput {
@@ -17697,18 +17798,30 @@ export interface TaskCountsInput {
   namespace: string;
   agent?: string;
   inbox?: string | null;
+  question_namespaces?: string[];
 }
 
 export interface InboxCount {
   inbox: string;
   status: string;
   blocked_on?: string;
+  for_me?: boolean;
+  n: number;
+  oldest?: string | null;
+}
+
+export interface QuestionCount {
+  namespace: string;
+  inbox: string;
+  for_me: boolean;
   n: number;
   oldest?: string | null;
 }
 
 export interface TaskCountsOutput {
   counts: InboxCount[];
+  questions?: QuestionCount[];
+  question_namespaces_read?: string[];
 }
 
 export interface TaskCreateInput {
@@ -17820,6 +17933,7 @@ export interface TaskListInput {
   limit?: number;
   fields?: string[];
   newest_first?: boolean;
+  for_me?: boolean;
 }
 
 export interface TaskListOutput {
@@ -18969,6 +19083,8 @@ export type OpName =
   | "profile_schema.clear"
   | "profile_schema.get"
   | "profile_schema.set"
+  | "question.answer"
+  | "question.ask"
   | "run.active"
   | "run.begin"
   | "run.compare_revisions"
@@ -19494,6 +19610,8 @@ export interface OpMap {
   "profile_schema.clear": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.get": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
+  "question.answer": { input: QuestionAnswerInput; output: QuestionAnswerOutput };
+  "question.ask": { input: QuestionAskInput; output: QuestionAskOutput };
   "run.active": { input: RunActiveInput; output: RunActiveOutput };
   "run.begin": { input: RunBeginInput; output: RunBeginOutput };
   "run.compare_revisions": { input: RunCompareRevisionsInput; output: RunCompareRevisionsOutput };
@@ -20019,6 +20137,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false },
+  { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
@@ -20053,14 +20173,14 @@ export const OPS: readonly OpSpec[] = [
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.claim", group: "task", method: "claim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.complete", group: "task", method: "complete", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "task.counts", group: "task", method: "counts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
+  { name: "task.counts", group: "task", method: "counts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"question_namespaces": ""} },
   { name: "task.create", group: "task", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.defer", group: "task", method: "defer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.fail", group: "task", method: "fail", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.get", group: "task", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "task.heartbeat", group: "task", method: "heartbeat", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "task.history", group: "task", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
-  { name: "task.list", group: "task", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
+  { name: "task.list", group: "task", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"for_me": ""} },
   { name: "task.progress", group: "task", method: "progress", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "task.pull", group: "task", method: "pull", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 33000, audit: false, readOnly: false },
   { name: "task.reassign", group: "task", method: "reassign", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },

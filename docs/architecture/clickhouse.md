@@ -2350,14 +2350,18 @@ bundle and older versions.
   worker's pass, where no request waits.
 
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
-  `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
-  with one on `loom.instance_transfers` below a version
+  `DELETE FROM loom.instance_transfer_parts` by transfer id, and under ClickHouse-only its
+  row's older versions with one on `loom.instance_transfers` below a version
   (`server/identity/store/instance_transfers.py`). `instance.transfer.delete` issues both,
   and so does the erasure step `instance_transfers.drop` for every transfer that names
-  the org, at any scope. Otherwise whatever ends a transfer, or finds it ended, drops what
-  the transfer no longer keeps: a run, a part request, a read of a stored bundle an
-  erasure reached, and the worker's pass over what a run cut off left. A part is up to
-  4 MiB, so the bundle is never rewritten in place.
+  the org, at any scope; under the Postgres authority, where a transfer is a job, they
+  issue the parts' delete alone. A boot under the Postgres authority removes every version
+  of each transfer it carried into a job with one lightweight
+  `DELETE FROM loom.instance_transfers` by transfer id
+  (`server/identity/app/transfers_boot.py`). Otherwise whatever ends a transfer, or finds
+  it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
+  stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
+  part is up to 4 MiB, so the bundle is never rewritten in place.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the

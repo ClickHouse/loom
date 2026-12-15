@@ -2484,6 +2484,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "namespace", "org"],
         &[],
     ),
+    (
+        "question.ask",
+        true,
+        false,
+        &["agent", "namespace", "org", "run_id"],
+        &[],
+    ),
+    (
+        "question.answer",
+        false,
+        false,
+        &["agent", "namespace", "org"],
+        &[],
+    ),
     ("ui.vitals", true, false, &["namespace", "org"], &[]),
     ("curator.status", true, false, &["namespace", "org"], &[]),
     (
@@ -79995,6 +80009,465 @@ impl ProfileSchemaSetInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum QuestionAnswerOutputStatus {
+    #[serde(rename = "answered")]
+    Answered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionAnswer {
+    #[serde(default = "default_question_answer_choice")]
+    pub choice: String,
+    #[serde(default = "default_question_answer_label")]
+    pub label: String,
+    #[serde(default = "default_question_answer_text")]
+    pub text: String,
+    #[serde(default = "default_question_answer_note")]
+    pub note: String,
+    #[serde(default = "default_question_answer_answered_by")]
+    pub answered_by: String,
+    #[serde(default = "default_question_answer_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_question_answer_answered_at")]
+    pub answered_at: Option<String>,
+    #[serde(default = "default_question_answer_decision_key")]
+    pub decision_key: String,
+    #[serde(default = "default_question_answer_decision_namespace")]
+    pub decision_namespace: String,
+    #[serde(default = "default_question_answer_decision_record_id")]
+    pub decision_record_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionAnswerOutput {
+    pub question_id: String,
+    pub status: QuestionAnswerOutputStatus,
+    pub answer: QuestionAnswer,
+    #[serde(default = "default_question_answer_output_next")]
+    pub next: String,
+    #[serde(default = "default_question_answer_output_ignored_args")]
+    pub ignored_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionAnswerInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    pub question_id: String,
+    pub choice: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub text: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl QuestionAnswerInput {
+    pub fn new(question_id: impl Into<String>, choice: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            question_id: question_id.into(),
+            choice: choice.into(),
+            text: None,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<QuestionAnswerOutput>, crate::CallFailure> {
+        client.call("question.answer", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuestionAskOutputStatus {
+    #[serde(rename = "settled_by_precedent")]
+    SettledByPrecedent,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "dismissed")]
+    Dismissed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionPrecedent {
+    pub memory_key: String,
+    pub namespace: String,
+    #[serde(default = "default_question_precedent_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_question_precedent_outcome")]
+    pub outcome: String,
+    #[serde(default = "default_question_precedent_similarity")]
+    pub similarity: f64,
+    #[serde(default = "default_question_precedent_decision_maker")]
+    pub decision_maker: String,
+    #[serde(default = "default_question_precedent_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_question_precedent_addressed_to")]
+    pub addressed_to: String,
+    #[serde(default = "default_question_precedent_made_at")]
+    pub made_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionAskOutput {
+    pub question_id: String,
+    #[serde(default = "default_question_ask_output_inbox")]
+    pub inbox: String,
+    pub run_id: String,
+    #[serde(default = "default_question_ask_output_addressed_to")]
+    pub addressed_to: String,
+    pub status: QuestionAskOutputStatus,
+    #[serde(default = "default_question_ask_output_precedents")]
+    pub precedents: Vec<QuestionPrecedent>,
+    #[serde(default = "default_question_ask_output_answer")]
+    pub answer: Option<QuestionAnswer>,
+    #[serde(default = "default_question_ask_output_run_ended")]
+    pub run_ended: bool,
+    #[serde(default = "default_question_ask_output_next")]
+    pub next: String,
+    #[serde(default = "default_question_ask_output_waited_ms")]
+    pub waited_ms: Integer,
+    #[serde(default = "default_question_ask_output_ignored_args")]
+    pub ignored_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionOption {
+    pub id: String,
+    pub label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub why: Option<String>,
+}
+impl QuestionOption {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            why: None,
+        }
+    }
+    pub fn why(mut self, why: impl Into<String>) -> Self {
+        self.why = Some(why.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionLinks {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub files: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub urls: Option<Vec<String>>,
+}
+impl Default for QuestionLinks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl QuestionLinks {
+    pub fn new() -> Self {
+        Self {
+            files: None,
+            pr_number: None,
+            urls: None,
+        }
+    }
+    pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.files = Some(files.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
+        self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn urls(mut self, urls: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.urls = Some(urls.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionAskInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub question: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub context: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub options: Option<Vec<QuestionOption>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recommended: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recommended_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub links: Option<QuestionLinks>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub deadline: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub question_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub idempotency_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub wait_seconds: Option<Integer>,
+}
+impl Default for QuestionAskInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl QuestionAskInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            run_id: None,
+            question: None,
+            context: None,
+            options: None,
+            recommended: None,
+            recommended_reason: None,
+            links: None,
+            to: None,
+            deadline: None,
+            force: None,
+            question_id: None,
+            idempotency_key: None,
+            wait_seconds: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn question(mut self, question: impl Into<String>) -> Self {
+        self.question = Some(question.into());
+        self
+    }
+    pub fn context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(context.into());
+        self
+    }
+    pub fn options(mut self, options: Vec<QuestionOption>) -> Self {
+        self.options = Some(options);
+        self
+    }
+    pub fn recommended(mut self, recommended: impl Into<String>) -> Self {
+        self.recommended = Some(recommended.into());
+        self
+    }
+    pub fn recommended_reason(mut self, recommended_reason: impl Into<String>) -> Self {
+        self.recommended_reason = Some(recommended_reason.into());
+        self
+    }
+    pub fn links(mut self, links: QuestionLinks) -> Self {
+        self.links = Some(links);
+        self
+    }
+    pub fn to(mut self, to: impl Into<String>) -> Self {
+        self.to = Some(to.into());
+        self
+    }
+    pub fn deadline(mut self, deadline: impl Into<String>) -> Self {
+        self.deadline = Some(Some(deadline.into()));
+        self
+    }
+    pub fn deadline_null(mut self) -> Self {
+        self.deadline = Some(None);
+        self
+    }
+    pub fn force(mut self, force: bool) -> Self {
+        self.force = Some(force);
+        self
+    }
+    pub fn question_id(mut self, question_id: impl Into<String>) -> Self {
+        self.question_id = Some(question_id.into());
+        self
+    }
+    pub fn idempotency_key(mut self, idempotency_key: impl Into<String>) -> Self {
+        self.idempotency_key = Some(idempotency_key.into());
+        self
+    }
+    pub fn wait_seconds(mut self, wait_seconds: impl Into<Integer>) -> Self {
+        self.wait_seconds = Some(wait_seconds.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<QuestionAskOutput>, crate::CallFailure> {
+        client.call("question.ask", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ActiveRunState {
     #[serde(rename = "working")]
     Working,
@@ -81986,6 +82459,38 @@ pub struct RunCode {
     pub pending: Vec<RunPending>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuestionSummaryStatus {
+    #[serde(rename = "settled_by_precedent")]
+    SettledByPrecedent,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "dismissed")]
+    Dismissed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuestionSummary {
+    pub question_id: String,
+    pub title: String,
+    pub status: QuestionSummaryStatus,
+    pub inbox: String,
+    pub inbox_namespace: String,
+    #[serde(default = "default_question_summary_addressed_to")]
+    pub addressed_to: String,
+    pub asked_at: String,
+    #[serde(default = "default_question_summary_deadline")]
+    pub deadline: String,
+    #[serde(default = "default_question_summary_answer")]
+    pub answer: Option<QuestionAnswer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunGetOutput {
@@ -82030,6 +82535,8 @@ pub struct RunGetOutput {
     pub intents_expired: bool,
     #[serde(default = "default_run_get_output_code")]
     pub code: RunCode,
+    #[serde(default = "default_run_get_output_questions")]
+    pub questions: Vec<QuestionSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87900,6 +88407,8 @@ pub struct InboxCount {
     pub status: String,
     #[serde(default = "default_inbox_count_blocked_on")]
     pub blocked_on: String,
+    #[serde(default = "default_inbox_count_for_me")]
+    pub for_me: bool,
     pub n: Integer,
     #[serde(default = "default_inbox_count_oldest")]
     pub oldest: Option<String>,
@@ -87907,8 +88416,23 @@ pub struct InboxCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct QuestionCount {
+    pub namespace: String,
+    pub inbox: String,
+    pub for_me: bool,
+    pub n: Integer,
+    #[serde(default = "default_question_count_oldest")]
+    pub oldest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TaskCountsOutput {
     pub counts: Vec<InboxCount>,
+    #[serde(default = "default_task_counts_output_questions")]
+    pub questions: Vec<QuestionCount>,
+    #[serde(default = "default_task_counts_output_question_namespaces_read")]
+    pub question_namespaces_read: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87938,6 +88462,12 @@ pub struct TaskCountsInput {
         deserialize_with = "present_nullable"
     )]
     pub inbox: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub question_namespaces: Option<Vec<String>>,
 }
 impl Default for TaskCountsInput {
     fn default() -> Self {
@@ -87951,6 +88481,7 @@ impl TaskCountsInput {
             namespace: None,
             agent: None,
             inbox: None,
+            question_namespaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -87971,6 +88502,13 @@ impl TaskCountsInput {
     }
     pub fn inbox_null(mut self) -> Self {
         self.inbox = Some(None);
+        self
+    }
+    pub fn question_namespaces(
+        mut self,
+        question_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.question_namespaces = Some(question_namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -88658,6 +89196,12 @@ pub struct TaskListInput {
         deserialize_with = "present_value"
     )]
     pub newest_first: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub for_me: Option<bool>,
 }
 impl Default for TaskListInput {
     fn default() -> Self {
@@ -88679,6 +89223,7 @@ impl TaskListInput {
             limit: None,
             fields: None,
             newest_first: None,
+            for_me: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -88739,6 +89284,10 @@ impl TaskListInput {
     }
     pub fn newest_first(mut self, newest_first: bool) -> Self {
         self.newest_first = Some(newest_first);
+        self
+    }
+    pub fn for_me(mut self, for_me: bool) -> Self {
+        self.for_me = Some(for_me);
         self
     }
     pub async fn send(
@@ -104970,6 +105519,87 @@ fn default_profile_schema_output_updated_by() -> String {
 fn default_profile_schema_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_question_answer_choice() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_answered_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_answered_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_answer_decision_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_decision_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_decision_record_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_answer_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_question_ask_output_inbox() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_ask_output_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_scenario() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_similarity() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_question_precedent_decision_maker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_made_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_ask_output_precedents() -> Vec<QuestionPrecedent> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_question_ask_output_answer() -> Option<QuestionAnswer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_ask_output_run_ended() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_question_ask_output_next() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_ask_output_waited_ms() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_question_ask_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_active_run_user_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105344,6 +105974,18 @@ fn default_run_code_pending() -> Vec<RunPending> {
 }
 fn default_run_get_output_code() -> RunCode {
     serde_json::from_str("{\"commits\":[],\"prs\":[],\"pending\":[]}").expect("schema default")
+}
+fn default_question_summary_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_summary_deadline() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_summary_answer() -> Option<QuestionAnswer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_get_output_questions() -> Vec<QuestionSummary> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_grade_output_graded() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -106338,8 +106980,20 @@ fn default_task_output_seq() -> Integer {
 fn default_inbox_count_blocked_on() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_inbox_count_for_me() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_inbox_count_oldest() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_question_count_oldest() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_counts_output_questions() -> Vec<QuestionCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_task_counts_output_question_namespaces_read() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_task_create_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")

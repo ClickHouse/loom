@@ -400,7 +400,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `task_leases` | `KeeperMap('/loom/task_leases')` |  |  |  |  |
 | `task_poster_policies` | `ReplacingMergeTree(version)` | `(org, inbox, poster, kind)` |  |  |  |
 | `task_webhook_cursor` | `ReplacingMergeTree(version)` | `(org, inbox)` |  |  |  |
-| `tasks` | `ReplacingMergeTree(version)` | `(org, inbox, task_id)` |  |  |  |
+| `tasks` | `ReplacingMergeTree(version)` | `(org, inbox, task_id)` |  |  | 1 skip index (bloom_filter) |
 | `usage_acted_credits` | `ReplacingMergeTree(credited_at)` | `pair_sha256` |  | `first_write + toIntervalDay(3)` |  |
 | `usage_meter` | `ReplacingMergeTree(version)` | `(org, day, meter, process)` | `toYYYYMM(day)` | `day + toIntervalDay(400)` |  |
 | `user_state` | `ReplacingMergeTree(version)` | `(org, subject)` | `org` |  |  |

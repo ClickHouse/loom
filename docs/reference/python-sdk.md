@@ -271,6 +271,12 @@ process.
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
   `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
+- **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
+  `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
+  given: the answer's `draft` holds the draft with its text, and a deleted document's
+  draft comes in an answer with `found: False`
+  ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
+  shows one of the three was not applied raises `NotAppliedError`.
 
 ### Typed shapes
 
@@ -402,6 +408,23 @@ What an agent framework holds between turns:
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
   `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
   ([active runs](../features/runs.md#active-runs)).
+- `q = await scope.ask(question, options, recommended=...)` asks a person on the scope's
+  run (`question.ask`) and returns a `Question`; `await q.wait(timeout_s=None)` polls,
+  each poll sending the question's `inbox`, until the question is answered, settled by a
+  precedent, dismissed or past its deadline, and `q.label` reads the chosen option's
+  label. `q.refresh()` reads it again and `q.dismiss()` cancels it. Outside a scope,
+  `bot.questions.ask(..., run_id=...)` asks the same way,
+  `bot.questions.wait(question_id, inbox=...)` and `bot.questions.get(...)` read one,
+  and `bot.questions.answer(question_id, choice, text=..., note=...)` answers one as a
+  writer of its namespace.
+  `bot.questions.list(namespaces=[...])` lists the open questions for you or for anyone
+  (`all=True`: every one) as rows of `view_of`, after one `task.counts` call names the
+  inboxes that hold one; for other `statuses` it reads `inboxes` when given, else each
+  namespace's default inbox. Its answer names the `inboxes_read`, the `unreadable`
+  ones, and `for_me_applied`, false when a server a release behind listed other
+  people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
+  In a `SyncAgent` scope, `ask` blocks and the caller waits with
+  `sa.questions.wait(q.question_id, inbox=q.inbox)`.
 
 ```python
 async with bot.session("thread-42", user_id="u1") as s:

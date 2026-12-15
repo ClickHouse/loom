@@ -331,6 +331,8 @@ _MCP_TASK_OPS: frozenset[str] = frozenset(
         "inbox.list",
         # An orchestrator polls the state of the runs it started.
         "run.active",
+        # A headless run asks a person and waits for the answer.
+        "question.ask",
     }
 )
 

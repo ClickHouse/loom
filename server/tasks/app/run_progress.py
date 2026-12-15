@@ -39,6 +39,7 @@ from server.memory.domain.trust import HUMAN_PREFIX
 from server.observability import degradations, metrics
 from server.observability.run_context import clean_run_id
 from server.settings import settings
+from server.tasks.api.models_question import QuestionSummary
 from server.tasks.api.models_run import (
     CheckIn,
     CheckRowView,
@@ -57,6 +58,7 @@ from server.tasks.api.models_run import (
 from server.tasks.app import repo_ref, run_text
 from server.tasks.app.common import _readable
 from server.tasks.app.linked_runs import stored_summary
+from server.tasks.app.questions import questions_for_run
 from server.tasks.app.run import _parse_metadata
 from server.tasks.app.run_resolve import refuse_reserved, resolve_run
 from server.tasks.domain.intents import from_code_index
@@ -746,7 +748,7 @@ def state_facts(run: Mapping[str, Any], stored: RunStateRow) -> StateFacts:
 # The decisions run.get lists for a run, newest first.
 RUN_DECISIONS = 50
 # The checks run.get lists for a run, newest first.
-RUN_CHECK_ROWS = 200
+RUN_CHECK_ROWS = 200  # not a setting: the bound of one run.get answer's `check_runs`
 # How long an intent is kept after it was last reported: the table's TTL.
 INTENTS_KEPT = timedelta(days=30)
 
@@ -778,6 +780,7 @@ class RunStory(TypedDict):
     intents: list[IntentView]
     intents_expired: bool
     code: RunCode
+    questions: list[QuestionSummary]
 
 
 async def _optional[T](part: str, read: Awaitable[T], empty: T) -> T:
@@ -834,6 +837,7 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
         decisions = tg.create_task(_optional("decisions", _decisions(input), []))
         live = tg.create_task(_optional("state", _live(ch, run, checks), (None, False, None)))
         code = tg.create_task(_optional("code", _code(run, live), RunCode()))
+        questions = tg.create_task(_optional("questions", _questions(run), []))
     found = checks.result()
     state, own, intents = live.result()
     # Read from the run's row, which outlives its state and its intents: a run begun
@@ -855,7 +859,14 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
         "intents": intents or [],
         "intents_expired": expired,
         "code": code.result(),
+        "questions": questions.result(),
     }
+
+
+async def _questions(run: RunLedgerRow) -> list[QuestionSummary]:
+    if is_reserved_run_id(str(run["run_id"])):
+        return []
+    return await questions_for_run(str(run["org"]), str(run["namespace"]), str(run["run_id"]))
 
 
 async def _live(

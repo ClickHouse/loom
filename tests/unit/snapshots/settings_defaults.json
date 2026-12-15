@@ -1248,6 +1248,8 @@
  "projection_repair_max_failures_per_pass": 25,
  "provider_check_timeout_s": 30.0,
  "public_base_url": "",
+ "question_precedent_from_agents": false,
+ "question_precedent_min_similarity": 0.85,
  "ratelimit_actor_fraction": 1.0,
  "ratelimit_class_fractions": "{\"bench\": 0.5}",
  "ratelimit_shared": "auto",

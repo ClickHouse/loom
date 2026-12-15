@@ -4120,6 +4120,32 @@ class ProfileSchemaOps:
         )
 
 
+class QuestionOps:
+    """The `question.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def answer(
+        self, body: _ops.QuestionAnswerBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAnswerOutput:
+        """`question.answer`."""
+        return cast(
+            "_ops.QuestionAnswerOutput", await self._agent.call("question.answer", body, **options)
+        )
+
+    async def ask(
+        self, body: _ops.QuestionAskBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAskOutput:
+        """`question.ask`."""
+        return cast(
+            "_ops.QuestionAskOutput", await self._agent.call("question.ask", body, **options)
+        )
+
+
 class RunOps:
     """The `run.*` operations."""
 
@@ -4867,6 +4893,7 @@ class OpsClient:
         self.procedure: ProcedureOps = ProcedureOps(agent)
         self.profile: ProfileOps = ProfileOps(agent)
         self.profile_schema: ProfileSchemaOps = ProfileSchemaOps(agent)
+        self.question: QuestionOps = QuestionOps(agent)
         self.run: RunOps = RunOps(agent)
         self.search: SearchOps = SearchOps(agent)
         self.session: SessionOps = SessionOps(agent)
