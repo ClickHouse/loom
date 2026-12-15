@@ -765,15 +765,15 @@ exists, whether or not reconciliation is enabled, from the rules at head and the
 with no commit walk. A scan starts once per `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` after the
 last one finished (`retire_scan_done_at`) and reads the rows in ordered pages of `path`, each
 `LOOM_CODE_RECONCILE_HEAL_PER_PASS` rows. A pass retires at most that many paths, and checks
-its budget before each page and each batch. When the budget runs out, or a batch is retired
-or cut short by that cap, the retirement stops for this pass: the scan saves the start of the
-page it was on in the namespace's state (`retire_scan_after`),
+its budget before each page and each batch. When the budget runs out, or the pass reaches
+that cap (a batch fills it or is cut short by it), the retirement stops for this pass: the
+scan saves the start of the page it was on in the namespace's state (`retire_scan_after`),
 and the next pass resumes there, so a large namespace is covered across passes. A tombstone
 that fails is counted in the pass's errors, and the next scan retries its path. A reconcile
-that still finds such a row reports it `dropped` and judges
-it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
-generated stays: ingest keeps its declarations. A worker of an earlier build that is still
-running can index a retired path again, and the next scan of a current worker retires it again.
+that still finds such a row reports it `dropped` and judges it gone with the paths head
+lacks, so the heal never re-indexes it. A file refused only as generated stays: ingest keeps
+its declarations. A worker of an earlier build that is still running can index a retired path
+again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to

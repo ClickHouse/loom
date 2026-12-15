@@ -59,9 +59,11 @@ class _CH:
 
     def __init__(self, rows: dict[str, str]) -> None:
         self.rows = rows
+        self.reads: list[str] = []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        model = self.rows.get(str((params or {})["ns"]))
+        self.reads.append(str((params or {})["ns"]))
+        model = self.rows.get(self.reads[-1])
         if model is None:
             return None
         return {
@@ -165,11 +167,13 @@ def _namespaces(
     other_model: set[str] | None = None,
     stages: dict[str, str] | None = None,
     index_state: dict[str, dict[str, str]] | None = None,
-) -> None:
+) -> _CH:
     """The configured namespaces (in `state` order), their chunks, their calibration rows."""
+    ch = _CH(rows)
     monkeypatch.setattr(repos_mod, "configured_repos", lambda: [_Cfg(n) for n in state])
     monkeypatch.setattr(cr, "CodeRepo", lambda: _Repo(state, other_model, stages, index_state))
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(rows))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    return ch
 
 
 async def _pass() -> w.CodeCalibrationResult:
@@ -271,7 +275,7 @@ async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_
     await _pass()
     assert world.calibrated == ["new"]
     world.calibrated.clear()
-    _namespaces(
+    ch = _namespaces(
         monkeypatch,
         {"fixture": (0, 5), "new": (0, 5)},
         {"fixture": _stored(SERVED), "new": _stored(SERVED)},
@@ -279,7 +283,29 @@ async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_
     )
     result = await _pass()
     assert world.calibrated == ["fixture"], "with no namespace missing a row, it is taken"
-    assert result.checked == 2, "each namespace is read once a pass"
+    assert result.checked == 2 and ch.reads == ["fixture", "new"], "each row is read once"
+
+
+async def test_an_outgrown_fixture_row_in_a_gated_namespace_is_left_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second sweep takes only namespaces that passed the first sweep's gates: one
+    being erased keeps its outgrown row."""
+    running = stage_stamps()["chunk"]
+    outgrown = {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "older"}
+
+    async def erasing_fixture(org: str, ns: str) -> bool:
+        return ns == "fixture"
+
+    monkeypatch.setattr(erasing, "being_erased", erasing_fixture)
+    _namespaces(
+        monkeypatch,
+        {"fixture": (0, 5)},
+        {"fixture": _stored(SERVED)},
+        index_state={"fixture": outgrown},
+    )
+    result = await _pass()
+    assert world.calibrated == [] and result.checked == 0
 
 
 async def test_one_namespace_is_calibrated_a_pass(
