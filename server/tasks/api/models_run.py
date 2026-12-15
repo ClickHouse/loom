@@ -753,9 +753,7 @@ class RunActiveInput(BaseModel):
     # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
     # the end user's personal collection). One the caller may not read is left out and
     # missing from `namespaces_read`, never refused.
-    namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
-        default_factory=list, max_length=20
-    )
+    namespaces: Annotated[NamedNamespaces, Field(max_length=20)] = Field(default_factory=list)
     # Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL,
     # `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index
     # holds. A reference that names no repository id matches no run.

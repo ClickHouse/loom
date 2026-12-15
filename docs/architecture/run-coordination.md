@@ -341,8 +341,9 @@ which reads `loom.agent_events`:
    by the sort-key prefix `(org, namespace)`, newest activity first, at most
    `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. The server's reserved
    ids (`mcp-` with 40 hex digits, `cur-` and `curq-` with 10 digits, the shapes
-   `is_reserved_run_id` matches) are dropped in `PREWHERE`, before `FINAL`, which is
-   exact since `run_id` is in the key.
+   `is_reserved_run_id` matches, written in SQL as `SESSION_RUN_ID_SQL` and
+   `NOT_A_CURATOR_ROW`) are dropped in `PREWHERE`, before `FINAL`, which is exact since
+   `run_id` is in the key.
    Status, close time, task, client, actor and repository are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
    not read as active, and one begun again is, and the read covers the closed rows the
@@ -352,10 +353,11 @@ which reads `loom.agent_events`:
    (`bench/run_coordination_seed.py --fleet-reads`). Each optional filter is a fixed
    fragment over its own parameter, kept only when the call sends a value.
 2. `run_heads` in `server/tasks/store/runs.py` reads the run rows of those pairs, a
-   slice at a time, four slices at once: the status (the truth, since a build that
-   predates live state closes the run row alone), the start, the first 200 characters of
-   the goal and the working directory the metadata names. A pair with no run row was
-   erased and is not listed.
+   slice at a time, four slices at once, with `ACTIVE_HEAD_COLUMNS`: the status (the
+   truth, since a build that predates live state closes the run row alone), the start,
+   the first 200 characters of the goal and the working directory the metadata names,
+   but not the summary and requirements, which a listed run never shows. A pair with no
+   run row was erased and is not listed.
 3. `run_checks.summaries` reads the check summaries, alongside the run rows, of the
    pairs whose state or row needs them: those that reported live state and those
    whose live-state row is closed. An active run that never reported reads `unknown`
@@ -365,7 +367,8 @@ Python then computes each state with `state_of`, keeps the runs that are active 
 their run row or closed within the call's window, applies the `states` filter, and
 sorts: the caller's own runs (`own`, the run's `actor` among `own_actor_spellings`)
 first, then `STATE_ORDER` (waiting on a person, stuck, working, unknown, closed), each
-newest activity first. Only own rows carry `cwd`. `mine` with no spelling, or `repos`
+newest activity first. Only the runs that the cut to `limit` keeps are built into
+answers. Only own rows carry `cwd`. `mine` with no spelling, or `repos`
 that resolve to no id, match no run and send no statement. Closed runs are listed for
 at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's.
 

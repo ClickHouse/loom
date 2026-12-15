@@ -14,7 +14,9 @@ from typing import Any, cast
 
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
+from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.tasks.store.rows import RunStateRow
+from server.tasks.store.runs import NOT_A_CURATOR_ROW
 
 # Every DDL column, in DDL order, version last.
 RUN_STATE_COLUMNS: tuple[str, ...] = (
@@ -59,7 +61,7 @@ STATES_LIMIT = 10_000  # not a setting: derived from FIELD_BYTES, one row a pair
 FLEET_ROWS = 5_000  # not a setting: the fleet read's scale bound, which its budget prices
 # The ids the server keeps for itself (`is_reserved_run_id`): an MCP session's run and a
 # curator's rows, which have no live state.
-_NOT_RESERVED = "NOT match(run_id, '^(mcp-[0-9a-f]{40}|curq?-[0-9]{10})$')"
+_NOT_RESERVED = f"NOT match(run_id, '{SESSION_RUN_ID_SQL}') AND {NOT_A_CURATOR_ROW}"
 # The optional filters of `namespace_states`, each a fixed fragment over its own
 # parameter, kept when the caller sends a value. They apply after FINAL, to the run's
 # newest row: a run's task and repository change as it reports.

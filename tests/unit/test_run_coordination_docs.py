@@ -50,6 +50,7 @@ ACTIONS: dict[str, list[str]] = {
         "Read one run",
         "Report checks from CI",
         "List active runs with their state",
+        "Change the deployment's run settings",
     ],
 }
 BEFORE = {"runs": "## Before you start"}
@@ -88,10 +89,18 @@ def test_each_page_lists_its_actions_and_no_cell_is_empty() -> None:
 
 
 def test_op_cells_name_operations_that_exist() -> None:
+    """A cell names operations, or the admin route a row's action takes first."""
+    from scripts.codegen.sdk_py_admin_gen import admin_routes
+
+    routes = {route.path for route in admin_routes()}
     for page in ACTIONS:
         for row in _rows(page):
             cell = row["Op and fields"]
             if cell.startswith("None"):
+                continue
+            first = next(iter(code_spans(cell)), "")
+            if first.startswith("/v1/"):
+                assert first in routes, f"{row['Action']}: {first} is not an admin route"
                 continue
             ops = ops_in(cell)
             assert ops, f"{row['Action']}: the op cell names no operation"

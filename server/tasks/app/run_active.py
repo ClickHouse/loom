@@ -36,7 +36,9 @@ from server.tasks.domain.run_states import (
     CLOSED_WITHIN_ANY,
     STATE_ORDER,
     CheckSummary,
+    Reason,
     StateFacts,
+    StateLabel,
     Waits,
     check_summaries,
     state_of,
@@ -68,6 +70,21 @@ class _Plan:
     matches_none: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _Listed:
+    """A run that passes the call's filters, with its state and what its `ActiveRun` is
+    built from once the cut to `limit` keeps it."""
+
+    stored: RunStateRow
+    head: Mapping[str, Any]
+    facts: StateFacts
+    summaries: Sequence[CheckSummary]
+    label: StateLabel
+    reason: Reason
+    since: datetime
+    own: bool
+
+
 async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
     now = naive_utc_now_ms()
     plan = await _plan(input)
@@ -76,9 +93,8 @@ async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
     if not plan.matches_none:
         rows, truncated = await _rows(input, plan)
         heads, checks = await _reads(input.org, rows)
-        runs = _build(input, plan, rows, heads, checks, now)
-        truncated = truncated or len(runs) > input.limit
-        runs = runs[: input.limit]
+        runs, cut = _build(input, plan, rows, heads, checks, now)
+        truncated = truncated or cut
     # Every run listed is one of a namespace the caller reads.
     metrics.record_run_active_rows(Counter(str(run["state"]) for run in runs), tier="full")
     return RunActiveOutput(
@@ -141,7 +157,13 @@ async def _reads(
     ch = get_client()
     checked = [_pair(r) for r in rows if r.get("live_signal_at") or r.get("status") != "active"]
     heads, summaries = await asyncio.gather(
-        runs_store.run_heads(ch, org, [_pair(r) for r in rows], concurrency=_SLICES_AT_ONCE),
+        runs_store.run_heads(
+            ch,
+            org,
+            [_pair(r) for r in rows],
+            columns=runs_store.ACTIVE_HEAD_COLUMNS,
+            concurrency=_SLICES_AT_ONCE,
+        ),
         checks_store.summaries(ch, org, checked, concurrency=_SLICES_AT_ONCE),
     )
     return {_pair(head): head for head in heads}, check_summaries(summaries)
@@ -154,12 +176,13 @@ def _build(
     heads: Mapping[Pair, Mapping[str, Any]],
     checks: Mapping[Pair, Sequence[CheckSummary]],
     now: datetime,
-) -> list[dict[str, Any]]:
-    """The runs to list, sorted: each row whose run row remains (an erased run has none),
-    with the status the run row holds, kept while active or closed inside the call's
-    window, and in a state the call asks for. The caller's own runs come first, then
-    each state group of `STATE_ORDER`, each by last activity, newest first."""
-    listed: list[tuple[tuple[int, int], datetime, dict[str, Any]]] = []
+) -> tuple[list[dict[str, Any]], bool]:
+    """The runs to list, sorted and cut to `limit`, and whether the cut left any out:
+    each row whose run row remains (an erased run has none), with the status the run row
+    holds, kept while active or closed inside the call's window, and in a state the call
+    asks for. The caller's own runs come first, then each state group of `STATE_ORDER`,
+    each by last activity, newest first. Only the runs the cut keeps are built."""
+    listed: list[_Listed] = []
     for stored in rows:
         head = heads.get(_pair(stored))
         if head is None:
@@ -179,17 +202,11 @@ def _build(
         if input.states and label not in input.states:
             continue
         own = str(stored.get("actor") or "") in plan.own
-        run = {
-            **_view(stored, head, facts, summaries, own=own),
-            "state": label,
-            "reason": reason,
-            "state_since": _iso(since),
-        }
-        listed.append(((0 if own else 1, STATE_ORDER[label]), facts.last_activity_at, run))
+        listed.append(_Listed(stored, head, facts, summaries, label, reason, since, own))
     # Two stable sorts: newest activity first, then by group, which keeps that order.
-    listed.sort(key=lambda item: item[1], reverse=True)
-    listed.sort(key=lambda item: item[0])
-    return [run for _, _, run in listed]
+    listed.sort(key=lambda run: run.facts.last_activity_at, reverse=True)
+    listed.sort(key=lambda run: (0 if run.own else 1, STATE_ORDER[run.label]))
+    return [_view(run) for run in listed[: input.limit]], len(listed) > input.limit
 
 
 def _in_window(facts: StateFacts, now: datetime, window_s: int) -> bool:
@@ -202,17 +219,11 @@ def _in_window(facts: StateFacts, now: datetime, window_s: int) -> bool:
     return window_s > 0 and closed is not None and closed >= now - timedelta(seconds=window_s)
 
 
-def _view(
-    stored: RunStateRow,
-    head: Mapping[str, Any],
-    facts: StateFacts,
-    summaries: Sequence[CheckSummary],
-    *,
-    own: bool,
-) -> dict[str, Any]:
-    """An `ActiveRun` without its state: the run's identity and live state, its goal,
+def _view(run: _Listed) -> dict[str, Any]:
+    """The `ActiveRun` of a run listed: its identity and live state, its goal, its state,
     its checks, whether it is the caller's own and, on the caller's own runs, its working
     directory."""
+    stored, head, facts = run.stored, run.head, run.facts
     closed = facts.status in CLOSED_STATUSES
     return {
         "run_id": stored["run_id"],
@@ -230,12 +241,15 @@ def _view(
         "goal": head.get("goal_head") or "",
         "doing": stored.get("doing") or "",
         "last_action": stored.get("last_action") or "",
+        "state": run.label,
+        "reason": run.reason,
+        "state_since": _iso(run.since),
         "last_activity_at": _iso(facts.last_activity_at),
         "started_at": _iso(facts.started_at),
         "closed_at": _iso(facts.closed_at) if closed else "",
-        "checks": summary_views(summaries),
-        "own": own,
-        "cwd": (head.get("cwd") or None) if own else None,
+        "checks": summary_views(run.summaries),
+        "own": run.own,
+        "cwd": (head.get("cwd") or None) if run.own else None,
     }
 
 

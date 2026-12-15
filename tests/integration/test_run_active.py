@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import overrides_adopted_sync  # noqa: E402
+from tests.integration._eventually import overrides_adopted  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 REPO = "github.com/acme/api"
@@ -101,8 +101,9 @@ async def test_a_closed_run_is_listed_inside_the_window(agent: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_mine_keeps_the_callers_runs(control_plane_url: str, mint_test_token: Any) -> None:
-    """Each person sees their own runs first and alone with `mine`; on a server without
-    sign-in nobody has a spelling, so `mine` lists nothing."""
+    """Each person sees their own runs first and alone with `mine`. Every call sends a
+    person's token, which the server verifies whether or not it requires one, so each run
+    records its person as its actor."""
     from loom import Agent
 
     org = unique_org("run-active-mine")
@@ -119,9 +120,10 @@ async def test_mine_keeps_the_callers_runs(control_plane_url: str, mint_test_tok
         everyone = await ana.run.active()
         assert {run["run_id"] for run in everyone["runs"]} == {ana_run, ben_run}
         mine = await ana.run.active(mine=True)
-        if all(run["actor"] in ("", "-") for run in everyone["runs"]):
-            assert mine["runs"] == []
-            return
+        assert {run["run_id"]: run["actor"] for run in everyone["runs"]} == {
+            ana_run: "human:ana@acme.test",
+            ben_run: "human:ben@acme.test",
+        }
         assert [run["run_id"] for run in mine["runs"]] == [ana_run]
         assert mine["runs"][0]["own"] is True
         assert [run["run_id"] for run in everyone["runs"]][0] == ana_run
@@ -139,19 +141,19 @@ async def test_the_idle_setting_and_one_calls_window_decide_stuck(
     the same call with an hour of its own reads working."""
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="run-active-operator")
 
-    def idle_setting(body: dict[str, Any]) -> None:
-        r = httpx.post(
-            f"{control_plane_url}/v1/admin/settings.set",
-            json={"name": "run_stuck_idle_seconds", **body},
-            headers={"Authorization": f"Bearer {operator}"},
-            timeout=30.0,
-        )
+    async def idle_setting(body: dict[str, Any]) -> None:
+        async with httpx.AsyncClient(timeout=30.0) as http:
+            r = await http.post(
+                f"{control_plane_url}/v1/admin/settings.set",
+                json={"name": "run_stuck_idle_seconds", **body},
+                headers={"Authorization": f"Bearer {operator}"},
+            )
         assert r.status_code == 200, r.text
-        overrides_adopted_sync()
+        await overrides_adopted()
 
     run_id = await _begun(agent, "claude-code")
     await agent.run.progress(run_id, turn_open=True, signal_seq=1)
-    idle_setting({"value": 1})
+    await idle_setting({"value": 1})
     try:
         await asyncio.sleep(1.5)
         (stuck,) = (await agent.run.active())["runs"]
@@ -159,7 +161,7 @@ async def test_the_idle_setting_and_one_calls_window_decide_stuck(
         (working,) = (await agent.run.active(stuck_idle_seconds=3600))["runs"]
         assert (working["state"], working["reason"]) == ("working", "")
     finally:
-        idle_setting({"clear": True})
+        await idle_setting({"clear": True})
 
 
 @pytest.mark.asyncio

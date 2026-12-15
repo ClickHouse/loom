@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core.errors import ValidationError
 from server.settings import settings
@@ -365,12 +366,28 @@ async def test_more_rows_than_one_read_holds_answer_truncated(
     assert "LIMIT 4" in read.sql
     (heads,) = ch.statements("FROM loom.agent_runs FINAL")
     assert len(heads.params["pairs"]) == 3, "the row past the bound is not read further"
+    assert "requirements" not in heads.sql and "summary" not in heads.sql
 
 
 @pytest.mark.asyncio
 async def test_the_limit_cuts_the_sorted_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the runs the cut keeps are built into answers."""
     rows = [_state("ben", actor=BEN, ago_min=1), _state("ana", ago_min=5)]
     _install(monkeypatch, rows)
+    built: list[str] = []
+    view = run_active._view
+
+    def counted(run: Any) -> dict[str, Any]:
+        built.append(run.stored["run_id"])
+        return view(run)
+
+    monkeypatch.setattr(run_active, "_view", counted)
     out = await _active(limit=1)
-    assert out.truncated and [r.run_id for r in out.runs] == ["ana"]
+    assert out.truncated and [r.run_id for r in out.runs] == ["ana"] and built == ["ana"]
     assert not (await _active(limit=2)).truncated
+
+
+def test_at_most_twenty_named_namespaces() -> None:
+    RunActiveInput(org="o", namespace="n", namespaces=[f"n{i}" for i in range(20)])
+    with pytest.raises(PydanticValidationError):
+        RunActiveInput(org="o", namespace="n", namespaces=[f"n{i}" for i in range(21)])
