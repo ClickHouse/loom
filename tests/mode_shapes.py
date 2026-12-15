@@ -618,9 +618,8 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, or the copy of the memory rows that search and advice
-# read in both modes: an agent's mentor profile, a namespace's search calibration and key
-# reuse (the key-axis probe), an org's chunk vector state, and the spellings of a search's
-# words (for a minute).
+# read in both modes: an agent's mentor profile, a namespace's search calibration, an
+# org's chunk vector state, and the spellings of a search's words (for a minute).
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
@@ -663,9 +662,6 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
         "SELECT namespace, slot, value, detail, written_at FROM loom.chunk_vector_state FINAL"
         " WHERE org = 'o'",
-        "SELECT countIf(n > 1) / greatest(count(), 1) AS reused_share FROM (SELECT memory_key,"
-        " count() AS n FROM loom.memory_embeddings FINAL WHERE (org = 'o') AND (namespace = 'n')"
-        " AND (tombstoned_at IS NULL) AND (NOT match(memory_key, 'k')) GROUP BY memory_key)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
     )
 )
