@@ -48,11 +48,11 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
+    PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
 )
-from server.memory.store.sweeps import _INDEX_SET_MAX_KEYS
 from server.observability import degradations
 
 # The key columns a bulk read locates its heads by before fetching the rows
@@ -1644,8 +1644,6 @@ _KEYS_WITH_A_PINNED_VERSION = """(agent, user_id, session_id, memory_key) IN (
     FROM loom.memory
     WHERE org = {org:String} AND namespace = {ns:String} AND pinned = 1
 )"""
-# Ends a statement carrying that pass: past the cap the keys filter it unpruned.
-_PINNED_KEYS_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
 
 
 def _content_where(
@@ -1664,7 +1662,7 @@ def _content_where(
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
     `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
     the statement's `org` and `ns` parameters, and its statement ends with
-    `_PINNED_KEYS_CAP`."""
+    `PINNED_KEYS_CAP`."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
@@ -1822,7 +1820,7 @@ async def list_by_namespace(
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
 
-    tail = _PINNED_KEYS_CAP if pinned_only else ""
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
         raise ValueError(
@@ -2157,7 +2155,7 @@ async def count_by_namespace(
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since
-    tail = _PINNED_KEYS_CAP if pinned_only else ""
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     row = await ch.query_one(
         f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)} {tail}",
         params=params,
