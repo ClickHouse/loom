@@ -1357,7 +1357,8 @@ mirror or a head it has yet to fetch. A tree listing that exceeds its budget set
 `heads_stable` to false, as does a read of the branch's ignore file or `.gitattributes`
 that does not finish inside the same budget.
 The index reads use sequential consistency, and a provenance lookup that runs past
-the Git read budget leaves its `as_of` block empty. A true result reports
+the Git read budget leaves its `as_of` block empty and names
+`code_index: as_of_unread` in `degraded`. A true result reports
 agreement of the available checks. An older worker can publish without a cursor,
 and rows outside the checks or invisible to them can escape the fence.
 
