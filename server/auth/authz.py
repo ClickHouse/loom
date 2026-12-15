@@ -234,6 +234,18 @@ async def scope_refusal(
     return AuthInsufficientError(unwielded_note(message, all(noted), auth))
 
 
+def require_platform_admin(refused: str) -> None:
+    """Refuse (403, `refused`) anyone but a token that wields `platform_admin`, and every
+    caller with auth off: the gate of a platform admin's ops that name no namespace."""
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError
+
+    auth = current_auth()
+    if settings.auth_actually_required() and is_platform_admin(auth):
+        return
+    raise AuthInsufficientError(unwielded_note(refused, wielding_admits(auth), auth))
+
+
 def _spans_orgs(auth: AuthorizationClaims) -> bool:
     return auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)
 

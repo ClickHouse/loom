@@ -5852,6 +5852,21 @@ settings:
   # record): a crash loses at most this much metering; read at each pass. [live]
   # usage_meter_flush_interval_s: 60.0
 
+  # ClickHouse server CPU, µs, that no query_log or part_log row records, charged to an
+  # org per read statement when `usage.month` splits the cell's ClickHouse compute
+  # (Postgres authority). Fitted on one test deployment with `usage_cost_ch_read_mib_us`
+  # and `usage_cost_ch_insert_us`: fit all three again on the deployment that bills from
+  # them (docs/operations/billing.md). [live]
+  # usage_cost_ch_read_statement_us: 1252.0
+
+  # ClickHouse server CPU, µs, charged to an org per MiB its read statements read,
+  # beside `usage_cost_ch_read_statement_us`. [live]
+  # usage_cost_ch_read_mib_us: 462.0
+
+  # ClickHouse server CPU, µs, charged to an org per insert, beside
+  # `usage_cost_ch_read_statement_us`. [live]
+  # usage_cost_ch_insert_us: 2927.0
+
   # Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds
   # span loss at SIGTERM. [restart]
   # otel_metrics_export_interval_s: 60

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
-from typing import Any, Literal
+from typing import Any, Final, Literal
+
+from server.memory.domain.record_identity import KEY_HEX
 
 SCHEMA_NAME = "decision"
 
@@ -24,6 +27,13 @@ SOURCE_CHANGED_TAG = "source-changed"
 PROPOSED_TAG = "decision:proposed"
 # A decision's stage: chosen, or put forward and not yet chosen or built.
 Stage = Literal["decided", "proposed"]
+# A decision's memory key: `record_identity.canonical_record_key` over category and scenario.
+DECISION_KEY: Final = re.compile(rf"{SCHEMA_NAME}:[0-9a-f]{{{KEY_HEX}}}")
+
+
+def is_decision_key(text: str) -> bool:
+    """Whether `text` is a decision key exactly, lower-case hex."""
+    return DECISION_KEY.fullmatch(text) is not None
 
 
 def is_decision(memory_type: str, tags: Collection[str]) -> bool:

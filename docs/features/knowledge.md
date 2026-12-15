@@ -3414,9 +3414,11 @@ Entries are separated by blanks, and an entry with a blank is quoted:
 
 A marker inside fenced code is text. Marker lines are not part of the text search
 reads. A `<!-- loom:… -->` line other than `loom:covers` draws a `bad_syntax` warning,
-except the markers Loom writes into an instruction file: `<!-- loom:learned -->`, a
+except the markers Loom writes: into an instruction file, `<!-- loom:learned -->`, a
 setup block's `<!-- loom:start … -->` and `<!-- loom:end -->`, and a memory's
-`<!-- loom:<id>.<hash> -->`. A frontmatter is never read as a heading: the section of a
+`<!-- loom:<id>.<hash> -->`; into a pull request description, the start and end markers
+of its Loom decisions block (`<!-- loom:decisions-start … -->`,
+`<!-- loom:decisions-end`). A frontmatter is never read as a heading: the section of a
 document's first heading starts after it.
 
 | Frontmatter key                                           | Value             | Effect                                                                                |
