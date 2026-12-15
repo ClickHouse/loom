@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -257,10 +256,6 @@ def _at_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stdin", _Tty())
 
 
-def _wire(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: _Server) -> _Server:
-    return _wired(monkeypatch, tmp_path, server)
-
-
 Run = Callable[..., tuple[int, str, str]]
 
 
@@ -279,7 +274,7 @@ def test_the_command_is_registered() -> None:
 
 
 def test_a_server_without_question_answer_exits_2(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], ops=()))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], ops=()))
     for argv in ([], ["show", _id(1)], ["answer", _id(1), "a"], ["dismiss", _id(1)]):
         code, out, err = questions(*argv)
         assert (code, out) == (2, "")
@@ -298,7 +293,7 @@ def test_list_reads_the_fleet_and_prints_yours_and_anyones(
         task(2, start="9f8e7d6c", namespace="billing", addressed_to=ME, question="Ship it?"),
         task(3, start="5a5a5a5a", addressed_to=MAYA, question="Rename the table?"),
     ]
-    server = _wire(monkeypatch, tmp_path, _Server(tasks))
+    server = _wired(monkeypatch, tmp_path, _Server(tasks))
     code, out, err = questions()
     assert (code, err) == (0, "")
     assert out.splitlines() == [
@@ -323,7 +318,7 @@ def test_all_adds_a_teammates_question_and_still_marks_yours(
         task(2, start="9f8e7d6c", addressed_to=ME, question="Ship it?"),
         task(3, start="5a5a5a5a", addressed_to=MAYA, question="Rename the table?"),
     ]
-    _wire(monkeypatch, tmp_path, _Server(tasks))
+    _wired(monkeypatch, tmp_path, _Server(tasks))
     code, out, _ = questions("--all")
     assert code == 0
     rows = out.splitlines()
@@ -336,19 +331,19 @@ def test_all_adds_a_teammates_question_and_still_marks_yours(
 
 
 def test_list_says_when_none_wait(monkeypatch, tmp_path, questions) -> None:
-    _wire(monkeypatch, tmp_path, _Server([answered(1)]))
+    _wired(monkeypatch, tmp_path, _Server([answered(1)]))
     assert questions() == (0, "No questions wait for you.\n", "")
     assert questions("--all") == (0, "No open questions in the namespaces you read.\n", "")
 
 
 def test_a_person_with_no_namespace_reads_nothing(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], memberships=[]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], memberships=[]))
     assert questions() == (0, "No questions wait for you.\n", "")
     assert [op for op, _ in server.calls] == ["namespace.list_mine"]
 
 
 def test_named_namespaces_replace_the_fleet(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1), task(2, namespace="billing")]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1), task(2, namespace="billing")]))
     code, out, _ = questions("--namespace", "billing")
     assert code == 0 and "questions-billing" in out and "questions-team" not in out
     assert "namespace.list_mine" not in [op for op, _ in server.calls]
@@ -356,12 +351,42 @@ def test_named_namespaces_replace_the_fleet(monkeypatch, tmp_path, questions) ->
     assert out.splitlines()[-1] == "Read one with loom questions show <ID> --namespace billing."
 
 
+def test_namespaces_named_before_and_after_the_subcommand_are_all_read(
+    monkeypatch, tmp_path, questions
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server([task(1), task(2, namespace="billing")]))
+    code, out, _ = questions("--namespace", "billing", "list", "--namespace", "team")
+    assert code == 0 and "questions-billing" in out and "questions-team" in out
+    assert server.sent("task.counts")[0]["question_namespaces"] == ["billing", "team"]
+    assert out.splitlines()[-1] == (
+        "Read one with loom questions show <ID> --namespace billing --namespace team."
+    )
+
+
+@pytest.mark.parametrize(
+    ("memberships", "said"),
+    [
+        (MEMBERSHIPS, "More questions wait than the 100 listed: --namespace narrows the list."),
+        ([{"namespace": "team", "role": "writer"}], "More questions wait than the 100 listed."),
+    ],
+)
+def test_a_cut_list_says_how_many_it_shows(
+    monkeypatch, tmp_path, questions, memberships: list[dict[str, str]], said: str
+) -> None:
+    # Naming fewer namespaces shortens the list only where more than one was read.
+    tasks = [task(n, created_at=_minute(n)) for n in range(101)]
+    _wired(monkeypatch, tmp_path, _Server(tasks, memberships=memberships))
+    code, out, _ = questions()
+    lines = out.splitlines()
+    assert (code, len(lines)) == (0, 104) and lines[101] == said
+
+
 def test_an_unreadable_namespace_and_an_older_server_are_named_on_stderr(
     monkeypatch, tmp_path, questions
 ) -> None:
     server = _Server([task(1), task(2, start="5a5a5a5a", addressed_to=MAYA)], for_me=False)
     server.unread = ("billing",)
-    _wire(monkeypatch, tmp_path, server)
+    _wired(monkeypatch, tmp_path, server)
     code, out, err = questions()
     assert code == 0 and "For maya" in out
     assert err.splitlines() == ["This server lists every question.", "Could not read billing"]
@@ -370,7 +395,7 @@ def test_an_unreadable_namespace_and_an_older_server_are_named_on_stderr(
 def test_a_named_namespace_you_cannot_read_is_named_and_the_others_are_read(
     monkeypatch, tmp_path, questions
 ) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)]))
     named = ("--namespace", "typo", "--namespace", "team")
     code, out, err = questions(*named)
     assert code == 0 and out.startswith("ID ") and "\n1a2b3c4d  " in out
@@ -386,16 +411,29 @@ def test_all_against_a_server_that_cannot_tell_whose_questions_says_so(
     monkeypatch, tmp_path, questions
 ) -> None:
     tasks = [task(1, addressed_to=ME), task(2, start="5a5a5a5a", addressed_to=MAYA)]
-    _wire(monkeypatch, tmp_path, _Server(tasks, for_me=False))
+    _wired(monkeypatch, tmp_path, _Server(tasks, for_me=False))
     code, out, err = questions("--all")
     assert code == 0 and "For sam" in out and "For maya" in out and "For you" not in out
     assert err == "This server cannot tell which questions are for you.\n"
 
 
+def test_all_marks_yours_when_the_for_me_read_is_cut(monkeypatch, tmp_path, questions) -> None:
+    # Yours is the oldest of 501 open questions for you and for anyone: the inbox's one
+    # `for_me` read is cut at 500 and still names it.
+    tasks = [task(0, start="7e7e7e7e", addressed_to=ME, created_at=_minute(0))]
+    tasks += [task(n, created_at=_minute(n)) for n in range(1, 501)]
+    server = _wired(monkeypatch, tmp_path, _Server(tasks))
+    code, out, err = questions("--all")
+    assert (code, err) == (0, "")
+    assert out.splitlines()[1].startswith("7e7e7e7e  5 min ago  For you ")
+    (read,) = [b for b in server.sent("task.list") if b.get("for_me")]
+    assert read["limit"] == 500
+
+
 def test_all_as_json_reads_nothing_about_whom_questions_are_for(
     monkeypatch, tmp_path, questions
 ) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, addressed_to=MAYA)]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1, addressed_to=MAYA)]))
     code, out, err = questions("--all", "--json")
     assert (code, err) == (0, "") and json.loads(out)["questions"][0]["addressed_to"] == MAYA
     assert not any(body.get("for_me") for body in server.sent("task.list"))
@@ -403,13 +441,13 @@ def test_all_as_json_reads_nothing_about_whom_questions_are_for(
 
 def test_a_cut_fleet_says_so(monkeypatch, tmp_path, questions) -> None:
     rows = [{"namespace": f"ns-{n:02d}", "role": "viewer"} for n in range(25)]
-    _wire(monkeypatch, tmp_path, _Server([task(1, namespace="ns-00")], memberships=rows))
+    _wired(monkeypatch, tmp_path, _Server([task(1, namespace="ns-00")], memberships=rows))
     code, out, _ = questions()
     assert code == 0 and "Showing 20 of 25 namespaces" in out.splitlines()
 
 
 def test_list_json_prints_the_composed_answer(monkeypatch, tmp_path, questions) -> None:
-    _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    _wired(monkeypatch, tmp_path, _Server([task(1)]))
     code, out, _ = questions("--json")
     answer = json.loads(out)
     assert code == 0 and [q["question_id"] for q in answer["questions"]] == [_id(1)]
@@ -420,7 +458,7 @@ def test_list_json_prints_the_composed_answer(monkeypatch, tmp_path, questions) 
 
 
 def test_a_short_id_names_one_open_question(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1), task(2, start="9f8e7d6c")]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1), task(2, start="9f8e7d6c")]))
     code, out, _ = questions("show", "9F8E")
     assert code == 0 and out.startswith("Which retry policy")
     assert server.sent("task.get")[-1]["task_id"] == _id(2, "9f8e7d6c")
@@ -442,7 +480,7 @@ def test_a_short_id_reaches_an_open_question_past_a_listings_cut(
         )
         for n in range(120, 150)
     ]
-    server = _wire(monkeypatch, tmp_path, _Server(tasks))
+    server = _wired(monkeypatch, tmp_path, _Server(tasks))
     code, out, _ = questions()
     assert code == 0 and "\n7e7e7e7e  " in out
     code, out, _ = questions("show", "7e7e7e7e")
@@ -459,7 +497,7 @@ def test_a_short_id_reaches_an_open_question_past_a_listings_cut(
 
 
 def test_an_id_that_names_several_exits_2_listing_them(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1), task(2, question="Pin it?")]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1), task(2, question="Pin it?")]))
     code, out, err = questions("show", "1a2b3c4d")
     assert (code, out) == (2, "")
     assert err.splitlines() == [
@@ -471,7 +509,7 @@ def test_an_id_that_names_several_exits_2_listing_them(monkeypatch, tmp_path, qu
 
 
 def test_an_id_that_names_none_exits_1(monkeypatch, tmp_path, questions) -> None:
-    _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    _wired(monkeypatch, tmp_path, _Server([task(1)]))
     code, out, err = questions("show", "ffff")
     assert (code, out) == (1, "")
     assert err.startswith("No question you can read starts with ffff. A short id matches")
@@ -479,7 +517,7 @@ def test_an_id_that_names_none_exits_1(monkeypatch, tmp_path, questions) -> None
 
 
 def test_an_id_under_four_characters_exits_2(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)]))
     assert questions("show", "1a2") == (2, "", "Pass at least 4 characters of the id.\n")
     assert server.sent("task.get") == []
 
@@ -488,7 +526,7 @@ def test_a_question_answered_a_moment_ago_is_found_among_the_closed(
     monkeypatch, tmp_path, questions
 ) -> None:
     tasks = [answered(1), task(2, start="5a5a5a5a", namespace="billing", inbox="questions-x")]
-    server = _wire(monkeypatch, tmp_path, _Server(tasks))
+    server = _wired(monkeypatch, tmp_path, _Server(tasks))
     code, out, _ = questions("show", "1a2b3c4d")
     assert code == 0
     assert "Answer: Fixed 30 s, answered in a terminal. Recorded as decision q-retry in team." in (
@@ -515,7 +553,7 @@ def test_an_id_that_names_several_closed_questions_lists_their_statuses(
 ) -> None:
     settled = answered(2, question="Pin it?")
     settled["outcome"]["settled_by_precedent"] = True
-    _wire(monkeypatch, tmp_path, _Server([answered(1), settled]))
+    _wired(monkeypatch, tmp_path, _Server([answered(1), settled]))
     code, out, err = questions("show", "1a2b3c4d")
     assert (code, out) == (2, "")
     assert err.splitlines() == [
@@ -526,7 +564,7 @@ def test_an_id_that_names_several_closed_questions_lists_their_statuses(
 
 
 def test_a_full_id_is_read_as_given(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)]))
     assert questions("show", _id(1))[0] == 0
     assert "task.counts" not in [op for op, _ in server.calls]
 
@@ -535,7 +573,7 @@ def test_a_full_id_is_read_as_given(monkeypatch, tmp_path, questions) -> None:
 
 
 def test_show_numbers_the_options_with_their_ids(monkeypatch, tmp_path, questions) -> None:
-    _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    _wired(monkeypatch, tmp_path, _Server([task(1)]))
     code, out, err = questions("show", "1a2b3c4d")
     assert (code, err) == (0, "")
     assert out.splitlines() == [
@@ -575,7 +613,7 @@ def test_show_numbers_the_options_with_their_ids(monkeypatch, tmp_path, question
 def test_show_says_what_an_answer_to_an_addressed_question_does(
     monkeypatch, tmp_path, questions, addressed_to: str, for_me: bool, whom: str, note: str
 ) -> None:
-    server = _wire(
+    server = _wired(
         monkeypatch, tmp_path, _Server([task(1, addressed_to=addressed_to)], for_me=for_me)
     )
     code, out, _ = questions("show", _id(1))
@@ -597,7 +635,7 @@ def test_show_of_a_question_asked_into_an_inbox_you_do_not_read_says_it_is_final
 ) -> None:
     # The caller's run asked it into a namespace the caller does not read: `task.get`
     # serves it to its asker, while a list of its inbox answers 404.
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="ops", addressed_to=MAYA)]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1, namespace="ops", addressed_to=MAYA)]))
     code, out, err = questions("show", _id(1))
     assert (code, err) == (0, "")
     assert "For maya" in out.splitlines() and FINAL in out.splitlines()
@@ -612,17 +650,28 @@ def test_show_claims_nothing_about_whom_when_the_for_me_read_is_cut(
     # tell whether the newest, sam's, is for the caller.
     tasks = [task(n, start="0f0f0f0f", created_at=_minute(n)) for n in range(500)]
     tasks.append(task(500, addressed_to=ME, created_at=_minute(500)))
-    _wire(monkeypatch, tmp_path, _Server(tasks))
+    _wired(monkeypatch, tmp_path, _Server(tasks))
     code, out, _ = questions("show", _id(500))
     assert code == 0 and "For sam" in out.splitlines() and FINAL in out.splitlines()
     assert ANSWER_NOTES["other"].replace("<person>", "sam") not in out
+
+
+def test_show_of_yours_within_a_cut_for_me_read_says_it_is_for_you(
+    monkeypatch, tmp_path, questions
+) -> None:
+    tasks = [task(0, addressed_to=ME, created_at=_minute(0))]
+    tasks += [task(n, start="0f0f0f0f", created_at=_minute(n)) for n in range(1, 501)]
+    _wired(monkeypatch, tmp_path, _Server(tasks))
+    code, out, _ = questions("show", _id(0))
+    assert code == 0 and "For you" in out.splitlines()
+    assert f"{ANSWER_NOTES['you']} {FINAL}" in out.splitlines()
 
 
 def test_show_in_an_agents_shell_says_an_answer_from_there_is_the_agents(
     monkeypatch, tmp_path, questions
 ) -> None:
     monkeypatch.setenv("CLAUDECODE", "1")
-    _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    _wired(monkeypatch, tmp_path, _Server([task(1)]))
     code, out, _ = questions("show", _id(1))
     assert code == 0
     assert f"An answer from an agent's shell is recorded as the agent's. {FINAL}" in (
@@ -632,7 +681,7 @@ def test_show_in_an_agents_shell_says_an_answer_from_there_is_the_agents(
 
 
 def test_show_names_an_ended_asking_run(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(
+    server = _wired(
         monkeypatch, tmp_path, _Server([task(1, namespace="billing")], run_status="completed")
     )
     code, out, _ = questions("show", _id(1))
@@ -644,14 +693,14 @@ def test_show_names_an_ended_asking_run(monkeypatch, tmp_path, questions) -> Non
 def test_show_of_a_task_that_is_no_question_exits_1(monkeypatch, tmp_path, questions) -> None:
     other = task(1)
     other["kind"] = "review"
-    _wire(monkeypatch, tmp_path, _Server([other]))
+    _wired(monkeypatch, tmp_path, _Server([other]))
     assert questions("show", _id(1)) == (1, "", "No question you can read has this id\n")
-    _wire(monkeypatch, tmp_path, _Server([]))
+    _wired(monkeypatch, tmp_path, _Server([]))
     assert questions("show", _id(2)) == (1, "", "No question you can read has this id\n")
 
 
 def test_show_json_prints_the_task(monkeypatch, tmp_path, questions) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)]))
     code, out, _ = questions("show", _id(1), "--json")
     assert code == 0 and json.loads(out) == {"found": True, "task": task(1)}
     assert "run.get" not in [op for op, _ in server.calls]
@@ -683,7 +732,7 @@ def _recorded(body: dict[str, Any]) -> Any:
 def test_answer_sends_the_choice_named(
     monkeypatch, tmp_path, questions, choice: str, sent: str
 ) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
     code, out, _ = questions("answer", "1a2b3c4d", choice, "--text", "Twice", "--note", "Why")
     assert code == 0
     # The reads go from billing, the fleet's first; the answer to the question's team.
@@ -700,7 +749,7 @@ def test_an_option_whose_id_is_a_number_wins_over_the_number(
     monkeypatch, tmp_path, questions
 ) -> None:
     options = [{"id": "1", "label": "One"}, {"id": "2", "label": "Two"}, {"id": "x", "label": "X"}]
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, options=options)], answer=_recorded))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1, options=options)], answer=_recorded))
     assert questions("answer", _id(1), "2")[0] == 0
     assert server.sent("question.answer")[0]["choice"] == "2"
     assert questions("answer", _id(1), "3")[0] == 0
@@ -711,7 +760,7 @@ def test_an_option_whose_id_is_a_number_wins_over_the_number(
 def test_a_choice_that_names_no_option_exits_2(
     monkeypatch, tmp_path, questions, choice: str
 ) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
     code, out, err = questions("answer", _id(1), choice)
     assert (code, out) == (2, "")
     assert err == "Pick 1 to 3, an option id, recommended or other.\n"
@@ -720,7 +769,7 @@ def test_a_choice_that_names_no_option_exits_2(
 
 def test_an_answer_at_a_persons_terminal_is_the_clis(monkeypatch, tmp_path, questions) -> None:
     _at_terminal(monkeypatch)
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
     assert questions("answer", "1a2b", "recommended")[0] == 0
     (body,) = server.sent("question.answer")
     assert (body["choice"], body["namespace"], body["consumer"]) == (
@@ -737,7 +786,7 @@ def test_an_answer_from_an_agents_shell_or_a_pipe_is_the_agents(
     if agent_shell:
         _at_terminal(monkeypatch)
         monkeypatch.setenv("CLAUDECODE", "1")
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
     assert questions("answer", "1a2b", "recommended")[0] == 0
     assert server.sent("question.answer")[0]["consumer"] == "loom-cli-agent"
 
@@ -751,7 +800,7 @@ def test_a_question_a_teammate_answered_first_exits_1(monkeypatch, tmp_path, que
             "decision_namespace": "team",
         }
     }
-    _wire(monkeypatch, tmp_path, _Server([task(1)], answer=(409, taken)))
+    _wired(monkeypatch, tmp_path, _Server([task(1)], answer=(409, taken)))
     code, out, err = questions("answer", "1a2b3c4d", "recommended", "--server", "http://x.test")
     assert (code, out) == (1, "")
     assert err == (
@@ -792,7 +841,7 @@ def test_a_question_a_teammate_answered_first_exits_1(monkeypatch, tmp_path, que
 def test_answer_refusals(
     monkeypatch, tmp_path, questions, status: int, detail: dict[str, str], code: int, said: str
 ) -> None:
-    _wire(monkeypatch, tmp_path, _Server([task(1)], answer=(status, {"detail": detail})))
+    _wired(monkeypatch, tmp_path, _Server([task(1)], answer=(status, {"detail": detail})))
     assert questions("answer", _id(1), "other") == (code, "", said)
 
 
@@ -801,7 +850,7 @@ def test_answer_refusals(
 
 def test_dismiss_cancels_the_task_in_its_namespace(monkeypatch, tmp_path, questions) -> None:
     cancelled = {"task": task(1, status="cancelled"), "seq": 2}
-    server = _wire(monkeypatch, tmp_path, _Server([task(1)], cancel=cancelled))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1)], cancel=cancelled))
     assert questions("dismiss", "1a2b3c4d") == (0, "Dismissed 1a2b3c4d.\n", "")
     (body,) = server.sent("task.cancel")
     assert (body["task_id"], body["namespace"], body["reason"]) == (
@@ -817,7 +866,7 @@ def test_dismissing_a_closed_question_exits_1_with_its_status(
     monkeypatch, tmp_path, questions
 ) -> None:
     closed = {"detail": {"code": "TASK_TERMINAL", "message": "finished", "state": "done"}}
-    _wire(monkeypatch, tmp_path, _Server([answered(1)], cancel=(409, closed)))
+    _wired(monkeypatch, tmp_path, _Server([answered(1)], cancel=(409, closed)))
     assert questions("dismiss", _id(1)) == (1, "", "This question is already answered.\n")
 
 
@@ -825,7 +874,7 @@ def test_dismissing_a_question_gone_since_it_was_read_exits_1(
     monkeypatch, tmp_path, questions
 ) -> None:
     missing = {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "task not found"}}
-    _wire(monkeypatch, tmp_path, _Server([task(1)], cancel=(404, missing)))
+    _wired(monkeypatch, tmp_path, _Server([task(1)], cancel=(404, missing)))
     assert questions("dismiss", _id(1)) == (1, "", "No question you can read has this id\n")
 
 
@@ -840,6 +889,25 @@ def test_a_question_you_only_view_exits_1_naming_the_role_it_needs(
     monkeypatch, tmp_path, questions, argv: list[str], op: str, said: str
 ) -> None:
     # The caller views billing: the gate refuses the write sent there for the writer role.
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")]))
+    server = _wired(monkeypatch, tmp_path, _Server([task(1, namespace="billing")]))
     assert questions(*argv) == (1, "", f"{said} needs the writer role on billing.\n")
     assert [body["namespace"] for body in server.sent(op)] == ["billing"]
+
+
+@pytest.mark.parametrize("argv", [["answer", "1a2b", "a"], ["dismiss", "1a2b"]])
+def test_a_role_refusal_a_retry_can_fix_is_the_servers(
+    monkeypatch, tmp_path, questions, argv: list[str]
+) -> None:
+    # The gate could not read the grants: the caller may hold the writer role.
+    unverified = {
+        "detail": {
+            "code": "AUTH_INSUFFICIENT",
+            "message": "the grants could not be read",
+            "category": "dependency",
+            "retryable": True,
+        }
+    }
+    reply = (403, unverified)
+    _wired(monkeypatch, tmp_path, _Server([task(1)], answer=reply, cancel=reply))
+    said = "loom questions: the grants could not be read (AUTH_INSUFFICIENT)\n"
+    assert questions(*argv) == (2, "", said)

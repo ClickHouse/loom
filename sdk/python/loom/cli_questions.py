@@ -62,6 +62,7 @@ import json
 import re
 import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, Stop, _escaped, line
@@ -114,12 +115,16 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 _HEADER = ("ID", "ASKED", "FOR", "INBOX", "QUESTION")
 _QUESTION_COLUMN = 4
 _DISMISS_REASON = "dismissed from the command line"
+# Where a subcommand keeps its `--namespace`s: argparse sets a subcommand's values over
+# the command's, so the two lists are kept apart and joined in `run`.
+_NAMESPACES_AFTER = "namespace_after_action"
 # Every sentence the command prints of its own, once.
 TEXT: Mapping[str, str] = {
     "none_for_you": "No questions wait for you.",
     "none_open": "No open questions in the namespaces you read.",
     "for_you": "Questions for you and for anyone; --all lists every question.",
-    "more": "More questions wait than were listed: --namespace narrows the list.",
+    "more": "More questions wait than the {n} listed.",
+    "more_narrow": "More questions wait than the {n} listed: --namespace narrows the list.",
     "lists_every": "This server lists every question.",
     "cannot_tell": "This server cannot tell which questions are for you.",
     "unread": "Could not read {name}",
@@ -155,6 +160,7 @@ def _session_options(p: argparse.ArgumentParser, *, on_subcommand: bool) -> None
     p.add_argument(
         "--namespace",
         action="append",
+        dest=_NAMESPACES_AFTER if on_subcommand else "namespace",
         metavar="NS",
         help="read this namespace's questions (repeatable; default: every namespace you read "
         "that can hold questions, at most 20)",
@@ -234,6 +240,8 @@ def add_parser(sub: Any) -> None:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom questions`; its exit code."""
+    # `loom questions --namespace a show 1a2b --namespace b` reads both.
+    args.namespace = [*(args.namespace or ()), *getattr(args, _NAMESPACES_AFTER, ())]
     return asyncio.run(_run(args, base_url, _ACTIONS[args.action or "list"]))
 
 
@@ -286,12 +294,27 @@ async def _gathered(items: Sequence[_T], read: Callable[[_T], Awaitable[_R]]) ->
     return out
 
 
-async def _for_me(agent: Agent, inboxes: Sequence[str]) -> frozenset[str] | None:
-    """The ids of the open questions for the caller in `inboxes`, as the server tells the
-    caller's own spellings apart from another person's; None when it cannot: a server a
-    release behind, an inbox the caller does not read (the asker of a question reads it
-    with `task.get` without reading its inbox), or an inbox holding more open questions
-    for the caller and for anyone than one read names."""
+@dataclass(frozen=True, slots=True)
+class _ForMe:
+    """The open questions for the caller that the `for_me` reads named, and whether a read
+    was cut: an inbox holding more open questions for the caller and for anyone than one
+    read names. Each id named is the caller's; past a cut, a question may be too."""
+
+    ids: frozenset[str]
+    cut: bool
+
+    def claims(self, question_id: str) -> bool | None:
+        """Whether the question is for the caller; None when a cut read leaves it open."""
+        if question_id in self.ids:
+            return True
+        return None if self.cut else False
+
+
+async def _for_me(agent: Agent, inboxes: Sequence[str]) -> _ForMe | None:
+    """The open questions for the caller in `inboxes`, as the server tells the caller's
+    own spellings apart from another person's; None when it cannot: a server a release
+    behind, or an inbox the caller does not read (the asker of a question reads it with
+    `task.get` without reading its inbox)."""
 
     async def read(inbox: str) -> dict[str, Any]:
         return await agent.tasks.list(
@@ -307,9 +330,10 @@ async def _for_me(agent: Agent, inboxes: Sequence[str]) -> frozenset[str] | None
         answers = await _gathered(inboxes, read)
     except (NotAppliedError, NotFound):
         return None
-    if any(a.get("truncated") for a in answers):
-        return None
-    return frozenset(str(t.get("task_id")) for a in answers for t in a.get("tasks") or [])
+    return _ForMe(
+        ids=frozenset(str(t.get("task_id")) for a in answers for t in a.get("tasks") or []),
+        cut=any(a.get("truncated") for a in answers),
+    )
 
 
 def _title(question: Mapping[str, Any]) -> str:
@@ -368,7 +392,13 @@ async def _mine(agent: Agent, answer: Mapping[str, Any], *, every: bool) -> Coll
     if not every:
         return {q["question_id"] for q in rows} if answer["for_me_applied"] else None
     addressed = list(dict.fromkeys(q["inbox"] for q in rows if q.get("addressed_to")))
-    return await _for_me(agent, addressed) if addressed else ()
+    if not addressed:
+        return ()
+    mine = await _for_me(agent, addressed)
+    # A cut read still names each listed question for the caller: both reads take an
+    # inbox's questions in the server's order, and a listing holds at most the first 100
+    # of them, where a `for_me` read names `_INBOX_READ`.
+    return None if mine is None else mine.ids
 
 
 def render_list(
@@ -402,7 +432,9 @@ def render_list(
             shrink=(_QUESTION_COLUMN,),
         )
         if answer.get("truncated"):
-            lines.append(TEXT["more"])
+            # Naming fewer namespaces helps only where more than one was read.
+            narrow = len(answer["namespaces_read"]) > 1
+            lines.append(TEXT["more_narrow" if narrow else "more"].format(n=len(rows)))
     if note := fleet.note():
         lines.append(note)
     if rows:
@@ -514,17 +546,22 @@ async def _run_ended(agent: Agent, question: Mapping[str, Any]) -> bool:
     return isinstance(found, Mapping) and str(found.get("status") or "") != "active"
 
 
+async def _claimed(agent: Agent, question: Mapping[str, Any]) -> bool | None:
+    """Whether an open addressed question is for the caller; None for any other question
+    and when the server cannot tell."""
+    if question["status"] not in _OPEN or not question["addressed_to"]:
+        return None
+    mine = await _for_me(agent, [question["inbox"]])
+    return None if mine is None else mine.claims(question["question_id"])
+
+
 async def _show(args: argparse.Namespace, agent: Agent, fleet: Fleet) -> int:
     task = await _question_task(agent, await resolve_question(agent, fleet, args.id))
     if args.json:
         _json({"found": True, "task": task})
         return 0
     question = view_of(task)
-    for_me: bool | None = None
-    if question["status"] in _OPEN and question["addressed_to"]:
-        mine = await _for_me(agent, [question["inbox"]])
-        for_me = None if mine is None else question["question_id"] in mine
-    ended = await _run_ended(agent, question)
+    for_me, ended = await asyncio.gather(_claimed(agent, question), _run_ended(agent, question))
     brief = task.get("brief")
     for text in render_question(
         question,
@@ -677,9 +714,10 @@ async def _answer(args: argparse.Namespace, agent: Agent, fleet: Fleet) -> int:
 
 def _write_refused(err: LoomError, needs_writer: str, namespace: str) -> int | None:
     """Exit 1 for a write refused on a question `task.get` has just read: a role refusal
-    on its `namespace` is the writer role the caller lacks there (`TEXT[needs_writer]`),
-    and a question not found is gone since that read. None for any other refusal."""
-    if err.code == AuthInsufficient.code:
+    on its `namespace` that a retry cannot fix is the writer role the caller lacks there
+    (`TEXT[needs_writer]`), and a question not found is gone since that read. None for any
+    other refusal, such as a role refusal whose grant check could not run."""
+    if err.code == AuthInsufficient.code and not err.retryable:
         _say(needs_writer, namespace=namespace)
         return EXIT_NEGATIVE
     if isinstance(err, NotFound):

@@ -1,12 +1,13 @@
 """`loom questions` against a live Loom: a service run asks, and the command lists the
 question, prints it, answers it by the 8 characters `list` printed, and dismisses one.
 
-Pins: an answer given at a terminal is recorded as answered in a terminal (`cli`), one
-given with the command's output piped as answered by an agent's shell (`agent_http`);
-a dismissed question records no decision and the asker's poll reads `dismissed`; a
-viewer of the question's namespace who answers or dismisses it exits 1 naming the
-writer role, and the question stays open. The terminal is a pseudo-terminal holding the
-command's standard input and output.
+Pins: without `--namespace`, the command lists and shows a question of the namespace the
+person's token names; an answer given at a terminal is recorded as answered in a terminal
+(`cli`), one given with the command's output piped as answered by an agent's shell
+(`agent_http`); a dismissed question records no decision and the asker's poll reads
+`dismissed`; a viewer of the question's namespace who answers or dismisses it exits 1
+naming the writer role, and the question stays open. The terminal is a pseudo-terminal
+holding the command's standard input and output.
 
 The viewer's case needs a server that enforces auth (LOOM_AUTH_REQUIRED=true): without
 it every caller may write.
@@ -31,7 +32,12 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
 from tests.integration._eventually import eventually  # noqa: E402
-from tests.integration._resources import letters_id, past_rate_limit, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    auth_on,
+    letters_id,
+    past_rate_limit,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -95,8 +101,11 @@ class _Space:
         )
         return found
 
-    def argv(self, *words: str) -> list[str]:
-        return ["questions", *words, "--namespace", NS, "--org", self.org, "--server", self.url]
+    def argv(self, *words: str, named: bool = True) -> list[str]:
+        """`loom questions <words>` in this org; `named`: with `--namespace NS`, else on
+        the namespaces the token reads."""
+        namespace = ["--namespace", NS] if named else []
+        return ["questions", *words, *namespace, "--org", self.org, "--server", self.url]
 
 
 @pytest.fixture
@@ -201,6 +210,22 @@ async def test_an_answer_at_a_terminal_is_recorded_as_given_in_a_terminal(
     assert "Status: answered" in capsys.readouterr().out
 
 
+async def test_without_namespace_the_command_reads_the_namespaces_of_the_token(
+    space: _Space, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The person's token names NS: `namespace.list_mine` lists it, and the reads go from
+    # it, the short id's included.
+    asked, _ = await space.ask()
+    short = asked["question_id"][:8]
+    assert await _loom(space.argv(named=False)) == 0
+    listed = capsys.readouterr().out
+    assert f"\n{short}  " in listed and asked["inbox"] in listed, listed
+    assert await _loom(space.argv("show", short, named=False)) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert "  1. [pin] Pin the runner image by digest (recommended)" in shown, shown
+    assert any(row.startswith("Status: open, asked ") for row in shown), shown
+
+
 async def test_an_answer_with_its_output_piped_is_recorded_as_an_agents(
     space: _Space, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -228,16 +253,10 @@ async def test_a_dismissed_question_records_no_decision(
     assert capsys.readouterr().err == "This question is already dismissed.\n"
 
 
-async def _auth_on(url: str) -> bool:
-    async with httpx.AsyncClient(base_url=url, timeout=10.0, trust_env=False) as c:
-        r = await c.get("/v1/me/service_accounts")
-    return r.status_code == 401
-
-
 async def test_a_viewer_of_the_namespace_is_told_answering_needs_the_writer_role(
     space: _Space, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    if not await _auth_on(space.url):
+    if not await auth_on(space.url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     asked, question = await space.ask()
     short = asked["question_id"][:8]

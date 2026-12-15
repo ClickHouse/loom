@@ -942,7 +942,8 @@ The decision carries `question_id`, whom the question was for, and how the answe
 
 | Refusal                                                                                                   | Answer                                                                |
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Not a writer of the inbox's namespace, or not a question                                                  | 404, as for a missing question                                        |
+| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                      |
+| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                        |
 | Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace` |
 | Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                              |
 | Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                      |
@@ -1007,7 +1008,8 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
   named namespace you cannot read is named on standard error, and the others are read.
 - **Choices.** `answer` takes an option's id, its number as `show` prints it (an option whose id is the same digit
   wins), `recommended`, or `other` with `--text`. The answer goes to the question's inbox namespace, where you need the
-  writer role: a question you only read exits 1 and names that role, as `dismiss` does.
+  writer role: a question you only read exits 1 and names that role, as `dismiss` does. A refusal the server marks
+  `retryable`, such as one whose grant check could not run, is printed as the server's, exit 2.
 - **Who answered.** At a terminal, with standard input and output both on it, the command sends consumer `loom-cli`
   and the decision is `cli`, a person's answer that settles later questions. In an agent's shell or a pipe it sends
   `loom-cli-agent` and the decision is `agent_http`, which settles none unless `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is

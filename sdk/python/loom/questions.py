@@ -55,8 +55,8 @@ _COUNTED = 20
 # Inboxes listed at once.
 LISTED_AT_ONCE = 5
 # The task statuses of a dismissed question, and of every closed one.
-DISMISSED_STATUSES = ("cancelled", "wont_do", "failed")
-CLOSED_STATUSES = ("done", *DISMISSED_STATUSES)
+_DISMISSED = ("cancelled", "wont_do", "failed")
+CLOSED_STATUSES = ("done", *_DISMISSED)
 
 
 def default_inbox(namespace: str) -> str:
@@ -93,7 +93,7 @@ def status_of(
     once the deadline passed, else `open`."""
     if task_status == "done":
         return "settled_by_precedent" if outcome.get("settled_by_precedent") else "answered"
-    if task_status in DISMISSED_STATUSES:
+    if task_status in _DISMISSED:
         return "dismissed"
     due = _naive(deadline)
     at = _naive(now or datetime.now(UTC))
