@@ -13,6 +13,8 @@ import pytest
 from loom import cli
 from loom.errors import AuthInsufficient
 
+from tests.unit.cli_commands import parsed, session_of
+
 
 class _Wire:
     def __init__(self) -> None:
@@ -163,6 +165,27 @@ def test_connect_refusal_prints_no_server_secrets_or_consent_link(wire, capsys) 
     assert captured.out == "" and "loom login" in captured.err
     assert "private-" not in captured.err
     assert wire.clients and all(client.is_closed for client in wire.clients)
+
+
+def test_the_sign_in_a_refusal_names_carries_the_server_and_profile_of_the_run(
+    wire, capsys
+) -> None:
+    """Fails when the `loom login` a failed `loom connect` names leaves out the
+    `--server` and `--profile` the run was given: copied, it signs in to the default
+    server and stores the session under the default profile. Fails too when a run given
+    neither prints one. The profile holds no session, so the read fails before any
+    request."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    given = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["connect", "google", *given]) == 1
+    err = capsys.readouterr().err
+    login = err.split("`")[1]
+    assert err == f"{hint}sign-in with `loom login --server https://loom.example --profile work`.\n"
+    assert session_of(login) == (None, "https://loom.example", "work")
+    assert parsed(login).cmd == "login" and wire.seen == []
+    wire.status = 403
+    assert cli.main(["connect", "google"]) == 1
+    assert capsys.readouterr().err == f"{hint}sign-in with `loom login`.\n"
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,12 @@ parser takes, and it carries each of `--org`, `--server` and `--profile` the pri
 was given: run as printed, it acts on the server and org that run acted on. What the run
 read from the environment or the stored session is not printed: the next command in the
 same shell reads the same.
+
+`--org` is printed where the printed command sends it as the org of its call. A printed
+`loom login`, where `--org` selects the cell to sign in at, and `loom call --list`,
+`loom call <op> --help` and `loom call /path`, which send no org, carry `--server` and
+`--profile` alone (`server_words`). The server address is printed without any
+`user:password@`.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped
 from loom.errors import LoomError
 from loom.session_protection import SessionProtectionUnavailable
+from loom.transport import _sendable, _without_userinfo
 
 # What a request that fails raises, a declared command's withheld answer included.
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
@@ -44,18 +51,36 @@ def option(flag: str, value: str) -> list[str]:
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
 
 
+def _server_shown(server: str) -> str | None:
+    """The `--server` a printed command repeats: the address without `user:password@`.
+    None for a value that holds `@` and is no `http` or `https` address with a host: the
+    client reaches no such address, and what stands before the `@` is not printed."""
+    if "@" not in server:
+        return server
+    return _without_userinfo(server) if _sendable(server) else None
+
+
 def session_words(args: argparse.Namespace, *, org: str | None = None) -> list[str]:
     """The `--org`, `--server` and `--profile` the run was given, as a printed command
     repeats them; `org`, when given, in place of the run's own."""
     given = {name: getattr(args, name, None) for _, name in _SESSION_OPTIONS}
     if org is not None:
         given["org"] = org
+    if given["server"]:
+        given["server"] = _server_shown(str(given["server"]))
     return [
         word
         for flag, name in _SESSION_OPTIONS
         if given[name]
         for word in option(flag, str(given[name]))
     ]
+
+
+def server_words(args: argparse.Namespace) -> list[str]:
+    """The `--server` and `--profile` the run was given, for a printed command that does
+    not send `--org` as the org of a call: `loom login`, where it selects a cell, and
+    `loom call --list`, `loom call <op> --help` and `loom call /path`, which send none."""
+    return session_words(args, org="")
 
 
 def shell_command(words: Sequence[str], session: Sequence[str], after: Sequence[str] = ()) -> str:

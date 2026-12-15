@@ -31,6 +31,7 @@ from server.code.api.models_rename import CodeRenamePlanInput
 from server.code.domain.rename.causes import NEXT_STEP
 from server.code.domain.rename.patch import APPLY_LINE, patch_command
 from server.code.domain.rename.plan import TargetInfo
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
@@ -549,6 +550,29 @@ def test_a_refused_call_without_a_session_says_to_sign_in(repo, wired, capsys, m
     # A session the server refuses keeps the server's reason.
     monkeypatch.setenv("LOOM_API_KEY", "revoked")
     assert _run(capsys) == (5, "", "loom rename-plan: [AUTH_INVALID] no token\n")
+
+
+def test_the_sign_in_a_refused_call_names_carries_the_server_of_the_run(
+    repo, wired, capsys, monkeypatch
+) -> None:
+    """Fails when the `loom login` named to a run given `--server` leaves the server out
+    (copied, it signs in to the default server, not the one that refused the call), when
+    it carries the run's `--org`, which `loom login` reads as the cell to sign in at, or
+    when the address it repeats holds a `user:password@`."""
+    refused = (401, {"detail": {"code": "AUTH_INVALID", "message": "no token"}})
+    server = wired(refused, refused)
+    monkeypatch.delenv("LOOM_API_KEY")
+    hint = (
+        "loom: not signed in to https://loom.example; run loom login --server https://loom.example"
+    )
+    code, out, err = _run(capsys, "--org", "acme", "--server", "https://loom.example")
+    assert (code, out, err) == (5, "", f"{hint}\n")
+    login = err.strip().partition("run ")[2]
+    assert session_of(login) == (None, "https://loom.example", None)
+    assert parsed(login).cmd == "login"
+    code, out, err = _run(capsys, "--server", "https://ci:s3cret@loom.example")
+    assert (code, out, err) == (5, "", f"{hint}\n")
+    assert len(server.sent) == 2
 
 
 def test_usage_errors_exit_2(repo, wired, capsys, tmp_path, monkeypatch) -> None:

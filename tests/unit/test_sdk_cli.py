@@ -307,6 +307,37 @@ def test_an_unknown_operation_points_at_the_list(wire, capsys) -> None:
     )
 
 
+# A run given every session option, and what a printed command that sends no org
+# carries of them.
+_GIVEN = ["--org", "acme", "--server", "https://loom.example", "--profile", "work"]
+_SERVER_GIVEN = (None, "https://loom.example", "work")
+
+
+def test_the_commands_a_refused_target_names_carry_the_server_options(wire, capsys) -> None:
+    """Fails when the `loom call --list` or the route a refusal of `loom call` names
+    leaves out the `--server` and `--profile` the run was given: copied, it lists or
+    calls the default server. Fails too when either carries `--org`, which neither
+    sends."""
+    assert cli.main(["call", *_GIVEN]) == 2
+    listing = capsys.readouterr().err.split("`")[1]
+    assert listing == "loom call --list --server https://loom.example --profile work"
+    assert session_of(listing) == _SERVER_GIVEN and parsed(listing).list
+    assert cli.main(["call", "memory.nosuch", *_GIVEN]) == 2
+    _, listing, _, route, _ = capsys.readouterr().err.split("`")
+    assert session_of(listing) == _SERVER_GIVEN and parsed(listing).list
+    assert session_of(route) == _SERVER_GIVEN and parsed(route).target == "/v1/memory.nosuch"
+    assert wire.seen == []
+
+
+def test_the_route_of_a_name_that_holds_a_space_is_one_word(wire, capsys) -> None:
+    """Fails when the route printed for `loom call 'my op'` splits into four words: the
+    next run reads `op` as a field token of the route `/v1/my`."""
+    assert cli.main(["call", "my op"]) == 2
+    route = capsys.readouterr().err.split("`")[3]
+    assert shlex.split(route) == ["loom", "call", "/v1/my op"]
+    assert parsed(route).target == "/v1/my op" and wire.seen == []
+
+
 def test_a_stray_option_is_still_an_error() -> None:
     with pytest.raises(SystemExit):
         cli.main(["call", "memory.get", "--bogus", "x"])
@@ -586,6 +617,25 @@ def test_an_unknown_field_is_refused_with_the_nearest_name_and_the_ways_out(wire
     err = _refused(wire, capsys, "memory.search", "query=a", "zzzzzz=5")
     assert "memory.search has no field 'zzzzzz'. " in err and "did you mean" not in err
     assert "--data" in err and "loom call /v1/memory.search" in err
+
+
+def test_the_route_an_unknown_field_names_carries_the_server_options(wire, capsys) -> None:
+    """Fails when the route a refused field names leaves out the `--server` and
+    `--profile` the run was given, for `loom call` or for a command whose tokens belong
+    to an op: copied, the route is called on the default server. Fails too when it
+    carries `--org`, which a route does not send, or when a run given none prints one."""
+    err = _refused(wire, capsys, "memory.search", "qurey=x", *_GIVEN)
+    route = err.strip().partition("types nothing: ")[2]
+    assert route == "loom call /v1/memory.search --server https://loom.example --profile work"
+    assert session_of(route) == _SERVER_GIVEN and parsed(route).target == "/v1/memory.search"
+    with pytest.raises(SystemExit) as e:
+        cli.main(["namespace", "set", "support", "nosuch=1", *_GIVEN])
+    route = capsys.readouterr().err.strip().partition("types nothing: ")[2]
+    assert e.value.code == 2 and wire.seen == []
+    assert session_of(route) == _SERVER_GIVEN and parsed(route).target == "/v1/namespace.register"
+    with pytest.raises(SystemExit):
+        cli.main(["namespace", "set", "support", "nosuch=1"])
+    assert capsys.readouterr().err.endswith("types nothing: loom call /v1/namespace.register\n")
 
 
 def test_text_for_an_object_field_is_refused(wire, capsys) -> None:
@@ -912,6 +962,27 @@ def test_op_help_stops_after_five_reads_and_says_where_the_rest_is(wire, capsys)
     assert capsys.readouterr() == ("whole\n", "") and len(wire.seen) == 1
 
 
+def test_the_call_that_reads_the_rest_of_a_reference_carries_the_session_options(
+    wire, capsys
+) -> None:
+    """Fails when the `loom call help.get` a cut reference names leaves out the `--org`
+    and `--server` the run was given: copied, it reads on the default server, in the
+    default org. `help.get` is an op call, so it sends the org."""
+    wire.queue = [
+        (200, _served(f"part {n}, ", truncated=True, next_offset=16000 * n)) for n in range(1, 7)
+    ]
+    given = ["--org", "acme", "--server", "https://loom.example"]
+    assert cli.main(["call", "memory.search", "--help", *given]) == 0
+    line = capsys.readouterr().err.strip().rpartition("(")[2].removesuffix(")")
+    assert session_of(line) == ("acme", "https://loom.example", None)
+    rest = parsed(line)
+    assert rest.target == "help.get" and rest.body == {
+        "path": "reference/operations/memory.md",
+        "anchor": "memorysearch",
+        "offset": 80000,
+    }
+
+
 def test_the_five_read_note_is_written_after_the_reference(wire, monkeypatch) -> None:
     """Fails when the note on standard error is written while the reference still waits
     in standard output's buffer: with both streams on one pipe the note would come
@@ -1058,6 +1129,21 @@ def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:
     # The same line as a call of the name prints.
     assert cli.main(["call", "memory.nosuch"]) == 2
     assert capsys.readouterr() == ("", unknown)
+
+
+def test_op_help_for_an_unknown_name_names_its_commands_with_the_server_options(
+    wire, capsys
+) -> None:
+    """Fails when the `loom call --list` or the route that `--help` for an unknown name
+    prints leaves out the `--server` and `--profile` the run was given, or carries its
+    `--org`. The profile holds no session, so the line is printed after a read that
+    failed before any request."""
+    assert cli.main(["call", "memory.nosuch", "--help", *_GIVEN]) == 2
+    out, err = capsys.readouterr()
+    _, listing, _, route, _ = err.splitlines()[-1].split("`")
+    assert out == "" and wire.seen == []
+    assert session_of(listing) == _SERVER_GIVEN and parsed(listing).list
+    assert session_of(route) == _SERVER_GIVEN and parsed(route).target == "/v1/memory.nosuch"
 
 
 def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, capsys) -> None:
@@ -1222,6 +1308,48 @@ def test_session_words_repeat_only_the_options_given() -> None:
     assert session_of(line) == ("acme", "https://l.example", "my work")
     assert cli_output.session_words(every, org="other")[:2] == ["--org", "other"]
     assert cli_output.session_words(_run(), org="other") == ["--org", "other"]
+
+
+def test_server_words_leave_the_org_out() -> None:
+    """Fails when the options of a printed `loom login`, where `--org` selects a cell, or
+    of a printed route, which sends no org, hold the run's `--org` or lose its
+    `--server` or `--profile`; or when a run given neither prints one."""
+    every = _run(org="acme", server="https://l.example", profile="work")
+    assert cli_output.server_words(every) == ["--server", "https://l.example", "--profile", "work"]
+    assert cli_output.server_words(_run(org="acme")) == []
+    assert cli_output.server_words(_run()) == []
+    assert cli_output.server_words(argparse.Namespace()) == []
+    login = cli_output.printed_command(["loom", "login"], cli_output.server_words(every))
+    assert session_of(login) == (None, "https://l.example", "work")
+
+
+def test_a_printed_command_never_shows_url_userinfo() -> None:
+    """Fails when the `--server` a printed command repeats holds a `user:password@`,
+    when a value that holds `@` and is no `http` or `https` address with a host is
+    printed at all, when a value that does not parse raises, or when an address that
+    holds none is changed."""
+
+    def words(server: str) -> list[str]:
+        return cli_output.session_words(_run(server=server))
+
+    assert words("https://ci:s3cret@loom.example") == ["--server", "https://loom.example"]
+    assert words("https://ci:s3cret@loom.example:8443/base") == [
+        "--server",
+        "https://loom.example:8443/base",
+    ]
+    for unreachable in ("https://a:b@host:port", "ci:s3cret@loom.example", "ftp://a:b@host"):
+        assert words(unreachable) == []
+    for as_given in ("https://loom.example/@team", "http://[::1]:7777", "https://loom.example/"):
+        assert words(as_given) == ["--server", as_given]
+    held = _run(org="acme", server="https://ci:s3cret@loom.example", profile="work")
+    assert cli_output.server_words(held) == [
+        "--server",
+        "https://loom.example",
+        "--profile",
+        "work",
+    ]
+    line = cli_output.printed_command(_SHOW, cli_output.session_words(held))
+    assert session_of(line) == ("acme", "https://loom.example", "work") and "s3cret" not in line
 
 
 def test_shell_command_keeps_a_line_feed_and_printed_command_escapes_it() -> None:

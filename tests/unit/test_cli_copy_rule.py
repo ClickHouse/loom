@@ -22,6 +22,7 @@ from loom.cli_copy_rule import RUNS_OFF
 from server.memory.domain.copy_rules import CopyRuleConditions, canonical
 from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.cli_commands import parsed
 from tests.unit.test_cli_curator import _wired
 
 ANSWER: dict[str, Any] = {
@@ -648,7 +649,8 @@ def test_a_rule_file_that_is_not_a_rule_sends_nothing(
         (
             {**FILE, "owner": "alice"},
             "{path} holds 'owner', which a save does not take; a field this SDK does not "
-            "know is sent with loom call memory.copy_rule.set --data @FILE",
+            "know is sent with loom call memory.copy_rule.set --data @FILE "
+            "--namespace team --org acme",
         ),
         (
             {**FILE, "namespace": "other"},
@@ -676,6 +678,35 @@ def test_a_rule_file_that_is_not_a_rule_sends_nothing(
     code, _, err = _copy_rule(capsys, "save", "--from", "-")
     assert code == 2
     assert err == "loom copy-rule save: standard input holds JSON that is not an object\n"
+    assert wire.sent == []
+
+
+def test_the_call_a_refused_rule_file_names_carries_the_namespace_and_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom call memory.copy_rule.set` a refused rule file names leaves
+    out the `--namespace` of the save or the `--org`, `--server` and `--profile` it was
+    given: copied, it writes the rule to the token's first namespace, in the default org,
+    on the default server. Fails too when a run given no session option prints one."""
+    wire = _wired(monkeypatch, tmp_path, _Rules([RULE], {"rule": RULE, "revised": False}))
+    path = _file(tmp_path, {**FILE, "owner": "alice"})
+    given = ("--server", "https://loom.example", "--profile", "work")
+    code, _, err = _copy_rule(capsys, "save", "--from", path, *given)
+    line = err.strip().partition("sent with ")[2]
+    assert code == 2 and line == (
+        "loom call memory.copy_rule.set --data @FILE --namespace team --org acme "
+        "--server https://loom.example --profile work"
+    )
+    # `@FILE` stands for a file the reader names.
+    call = parsed(line.replace("@FILE", f"@{path}"))
+    assert (call.target, call.namespace) == ("memory.copy_rule.set", "team")
+    assert (call.org, call.server, call.profile) == ("acme", "https://loom.example", "work")
+    assert call.body == {**FILE, "owner": "alice"}
+    # A run given no session option.
+    assert cli.main(["copy-rule", "save", "--from", path, "--namespace", "team"]) == 2
+    assert capsys.readouterr().err.endswith(
+        " is sent with loom call memory.copy_rule.set --data @FILE --namespace team\n"
+    )
     assert wire.sent == []
 
 

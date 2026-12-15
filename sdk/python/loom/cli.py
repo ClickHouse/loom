@@ -330,6 +330,10 @@ def _take_tokens(
             args.body = None if asks else _body(args)
         elif tokens_op is not None:
             args.token_fields = cli_fields.build_body(tokens_op, extra)
+    except cli_fields.UnknownField as e:
+        # The route sends the body as given, with no org: the server options alone.
+        route = ["loom", "call", f"/v1/{e.op}"]
+        parser.error(f"{e}: {cli_output.printed_command(route, cli_output.server_words(args))}")
     except (cli_fields.FieldError, argparse.ArgumentTypeError) as e:
         parser.error(str(e))
     except (ValueError, OSError) as e:
@@ -823,11 +827,16 @@ def _offline_help(op: str) -> str:
     return "\n".join(out)
 
 
-def _unknown_operation(name: str) -> str:
+def _unknown_operation(name: str, session: Sequence[str]) -> str:
+    """The refusal of a name the installed table lacks, with the command that lists the
+    server's operations and the route that calls the name. `session` is the run's
+    `--server` and `--profile`: neither command sends an org."""
+    listing = cli_output.printed_command(["loom", "call", "--list"], session)
+    route = cli_output.printed_command(["loom", "call", f"/v1/{name}"], session)
     return (
-        f"loom call: unknown operation {name!r}: `loom call --list` lists the server's "
+        f"loom call: unknown operation {name!r}: `{listing}` lists the server's "
         "operations; one this SDK lacks is called by its route, "
-        f"`loom call /v1/{name}`, which fills in and types nothing"
+        f"`{route}`, which fills in and types nothing"
     )
 
 
@@ -848,10 +857,13 @@ def _op_help(args: argparse.Namespace) -> int:
             # After the reference, and on standard error: a script reads the reference alone.
             sys.stdout.flush()
             path, anchor = _reference(name)
+            words = ["loom", "call", "help.get", f"path={path}", f"anchor={anchor}"]
+            words.append(f"offset:={reference.rest}")
+            # `help.get` is an op call: it sends the org.
+            read_on = cli_output.printed_command(words, cli_output.session_words(args))
             print(
                 f"loom call: the reference for {name} is longer than five reads; the rest "
-                f"starts at offset {reference.rest} (loom call help.get path={path} "
-                f"anchor={anchor} offset:={reference.rest})",
+                f"starts at offset {reference.rest} ({read_on})",
                 file=sys.stderr,
             )
         return 0
@@ -864,7 +876,7 @@ def _op_help(args: argparse.Namespace) -> int:
     if not reference.absent:
         # The server did not say whether it knows the name.
         print(unread, file=sys.stderr)
-    print(_unknown_operation(op), file=sys.stderr)
+    print(_unknown_operation(op, cli_output.server_words(args)), file=sys.stderr)
     return 2
 
 
@@ -985,9 +997,10 @@ def _run(args: argparse.Namespace) -> int:
     # A declared command's capsule withholds an answer it cannot observe.
     except cli_output.FAILURES as e:
         if args.cmd == "connect":
+            login = cli_output.printed_command(["loom", "login"], cli_output.server_words(args))
             print(
                 "loom connect: could not read your provider dashboard link. "
-                "Check your server and sign-in with `loom login`.",
+                f"Check your server and sign-in with `{login}`.",
                 file=sys.stderr,
             )
         else:
@@ -1000,13 +1013,14 @@ def _run_call(args: argparse.Namespace) -> int:
     """`loom call <op | /path>`: the answer as JSON on standard output, then on standard
     error the fields the server did not apply and, when asked, the request id."""
     target = args.target
+    # The listing and a route send no org: a refusal names them with the server options.
+    session = cli_output.server_words(args)
     if not target:
-        print(
-            "loom call: name an op or a /path (`loom call --list` lists the ops)", file=sys.stderr
-        )
+        listing = cli_output.printed_command(["loom", "call", "--list"], session)
+        print(f"loom call: name an op or a /path (`{listing}` lists the ops)", file=sys.stderr)
         return 2
     if not (target.startswith("/") or target in OPS):
-        print(_unknown_operation(target), file=sys.stderr)
+        print(_unknown_operation(target, session), file=sys.stderr)
         return 2
     result, request_id = asyncio.run(_call(args))
     if result is not None:

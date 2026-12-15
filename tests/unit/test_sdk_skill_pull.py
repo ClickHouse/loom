@@ -859,6 +859,20 @@ def test_status(
     assert "not reviewed" not in capsys.readouterr().out
 
 
+def test_status_without_a_session_names_the_sign_in_for_its_profile(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `loom login` named to a run whose `--profile` holds no session
+    leaves the profile out (copied, it stores the session under the default profile), or
+    carries the run's `--org`, which `loom login` reads as the cell to sign in at."""
+    assert cli.main(["skill", "status", str(to), "--org", "acme", "--profile", "work"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and server.requests == 0
+    assert err == "loom skill status: not signed in; run `loom login --profile work`\n"
+    login = err.split("`")[1]
+    assert session_of(login) == (None, None, "work") and parsed(login).cmd == "login"
+
+
 def test_status_exits_2_on_an_error(
     server: _Server,
     to: Path,
