@@ -189,6 +189,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.draft_row": (
         '[{n}] {uri}  {id} by {author}, {age}, base revision {base}, {size}: "{note}"'
     ),
+    "cli.review.draft_row_new": (
+        "[{n}] {uri}  {id} by {author}, {age}, a new document replacing {replaces}, {size}: "
+        '"{note}"'
+    ),
     "cli.review.none": "no document draft waits for review",
     "cli.review.decided_header": "Outdated or decided in the last 30 days:",
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
@@ -209,7 +213,20 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.change_note": "Change note: {note}",
     "cli.review.authors": "{draft} against {published}",
     "cli.review.base": "Builds on revision {base}; written {age} ago",
+    "cli.review.base_new": "A new document; written {age} ago",
     "cli.review.state": "This draft is {state}: {note}",
+    "cli.review.creates": "Publishing creates {uri}",
+    "cli.review.replaces": "Publishing marks replaced:",
+    "cli.review.replaced": "  {name}",
+    "cli.review.replaced_refused": "  {name}: you cannot replace it, so publishing is refused",
+    "cli.review.sources": "Publishing records it built from:",
+    "cli.review.source.live": "  {name} at revision {revision}",
+    "cli.review.source.revised": "  {name} at revision {revision}, since revised to {now}",
+    "cli.review.source.deleted": "  {name} at revision {revision}, since deleted",
+    "cli.review.source_refused": "  a source you cannot read or record: publishing is refused",
+    "cli.review.unreplaces": "Publishing no longer marks replaced:",
+    "cli.review.unrecords": "Publishing no longer records it built from:",
+    "cli.review.unread": "  a document you cannot read",
     "cli.review.clears": "Publishing clears:",
     "cli.review.after_draft": "Opened after this draft; publishing does not address it:",
     "cli.review.mark": "  {section}",
@@ -218,7 +235,14 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.stat": "{plus} added, {minus} removed",
     "cli.review.publish_prompt": "Publish draft {id} of {uri} as revision {revision}? [y/N] ",
     "cli.review.reject_prompt": "Reject draft {id} of {uri}? [y/N] ",
+    "cli.review.publish_prompt_new": "Publish draft {id}, creating {uri}? [y/N] ",
+    "cli.review.publish_prompt_links": (
+        "Publish the links of draft {id} of {uri}, keeping revision {revision}? [y/N] "
+    ),
     "cli.review.published": "published draft {id} of {uri} as revision {revision}",
+    "cli.review.published_links": (
+        "published the links of draft {id} of {uri}; revision {revision} stays live"
+    ),
     "cli.review.rejected": "rejected draft {id} of {uri}",
     "cli.review.protect_usage": "loom docs {cmd}: name a document or --prefix <prefix>, not both",
     "cli.review.namespace_unknown": "loom docs {cmd}: {namespace}: no such namespace or collection",

@@ -19,6 +19,9 @@ ClickHouse.
   otherwise and names the `GRANT`).
 - The role may create temporary tables (`TEMP` on the database; an owner can by default):
   each boot checks a partial index's predicate on an empty temporary copy of its table.
+- The role has the privileges of `pg_read_all_stats` (`GRANT pg_read_all_stats TO <role>`),
+  so Loom sees which standbys are attached and another role's open transaction ([long
+  transactions](#long-transactions)); without it Loom starts, and the boot warns.
 - For `LOOM_PG_DURABILITY=synchronous` (the default): at least one synchronous standby
   in another failure domain, so an acknowledged write survives the loss of the primary.
 - `wal_level = logical` if the database will also feed a replication tool; Loom itself
@@ -313,17 +316,19 @@ has no cells and no Postgres budget; its limits are in
 1. Create the service with **two HA standbys**. With one standby the service
    replicates asynchronously, and an acknowledged write can be lost with the primary.
 2. Create the database and the role, grant the role `pg_read_all_stats` so Loom can
-   see which standbys are attached, and take the **direct** connection string, on port
-   5432, from the service's connection details, not the pooler's: the service's pooler
-   runs in transaction mode.
+   see which standbys are attached and time another role's open transaction, and take the
+   **direct** connection string, on port 5432, from the service's connection details, not
+   the pooler's: the service's pooler runs in transaction mode.
 3. Set the [settings](#settings) and start Loom. Check that
    `GET /v1/health?include=postgres` reports `postgres.standby` `synchronous`: the boot
    refuses an empty `synchronous_standby_names` and warns when fewer standbys are
    attached than it names ([what the boot checks](#what-the-boot-checks)).
 
-Failover, standby placement and the old primary's fencing are the service's. On
-Kubernetes, the chart's `postgres` values set the [settings](#settings) ([ClickHouse Cloud
-and Managed Postgres](clickhouse-cloud.md)).
+Failover, standby placement and the old primary's fencing are the service's; what Loom needs
+after a failover is in [after a Postgres
+failover](backup-and-recovery.md#after-a-postgres-failover). On Kubernetes, the chart's
+`postgres` values set the [settings](#settings) ([ClickHouse Cloud and Managed
+Postgres](clickhouse-cloud.md)).
 
 ## Self-hosted Postgres
 
@@ -388,9 +393,11 @@ the [upgrade procedure](upgrades.md#upgrade-procedure) checks for them, and for 
 without a limit, and starts once its migrations are done.
 
 Every Loom connection sets `synchronous_commit = on` itself, whatever the server's
-default. The boot warns when fewer standbys are attached than a commit waits for, and
-when its role cannot see `pg_stat_replication`. While they are not attached a commit
-waits for them, up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one second, and then answers 503
+default. The boot warns when fewer standbys are attached than a commit waits for, when its
+role cannot see `pg_stat_replication`, and when the role lacks `pg_read_all_stats`, without
+which another role's open transaction escapes the [snapshot alert](#long-transactions).
+While the standbys are not attached a commit waits for them, up to
+`LOOM_PG_STATEMENT_TIMEOUT_MS` plus one second, and then answers 503
 `POSTGRES_UNAVAILABLE` with `outcome_unknown`: the cancelled wait leaves the commit on
 the primary alone. The delivery worker publishes it to ClickHouse only once the standbys
 hold it, so a failover in between leaves nothing of it in ClickHouse
@@ -568,7 +575,32 @@ what holds the xmin horizon (`loom.pg.database.oldest_xmin_age` by `holder`), an
 slot or a forgotten prepared transaction stops vacuum from removing dead rows in every table
 and, held long enough, from freezing. End the transaction, drop or advance the slot, or
 commit or roll back the prepared transaction. A running VACUUM and a logical walsender are
-not counted. The reads need no grant beyond the server's role.
+not counted. These transaction id reads need no grant beyond the server's role.
+
+## Long transactions
+
+A snapshot held on the primary (an open transaction, a prepared one, or the `xmin` of a
+replication slot or of a standby's feedback) keeps vacuum from removing the dead rows of the
+delivery queues, and the publication lanes' claims read past them and slow down as it ages.
+The retention workers read the oldest one's age in seconds
+(`loom.pg.database.oldest_snapshot_age_s` by `holder`), and `LoomSnapshotHeld` fires past 60
+seconds ([alerts](alerts.md#loomsnapshotheld)). A session is timed from its `xact_start`,
+which Postgres shows for another role's session only to a role with `pg_read_all_stats`:
+grant it to Loom's role (`GRANT pg_read_all_stats TO <role>`), or another role's open
+transaction reads as no snapshot held. The boot warns when the role lacks it. Keep these
+guards on the cell's primary:
+
+- Every role that connects to the database has a transaction bound, on Postgres 17 and newer
+  `ALTER ROLE <role> SET transaction_timeout = '60s'`, on Postgres 16
+  `ALTER ROLE <role> SET idle_in_transaction_session_timeout = '60s'`, which bounds only the
+  time a session sits idle in a transaction. Each applies to the role's new sessions. The
+  roles Loom's servers, workers and commands connect as (`LOOM_PG_DSN`, for `loom migrate`
+  and `loom cell attach` too) are left out: an erasure page or a migration's index build
+  runs past 60 seconds. `LoomSnapshotHeld` reports such a transaction; nothing ends it.
+- Analytics, `pg_dump` and a replication tool's initial snapshot run against a replica or a
+  restored copy, never the primary: ClickHouse already holds the copies analytics read.
+- Standbys and read replicas run with `hot_standby_feedback = off`, so a query on one holds
+  no snapshot on the primary.
 
 ## Rolling upgrades and rollback
 

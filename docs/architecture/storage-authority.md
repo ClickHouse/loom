@@ -423,7 +423,12 @@ still freezes it. It creates each as a table and attaches it in one transaction 
 journal waits on, where `CREATE TABLE ... PARTITION OF` takes one that every statement
 on the journal queues behind while it waits. A refused partition is tried again at the
 next pass, 10 s later. No foreign key points at the journal, so its DDL locks no other
-table.
+table. Each pass reports how far ahead the partitions run and how long past the horizon the
+oldest one's hour ended, as its adds left them, for the alerts. Caught up, the first reads
+between 48 and 49 hours, and with no partition added it falls a second each second, which is
+how the alert on refused adds reads them; a pass that cannot read the tables reports
+nothing, which the same alert reads as a worker that does not run
+([monitoring](../operations/monitoring.md#retention-sweeps)).
 
 A statement on the journal that does not name `committed_at` plans and locks every
 partition, so the worker also drops each partition whose hour ended an hour or more ago
@@ -1273,7 +1278,10 @@ the standbys it named are dropped; the lanes keep publishing. Before its first p
 process reads each sent table's partition key (`system.tables`): a partitioned table's rows
 go in blocks of at most 100 partitions, which is all one insert may span on ClickHouse
 Cloud, and an unpartitioned one's in one insert. A process that runs no background work
-(`LOOM_BACKGROUND_WORKERS` `off`, or `auto` outside the deployment) runs no lanes.
+(`LOOM_BACKGROUND_WORKERS` `off`, or `auto` outside the deployment) runs no lanes. For the
+alerts, each check also reports how long a slot has had no live row and whether the standbys
+are dropped under `LOOM_PG_DURABILITY=synchronous`
+([alerts](../operations/alerts.md#loompublishlaneunheld)).
 
 **A send** publishes from the committed revision: the memory row, the audit row and, for a
 searchable write, the search document. The claim joins each revision's staged vectors
@@ -1506,7 +1514,13 @@ then the primary's alone, as under `LOOM_PG_DURABILITY=local` with no standby na
 failover may lose acknowledged writes and ClickHouse keeps their rows. The reconcile
 after a restore removes none of them
 ([backup and recovery](../operations/backup-and-recovery.md)); the paragraph on the
-reports under [Erasure](#erasure) says which reads still show them.
+reports under [Erasure](#erasure) says which reads still show them. Such a failover is
+reconciled as a Postgres restore to the promoted node's last replayed commit, but that node
+also holds what the deployment committed on it before it stopped. An erasure the failover
+lost runs again by scope, with no bound in time, so the reconcile refuses when its scope
+holds a write committed after it completed, and the copy is then restored from a backup to
+the point instead
+([after a Postgres failover](../operations/backup-and-recovery.md#after-a-postgres-failover)).
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its

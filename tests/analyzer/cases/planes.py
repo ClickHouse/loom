@@ -1601,20 +1601,23 @@ async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The question statements: a run's open questions and its questions (the `q_run_id`
-    bloom reads), a namespace's open questions for its caller and the counts of several
-    namespaces (both by the question inboxes they own), a poll's read by the whole sort
-    key, `task.list` and `task.counts` with `for_me`, and the decision record versions a
-    served answer reads."""
+    bloom reads), the open questions of the runs `run.active` lists, a namespace's open
+    questions for its caller and the counts of several namespaces (both by the question
+    inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
+    wait on a person (by the whole key), `task.list` and `task.counts` with `for_me`, and
+    the decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
     me = ["human:ana@x.io"]
     await questions.open_for_run(ORG, NS, "r1", limit=6, ch=ch)
     await questions.for_run(ORG, NS, "r1", ch=ch)
+    await questions.open_counts_by_run(ORG, ["r1", "r2"], ch=ch)
     await questions.open_for_namespace(ORG, NS, me, limit=1001, ch=ch)
     await questions.question_counts(ORG, [NS, "team"], me, ch=ch)
     task_id = "00000000-0000-4000-8000-000000000001"
     await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
+    await repo.task_waits(ORG, [("work", task_id)], ch=ch)
     await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
     await records.decision_record_versions(
