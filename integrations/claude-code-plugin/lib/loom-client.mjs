@@ -32,8 +32,8 @@ import { fileURLToPath } from "node:url";
 // equals the bound: the unref'd timer only fires when a request is slower
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
-import { withoutUserInfo } from "./code-shunt.mjs";
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { withoutUserInfo } from "./code-shunt.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
