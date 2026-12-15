@@ -670,13 +670,17 @@ async def _heal_rounds(
                 await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
-        if reads.unwritten:
-            out.errors += 1
-            logger.warning(
-                "reconcile heal: writes left unwritten at %s: %s", head[:12], reads.unwritten
-            )
-        out.read_hits += reads.hits
-        out.read_misses += reads.misses
+        _count_round_reads(out, head, reads)
+
+
+def _count_round_reads(out: HealResult, head: str, reads: Any) -> None:
+    if reads.unwritten:
+        out.errors += 1
+        logger.warning(
+            "reconcile heal: writes left unwritten at %s: %s", head[:12], reads.unwritten
+        )
+    out.read_hits += reads.hits
+    out.read_misses += reads.misses
 
 
 async def backfill_missing(
