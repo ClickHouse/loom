@@ -1,12 +1,12 @@
 """`code.callers` and `code.impact` across a repository group's repositories, against a
 live ClickHouse and real git repositories indexed by an in-process `loom code backfill`.
 
-A TypeScript call of a Python route, or of a Laravel route registered away from its
-controller method, shows as a caller of the route's handler, a change to a protobuf
-message lists the Python and Go repositories that use it, and a call without `repo_group`
-names the group it did not search. A renamed, edited or deleted client file leaves no
-caller at its old path. The group is a stored row; the caller reads every configured
-namespace, since authorization is the group tests' subject.
+A TypeScript call of a Python route, of a Laravel route registered away from its
+controller method, or of a Spring annotation route, shows as a caller of the route's
+handler, a change to a protobuf message lists the Python and Go repositories that use it,
+and a call without `repo_group` names the group it did not search. A renamed, edited or
+deleted client file leaves no caller at its old path. The group is a stored row; the
+caller reads every configured namespace, since authorization is the group tests' subject.
 
 Skips without LOOM_CH_HOST (house rule).
 """
@@ -47,6 +47,19 @@ class OrderController extends Controller
     public function show(string $id)
     {
         return Order::findOrFail($id);
+    }
+}
+"""
+_SPRING_CONTROLLER = """package com.acme.orders;
+
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/v1/orders")
+public class OrderController {
+    @GetMapping(value = "/{id}", produces = "application/json")
+    public Order show(@PathVariable String id) {
+        return Order.find(id);
     }
 }
 """
@@ -309,6 +322,23 @@ async def test_a_typescript_call_of_a_laravel_route_is_a_caller_of_its_controlle
             "routes/web.php": _LARAVEL_ROUTES,
             "app/Http/Controllers/OrderController.php": _LARAVEL_CONTROLLER,
         },
+    )
+    web = await world.repository("web", {"src/orders.ts": _WEB_ORDERS})
+    await world.group("orders", api, web)
+
+    out = await _callers(world, api, "show", repo_group="orders")
+    assert out.cross_repo is not None
+    assert [(r.site, r.match, r.key) for r in out.cross_repo.rows] == [
+        ("src/orders.ts:4", "http_route", "^GET /v1/orders/{}")
+    ]
+
+
+async def test_a_typescript_call_of_a_spring_route_is_a_caller_of_its_handler(
+    world: _World,
+) -> None:
+    """The route sits on the handler's mapping annotation, under the class's prefix."""
+    api = await world.repository(
+        "orders-java", {"src/main/java/com/acme/orders/OrderController.java": _SPRING_CONTROLLER}
     )
     web = await world.repository("web", {"src/orders.ts": _WEB_ORDERS})
     await world.group("orders", api, web)

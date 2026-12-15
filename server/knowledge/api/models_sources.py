@@ -15,6 +15,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
@@ -916,6 +917,13 @@ class KnowledgeSourceExclusion(BaseModel):
     title: str = ""
 
 
+class SourceDecisions(BaseModel):
+    """Decisions mined from a source's live documents, by what a removal would do."""
+
+    unfrozen: int = 0
+    frozen: int = 0
+
+
 class KnowledgeSourceInspectOutput(BaseModel):
     # The source's name.
     name: str
@@ -1013,6 +1021,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # Decisions mined from this source's documents that the cascade retired, deleted for
+    # good or kept after their document was removed.
+    cascade: CascadeCounts = Field(default_factory=CascadeCounts)
+    # Decisions mined from this source's live documents: those a removal would retire or
+    # delete, and those a person stands behind that would stay. Approximate: a row a
+    # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
+    decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

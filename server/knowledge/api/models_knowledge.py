@@ -54,6 +54,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.deleted_reasons import DeletedReason
 from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
@@ -1497,6 +1498,12 @@ class KnowledgeListInput(BaseModel):
     # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
     hidden_not_checked: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
+    # List deleted documents still inside the 89-day restore window, newest deletion first
+    # (`deleted_at`), with why and by whom they were deleted and the decisions a restore
+    # brings back. Documents deleted for good for privacy are not listed. Combines with
+    # `uri_prefix`, `limit`, `cursor` and `fields` only (filter_combination); default false.
+    deleted_only: bool = False
+
 
 class _KnowledgeListEntry(ProjectedRow):
     # Where the document is: `namespace`, or one of `namespaces` (`@me` as the personal
@@ -1570,6 +1577,34 @@ class _KnowledgeListEntry(ProjectedRow):
     # only.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
+
+    # Deleted documents (`deleted_only`)
+
+    # When it was deleted (UTC); null unless `deleted_only`.
+    deleted_at: datetime | None = None
+    # Why it was deleted: `person` (a person's knowledge.delete or bulk delete), `moved`
+    # (knowledge.move took it to another namespace), `excluded` (its source's exclusion
+    # list names it: a restored copy is retired again, so let it back in instead),
+    # `source_retired` (its source is no longer active here), `store_retired` (its source
+    # no longer lists it), `copy_expired` (its source's copies expired or lost access);
+    # "" when nothing recorded says.
+    deleted_reason: DeletedReason = ""
+    # The source the reason names, for `excluded`, `source_retired`, `store_retired` and
+    # `copy_expired`; "" otherwise.
+    deleted_source: str = ""
+    # The person who deleted it (or moved it, excluded it, or removed its source), from
+    # the delete's audit row, for namespace writers; '' for other callers, for a sync's
+    # own delete and when no row names it.
+    deleted_by: str = ""
+    # Decisions the cascade retired for it (any age), in namespaces the caller may read.
+    decisions_retired: int = 0
+    # Of those, the ones a restore now brings back (retired less than 14 days ago, or not
+    # retired yet); `decisions_restorable_until` is when the first of them stops being so.
+    decisions_restorable: int = 0
+    decisions_restorable_until: datetime | None = None
+    # The memory ids of the decisions `decisions_restorable` counts, at most 50, so a
+    # decision's Recently deleted row can offer to restore its document instead.
+    decisions_restorable_ids: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1706,6 +1741,15 @@ class KnowledgeRestoreInput(BaseModel):
     if_revision: int | None = None
 
 
+class DecisionsNotRestored(BaseModel):
+    """The retired decisions a document restore did not bring back, by why."""
+
+    # A newer row or another writer's took the key, or a person deleted it since.
+    replaced: int = 0
+    # Retired more than 14 days ago.
+    expired: int = 0
+
+
 class KnowledgeRestoreOutput(BaseModel):
     # True when the document and its chunks were made live again.
     restored: bool
@@ -1733,6 +1777,13 @@ class KnowledgeRestoreOutput(BaseModel):
     # The stored original: `kept` (downloadable again), `gone` (the sweep had removed
     # it, so the restored document has none) or `none` (it never had one).
     original: Literal["kept", "gone", "none"] = "none"
+    # Decisions mined from this document that the cascade had retired and this call
+    # restored (at most 200; the lineage worker restores the rest within 15 minutes).
+    # Counts only decisions in namespaces the caller may read.
+    decisions_restored: int = 0
+    # Retired decisions not restored: `replaced` (a newer row or another writer's took the
+    # key, or a person deleted it since) and `expired` (retired more than 14 days ago).
+    decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):

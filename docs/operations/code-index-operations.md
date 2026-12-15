@@ -1770,7 +1770,9 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 One run of this step after the newest build that owes it covers every earlier one. No
 answer shows whether it ran; when unsure, run it again, which is harmless. A build that
 resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
-earlier include edges.
+earlier include edges. A build that reads Java annotation routes owes this step: until
+then a Java file indexed before the build holds no route, and `cross_repo.keys` is 0 on
+its handlers.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

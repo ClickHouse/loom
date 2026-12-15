@@ -32,6 +32,7 @@
  * Authorization header.
  */
 
+import { checkBaseUrl } from "./address.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -219,16 +220,6 @@ export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-/** Whether fetch can send to `url`: http(s), with no credentials in it. */
-function isSendable(url: string): boolean {
-  try {
-    const u = new URL(url);
-    return /^https?:$/.test(u.protocol) && !u.username && !u.password;
-  } catch {
-    return false;
-  }
-}
-
 export class Transport {
   readonly baseUrl: string;
   readonly sessionProtection: SessionProtection | undefined;
@@ -258,13 +249,8 @@ export class Transport {
   constructor(opts: TransportOptions) {
     this.sessionProtection = opts.sessionProtection;
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
-    // A URL fetch cannot send fails before it leaves, which would read as a lost call.
-    if (!isSendable(this.baseUrl))
-      throw classed(
-        new LoomError("Transport: baseUrl must be an http(s) URL with no credentials in it"),
-        "input",
-        false,
-      );
+    // Every message, log line and string form of this transport names `baseUrl` as it is.
+    checkBaseUrl(this.baseUrl);
     // A blank or whitespace key is no key: an exported-but-empty LOOM_API_KEY
     // must not send `Bearer ` and turn a clear 401 into a puzzle.
     this.#apiKey = opts.apiKey?.trim() || undefined;

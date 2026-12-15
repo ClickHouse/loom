@@ -62,6 +62,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app.request_scope import request_narrowed
+from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
@@ -92,6 +93,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
+    SourceDecisions,
 )
 from server.knowledge.app import (
     copy_bounds,
@@ -129,6 +131,8 @@ from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.knowledge.store.source_retirements import REMOVED
+from server.memory.app import decision_lineage
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
@@ -1082,7 +1086,22 @@ async def handle_knowledge_source_inspect(
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = _permission_evidence(plan, src)
+        await _fill_decisions(src, output)
         return output
+
+
+async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
+    """The decisions mined from the source's documents: what the cascade did after a
+    removal (`cascade`) and what a removal would do now (`decisions`). A failed read leaves
+    the zero counts."""
+    try:
+        done = await decision_lineage.cascade_by_source(src.org, src.namespace, src.name)
+        live = await decision_lineage.source_decisions(src.org, src.namespace, src.name)
+    except Exception as e:  # noqa: BLE001 — the counts must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "decision_counts_unread", e)
+        return
+    output.cascade = CascadeCounts(retired=done.retired, deleted=done.deleted, kept=done.kept)
+    output.decisions = SourceDecisions(unfrozen=live.unfrozen, frozen=live.frozen)
 
 
 async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:

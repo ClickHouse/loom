@@ -7568,12 +7568,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
+        "decisions_of": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",
         "section_budget_bytes": "",
     },
     "knowledge.list": {
+        "deleted_only": "",
         "delimiter": "",
         "exclude_replaced": "",
         "has_open_draft": "",
@@ -17426,6 +17428,7 @@ class KnowledgeInspectInput(TypedDict, total=False):
     document_budget_bytes: NotRequired[int]
     section_budget_bytes: NotRequired[int]
     check_texts: NotRequired[list["CheckTextIn"]]
+    decisions_of: NotRequired[list[str]]
 
 
 class CheckTextIn(TypedDict, total=False):
@@ -17448,6 +17451,7 @@ class KnowledgeInspectBody(TypedDict, total=False):
     document_budget_bytes: NotRequired[int]
     section_budget_bytes: NotRequired[int]
     check_texts: NotRequired[list["CheckTextIn"]]
+    decisions_of: NotRequired[list[str]]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -17470,6 +17474,8 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     anchors: NotRequired["AnchorTotals"]
     repositories: NotRequired[list["RepoAnchorTotals"]]
     check_results: NotRequired[list["CheckTextResult"]]
+    removal_effects: NotRequired[list["RemovalEffect"]]
+    cascade: NotRequired[Optional["CascadeCounts"]]
     skipped: NotRequired[list[str]]
 
 
@@ -17951,6 +17957,22 @@ class CheckTextLink(TypedDict, total=False):
     target_path: NotRequired[str]
 
 
+class RemovalEffect(TypedDict, total=False):
+    "What removing one document would do to the decisions mined from it."
+
+    source_uri: Required[str]
+    decisions_unfrozen: Required[int]
+    decisions_frozen: Required[int]
+
+
+class CascadeCounts(TypedDict, total=False):
+    "Decisions of the namespace the cascade handled after their documents were removed."
+
+    retired: NotRequired[int]
+    deleted: NotRequired[int]
+    kept: NotRequired[int]
+
+
 class KnowledgeLegalHoldGetInput(TypedDict, total=False):
     "One legal hold, released ones too, and with `documents` a page of the documents it"
 
@@ -18194,6 +18216,7 @@ class KnowledgeListInput(TypedDict, total=False):
     mine: NotRequired[bool]
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
+    deleted_only: NotRequired[bool]
 
 
 class KnowledgeListBody(TypedDict, total=False):
@@ -18224,6 +18247,7 @@ class KnowledgeListBody(TypedDict, total=False):
     mine: NotRequired[bool]
     holds_hidden_text: NotRequired[bool]
     hidden_not_checked: NotRequired[bool]
+    deleted_only: NotRequired[bool]
 
 
 class KnowledgeListOutput(TypedDict, total=False):
@@ -18270,6 +18294,18 @@ class KnowledgeListEntry(TypedDict, total=False):
     replaced_by: NotRequired[Optional["ReplacedByOut"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
+    deleted_at: NotRequired[Optional[str]]
+    deleted_reason: NotRequired[
+        Literal[
+            "", "person", "moved", "excluded", "source_retired", "store_retired", "copy_expired"
+        ]
+    ]
+    deleted_source: NotRequired[str]
+    deleted_by: NotRequired[str]
+    decisions_retired: NotRequired[int]
+    decisions_restorable: NotRequired[int]
+    decisions_restorable_until: NotRequired[Optional[str]]
+    decisions_restorable_ids: NotRequired[list[str]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -18923,6 +18959,15 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     chunks_restored: NotRequired[int]
     original: NotRequired[Literal["kept", "gone", "none"]]
+    decisions_restored: NotRequired[int]
+    decisions_not_restored: NotRequired["DecisionsNotRestored"]
+
+
+class DecisionsNotRestored(TypedDict, total=False):
+    "The retired decisions a document restore did not bring back, by why."
+
+    replaced: NotRequired[int]
+    expired: NotRequired[int]
 
 
 class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
@@ -19583,6 +19628,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    cascade: NotRequired["CascadeCounts"]
+    decisions: NotRequired["SourceDecisions"]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -19668,6 +19715,13 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     source_uri: Required[str]
     document_id: NotRequired[str]
     title: NotRequired[str]
+
+
+class SourceDecisions(TypedDict, total=False):
+    "Decisions mined from a source's live documents, by what a removal would do."
+
+    unfrozen: NotRequired[int]
+    frozen: NotRequired[int]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -24982,6 +25036,7 @@ class MemoryListEntry(TypedDict, total=False):
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
     memory_key: Required[str]
+    memory_id: NotRequired[str]
     memory_type: Required[str]
     confidence: Required[float]
     version: Required[int]

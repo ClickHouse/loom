@@ -2920,6 +2920,18 @@
           "type": "string",
           "description": "When set, a dashboard page load redirects (302) here instead of serving the SPA (Loom behind an aggregator). Deployment-specific; never hardcode."
         },
+        "decision_cascade_behind_interval_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds decision_cascade waits, instead of its 300, after a pass that left work it can do at once: a namespace's candidate page cut at 2,000 rows, or the pass stopped at 80% of its deadline. A pass whose only leftovers are purges waiting on a mutation waits 300."
+        },
+        "decision_cascade_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Runs the cascade of decision_cascade: decisions mined from a document that left every read are retired (a restorable removal), deleted (a privacy removal) or kept (a person stood behind them). False stops it in an incident: no row is retired, deleted or kept while off, edges stay as they are, and the next pass after it is turned on resumes."
+        },
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",

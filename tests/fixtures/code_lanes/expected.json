@@ -648,6 +648,39 @@
     "table": 1
    }
   },
+  "java/src/main/java/com/acme/web/BookController.java": {
+   "facets": {
+    "http_route": 2
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
+  "java/src/main/java/com/acme/web/OrderResource.java": {
+   "facets": {
+    "http_route": 2
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 3
+   }
+  },
+  "java/src/main/java/com/acme/web/UserController.java": {
+   "facets": {
+    "http_route": 6
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
   "js/constructs/src/cjs.js": {
    "facets": {},
    "includes": [],

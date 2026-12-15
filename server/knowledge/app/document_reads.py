@@ -362,6 +362,10 @@ async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutpu
             reason="filter_combination",
             fields=list(fault),
         )
+    if input.deleted_only:
+        from server.knowledge.app import deleted_documents  # it imports this module
+
+        return await deleted_documents.list_deleted(input)
     if input.delimiter is not None:
         from server.knowledge.app import list_directory
 
@@ -632,8 +636,14 @@ def list_entries(
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
-    # The caller's field whitelist, resolved once.
-    keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
+    return projected(rows, input.fields)
+
+
+def projected(
+    rows: list[_KnowledgeListEntry], fields: list[str] | None
+) -> list[_KnowledgeListEntry]:
+    """`rows`, each kept to the caller's `fields` and the fields that ride when set."""
+    keep = _resolve_projection(_KnowledgeListEntry, fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
             e._projection = keep | {

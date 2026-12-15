@@ -43,7 +43,7 @@ export function runIdFor(sessionId, client = hookClient()) {
 // fresh one when the derived id is not ours to open). The run hook keeps the
 // answer in the session's `run` state file, next to `begun`, and every hook
 // reads it before deriving.
-const RUN_ID_RE = /^[\w.:-]{1,128}$/;
+export const RUN_ID_RE = /^[\w.:-]{1,128}$/;
 
 /** A full commit id (SHA-1 or SHA-256), the one form of a server-sent commit
  *  passed to git: any other text could read as an option. */

@@ -5,9 +5,9 @@
  */
 
 import { inspect } from "node:util";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoomClient, readEnv } from "./client.js";
-import { RateLimited } from "./errors.js";
+import { LoomError, RateLimited } from "./errors.js";
 import { DEFAULT_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";
 import { runtimeIdent } from "./runtime.js";
 import { Transport } from "./transport.js";
@@ -29,6 +29,10 @@ function fakeFetch(script: Scripted[]) {
 
 const KEY = "sk-loom-very-secret-1234";
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe("credential hygiene", () => {
   it("never shows the key through JSON.stringify, inspect or own properties", () => {
     const f = fakeFetch([]);
@@ -48,6 +52,24 @@ describe("credential hygiene", () => {
     expect(t.hasCredential).toBe(true);
     expect(t.apiKeyHint).toBe("…1234");
     expect(JSON.stringify(t)).toContain("…1234");
+  });
+
+  it.each([
+    ["no key", ""],
+    ["a bot's LOOM_CLIENT_ID", "bot-1"],
+  ])("refuses a baseUrl the runtime cannot read, with %s, in an error that holds no part of it", (_, clientId) => {
+    vi.stubEnv("LOOM_API_KEY", "");
+    vi.stubEnv("LOOM_CLIENT_ID", clientId);
+    let err: unknown;
+    try {
+      new LoomClient({ baseUrl: "https://ci:made/up@loom.example" });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(LoomError);
+    expect([(err as LoomError).category, (err as LoomError).retryable]).toEqual(["input", false]);
+    const shown = inspect(err, { depth: 5, showHidden: true });
+    for (const part of ["ci:made", "made/up", "up@loom", "loom.example"]) expect(shown).not.toContain(part);
   });
 
   it("still sends the bearer on the wire, and a blank key sends none", async () => {

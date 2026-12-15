@@ -201,6 +201,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
     return _MemoryListEntry(
         **marker
         | {
+            "memory_id": str(row.memory_id),
             "confidence": row.confidence,
             "updated_at": row.updated_at or row.created_at,
             "expires_at": row.expires_at,
