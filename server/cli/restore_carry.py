@@ -56,7 +56,7 @@ END = "end"
 WOULD = "would issue"
 ISSUED = "issued"
 # A session erasure whose last census is before the point (`_erasure`).
-_UNRUN = "no step: the copy is later than its last census, which found the session empty"
+_UNRUN = "no step: its last census found the session empty before the point"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # The apply's exit code when nothing failed and it names an erasure it does not carry, or
 # the point is older than the session erasures the record holds.
@@ -1809,11 +1809,13 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     copied before it reached the ledger may lack a later step's deletes. A session saga's
     run skips none: it fences no write, so the turns written after a step ran are in the
     copy, and its last run deleted them. The copy's ledger row then reads completed, with
-    a census of the copy. A copy later than that run's census, which found the session
-    empty, holds its deletes and the turns written since, which it kept: no step runs,
-    and its receipt and completed row are written (`saga.complete_session_carried`)."""
+    a census of the copy. A copy whose backup started after that run's census, which found
+    the session empty, holds its deletes and the turns written since, which it kept: no
+    step runs, and its receipt and completed row are written
+    (`saga.complete_session_carried`)."""
     from server.erasure.app.saga import audit_namespace, complete_session_carried
     from server.erasure.store.ledger import trusted_row
+    from server.storage.retention_state import CLOCK_MARGIN_S
 
     org, erasure_id = str(e["org"]), str(e["id"])
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
@@ -1824,10 +1826,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
-    # Before `since`, as `_steps` judges a completion: a census in the bound before the
-    # point runs the saga again.
+    # The census saw the deletes land, so no write bound applies, only the clocks': its
+    # time is the server's, the point the backup's. One within that before the point runs
+    # the saga again, which deletes a turn written since that the backup holds.
     verified = datetime.fromisoformat(e["verified_at"]) if e.get("verified_at") else None
-    if verified is not None and verified >= run.since:
+    if verified is not None and verified >= run.point - timedelta(seconds=CLOCK_MARGIN_S):
         verified = None
     if not run.apply:
         if verified is not None:

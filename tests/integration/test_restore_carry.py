@@ -168,6 +168,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 ) -> None:
     from server.cli import restore_carry
     from server.core import instances
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.store import ledger as erasure_ledger
     from server.knowledge.store import connected_accounts
     from server.memory.app import handlers
     from server.memory.domain.provenance import cli_actor, pipeline_actor
@@ -255,11 +258,27 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     receipt()
     # Another session's saga, whose census found the session empty before the point and
-    # whose receipt lands after it: the backup holds its deletes and the turn written
-    # since, which it kept.
+    # whose receipt lands after it: the backup holds its deletes, the turn written since,
+    # which it kept, and its checkpoint of every step, which the recovery worker resumes.
     kept_session = str(uuid.uuid4())
     kept_scope = json.dumps({"namespace": o.ns, "session_id": "s-kept"}, sort_keys=True)
-    verified = datetime.now(UTC) - timedelta(seconds=1)
+    kept_input = saga.input_from_ledger_row(
+        {"org": o.org, "scope_type": "session", "scope_value": kept_scope}
+        | {"requester": "drill", "urgency": "normal"}
+    )
+    kept_row = saga.request_row_template(
+        erasure_id=kept_session,
+        input=kept_input,
+        actor="drill",
+        requested_at=datetime.now(UTC).replace(tzinfo=None),
+        attempts=1,
+    )
+    every = sorted([name for name, _ in SESSION_STEPS] + ["verify.residue"])
+    await saga.checkpoint(
+        row=kept_row, status="in_progress", steps_completed=every, current_step=len(every)
+    )
+    # More than the clocks' skew before the point.
+    verified = datetime.now(UTC) - timedelta(seconds=6)
     kept_completion = completion | {"erasure_id": kept_session, "scope_value": kept_scope}
     kept_completion |= {"verified_at": verified.isoformat()}
     turn = [o.org, o.ns, "a", "s-kept", "m-kept", "user", "a turn after the census"]
@@ -309,6 +328,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # after the 6 days it keeps a session saga's for a reader: the audit rows of its
     # completions, as its saga writes them, are what the store holds of it.
     receipt()
+    # So is the other's, its receipt landing after the pause.
+    by_id = {"o": o.org, "id": kept_session}
+    ch_client.command(
+        "DELETE FROM loom.erasure_requests WHERE org = {o:String} AND id = {id:UUID}",
+        parameters=by_id,
+    )
     receipt(kept_completion)
 
     # The store's refusal rows and the pattern as written, to read back from the copy.
@@ -355,6 +380,15 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
         if rows.result_rows:
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+    # The recovery worker would resume the checkpoint the backup holds.
+    stuck = {"stale_threshold_seconds": 0, "max_attempts": 1000, "batch_size": 100_000}
+
+    async def resumable() -> set[str]:
+        return {
+            str(r["id"]) for r in await erasure_ledger.list_stuck_in_progress(**stuck, ch=store)
+        }
+
+    assert kept_session in await resumable()
     assert await o.served("u2", "k1") and await o.served("u1", "k2")
     assert await o.served("u2", "k5") and await o.served("u2", "k6")
     unscrubbed = (
@@ -505,6 +539,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         "AND thread_id = 's-kept' AND msg_id = 'm-kept'"
     )
     assert _count(ch_client, kept_turn, o.org) == 1
+    assert kept_session not in await resumable()
     kept_status = await o.call("erasure.status", {"erasure_id": kept_session})
     assert kept_status["status"] == "completed" and kept_status["residue_count"] == 0
     # The ledger's `DateTime` keeps the census's second.

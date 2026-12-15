@@ -741,8 +741,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   steps done before the point. A session's saga runs every step again: it fences no
   write, so the copy holds the turns written after a step ran, which its last run
   deleted. One whose last run's census, the file's `verified_at`, found the session empty
-  more than twice the write limit before `--point` runs no step: the copy holds that
-  run's deletes and the turns written to the session since, which the run kept. The apply
+  more than 5 seconds, the bound on two clocks' skew, before `--point` runs no step: the
+  copy holds that run's deletes and the turns written to the session since, which the
+  run kept. One within those 5 seconds, or while the backup ran from an earlier start,
+  runs every step again, which deletes a turn written since that the copy holds. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. A checkpoint after the backup's end says the store is not

@@ -2314,10 +2314,12 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     and its receipt: the copy holds the deletes, the turns written to the session since,
     which the saga kept, and its unfinished checkpoint. No step runs, and the receipt and
     completed row are written, so the recovery worker resumes no checkpoint, whose census
-    would count those turns and reopen the steps. A census within the write bound before
-    the point runs the saga again, as an erasure completed then does."""
+    would count those turns and reopen the steps. The census saw its deletes land: the
+    write bound does not apply, and one within the clocks' skew of the point runs the
+    saga again."""
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.storage.retention_state import CLOCK_MARGIN_S
 
     ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}
     copy = _Copy(
@@ -2330,7 +2332,9 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
         unrun.append(args)
 
     monkeypatch.setattr(saga, "complete_session_carried", complete)
-    entry = _erasure(AFTER) | _SESSION | {"verified_at": _iso(BEFORE)}
+    census = POINT - timedelta(seconds=10)
+    assert census > POINT - restore_carry.margin()
+    entry = _erasure(AFTER) | _SESSION | {"verified_at": _iso(census)}
     path = _record(tmp_path, entry)
     assert _run(path, apply=False, ch=copy.ch) == 0
     line = f"{entry['id']} (o session) at {_iso(AFTER)}: would issue, {restore_carry._UNRUN}\n"
@@ -2340,12 +2344,12 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     assert copy.issued == []
     ((input_obj, row, erasure_id, verified),) = unrun
     assert erasure_id == entry["id"] and input_obj.scope_type == "session"
-    assert verified == BEFORE.replace(tzinfo=None)
+    assert verified == census.replace(tzinfo=None)
     assert row["actor"].startswith(f"{restore_carry.ACTOR}/")
     assert row["requested_at"] >= NOW.replace(tzinfo=None)
     assert [op for op, _ in copy.audits] == ["erasure.request"]
-    bound = POINT - restore_carry.margin() + timedelta(seconds=1)
-    late = _erasure(AFTER) | _SESSION | {"verified_at": _iso(bound)}
+    skewed = POINT - timedelta(seconds=CLOCK_MARGIN_S - 1)
+    late = _erasure(AFTER) | _SESSION | {"verified_at": _iso(skewed)}
     assert _run(_record(tmp_path, late), apply=True, ch=copy.ch) == 0
     assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
 
