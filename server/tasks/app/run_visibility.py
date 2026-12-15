@@ -45,7 +45,7 @@ type Pair = tuple[str, str]
 
 # Grant checks in flight at once, as `code_reach` bounds its own: a presence read can
 # name a namespace for each person of a large org.
-_CHECKS_AT_ONCE = 32
+_CHECKS_AT_ONCE = 32  # not a setting: a bound on one request's grant checks at once
 
 
 @dataclass(frozen=True, slots=True)
