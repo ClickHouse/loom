@@ -391,3 +391,17 @@ def test_a_reindex_keeps_an_old_rows_full_token_and_its_attestation(
     row = ch.inserted[0][1][0]
     assert row["content_sha256"] == src["content_sha256"]
     assert row["verified"] == 1
+
+
+def test_a_reindex_repairs_a_row_with_the_column_default_hash(
+    monkeypatch: Any,
+) -> None:
+    """ClickHouse stores the column default '0' for a row written without a hash; the
+    reindexed mirror falls back to the full token of the served value, as for an empty
+    stored token, and does not attest the row."""
+    source = _memory_mirror_row() | {"content_sha256": "0", "verified": 1}
+    ch = _CH([source])
+    assert _run(monkeypatch, ch).processed == 1
+    row = ch.inserted[0][1][0]
+    assert row["content_sha256"] == sha256_value(source["content_excerpt"])
+    assert row["verified"] == 0

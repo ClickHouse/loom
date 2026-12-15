@@ -497,22 +497,26 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     embedding_rows = []
     for r, (excerpt, _t, _k), (vec, key_vec) in embedded:
         from server.core.hashing import hash_text, served_row_value, sha256_value
-        from server.memory.domain.trust import canonical_content_sha256
+        from server.memory.domain.trust import canonical_content_sha256, hash_is_set
 
         # The mirror copies the memory row's stored token, as memory.set's mirror
         # does; a row without one keeps the full token of its served value, what the
-        # previous build recorded. A verified row's stored token is its own: the full
-        # token of a row written before the projection switch, the canonical one of a
-        # newer row, and the attestation rides either.
+        # previous build recorded. ClickHouse's column default is a FixedString "0",
+        # so an unset token is '' or "0", both counted unset by hash_is_set. A
+        # verified row's stored token is its own: the full token of a row written
+        # before the projection switch, the canonical one of a newer row, and the
+        # attestation rides either.
         served = served_row_value({"value": r["content_excerpt"]})
         full_hash = sha256_value(served)
         stored_sha = hash_text(r.get("content_sha256"))
+        has_stored = hash_is_set(stored_sha)
         embedding_rows.append(
             memory_repo.build_embedding_row(
                 **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
-                content_sha256=stored_sha or full_hash,
+                content_sha256=stored_sha if has_stored else full_hash,
                 verified=int(
                     bool(r.get("verified"))
+                    and has_stored
                     and stored_sha in (full_hash, canonical_content_sha256(served))
                 ),
                 content_excerpt=excerpt,
