@@ -45,6 +45,8 @@ def watermark_key_for(producer: str) -> str:
         return "scip_commit_ts"
     if low in ("go", "scip-go") or low.startswith("scip-go"):
         return "scip_commit_go"
+    if low in ("jvm", "scip-jvm") or low.startswith(("scip-jvm", "scip-java")):
+        return "scip_commit_jvm"
     return "scip_commit"
 
 
@@ -129,7 +131,19 @@ async def _run(result: CodeScipApplyResult) -> None:
             # gauge and delta worker read it); python batches advance
             # "scip_commit_py".
             producer = str(batch.get("producer") or "")
-            await repo.set_state(org, ns, watermark_key_for(producer), commit, detail=batch_id)
+            # The watermark's time is when the build that produced the delta
+            # STARTED, not when it applied: a fast-tier file written while the
+            # build runs reads as stale, not current, when the freshness check
+            # compares it against the watermark. Older deltas carry no
+            # indexed_at; the watermark keeps the apply time for them.
+            at = None
+            if getattr(delta, "indexed_at", 0):
+                from datetime import UTC, datetime
+
+                at = datetime.fromtimestamp(delta.indexed_at, tz=UTC).replace(tzinfo=None)
+            await repo.set_state(
+                org, ns, watermark_key_for(producer), commit, detail=batch_id, at=at
+            )
             result.batches_applied += 1
             result.files += stats.files
             result.symbols_new += stats.symbols_new

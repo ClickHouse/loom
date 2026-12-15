@@ -607,16 +607,16 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
         wrote the file's row after the compiler tier last ran (the `.py` watermark,
-        `scip_commit_py`, for a Python file when there is one, `scip_commit`
-        otherwise), deleted the file, or holds no row for it, or the compiler tier's
-        last delta for it skipped its document (a `SCIP_STALE_PREFIX` row). The fast tier
-        writes a file row when the file's bytes change, so a row newer than the
-        watermark is content the compiler tier has not seen; a deleted or unknown file
-        is a tree the compiler tier's rows no longer describe; a skipped document left
-        the rows of its earlier state, until this build applies the file again
-        (`_marks_in_force`). Both lists travel in statements that each fit one
-        HTTP form field, `paths` and its four marks a path cut together
-        (`_stale_read_groups`)."""
+        `scip_commit_py`, for a Python file when there is one, `scip_commit_jvm` for
+        `.java` / `.scala` when there is one, `scip_commit` otherwise), deleted the
+        file, or holds no row for it, or the compiler tier's last delta for it skipped
+        its document (a `SCIP_STALE_PREFIX` row). The fast tier writes a file row when
+        the file's bytes change, so a row newer than the watermark is content the
+        compiler tier has not seen; a deleted or unknown file is a tree the compiler
+        tier's rows no longer describe; a skipped document left the rows of its earlier
+        state, until this build applies the file again (`_marks_in_force`). Both lists
+        travel in statements that each fit one HTTP form field, `paths` and its four
+        marks a path cut together (`_stale_read_groups`)."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))
@@ -632,12 +632,17 @@ class SymbolsMixin(CodeRepoBase):
                      WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
                     (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
                      FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py,
+                    (SELECT maxIf(updated_at, state_key = 'scip_commit_jvm')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_jvm
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py, t_scip)
+                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py,
+                         if((endsWith(path, '.java') OR endsWith(path, '.scala'))
+                            AND t_jvm > toDateTime(0), t_jvm, t_scip))
                   AND path NOT IN ("""
                 + _marks_in_force("state_key IN {marks:Array(String)}")
                 + """)
