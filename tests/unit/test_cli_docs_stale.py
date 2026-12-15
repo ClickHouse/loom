@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from loom import _checkout, cli
 from loom._checkout import CheckoutCopies, cited_name
@@ -24,10 +25,12 @@ from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_marks import gone_names, section_ordinal
 
+from server.code.app.repos import repo_slug
 from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import (
     BASE_URL,
+    NoRepository,
     ScriptedServer,
     Wire,
     checkout,
@@ -581,6 +584,46 @@ def test_the_checkouts_repository_is_asked_for_without_its_origins_user_info(
     assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
     assert [b["repo"] for b in server.sent("knowledge.list")] == ["widgets"]
     assert not holds_user_info(server, out, err)
+
+
+class ByOwnerName(NoRepository):
+    """A server that indexes one repository, whose remote has a path of one part and so
+    no repository id: `code.repos` lists its trunk row for a `repo` the server reduces to
+    the repository's owner/name, `git.example/api`, and for no other. Any other op answers
+    as `NoRepository` does."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        named = repo_slug(body.get("repo") or "") == "git.example/api"
+        if request.url.path != "/v1/code.repos" or not named:
+            return super().__call__(request)
+        self.bodies.setdefault("code.repos", []).append(body)
+        row = {
+            **trunk_row("viewer"),
+            "namespace": "api",
+            "primary_namespace": "api",
+            "repo": "git.example/api",
+            "repo_key": "git.example/api",
+            "documents": {"enabled": True, "paths": ["**/*.md"], "repo_id": ""},
+        }
+        return httpx.Response(200, json={"repos": [row]})
+
+
+def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `loom docs stale` in a checkout whose origin is an `ssh://` URL with a
+    login and a path of one part sends another request, or ends with another exit code or
+    text, than in a checkout whose origin is that URL without the login."""
+    bare = "ssh://git.example/api.git"
+    runs = []
+    for name, origin in (("login", "ssh://git@git.example/api.git"), ("bare", bare)):
+        checkout(tmp_path / name, origin, {"a": "1"})
+        monkeypatch.chdir(tmp_path / name)
+        server = wired(ByOwnerName())
+        runs.append((docs(capsys, "stale"), server.bodies))
+    assert runs[0] == runs[1]
+    assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
 
 
 def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

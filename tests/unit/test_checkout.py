@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from loom import _checkout
 
+from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import repo_tag
 from tests.unit.git_repo import git
 
@@ -45,7 +46,8 @@ def _origin(tmp_path: Path, url: str) -> Path:
 
 NAMED = "https://git.example/acme/api.git"
 # An origin as git prints it, what `origin_repo` returns for it, and whether the server
-# derives one repository id from both: a URL with one `@` and no helper prefix.
+# derives one repository id from both: a URL with one `@` and no helper prefix. Each path
+# has two parts, so the server reduces both to one owner/name.
 WITH_USER_INFO = [
     ("https://ci:made-up@git.example/acme/api.git", NAMED, True),
     ("https://made-up@git.example/acme/api.git", NAMED, True),
@@ -56,6 +58,7 @@ WITH_USER_INFO = [
         True,
     ),
     ("ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git", True),
+    ("a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api", False),
     (
         "helper::https://ci:made-up@git.example/acme/api",
         "helper::https://git.example/acme/api",
@@ -63,7 +66,15 @@ WITH_USER_INFO = [
     ),
 ]
 HELPER = WITH_USER_INFO[-1][0]
-FORMS = ["user-and-password", "user", "at-in-user", "case-and-port", "ssh-login", "helper-prefix"]
+FORMS = [
+    "user-and-password",
+    "user",
+    "at-in-user",
+    "case-and-port",
+    "ssh-login",
+    "two-helper-prefixes",
+    "helper-prefix",
+]
 
 
 @pytest.mark.parametrize(("url", "returned", "same_id"), WITH_USER_INFO, ids=FORMS)
@@ -71,24 +82,42 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
     tmp_path: Path, url: str, returned: str, same_id: bool
 ) -> None:
     """Fails when the origin read holds the user info of a URL with a scheme (its
-    authority up to the last `@`, after a remote-helper prefix too), when anything else
-    of the URL differs from what git prints, or when the server would derive another
-    repository id from the value returned."""
+    authority up to the last `@`, after any remote-helper prefixes too), when anything
+    else of the URL differs from what git prints, or when the server would reduce the
+    value returned to another owner/name, which `code.repos` matches, or derive another
+    repository id from it."""
     assert _checkout.origin_repo(str(_origin(tmp_path, url))) == returned
+    assert repo_slug(returned) == repo_slug(url) == "acme/api"
     if same_id:
         assert repo_tag(returned) == repo_tag(url)
 
 
+def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:
+    """Fails when the origin read of a URL whose path has one part holds its login, or
+    when the owner/name the server reduces the value returned to is not the host and the
+    name. The server reduces the URL as git prints it to the login with the host, so a
+    path of one part is where the owner/name of the two differs."""
+    url = "ssh://git@git.example/api.git"
+    returned = _checkout.origin_repo(str(_origin(tmp_path, url)))
+    assert returned == "ssh://git.example/api.git"
+    assert repo_slug(returned) == "git.example/api"
+    assert repo_slug(url) == "git@git.example/api"
+
+
 def test_an_origin_with_no_scheme_or_no_user_info_is_read_as_git_prints_it(tmp_path: Path) -> None:
-    """Fails when a URL with no user info changes, when the SSH login name of
-    `user@host:path`, an `@` in a local path or a helper address that is no URL is cut, or
-    when a checkout without an origin reads one."""
+    """Fails when a URL with no user info changes, when the cut reaches an `@` after the
+    authority (in the path or the query of a URL with a scheme), when the SSH login name
+    of `user@host:path`, an `@` in a local path or a helper address that is no URL is cut,
+    or when a checkout without an origin reads one."""
     work = _origin(tmp_path, NAMED)
     for url in (
         NAMED,
+        "file:///srv/git/team@corp/api.git",
+        "https://git.example/acme/api@v2.git?x=a@b",
         "git@git.example:acme/api.git",
         "/srv/git/team@corp/api.git",
         "ext::ssh git@git.example %S /acme/api.git",
+        "helper::address@thing",
     ):
         git(work, "remote", "set-url", "origin", url)
         assert _checkout.origin_repo(str(work)) == url

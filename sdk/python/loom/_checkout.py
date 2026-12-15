@@ -26,10 +26,10 @@ LOCAL_FILE_MAX_BYTES = 1024 * 1024
 # A commit as a person or the server names one; any other text is never passed to git,
 # which would read one starting with '-' as an option.
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
-# The user info of a URL with a scheme: its authority up to the last `@`, after a
-# remote-helper prefix (`<helper>::`) too. `user@host:path` has no scheme and holds an SSH
-# login name alone.
-USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)?[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
+# The user info of a URL with a scheme: its authority up to the last `@`, after any
+# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
+# SSH login name alone.
+USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
