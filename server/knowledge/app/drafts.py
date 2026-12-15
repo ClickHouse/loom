@@ -326,6 +326,7 @@ async def _dry_run(
     no part and anchors at the tip, as a write whose effects were deferred."""
     from server.knowledge.app import anchoring  # anchoring reads these modules' callers
 
+    # not served: the planned row decides the marks and anchors, which answer by id
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
@@ -954,6 +955,7 @@ async def _claimed_reads(
     org, ns, uri = input.org, input.namespace, input.source_uri
     with sequential_reads():
         draft = await store.get(org, ns, uri, input.draft_id)
+        # not served: the prior row gives the live revision and whether the draft landed
         prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         rows = await store.of_document(org, ns, uri, since=naive_utc_now_ms() - _KEEP)
     if draft is None:  # erased since the read before the claim
@@ -1039,6 +1041,7 @@ async def _publish(
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
     it, after the audit row."""
+    # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
     )

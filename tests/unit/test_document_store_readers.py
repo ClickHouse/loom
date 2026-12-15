@@ -317,6 +317,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a docs check plans a mirror's writes over the heads they would replace, in the
+    # repository's code namespace, and answers only the texts sent
+    "knowledge.app.document_checks._parsed": "mirror",
     "knowledge.app.document_rules.judge_scope_change": "writer",
     # a write's review of the documents its `replaces` names, which `link_targets` served
     "knowledge.app.document_rules._protections": "writer",

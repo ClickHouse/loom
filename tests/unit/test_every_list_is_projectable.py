@@ -38,6 +38,10 @@ UNPROJECTED: dict[str, str] = {
     "HelpSearchInput": "at most ten short hits of the shipped docs, read whole",
     "CollectionListInput": "four short fields per collection; a page is read whole",
     "BlacklistListInput": "a short admin list; no page reads it in part",
+    "EntityHistoryInput": (
+        "several lists of short decision and join entries in one answer, read whole; "
+        "`only` narrows it to one list"
+    ),
     "KnowledgeGapsListInput": "a short admin list of at most 200 gaps; the tile reads it whole",
     "KnowledgeLegalHoldListInput": (
         "an admin list of at most 200 holds a page, which the Legal holds page and"

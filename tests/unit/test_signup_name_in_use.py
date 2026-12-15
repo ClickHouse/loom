@@ -290,6 +290,9 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
+        "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
+        "loom.document_links",  # its own predicate: a page's edges, by either namespace
+        "loom.document_link_targets",  # the same edges, ordered by their target
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -309,6 +312,8 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         # a row per repository, namespace and memory, and a watermark per repository and
         # namespace
         "loom.memory_instruction_refs": "org, repo_id",
+        # a row per run, file and symbol a run reports, kept 30 days
+        "loom.run_intents": "org, repo_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",
