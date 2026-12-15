@@ -1963,12 +1963,16 @@ async def versions_above(
 
 # The columns a copy of a row may change that a write of a new value replaces from its own
 # input or its insert, whatever the row it read held: the tags and confidence a label or
-# demotion changes, the value (a copy keeps its hash) and the retention `ch.insert` stamps.
+# demotion changes, the entities the entity worker adds (a write of new text takes its
+# own, or none), the value (a copy keeps its hash) and the retention `ch.insert` stamps.
+# A status, a redaction and the other verdicts a revision resets stay compared: the
+# write's own checks read them.
 COPY_FREE_COLUMNS = (
     "version",
     "updated_at",
     "tags",
     "confidence",
+    "entities",
     "value",
     "value_json",
     *STAMP_COLUMNS,

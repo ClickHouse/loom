@@ -2066,14 +2066,15 @@ the copy would land above the write and keep serving the value the write replace
 version above the write that keeps the `content_sha256` of the live row the write read,
 and differs from it only in the columns a write of a new value replaces from its input or
 its insert whatever it read (`COPY_FREE_COLUMNS` in `memory/store/reads.py`: version,
-`updated_at`, `tags`, `confidence`, the value, and the retention stamps `ch.insert` sets),
+`updated_at`, `tags`, `confidence`, the entity worker's `entities`, the value, and the
+retention stamps `ch.insert` sets),
 counts as a delete's tombstone, before the insert and, for one that landed after the fence
 read, right after it. The fence reads the hash of each version above with the rest; only
 when one holds the read row's hash does it read a hash of every other column of that
 version and of the read row (`copy_hashes`) and compare them. A write with
 `if_match_sha256` is moved over a copy as well: no delete removed the row its check read.
 A version that keeps the value but changed anything else, such as a pin, a lock, a
-`memory.touch` expiry or the entity worker's entities, refuses the write before its insert
+`memory.touch` expiry or a status, refuses the write before its insert
 with a retryable 503 (`ADMISSION_CONTENDED`, nothing stored), so the retry reads it; in
 `memory.bulk_set` that refuses the whole batch, and a conditional write meeting a delete
 answers 409 first. One that lands after the insert leaves the write under it. Under the

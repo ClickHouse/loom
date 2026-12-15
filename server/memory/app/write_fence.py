@@ -18,21 +18,21 @@ fence read and before the insert. Right after the insert, a row that sits under 
 tombstone (one aimed at an older version) is written again above it.
 
 A copy of the row the write replaces is passed over the same way, before the insert and
-after it. memory.apply's label and demotion and the other writes that carry a row's value
-forward draw their version when they run and check the head they copy, which a write
-still embedding has not replaced yet: the copy would land above the write and serve the
-value the write replaced. A committed version that keeps the value of the live row the
-write read, and differs from it only in the columns the write replaces from its input or
-its insert whatever it read (`reads.COPY_FREE_COLUMNS`: the tags and confidence a label or
-demotion changes, the retention stamps), counts as a delete's tombstone here, for a write
-whose newest row changes that value, conditional or not. Only when such a version is
-there are the two versions' other columns read and compared (`copy_hashes`). One that
-keeps the value but changed anything else the write would carry forward or must not
-overwrite unseen (a pin, a lock, an expiry, a status, entities) refuses the write before
-its insert with a retryable 503, which stores nothing, so the retry reads it, as under
-Postgres; one that lands after the insert leaves the write under it. A later write
-restating the value read cannot be told from a copy. A version with another value is a
-concurrent write: the later-drawn one wins.
+after it. memory.apply's label and demotion and the other writes that carry a row's
+value forward draw their version when they run and check the head they copy, which a
+write still embedding has not replaced yet: the copy would land above the write and
+serve the value the write replaced. A committed version that keeps the value of the live
+row the write read, and differs from it only in the columns the write replaces from its
+input or its insert whatever it read (`reads.COPY_FREE_COLUMNS`: the tags and confidence
+a label or demotion changes, the entity worker's entities, the retention stamps), counts
+as a delete's tombstone here, for a write whose newest row changes that value,
+conditional or not. Only when such a version is there are the two versions' other
+columns read and compared (`copy_hashes`). One that keeps the value but changed anything
+else the write would carry forward or must not overwrite unseen (a pin, a lock, an
+expiry, a status) refuses the write before its insert with a retryable 503, which stores
+nothing, so the retry reads it, as under Postgres; one that lands after the insert
+leaves the write under it. A later write restating the value read cannot be told from a
+copy. A version with another value is a concurrent write: the later-drawn one wins.
 
 On the ClickHouse authority only: under Postgres the callers skip both lifts. The commit
 locks the key's head and refuses a write whose head moved since it was read (a delete, a
@@ -54,6 +54,7 @@ from fastapi import HTTPException
 from server.core.hashing import hash_text
 from server.memory.api.models_bulk import MAX_BULK_ENTRIES
 from server.memory.store.pg_memory import ContendedBeforeCommitError
+from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ def _key(row: dict[str, Any]) -> Key:
 Hashes = dict[tuple[str, str, str, str, int], int]
 
 
-def _replaced(rows: list[dict[str, Any]], read: Mapping[str, Any] | None) -> Any:
+def _replaced(rows: list[dict[str, Any]], read: Mapping[str, MemoryRow] | None) -> MemoryRow | None:
     """The live row one key's `rows` replace (`read`, by memory key) when the newest of
     them changes its value, else None: a copy of a value the write ends on takes nothing
     from it. A row read without a hash is not compared."""
@@ -89,7 +90,12 @@ def _replaced(rows: list[dict[str, Any]], read: Mapping[str, Any] | None) -> Any
 
 
 def _kind(
-    key: Key, version: int, deleted: bool, sha: str, replaced: Any, hashes: Hashes | None
+    key: Key,
+    version: int,
+    deleted: bool,
+    sha: str,
+    replaced: MemoryRow | None,
+    hashes: Hashes | None,
 ) -> str:
     """A committed version of `key` above a write: 'delete' for a delete's tombstone,
     'copy' for a live version that differs from the row the write replaces (`_replaced`)
@@ -125,7 +131,7 @@ async def _copy_hashes(
     org: str,
     namespace: str,
     by_key: dict[Key, list[dict[str, Any]]],
-    replaced: dict[Key, Any],
+    replaced: dict[Key, MemoryRow | None],
     committed: dict[Key, list[tuple[int, bool, int, str]]],
     ch: Any,
 ) -> Hashes | None:
@@ -141,7 +147,8 @@ async def _copy_hashes(
         sha = hash_text(row.content_sha256)
         lowest = min(int(r["version"]) for r in by_key[key])
         same = [v for v, _d, _t, s in committed.get(key, []) if v > lowest and s == sha]
-        wanted += [(*key, v) for v in (*same, int(row.version))] if same else []
+        if same:
+            wanted += [(*key, v) for v in (*same, int(row.version))]
     if not wanted:
         return {}
     try:
@@ -153,8 +160,8 @@ async def _copy_hashes(
 
 
 def _by_key(
-    memory_rows: list[dict[str, Any]], read: Mapping[str, Any] | None
-) -> tuple[dict[Key, list[dict[str, Any]]], dict[Key, Any]]:
+    memory_rows: list[dict[str, Any]], read: Mapping[str, MemoryRow] | None
+) -> tuple[dict[Key, list[dict[str, Any]]], dict[Key, MemoryRow | None]]:
     """The rows of each key, and the live row each key's rows replace (`_replaced`)."""
     by_key: dict[Key, list[dict[str, Any]]] = {}
     for row in memory_rows:
@@ -205,11 +212,11 @@ async def lift_above_deletes(
     `conditional` write (its precondition read the row the delete removed) is refused
     instead (409), and a write under a version that keeps the replaced value but changed
     more than a copy may is refused with a retryable 503 (ContendedBeforeCommitError)."""
-    by_key, replaced = _by_key(memory_rows, read)
     committed = await _committed_above(org, namespace, memory_rows, ch)
     lifted: dict[tuple[str, int], int] = {}
     if not committed:
         return lifted
+    by_key, replaced = _by_key(memory_rows, read)
     hashes = await _copy_hashes(org, namespace, by_key, replaced, committed, ch)
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
@@ -253,11 +260,11 @@ async def lift_after_insert(
     (memory_key, old version) → new, for each row written again."""
     import server.memory.store as memory_repo
 
-    by_key, replaced = _by_key(memory_rows, read)
     committed = await _committed_above(org, namespace, memory_rows, ch)
     lifted: dict[tuple[str, int], int] = {}
     if not committed:
         return lifted
+    by_key, replaced = _by_key(memory_rows, read)
     hashes = await _copy_hashes(org, namespace, by_key, replaced, committed, ch)
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)

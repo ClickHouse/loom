@@ -2208,16 +2208,22 @@ async def _replacing(ch: KeptCH, head_row: dict[str, Any], *, sha: str = "") -> 
 _CONDITIONAL = pytest.mark.parametrize("sha", ["", sha256_value("Tuesdays")])
 
 
+@pytest.mark.parametrize(
+    "copy", [{}, {"entities": ["alice"]}], ids=["label", "with_the_entity_workers_entities"]
+)
 @_CONDITIONAL
 @pytest.mark.asyncio
-async def test_a_set_lands_above_a_label_of_the_row_it_replaces(ch: KeptCH, sha: str) -> None:
+async def test_a_set_lands_above_a_label_of_the_row_it_replaces(
+    ch: KeptCH, sha: str, copy: dict[str, Any]
+) -> None:
     # memory.apply labels the head while a set of a new value embeds: the label, drawn
     # after the set, keeps the value the set replaces and would hide the set's answered
     # write. The set's fence moves it above the label, a conditional set too: no delete
-    # removed the row its precondition read.
+    # removed the row its precondition read. So for the entity worker's entities, which a
+    # set of new text replaces with its own.
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row, sha=sha)
-    label = await _label(ch, w.version + 5_000_000)
+    label = await _label(ch, w.version + 5_000_000, **copy)
     await set_commit._lift_above_deletes(w, ch)
     assert label["version"] < w.version == w.memory_row["version"]
     assert w.version <= label["version"] + 1_000
@@ -2249,18 +2255,16 @@ async def test_a_set_is_written_again_above_a_label_that_landed_after_its_fence_
     assert stamps == [{"retention_days": 0}]
 
 
-# Changes in place that keep the value: a pin, a lock, a touch's expiry, the entity
-# worker's entities. A set carries each forward from the row it read, or must not
-# overwrite it unseen.
+# Changes in place that keep the value: a pin, a lock, a touch's expiry. A set carries
+# each forward from the row it read, or must not overwrite it unseen.
 _IN_PLACE = pytest.mark.parametrize(
     "change",
     [
         {"pinned": 1},
         {"lock_mode": "read_only", "lock_reason": "audited"},
         {"expires_at": datetime(2100, 1, 1)},
-        {"entities": ["alice"]},
     ],
-    ids=["pin", "lock", "expiry", "entities"],
+    ids=["pin", "lock", "expiry"],
 )
 
 

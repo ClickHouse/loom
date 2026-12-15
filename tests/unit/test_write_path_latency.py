@@ -178,14 +178,7 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
         existing=None,
         expires_at=None,
         new_sha="sha",
-        # The key columns every memory row has: the write fence keys rows by them.
-        memory_row={
-            "version": 2,
-            "agent": "a",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": "k",
-        },
+        memory_row={"version": 2},
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -264,14 +257,7 @@ async def test_under_postgres_a_write_projects_its_graph_after_its_flush(
         existing=None,
         expires_at=None,
         new_sha="sha",
-        # The key columns every memory row has: the write fence keys rows by them.
-        memory_row={
-            "version": 2,
-            "agent": "a",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": "k",
-        },
+        memory_row={"version": 2},
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -325,14 +311,7 @@ async def test_under_postgres_an_embedded_write_projects_its_graph_after_its_flu
         existing=None,
         expires_at=None,
         new_sha="sha",
-        # The key columns every memory row has: the write fence keys rows by them.
-        memory_row={
-            "version": 2,
-            "agent": "a",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": "k",
-        },
+        memory_row={"version": 2},
         memory_id="m1",
         had_existing_row=revised,
     )
