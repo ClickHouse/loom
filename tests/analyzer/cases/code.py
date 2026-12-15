@@ -312,6 +312,16 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         bot_suffixes=["[bot]"],
     )
     await repo.test_map_for(ORG, NS, ["src/a.py"])
+    # A module document's scope reads: its files, entry points, tests, and the
+    # index page's module groups
+    await repo.test_map_in_scope(ORG, NS, prefix="src/", exact="src")
+    await repo.files_in_scope(ORG, NS, prefix="src/", exact="src", limit=5001)
+    await repo.facets_in_scope(
+        ORG, NS, prefix="src/", exact="src", kinds=["entry_point", "http_route", "command"]
+    )
+    await repo.scope_groups(
+        ORG, NS, prefix="", root_group="", non_code=["", "doc"], after="", limit=501
+    )
 
 
 async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:

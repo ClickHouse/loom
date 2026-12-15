@@ -1809,6 +1809,25 @@ ranged `next` read. HTTP and MCP preserve that omission. Enclosing-body lookups 
 unavailable text, and verification cannot use an unread body as negative evidence.
 No source text is fetched from a network or fabricated to fill a gap.
 
+### Module facts
+
+A module document is drafted from facts the index already holds, each with the
+`path:line` that proves it (`server/code/app/draft_doc_facts.py`; the pure ranking and
+rendering are in `server/code/domain/draft_doc.py`). The scope is one file or every
+file under a path prefix. Four reads take a range of their table's
+`(org, namespace, path)` key: `files_in_scope` (at most 5,000 files, plus one row to
+detect a cut), `scope_groups` (a tree's module groups, leaving out a group with no
+code file), `facets_in_scope` (entry points, HTTP routes, commands) and
+`test_map_in_scope` (in `test_map_for`'s order). Public symbols, their non-test fan-in,
+callers from outside the scope and callees outside it reuse the symbol, stats and edge
+reads, with edges kept at confidence 0.8 or above. A failed callers, callees or tests
+read leaves that section marked unread and records a `code_index` degradation; the
+other sections still render.
+
+`verify_index_citations` is the index leg of `code.verify_citations` without its git
+and line-reference passes, public so a module document's citations resolve the same way
+as a verified answer's.
+
 ## Memory links written during a recheck
 
 A recheck pass follows a repository's links from its checked head to its indexed head
