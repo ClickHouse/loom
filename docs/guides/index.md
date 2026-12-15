@@ -86,6 +86,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [Best AI agent memory tools for coding agents (2026)](best-ai-agent-memory-tools.md).
+  Ten tools with the strengths and limits each one's docs describe, and when not to pick ClickHouse Loom.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).

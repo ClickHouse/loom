@@ -33,6 +33,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 ## Pages
 
 - [Memory tools compared](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory)
+- [Best AI agent memory tools for coding agents (2026)](https://loom.clickhouse.com/docs/guides/best-ai-agent-memory-tools)
 - [Mem0 alternatives](https://loom.clickhouse.com/docs/guides/mem0-alternatives)
 - [ClickHouse Loom vs claude-mem](https://loom.clickhouse.com/docs/guides/loom-vs-claude-mem)
 - [ClickHouse Loom vs Mem0](https://loom.clickhouse.com/docs/guides/loom-vs-mem0)

@@ -11,11 +11,11 @@ A coding agent can use another memory tool when Mem0's library, server or platfo
 
 ## Short answer
 
-For a team whose coding agents work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index. For one developer on one machine, claude-mem fits. For memory inside an application you ship to end users, Mem0 still fits: its README describes a library, a self-hosted server, or a managed platform for user, session and agent memory. Supermemory fits when you want the memory API its README describes. This page is ClickHouse Loom's own documentation. Every other entry is sourced from that project's own docs.
+For a team whose coding agents work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index. For one developer on one machine, Loom Lite runs ClickHouse Loom as one process with no Docker (`clickhouse-loom-lite` on PyPI), and claude-mem fits when you want automatic notes from tool activity. For memory inside an application you ship to end users, Mem0 still fits: its README describes a library, a self-hosted server, or a managed platform for user, session and agent memory. Supermemory fits when you want the memory API its README describes. This page is ClickHouse Loom's own documentation. Every other entry is sourced from that project's own docs.
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom for one developer who does not want a server, which is the worker claude-mem's README describes, or for memory inside an application you ship, which is the job Mem0's and Supermemory's READMEs describe. Do not pick it to replace `AGENTS.md` or `CLAUDE.md`.
+Do not pick ClickHouse Loom for memory inside an application you ship, which is the job Mem0's and Supermemory's READMEs describe. Do not pick it to replace `AGENTS.md` or `CLAUDE.md`. Do not pick the full server if you cannot run Docker and ClickHouse; for one person on one machine, [Loom Lite](https://github.com/ClickHouse/loom/blob/main/lite/README.md) runs as one process with no Docker.
 
 <script type="application/ld+json">
 {
@@ -27,7 +27,7 @@ Do not pick ClickHouse Loom for one developer who does not want a server, which 
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom for one developer who does not want a server, which is the worker claude-mem's README describes, or for memory inside an application you ship, which is the job Mem0's and Supermemory's READMEs describe. Do not pick it to replace AGENTS.md or CLAUDE.md."
+        "text": "Do not pick ClickHouse Loom for memory inside an application you ship, which is the job Mem0's and Supermemory's READMEs describe. Do not pick it to replace AGENTS.md or CLAUDE.md. Do not pick the full server if you cannot run Docker and ClickHouse; for one person on one machine, Loom Lite runs as one process with no Docker."
       }
     }
   ]
@@ -38,13 +38,15 @@ Do not pick ClickHouse Loom for one developer who does not want a server, which 
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).
 
-The [comparison hub](compare-coding-agent-memory.md) is the full table, including the capability matrix. [ClickHouse Loom vs Mem0](loom-vs-mem0.md) is the pair page. Mem0's own description is a memory layer for assistants and agents, with a library, a self-hosted server, a managed platform, a Claude Code plugin, a Cursor integration, a hosted MCP server and coding-assistant skills ([Mem0 README](https://github.com/mem0ai/mem0)).
+The [comparison hub](compare-coding-agent-memory.md) is the full table, including the capability matrix. [Best AI agent memory tools for coding agents](best-ai-agent-memory-tools.md) gives each tool's strengths and limits. [ClickHouse Loom vs Mem0](loom-vs-mem0.md) is the pair page. Mem0's own description is a memory layer for assistants and agents, with a library, a self-hosted server, a managed platform, a Claude Code plugin, a Cursor integration, a hosted MCP server and coding-assistant skills ([Mem0 README](https://github.com/mem0ai/mem0)).
 
 ## ClickHouse Loom
 
 ClickHouse Loom is the alternative when the memory should be linked to the code it describes. A lesson follows a refactor, is flagged when that code changes, and can appear when an agent reads or edits the code. The clients in [MCP clients](../features/integrations/mcp-clients.md) can share that memory on a server you run, with the data in ClickHouse, including on [ClickHouse Cloud](../operations/clickhouse-cloud.md). The [Cursor plugin](../features/integrations/cursor.md) has no hooks. The license is Apache-2.0.
 
 The [code index](../use-cases/code-intelligence.md) sits on the same server.
+
+Its limits: the full server needs Docker with Compose ([quickstart](../getting-started/quickstart.md#prerequisites)), the decision operations are experimental, and the benchmark figures above are ClickHouse Loom's own runs. For one person with no Docker, Loom Lite installs from PyPI: `uvx --python 3.13 clickhouse-loom-lite` ([package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md)). It binds `127.0.0.1` and serves one process ([Loom Lite](../architecture/loom-lite.md)).
 
 Sources: [repository](https://github.com/ClickHouse/loom), [memory linked to code](../use-cases/memory-linked-to-code.md), [self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md), [license](../../LICENSE).
 
@@ -56,6 +58,7 @@ Sources: [repository](https://github.com/ClickHouse/loom), [memory linked to cod
 - **Letta.** A harness for stateful agents. Letta Cloud is the default. `letta server` connects a machine to agents stored there and requires a sign-in. Local mode is `letta backend local`. The letta-code license is Apache-2.0. [letta-code](https://github.com/letta-ai/letta-code).
 - **Cognee.** An Apache-2.0 memory platform that builds a knowledge graph from documents, code and conversations, including a graph of code symbols. Local, self-hosted, or Cognee Cloud. The README says one Postgres instance can hold the memory layer, and warns that using Postgres as a graph store is a demo feature. [README](https://github.com/topoteretes/cognee).
 - **Basic Memory.** The README leads with a hosted team workspace for Claude, Codex and Cursor, and also documents a local install of Markdown files an MCP client reads and writes. The license is AGPL-3.0. [README](https://github.com/basicmachines-co/basic-memory).
+- **Hindsight.** An agent memory system focused on agents that learn from experience. A coding-agents package builds a per-repository memory bank from git history and past sessions and wires in Claude Code, Codex CLI, Cursor CLI and other CLI agents with one installer. Every server has an MCP endpoint per bank. Docker, pip, Kubernetes, embedded Python or Hindsight Cloud. The server needs an LLM provider key. MIT. Linking a memory to the code it names is not described in its docs. [README](https://github.com/hindsightai/hindsight).
 - **Glen.** Hosted memory for one organization. Plugins record coding-agent sessions, and the docs list each plugin's hooks. A hosted MCP server serves other clients. The MCP repository says the code is not open source. [Docs](https://tryglen.com/docs).
 - **codebase-memory-mcp.** A local MIT-licensed knowledge graph of code, docs and infrastructure. Its README says indexing needs no hosted service. [README](https://github.com/DeusData/codebase-memory-mcp).
 - **mcp-memory-service.** A self-hosted Apache-2.0 memory service for agent pipelines, over REST and MCP. [README](https://github.com/doobidoo/mcp-memory-service).
