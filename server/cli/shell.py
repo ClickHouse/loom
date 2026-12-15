@@ -21,6 +21,7 @@ from server.cli._client import (
     print_notes,
     refused_for_agent,
     renewed,
+    run_notes,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -650,6 +651,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
     return finish_import(target, tally, done, use_import=False)
 
 
+@run_notes()
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Import chat history into Loom's conversation record.
 

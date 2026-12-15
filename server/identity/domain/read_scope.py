@@ -539,11 +539,12 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
 # gap lists other people's questions, a knowledge report holds other people's words, a
-# correction names reports and other users' rows, and a regression suite and a schema
-# check are the namespace's record, kept by its administrators only.
+# correction names reports and other users' rows, and a regression suite, a schema
+# check and a legal hold are the namespace's record, kept by its administrators only.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
+    "knowledge.legal_hold.",
     "knowledge.query_history.",
     "knowledge.reports.",
     "knowledge.schema_checks.",

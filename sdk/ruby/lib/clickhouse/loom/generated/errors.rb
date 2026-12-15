@@ -500,6 +500,11 @@ module ClickHouse
       CODE = "HIGH_SENSITIVITY_PROMOTION_REFUSED"
     end
 
+    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed, unless a move met it under one document's claims: that document stays, and every other…
+    class HoldsUnreadable < Error
+      CODE = "HOLDS_UNREADABLE"
+    end
+
     # `HOST_REFUSED`: Server code
     class HostRefused < Error
       CODE = "HOST_REFUSED"
@@ -578,6 +583,11 @@ module ClickHouse
     # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
     class KnownAsOfInFuture < Error
       CODE = "KNOWN_AS_OF_IN_FUTURE"
+    end
+
+    # `LEGAL_HOLD`: HTTP 423. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude…
+    class LegalHold < Error
+      CODE = "LEGAL_HOLD"
     end
 
     # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), a document mirrored from a repository file (edit that file and commit), or a…
@@ -1376,6 +1386,7 @@ module ClickHouse
       "GRANT_WOULD_DOWNGRADE" => GrantWouldDowngrade,
       "HANDLER_HTTP_ERROR" => HandlerHttpError,
       "HIGH_SENSITIVITY_PROMOTION_REFUSED" => HighSensitivityPromotionRefused,
+      "HOLDS_UNREADABLE" => HoldsUnreadable,
       "HOST_REFUSED" => HostRefused,
       "IDEMPOTENT_CONFLICT" => IdempotentConflict,
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
@@ -1392,6 +1403,7 @@ module ClickHouse
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
+      "LEGAL_HOLD" => LegalHold,
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,

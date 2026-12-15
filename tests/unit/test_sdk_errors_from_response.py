@@ -169,6 +169,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,
+    "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
+    "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
     "READS_LLM_FREE": PreconditionFailed,
     "SESSION_PROTECTION_REQUIRED": PreconditionFailed,

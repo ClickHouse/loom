@@ -48,6 +48,7 @@ from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
+from tests.unit.cli_notes import NOTED, carrying, in_calls, run_notes_of
 from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
 from tests.unit.transcript_fakes import Server, http_error
 from tests.unit.transcript_source_fixtures import (
@@ -84,6 +85,9 @@ EXTRACT = ("--extract", *APPLY)
 EXTRACT_LISTED = ("--extract", *LISTED)
 TURNS = [("user", "hello"), ("assistant", "hi there")]
 UNDO = "imp_0123456789abcdef"
+# What a run ends with on standard error when one extraction answer named `source_class`
+# as not applied.
+CLASS_NOT_APPLIED = in_calls("not applied by the server: source_class", 1).strip()
 
 
 @pytest.fixture
@@ -1801,7 +1805,7 @@ def test_a_replica_that_ignores_the_last_windows_field_holds_nothing_and_exits_4
     assert len(_queued(srv)) == 1 and len(srv.rows) == 7
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     closing = _ingest_sessions.mixed_line(["q"], batch)
-    assert captured.err.strip() == closing  # no session held back
+    assert captured.err.strip() == f"{closing}\n{CLASS_NOT_APPLIED}"  # no session held back
     assert "call(s) q: " in closing and f"tag import-batch:{batch}" in closing
 
 
@@ -1827,7 +1831,9 @@ def test_a_stop_after_a_replica_ignored_the_field_names_the_call_and_exits_4(
         "stopped after 0 turn(s)",
         _ingest_sessions.queued_line(1, batch),
     ]
-    assert captured.err.strip() == _ingest_sessions.mixed_line(["q"], batch)
+    assert captured.err.strip() == (
+        f"{_ingest_sessions.mixed_line(['q'], batch)}\n{CLASS_NOT_APPLIED}"
+    )
     assert srv.rows == {}
 
     srv.logging_on, srv.conflict = True, True
@@ -1840,7 +1846,9 @@ def test_a_stop_after_a_replica_ignored_the_field_names_the_call_and_exits_4(
     captured = capsys.readouterr()
     [queued] = [line for line in captured.out.splitlines() if line.startswith("queued ")]
     batch = queued.rsplit("import-batch:", 1)[1]
-    assert captured.err.strip() == _ingest_sessions.mixed_line(["q"], batch)
+    assert captured.err.strip() == (
+        f"{_ingest_sessions.mixed_line(['q'], batch)}\n{CLASS_NOT_APPLIED}"
+    )
 
 
 def test_a_namespace_that_stops_recording_mid_run_has_no_window_queued_or_written(
@@ -2776,3 +2784,124 @@ def test_a_second_401_after_the_refresh_is_exit_code_six(
     assert _session_send(sender, args.server_url, minted) == (6, {})
     assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
     capsys.readouterr()
+
+
+# ---- the notes of a run's answers ---------------------------------------------------------
+
+
+def _noted_run(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *argv: str,
+    noted: bool,
+    knobs: Callable[[Server], None] = lambda server: None,
+    interrupt: int = 0,
+) -> tuple[int, str, str, list[dict[str, Any]]]:
+    """One run against a fresh stand-in, under one batch id so two runs print the same
+    standard output: (exit code, standard output, standard error, the answers given).
+    `noted` puts `NOTED`'s keys on every turn write's answer, and `interrupt` is the turn
+    write a Ctrl-C arrives in."""
+    server = Server()
+    if noted:
+        server.ignored_args, server.degraded = NOTED["ignored_args"], NOTED["degraded"]
+    knobs(server)
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    if interrupt:
+        _interrupt(monkeypatch, server, "conversation.import", interrupt)
+    for module in (_ingest_sessions, shell):
+        monkeypatch.setattr(module, "new_batch_id", lambda: UNDO)
+    rc = _run(*argv)
+    printed = capsys.readouterr()
+    return rc, printed.out, printed.err, [answer for _op, answer in server.answered]
+
+
+def _two_sessions(home: Path) -> None:
+    now = datetime.now(UTC)
+    write_claude_session(home, "c1", TURNS, start=now - timedelta(hours=2))
+    write_claude_session(home, "c2", TURNS, start=now - timedelta(hours=1))
+
+
+def test_a_session_import_ends_with_the_notes_of_its_answers(
+    home: Path,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a session import whose turn answers name a field the server did not
+    apply and a part it could not read prints its counts and names neither, prints a line
+    a call, or leaves the number of calls out; and when a note changes standard output
+    or the exit code, or a run without one prints a line more than its counts."""
+    _two_sessions(home)
+    rc, out, err, _ = _noted_run(monkeypatch, capsys, "--discover", *APPLY, noted=False)
+    assert (rc, err) == (0, "")
+    noted = _noted_run(monkeypatch, capsys, "--discover", *APPLY, noted=True)
+    assert noted[:2] == (rc, out)
+    assert carrying(noted[3], "degraded", "zz_part") >= 2
+    assert noted[2] == run_notes_of(noted[3])
+
+
+def test_an_import_in_a_mixed_fleet_orders_its_notes_by_their_calls(
+    home: Path,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the notes of an import are not ordered by the number of answers that
+    carried each, or come ahead of the line that closes the run: seven turn answers that
+    could not read a part come before the one extraction answer that did not apply
+    `source_class`, both after the closing line, and the run still exits 4."""
+
+    def mixed(server: Server) -> None:
+        server.takes_source_class, server.mixed_fleet = False, True
+
+    def degraded(server: Server) -> None:
+        mixed(server)
+        server.degraded = ["zz_part"]
+
+    write_claude_session(home, "s1", _said(4) + [("assistant", "ok")] * 3)
+    rc, out, err, _ = _noted_run(
+        monkeypatch, capsys, "--discover", *EXTRACT, noted=False, knobs=mixed
+    )
+    assert rc == 4 and err == f"{_ingest_sessions.mixed_line(['q'], UNDO)}\n{CLASS_NOT_APPLIED}\n"
+    noted = _noted_run(monkeypatch, capsys, "--discover", *EXTRACT, noted=False, knobs=degraded)
+    assert noted[:2] == (rc, out)
+    turns = carrying(noted[3], "degraded", "zz_part")
+    assert turns > carrying(noted[3], "ignored_args", "source_class") == 1
+    assert noted[2] == (
+        f"{_ingest_sessions.mixed_line(['q'], UNDO)}\n"
+        + in_calls("degraded: zz_part", turns)
+        + f"{CLASS_NOT_APPLIED}\n"
+    )
+
+
+def test_an_import_stopped_on_an_ignored_ts_names_the_field_after_its_error(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the stop on an ignored `ts` loses its error line or its exit code 4 to
+    the run's notes, or when the answer that stopped the run is not counted."""
+    write_claude_session(home, "c1", TURNS)
+    _stored_then(srv, monkeypatch, "ignored")
+    assert _run("--discover", *APPLY) == 4
+    assert capsys.readouterr().err.splitlines()[-2:] == [
+        "ERROR: server ignored ts/source_class on conversation.import; aborting import",
+        "not applied by the server: ts (in 1 call)",
+    ]
+
+
+def test_an_interrupted_import_ends_with_the_notes_of_the_turns_it_sent(
+    home: Path,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when Ctrl-C during an import drops the notes of the turns answered before
+    it, counts the turn in flight, or changes exit code 130 or standard output."""
+    _two_sessions(home)
+    rc, out, err, _ = _noted_run(
+        monkeypatch, capsys, "--discover", *APPLY, noted=False, interrupt=4
+    )
+    assert (rc, err) == (130, "")
+    noted = _noted_run(monkeypatch, capsys, "--discover", *APPLY, noted=True, interrupt=4)
+    assert noted[:2] == (rc, out)
+    assert carrying(noted[3], "degraded", "zz_part") == 3
+    assert noted[2] == run_notes_of(noted[3])

@@ -341,6 +341,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.run_intents",
         # Agents' held edits: a user's go whole, every version of a draft at once.
         "loom.document_drafts",
+        # Wide rows (quotes of document text), no projection.
+        "loom.decision_sources",
     }
 )
 

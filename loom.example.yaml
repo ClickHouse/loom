@@ -6303,10 +6303,12 @@ settings:
   # Days `loom.conversations` rows are kept; 0 = forever. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows are kept; 0 = forever. [restart]
+  # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are
+  # in use: a table TTL deletes rows a hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
+  # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
   # [restart]
   # retention_documents_days: 0
 

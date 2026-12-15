@@ -7,9 +7,16 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
+from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
@@ -438,6 +445,16 @@ class KnowledgeSourceEntry(BaseModel):
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
+    # Legal holds, answered to a namespace admin only: whether a hold names the source
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
+    # many of its documents any hold preserves (by the source or by address).
+    on_hold: bool | None = None
+    hold_ids: list[str] | None = None
+    documents_on_hold: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), HOLD_FIELDS)
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -873,6 +890,14 @@ class KnowledgeSourceDocument(BaseModel):
     # The upstream's id of the document, as an exclusion of it would keep it: the id
     # the copy's metadata names, else the address; '' for a mirrored source's document.
     document_id: str = ""
+    # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
+    # only.
+    on_hold: bool | None = None
+    hold_ids: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), HOLD_FIELDS)
 
 
 class KnowledgeSourceExclusion(BaseModel):
@@ -974,6 +999,16 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
+    # Legal holds, answered to a namespace admin only: whether a hold names the source
+    # (its documents can't be deleted or moved), the holds that name it ("H-7"), and how
+    # many of its documents any hold preserves (by the source or by address).
+    on_hold: bool | None = None
+    hold_ids: list[str] | None = None
+    documents_on_hold: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), HOLD_FIELDS)
 
 
 class KnowledgeSourceCheckInput(BaseModel):

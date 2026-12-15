@@ -1079,14 +1079,14 @@ async def test_a_delete_the_write_fence_catches_answers_not_found(
     from server.core.errors import NotFoundError
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
-    from server.memory.app.write_fence import lift_above_deletes
+    from server.memory.app.write_fence import lift_before_insert
 
     version = await _write_decision_rows(local, "claude")
 
     async def _fenced(inp: Any) -> Any:
         await _delete("claude")
         row = _memory_row(inp.agent, inp.memory_type, version + 1)
-        await lift_above_deletes("o", "n", [row], [], conditional=True, ch=local)
+        await lift_before_insert("o", "n", [row], [], conditional=True, ch=local)
         raise AssertionError("the fence let the write through")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _fenced)

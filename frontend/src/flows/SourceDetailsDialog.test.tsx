@@ -75,6 +75,30 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("Sync failed")).toBeInTheDocument();
   });
 
+  it("links an admin to the holds that name the source and counts its preserved documents", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      on_hold: true,
+      hold_ids: ["H-7"],
+      documents_on_hold: 31,
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const link = await screen.findByRole("link", { name: "On legal hold H-7, open the hold" });
+    expect(link.getAttribute("href")).toContain("hold_ns=legal");
+    expect(link).not.toHaveAttribute("tabindex");
+    expect(screen.getByText("31 of its documents are preserved")).toBeInTheDocument();
+  });
+
   it("shows another person's connected source's hidden details as not available", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
