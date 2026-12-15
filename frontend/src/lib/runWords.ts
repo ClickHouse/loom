@@ -74,10 +74,21 @@ const WAITING_DETAIL: Record<string, string> = {
   turn_ended: "replied",
 };
 
+/** Each state's name, as a filter offers it and a chip leads with it. */
+export const STATE_LABELS: Record<RunStateName, string> = {
+  working: "Working",
+  waiting_on_person: "Waiting on a person",
+  stuck: "Stuck",
+  unknown: "No live status",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
 const CLOSED: Partial<Record<RunStateName, { lead: string; tone: BadgeState }>> = {
-  completed: { lead: "Completed", tone: "success" },
-  failed: { lead: "Failed", tone: "danger" },
-  cancelled: { lead: "Cancelled", tone: "neutral" },
+  completed: { lead: STATE_LABELS.completed, tone: "success" },
+  failed: { lead: STATE_LABELS.failed, tone: "danger" },
+  cancelled: { lead: STATE_LABELS.cancelled, tone: "neutral" },
 };
 
 export function stateWords(s: StateFacts, who: Who, now: number = Date.now()): StateText {
@@ -85,19 +96,19 @@ export function stateWords(s: StateFacts, who: Who, now: number = Date.now()): S
   if (closed) return { ...closed, detail: "ended", time: s.state_since };
   switch (s.state) {
     case "working":
-      return { lead: "Working", detail: "last activity", tone: "success", time: s.last_activity_at };
+      return { lead: STATE_LABELS.working, detail: "last activity", tone: "success", time: s.last_activity_at };
     case "waiting_on_person": {
-      const lead = who.kind === "service" ? "Waiting on a person" : `Waiting on ${whoName(who)}`;
+      const lead = who.kind === "service" ? STATE_LABELS.waiting_on_person : `Waiting on ${whoName(who)}`;
       return { lead, detail: WAITING_DETAIL[s.reason] ?? "", tone: "info", time: s.state_since };
     }
     case "stuck":
       if (s.reason === "idle")
-        return { lead: "Stuck", detail: "last activity", tone: "warning", time: s.last_activity_at };
+        return { lead: STATE_LABELS.stuck, detail: "last activity", tone: "warning", time: s.last_activity_at };
       if (s.reason === "repeated_failure") {
         const failing = failingCheck(s.checks);
-        return { lead: "Stuck", detail: failing ? checkPhrase(failing) : "", tone: "warning", time: null };
+        return { lead: STATE_LABELS.stuck, detail: failing ? checkPhrase(failing) : "", tone: "warning", time: null };
       }
-      return { lead: "Stuck", detail: "", tone: "warning", time: null };
+      return { lead: STATE_LABELS.stuck, detail: "", tone: "warning", time: null };
     case "unknown": {
       const started = parseChTime(s.started_at);
       if (started && now - started.getTime() < STARTING_MS)
@@ -105,7 +116,7 @@ export function stateWords(s: StateFacts, who: Who, now: number = Date.now()): S
       const detail = PLUGIN_CLIENTS.has(s.client)
         ? "update the Loom plugin and start a new session"
         : "this client does not report it";
-      return { lead: "No live status", detail, tone: "neutral", time: null };
+      return { lead: STATE_LABELS.unknown, detail, tone: "neutral", time: null };
     }
     default: {
       // A state this build does not know: its name, read as a lead.
@@ -286,6 +297,8 @@ export const allCheckResults = (n: number) => `All check results (${n})`;
 export const inARow = (n: number) => `${n} in a row`;
 export const failures = (n: number) => `${n} ${n === 1 ? "failure" : "failures"}`;
 export const NO_CODE = "No commits linked yet";
+/** A part of run.get a server a release behind does not send: neither a value nor none. */
+export const NOT_REPORTED = "Not reported by this server";
 export const prLabel = (n: number) => `PR #${n}`;
 export const PR_OPEN = "open";
 export const MERGED = "merged";
@@ -325,6 +338,15 @@ export function questionFor(addressedTo: string, subject: string): string {
   return `For ${actorName(addressedTo)}`;
 }
 export const DETAILS_LOADING = "Loading the run's details";
+
+// The goal a coding plugin sends for a run while its session is off the record.
+const OFF_GOAL = "(off the record)";
+
+/** A run's goal as a page shows it: the plugin's placeholder for a goal it withheld reads as
+ *  what it is. */
+export function goalText(goal: string | undefined): string {
+  return goal === OFF_GOAL ? "Goal withheld: off the record" : (goal ?? "");
+}
 
 /** An overlap of a run with another on the board: "Overlap: billing.models.Invoice with alice
  *  (codex, feat/invoice-rename)", or for a run the viewer may not see, "Overlap:

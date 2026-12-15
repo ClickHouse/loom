@@ -862,10 +862,23 @@ describe("the Runs rail badge", () => {
     seed(viewer, [row("team-a", "viewer"), row("ops", "writer")]);
     render(<Sidebar />);
     await painted();
-    expect(runsNeedingYou).toHaveBeenCalledWith("dev", ["team-a", "ops"]);
+    expect(runsNeedingYou).toHaveBeenCalledWith("dev", ["ops", "team-a"]);
     const entry = screen.getByRole("link", { name: /^Runs/ });
     expect(within(entry).getByRole("img", { name: "2 runs need you" })).toHaveTextContent("2");
     expect(entry).toHaveAccessibleDescription(/History lists the namespace picked above/);
+  });
+
+  // Fails when a namespace switch that keeps the set of namespaces drops the badge until a
+  // read answers, or reads it again.
+  it("keeps the count, and reads nothing, when the selected namespace changes", async () => {
+    vi.mocked(runsNeedingYou).mockResolvedValueOnce(2);
+    seed(viewer, [row("team-a", "viewer"), row("ops", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "ops", agent: "loom-ui" } }));
+    await painted();
+    expect(runsNeedingYou).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("img", { name: "2 runs need you" })).toBeInTheDocument();
   });
 
   it("names the count in the collapsed rail's entry", async () => {

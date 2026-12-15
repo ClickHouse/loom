@@ -8,7 +8,9 @@ import type { Overlap } from "../../api";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { overlapSentence } from "../../lib/runWords";
 
-export const overlapsLabel = (n: number) => `Overlaps with ${n} runs`;
+// A count of overlaps, never of runs: one run can overlap on several files, and a hidden
+// overlap names no run.
+export const overlapsLabel = (n: number) => `${n} overlaps`;
 
 export const OverlapBadge = memo(function OverlapBadge({ overlaps }: { overlaps: readonly Overlap[] }) {
   if (overlaps.length === 0) return null;

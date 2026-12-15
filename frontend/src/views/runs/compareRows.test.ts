@@ -65,9 +65,21 @@ describe("comparePaths", () => {
   });
 
   // Fails when the paths sort by the locale instead of by code unit.
-  it("sorts the paths by code unit, and reads a run not yet loaded as having none", () => {
-    const rows = comparePaths([compared("A", [intent("b.py"), intent("B.py"), intent("a.py")]), compared("B", null)]);
+  it("sorts the paths by code unit", () => {
+    const rows = comparePaths([compared("A", [intent("b.py"), intent("B.py"), intent("a.py")]), compared("B", [])]);
     expect(rows.map((r) => r.path)).toEqual(["B.py", "a.py", "b.py"]);
     expect(rows.every((r) => r.onlyIn === "A")).toBe(true);
+  });
+
+  // Fails when a run whose files are not known makes every path of the other "only in A".
+  it("marks nothing as only in one run when the other's paths are not known", () => {
+    const sent = comparePaths([compared("A", [intent("a.py")]), compared("B", null)]);
+    expect(sent).toEqual([{ path: "a.py", cells: ["edited", ""], onlyIn: null }]);
+    // A server that sends no intents knows no paths either.
+    const unsent = { ...compared("B", []), detail: {} as RunGetResponse };
+    expect(comparePaths([compared("A", [intent("a.py")]), unsent])[0].onlyIn).toBeNull();
+    // Two runs whose paths are known still mark one, beside a third that is not.
+    const three = comparePaths([compared("A", [intent("a.py")]), compared("B", []), compared("C", null)]);
+    expect(three[0].onlyIn).toBe("A");
   });
 });

@@ -8,6 +8,7 @@ import {
   decisionMaker,
   detailsHidden,
   failingCheck,
+  goalText,
   isMyActor,
   LINK_SOURCE_WORDS,
   linkedTo,
@@ -336,5 +337,14 @@ describe("overlapSentence", () => {
     expect(overlapSentence({ ...overlap, actor: "process:sa:factory", client: "sdk-python", branch: "" })).toBe(
       "Overlap: billing/models.py with a service run (sdk-python)",
     );
+  });
+});
+
+describe("goalText", () => {
+  // Fails when the board and History show an off-the-record run's goal differently.
+  it("reads the plugin's off-the-record placeholder as a withheld goal", () => {
+    expect(goalText("(off the record)")).toBe("Goal withheld: off the record");
+    expect(goalText("rename the invoice total")).toBe("rename the invoice total");
+    expect(goalText(undefined)).toBe("");
   });
 });

@@ -7,6 +7,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
+  ApiError,
   activeRuns,
   PR_NUMBER_MAX,
   RUN_ACTIVE_MAX_CLOSED_WITHIN,
@@ -16,7 +17,7 @@ import {
   type RunStateName,
 } from "../../api";
 import { NoReadableRun } from "../../components/RunBits";
-import { toastError } from "../../components/Toast";
+import { toast, toastError } from "../../components/Toast";
 import { RowSkeleton } from "../../components/Skeleton";
 import { LoadingSkeleton, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -26,6 +27,7 @@ import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect, useVisiblePoll } from "../../lib/hooks";
 import { canWrite, needsRole, NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { STATE_LABELS } from "../../lib/runWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
@@ -56,20 +58,11 @@ type RefreshMs = (typeof REFRESH_CHOICES)[number]["ms"];
 const ANY = "*";
 const ME = "me";
 
-const STATE_WORDS: Record<RunStateName, string> = {
-  working: "Working",
-  waiting_on_person: "Waiting on a person",
-  stuck: "Stuck",
-  unknown: "No live status",
-  completed: "Completed",
-  failed: "Failed",
-  cancelled: "Cancelled",
-};
-
 export const PICK_REPOSITORY = "Pick a repository first";
 export const COMPARE_CAP = `You can compare up to ${COMPARE_MAX} runs`;
 export const SELECT_TO_COMPARE = `Select 2 to ${COMPARE_MAX} runs`;
 export const PR_NEEDS_NEWER = "Finding runs by PR needs a newer server.";
+export const NO_OTHER_TASK_RUN = "This task has no other run you can read";
 
 /** "You have no active runs. 3 runs by others below". */
 export function noneOfYours(n: number): string {
@@ -117,7 +110,7 @@ function prNumberOf(text: string): number {
   return n > 0 && n <= PR_NUMBER_MAX ? n : 0;
 }
 
-/** The read the filters ask for; null before the fleet is known. */
+/** The read the filters ask for over `namespaces`. */
 export function boardRequest(namespaces: string[], f: BoardFilters): RunActiveRequest {
   const pr = prNumberOf(f.pr);
   if (pr > 0 && f.prRepo)
@@ -141,6 +134,14 @@ export function boardRequest(namespaces: string[], f: BoardFilters): RunActiveRe
     ...(f.client && { clients: [f.client] }),
     ...(f.state && { states: [f.state] }),
   };
+}
+
+/** An answer, with how its read asked: for a pull request, and as one list. */
+interface Answer {
+  key: string;
+  out: RunActiveResponse;
+  pr: boolean;
+  flat: boolean;
 }
 
 interface Seen {
@@ -233,8 +234,10 @@ export function ActiveBoard(p: {
   const [refresh, setRefreshMs] = useState<RefreshMs>(readRefresh);
   const [retry, setRetry] = useState(0);
   const [tick, setTick] = useState(0);
-  const [answer, setAnswer] = useState<{ key: string; out: RunActiveResponse } | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  // The last failed read, with its request. Only an answer clears it, so the state that says
+  // why there are no rows stays mounted while a retry or a poll reads again.
+  const [failed, setFailed] = useState<{ key: string; error: unknown } | null>(null);
   const [loading, setLoading] = useState(false);
   const [seen, setSeen] = useState<Seen>(NOTHING_SEEN);
   const [othersOpen, setOthersOpen] = useState<Record<string, boolean>>({});
@@ -249,35 +252,50 @@ export function ActiveBoard(p: {
   if (shownFor !== identity.org) {
     setShownFor(identity.org);
     setAnswer(null);
+    setFailed(null);
     setSeen(NOTHING_SEEN);
     setFilters(NO_FILTERS);
     setPrDraft("");
   }
 
-  const namespaces = fleet ? (filters.namespace ? [filters.namespace] : fleet.namespaces) : [];
+  // The fleet in code-point order: the set is what is read, so a namespace switch that keeps
+  // it reads nothing again.
+  const namespaces = fleet ? (filters.namespace ? [filters.namespace] : [...fleet.namespaces].sort()) : [];
   const req = fleet ? boardRequest(namespaces, filters) : null;
   const reqKey = req ? JSON.stringify(req) : "";
   const prMode = req?.pr_number !== undefined;
+  // A person or a pull request lists their runs as one list, with no others' group.
+  const flatNow = prMode || filters.person !== "";
 
   useAbortableEffect(
     async (signal, live) => {
       if (!req) return;
       setLoading(true);
-      setError(null);
       try {
         const out = await activeRuns(identity.org, req, signal);
         if (!live()) return;
-        setAnswer({ key: reqKey, out });
+        setAnswer({ key: reqKey, out, pr: prMode, flat: flatNow });
+        setFailed(null);
         setSeen((prev) => see(prev, out));
       } catch (e) {
-        if (live()) setError(e);
+        if (live()) setFailed({ key: reqKey, error: e });
       } finally {
         if (live()) setLoading(false);
       }
     },
     [identity.org, reqKey, retry, tick],
   );
-  useVisiblePoll(() => setTick((n) => n + 1), refresh || 60_000, refresh > 0 && req !== null);
+  // The rows come from this request's answer. The last answer stays while this request's read
+  // is out (its rows keep their focus), never once it failed: another filter's rows would
+  // read as this one's.
+  const error = failed?.key === reqKey ? failed.error : null;
+  const shown = answer?.key === reqKey || error === null ? answer : null;
+  const absent = isOpAbsent(error);
+  // A server a release behind refuses a pull request's 30-day window, which needs a task there.
+  const prRefused = prMode && error instanceof ApiError && error.status === 422;
+  // Either answers the same on every tick: Retry or another filter reads again.
+  const polls = refresh > 0 && req !== null && !absent && !prRefused;
+  useVisiblePoll(() => setTick((n) => n + 1), refresh || 60_000, polls);
 
   // The repositories in view: those of the answers so far, by reference.
   const repoRefs = Object.keys(seen.repos);
@@ -322,11 +340,12 @@ export function ActiveBoard(p: {
     setRefreshMs(ms);
   };
 
-  const out = answer?.out ?? null;
+  const out = shown?.out ?? null;
   // A server that does not filter by pull request lists every run: none is the PR's.
-  const prIgnored = prMode && answer?.key === reqKey && out !== null && out.ignored_args.includes("pr_number");
+  const prIgnored = shown !== null && shown.pr && shown.out.ignored_args.includes("pr_number");
   const runs = useMemo(() => (out && !prIgnored ? out.runs : []), [out, prIgnored]);
-  const flat = prMode || filters.person !== "";
+  // An answer is grouped as its read asked, so the last one reads as before while the next is out.
+  const flat = shown?.flat ?? flatNow;
   const board = useMemo(() => groupBoard(runs, flat), [runs, flat]);
 
   // Only a run the viewer reads in full can be compared: run.get refuses the others.
@@ -364,6 +383,11 @@ export function ActiveBoard(p: {
           const readable = task.runs
             .filter((r) => !r.presence_only)
             .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""));
+          // Compare takes two runs or more, as the toolbar's action does.
+          if (readable.length < 2) {
+            toast(NO_OTHER_TASK_RUN, "info");
+            return;
+          }
           const picked = readable.slice(0, COMPARE_MAX);
           setCompare({
             runs: picked.map((r) => ({ namespace: r.namespace, runId: r.run_id })),
@@ -465,9 +489,9 @@ export function ActiveBoard(p: {
             className="w-44 shrink-0"
           >
             <Select.Item value={ANY}>Every state</Select.Item>
-            {(Object.keys(STATE_WORDS) as RunStateName[]).map((s) => (
+            {(Object.keys(STATE_LABELS) as RunStateName[]).map((s) => (
               <Select.Item key={s} value={s}>
-                {STATE_WORDS[s]}
+                {STATE_LABELS[s]}
               </Select.Item>
             ))}
           </Select>
@@ -587,7 +611,7 @@ export function ActiveBoard(p: {
 
   const writer = canWrite(roleRead.role);
   let body: ReactNode;
-  if (out === null && isOpAbsent(error)) {
+  if (out === null && absent) {
     body = (
       <ListState
         kind="empty"
@@ -597,13 +621,13 @@ export function ActiveBoard(p: {
         action={{ label: "Show history", onClick: p.onShowHistory }}
       />
     );
+  } else if ((out === null && prRefused) || prIgnored) {
+    body = <p className="py-2 text-sm text-text-muted">{PR_NEEDS_NEWER}</p>;
   } else if (out === null && error !== null) {
     body = <ListState kind="error" things="active runs" error={error} onRetry={() => setRetry((n) => n + 1)} />;
   } else if (out === null) {
     body = skeleton;
-  } else if (prIgnored) {
-    body = <p className="py-2 text-sm text-text-muted">{PR_NEEDS_NEWER}</p>;
-  } else if (runs.length === 0 && prMode) {
+  } else if (runs.length === 0 && shown?.pr) {
     body = <NoReadableRun />;
   } else if (runs.length === 0 && filtered) {
     body = <ListState kind="filtered" things="runs" onClear={clearFilters} />;
@@ -675,8 +699,14 @@ export function ActiveBoard(p: {
   return (
     <>
       {toolbar}
-      {/* The rows stay while a refresh reads, marked busy, so a focused row keeps its focus. */}
-      <div id={BOARD_LIST_ID} ref={nav} tabIndex={-1} aria-busy={(loading && out !== null) || undefined}>
+      {/* The rows, or the state that says why there are none, stay while a refresh or a retry
+          reads, marked busy, so what has the focus keeps it. */}
+      <div
+        id={BOARD_LIST_ID}
+        ref={nav}
+        tabIndex={-1}
+        aria-busy={(loading && (out !== null || error !== null)) || undefined}
+      >
         {body}
       </div>
       {compareDialog}

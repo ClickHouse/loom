@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { activeRunSeeds, compareSeed, installCoordination } from "./coordination";
+import {
+  activeRunSeeds,
+  compareSeed,
+  installCoordination,
+  questionTask,
+  type CoordinationScenario,
+} from "./coordination";
 import { installApi, NAMESPACE } from "./fixtures";
 
 // The Runs page opens on the board of active runs: the viewer's own first by repository,
@@ -8,10 +14,11 @@ import { installApi, NAMESPACE } from "./fixtures";
 // goal opens the run over the board, two to four runs open side by side in Compare, and the
 // rail's Runs entry counts the viewer's runs that need them.
 
-async function board(page: Page) {
+async function board(page: Page, scenario: CoordinationScenario = {}) {
   const now = Date.now();
   await installApi(page);
   const calls = await installCoordination(page, {
+    ...scenario,
     activeRuns: activeRunSeeds(now),
     runDetails: {
       "cc-board-1": compareSeed(now, "cc-board-1", [
@@ -37,8 +44,9 @@ for (const width of [1280, 375]) {
       const calls = await board(page);
       await expect(page.getByRole("tab", { name: "Active" })).toHaveAttribute("aria-selected", "true");
       const list = page.locator("#runs-board");
-      await expect(list.getByRole("heading", { level: 2, name: "acme/api" })).toBeVisible();
-      await expect(list.getByRole("heading", { level: 2, name: "acme/web" })).toBeVisible();
+      // Exact: the "Other people on acme/api" disclosure is a heading of its own.
+      await expect(list.getByRole("heading", { level: 2, name: "acme/api", exact: true })).toBeVisible();
+      await expect(list.getByRole("heading", { level: 2, name: "acme/web", exact: true })).toBeVisible();
       const others = list.getByRole("button", { name: "Other people on acme/api (2)" });
       await expect(others).toHaveAttribute("aria-expanded", "false");
       await expect(list.getByRole("button", { name: "Completed (1)" })).toHaveAttribute("aria-expanded", "false");
@@ -72,6 +80,82 @@ test("the rail's Runs entry counts the viewer's runs that need them", async ({ p
     mine: true,
     states: ["waiting_on_person", "stuck"],
   });
+});
+
+test.describe("375 px", () => {
+  test.use({ viewport: { width: 375, height: 800 } });
+
+  // Runs is a tab of the bottom bar there, not an entry of the sidebar.
+  test("the Runs tab counts the viewer's runs that need them", async ({ page }) => {
+    await board(page);
+    const tab = page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: /^Runs/ });
+    await expect(tab.getByRole("img", { name: "2 runs need you" })).toBeVisible();
+  });
+
+  test("Compare's Files table scrolls inside its own region, never the page", async ({ page }) => {
+    await board(page);
+    await page.getByRole("checkbox", { name: "Compare run cc-board-1" }).click();
+    await page.getByRole("checkbox", { name: "Compare run cc-board-2" }).click();
+    // A narrow toolbar holds the selection's actions in a menu.
+    await page.getByRole("button", { name: "Actions" }).click();
+    await page.getByRole("menuitem", { name: "Compare" }).click();
+    const dialog = page.getByRole("dialog", { name: "Compare runs" });
+    const files = dialog.getByRole("region", { name: "Files" });
+    await expect(files.getByRole("table", { name: "Files" })).toBeVisible();
+    await expect(files).toContainText("only in A");
+    expect(await files.evaluate((el) => getComputedStyle(el).overflowX)).toBe("auto");
+    const box = await files.boundingBox();
+    expect(box && box.x + box.width).toBeLessThanOrEqual(375);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await violations(page)).toEqual([]);
+  });
+});
+
+test("a refresh keeps the focused row focused and the runs picked, and Paused stops it", async ({ page }) => {
+  await page.clock.install();
+  const calls = await board(page);
+  const reads = () => (calls["run.active"] ?? []).filter((b) => b.my_repos).length;
+  const goal = page.getByRole("button", { name: "Rename Invoice.total to amount" });
+  await goal.focus();
+  await page.keyboard.press(" ");
+  const box = page.getByRole("checkbox", { name: "Compare run cc-board-1" });
+  await expect(box).toBeChecked();
+  const first = reads();
+  await page.clock.runFor(15_000);
+  await expect.poll(reads).toBe(first + 1);
+  await expect(goal).toBeFocused();
+  await expect(box).toBeChecked();
+
+  // The toolbar shows the filters again once nothing is selected.
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await page.locator('[cui-select-item][data-value="0"]').click();
+  const paused = reads();
+  await page.clock.runFor(30_000);
+  expect(reads()).toBe(paused);
+});
+
+test("a question answered on Tasks is gone from its run's row on the next read", async ({ page }) => {
+  const asked = new Date(Date.now() - 12 * 60_000).toISOString().replace(/\.\d+Z$/, "");
+  const inbox = `questions-${NAMESPACE}`;
+  await board(page, {
+    questions: [
+      {
+        namespace: NAMESPACE,
+        task: questionTask("q-board", inbox, asked, { q_run_id: "cc-board-1", q_run_namespace: NAMESPACE }),
+      },
+    ],
+  });
+  await page.getByRole("button", { name: "Answer the open question" }).click();
+  const panel = page.locator(".tq-panel");
+  await expect(panel.getByRole("heading", { name: "Question q-board" })).toBeVisible();
+  await panel.getByRole("button", { name: "Answer" }).click();
+  const dialog = page.getByRole("dialog", { name: "Answer a question" });
+  await dialog.getByRole("button", { name: "Accept recommendation" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Rename Invoice.total to amount" })).toBeVisible();
+  await expect(page.locator("#runs-board").getByText(/open question/)).toHaveCount(0);
 });
 
 test("a row's goal opens the run over the board, and Escape gives the focus back", async ({ page }) => {

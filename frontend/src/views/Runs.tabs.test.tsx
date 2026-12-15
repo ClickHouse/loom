@@ -146,6 +146,19 @@ describe("the Runs page's tabs", () => {
     expect(screen.getByText("team", { selector: "[data-page-header] .font-mono" })).toBeInTheDocument();
   });
 
+  // Fails when History still filters by "Active": the board lists those runs, across the
+  // namespaces the viewer reads.
+  it("History's status filter has no Active", async () => {
+    show("/runs?namespace=team&tab=history");
+    await waitFor(() => expect(listRunsPage).toHaveBeenCalled());
+    const statuses = screen.getByRole("group", { name: "Filter runs by status" });
+    expect(
+      within(statuses)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["All", "Completed", "Failed", "Cancelled"]);
+  });
+
   // Fails when a tab choice is a navigation, or the default tab is written into the address.
   it("writes History into the address and drops it for Active", async () => {
     show("/runs?namespace=team");

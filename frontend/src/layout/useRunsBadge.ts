@@ -23,8 +23,10 @@ export function useRunsBadge(): void {
   const membershipSettled = useStore((s) => s.membershipSettled);
   const view = identity && whoami ? fleetView(myNamespaces, membershipSettled, identity.namespace) : null;
   const org = identity?.org ?? "";
-  // The read's whole identity as one string: names hold no comma (NAMESPACE_NAME).
-  const names = view?.kind === "ready" ? view.fleet.namespaces.join(",") : "";
+  // The read's whole identity as one string: names hold no comma (NAMESPACE_NAME). In
+  // code-point order: the fleet puts the selected namespace first, and a switch that keeps
+  // the set keeps the count and reads nothing again.
+  const names = view?.kind === "ready" ? [...view.fleet.namespaces].sort().join(",") : "";
   const key = names ? `runs_badge:${org}|${names}` : "";
   const keyNow = useRef(key);
   keyNow.current = key;

@@ -11,12 +11,9 @@ import { ChecksLine, DetailsHidden, RunStateChip, VisibleToLine } from "../../co
 import { ListRow, Tip, TipTarget } from "../../components/ui";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { openQuestion } from "../../lib/questions";
-import { prLabel, shortHome, UNREAD_QUESTION, whoName, whoOf } from "../../lib/runWords";
+import { goalText, prLabel, shortHome, UNREAD_QUESTION, whoName, whoOf } from "../../lib/runWords";
 import { OverlapBadge } from "./OverlapBadge";
 
-// The goal a coding plugin sends for a run while its session is off the record.
-const OFF_GOAL = "(off the record)";
-export const GOAL_WITHHELD = "Goal withheld: off the record";
 export const COMPARE_HIDDEN = "Details hidden: Compare needs a run you can read";
 export const COMPARE_TASK = "Compare runs of this task";
 const BACK = "Runs";
@@ -144,7 +141,7 @@ export const BoardRow = memo(function BoardRow({
     );
   }
   const doing = run.doing || run.last_action;
-  const goal = run.goal === OFF_GOAL ? GOAL_WITHHELD : run.goal;
+  const goal = goalText(run.goal);
   const n = run.open_questions;
   const oldest = run.oldest_question;
   return (

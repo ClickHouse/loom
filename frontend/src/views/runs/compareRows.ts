@@ -23,7 +23,8 @@ export interface PathRow {
   path: string;
   /** One cell a run, in the runs' order. */
   cells: PathCell[];
-  /** The letter of the one run that has the path, when two or more runs are compared. */
+  /** The letter of the one run that has the path, when the paths of two or more runs are
+   *  known. */
   onlyIn: string | null;
 }
 
@@ -40,13 +41,16 @@ function pathsOf(detail: RunGetResponse | null): Map<string, PathCell> {
   return paths;
 }
 
-/** Every path of the runs, sorted by code unit, with each run's cell. */
+/** Every path of the runs, sorted by code unit, with each run's cell. A run whose paths are
+ *  not known (its read failed, or its server sends no intents) has none, and no path is
+ *  marked as only in another run for its sake. */
 export function comparePaths(runs: readonly CompareRun[]): PathRow[] {
   const each = runs.map((r) => pathsOf(r.detail));
+  const known = runs.filter((r) => r.detail?.intents !== undefined).length;
   const all = [...new Set(each.flatMap((m) => [...m.keys()]))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return all.map((path) => {
     const cells = each.map((m) => m.get(path) ?? "");
     const holders = runs.filter((_, i) => cells[i] !== "");
-    return { path, cells, onlyIn: runs.length >= 2 && holders.length === 1 ? holders[0].letter : null };
+    return { path, cells, onlyIn: known >= 2 && holders.length === 1 ? holders[0].letter : null };
   });
 }

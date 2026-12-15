@@ -9,7 +9,16 @@ import { ChecksLine, RunStateChip } from "../../components/RunBits";
 import { SectionHeading } from "../../components/ui";
 import { Modal } from "../../components/ui/Modal";
 import { useAbortableEffect } from "../../lib/hooks";
-import { INTENTS_EXPIRED, NO_CHECKS, NO_CODE, prLabel, SECTION, whoName, whoOf } from "../../lib/runWords";
+import {
+  INTENTS_EXPIRED,
+  NO_CHECKS,
+  NO_CODE,
+  NOT_REPORTED,
+  prLabel,
+  SECTION,
+  whoName,
+  whoOf,
+} from "../../lib/runWords";
 import { useStore } from "../../lib/state";
 import { useShowMore, type ShowMoreRows } from "../../lib/useShowMore";
 import { COMPARE_LETTERS, comparePaths, type CompareRun, type PathRow } from "./compareRows";
@@ -25,10 +34,12 @@ interface Read {
   error: unknown;
 }
 
-/** "3 commits · PR #812, PR #813"; NO_CODE for none. */
+/** "3 commits · PR #812, PR #813"; NO_CODE for none, and NOT_REPORTED from a server that
+ *  sends no `code`, where "none" would deny commits that exist. */
 function codeLine(detail: RunGetResponse): string {
-  const commits = detail.code?.commits.length ?? 0;
-  const prs = (detail.code?.prs ?? []).map((p) => prLabel(p.pr_number));
+  if (detail.code === undefined) return NOT_REPORTED;
+  const commits = detail.code.commits.length;
+  const prs = detail.code.prs.map((p) => prLabel(p.pr_number));
   if (commits === 0 && prs.length === 0) return NO_CODE;
   const counted = `${commits} ${commits === 1 ? "commit" : "commits"}`;
   return prs.length > 0 ? `${counted} · ${prs.join(", ")}` : counted;
@@ -41,6 +52,13 @@ function headLine(run: CompareRun): string {
   if (state) parts.push(whoName(whoOf(state.actor, run.detail?.own === true)));
   if (state?.branch) parts.push(state.branch);
   return parts.join(" · ");
+}
+
+/** A run's checks; NO_CHECKS for none, and NOT_REPORTED from a server that sends no
+ *  `checks`, where "none" would deny checks that ran. */
+function checksCell(detail: RunGetResponse): ReactNode {
+  if (detail.checks === undefined) return NOT_REPORTED;
+  return detail.checks.length > 0 ? <ChecksLine checks={detail.checks} /> : NO_CHECKS;
 }
 
 /** One line per run under a section heading: its letter, then what `cell` draws of it. */
@@ -180,10 +198,7 @@ export function Compare(p: {
           </div>
           <section aria-labelledby="compare-checks">
             <SectionHeading id="compare-checks" label={SECTION.checks} />
-            <PerRun
-              runs={runs}
-              cell={(d) => ((d.checks ?? []).length > 0 ? <ChecksLine checks={d.checks ?? []} /> : NO_CHECKS)}
-            />
+            <PerRun runs={runs} cell={checksCell} />
           </section>
           <section aria-labelledby="compare-code">
             <SectionHeading id="compare-code" label={SECTION.code} />

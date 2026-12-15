@@ -65,7 +65,7 @@ import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
 import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
-import { DETAILS_LOADING, NO_RUN_HERE } from "../lib/runWords";
+import { DETAILS_LOADING, goalText, NO_RUN_HERE } from "../lib/runWords";
 import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
 import { ActiveBoard, BOARD_LIST_ID } from "./runs/ActiveBoard";
 import { TabTrigger } from "../components/ui/TabTrigger";
@@ -214,19 +214,10 @@ function metaBool(m: Record<string, unknown> | undefined, k: string): boolean {
   return Boolean(m && m[k] === true);
 }
 
-// The goal a coding plugin sends for a run while its session is off the record.
-const OFF_GOAL = "(off the record)";
-
 /** A run a coding plugin marked off the record (`metadata.off_record`): nothing from the
  *  time its session was off reached Loom, so it is never folded or drawn as hollow. */
 function offRecord(r: RunRow): boolean {
   return metaBool(r.metadata, "off_record");
-}
-
-/** The goal as the page shows it: the plugin's placeholder for a goal it withheld reads
- *  as what it is. */
-function goalText(r: RunRow): string {
-  return r.goal === OFF_GOAL ? "Goal withheld: off the record" : r.goal;
 }
 
 function OffRecordBadge() {
@@ -447,7 +438,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <GoalButton
-                goal={goalText(r)}
+                goal={goalText(r.goal)}
                 dim={dim}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -540,7 +531,7 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                     reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
-                  {goalText(r) || "(no goal)"}
+                  {goalText(r.goal) || "(no goal)"}
                 </button>
                 {offRecord(r) && (
                   <span className="list-row-control shrink-0">
@@ -965,7 +956,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
       <RunTable {...props} order={order} onOrder={refilter(setOrder)} onOpen={openRun} />
     );
 
-  // Five statuses are wider than a phone: there the status is a select beside the agent's.
+  // The statuses are wider than a phone: there the status is a select beside the agent's.
   const filters = (
     <>
       {phone ? (
@@ -1250,8 +1241,13 @@ function linkedTab(): RunsTab {
   return oneOf(RUNS_TABS, urlParam("tab")) ?? (historyLinked() ? "history" : "active");
 }
 
+// The 8 px a list toolbar reaches past its column, given back as padding.
+const TOOLBAR_ROOM = "-mx-2 px-2";
+
 const ABOUT_ACTIVE =
   "The runs in progress in every namespace you read, yours first: what each is doing, what it waits on and what it touches.";
+const ABOUT_ACTIVE_MORE =
+  "Open a run to see its detail, or select 2 to 4 runs to compare their files, checks and outcomes.";
 
 /** The Runs page: the board of active runs and the namespace's history, under one header, and
  *  the run detail dialog, which opens over either tab. */
@@ -1261,6 +1257,8 @@ export function Runs() {
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
   const [tab, setTab] = useState<RunsTab>(linkedTab);
+  // Each tab's description; a phone hides it under the header, so its tooltip says it first.
+  const [about, aboutMore] = tab === "history" ? [ABOUT, ABOUT_MORE] : [ABOUT_ACTIVE, ABOUT_ACTIVE_MORE];
   const openRecallForRun = useStore((s) => s.openRecallForRun);
   const navigate = useStore((s) => s.navigate);
   // The session's code lookups, on the Repositories page from the run's start; Back reopens
@@ -1268,7 +1266,7 @@ export function Runs() {
   const openCodeSession = (r: RunRow) =>
     navigate("code", {
       query: { session: r.session_id, hours: String(hoursSince(r.started_at)) },
-      back: `run ${truncate(goalText(r) || r.run_id, 40)}`,
+      back: `run ${truncate(goalText(r.goal) || r.run_id, 40)}`,
     });
   const [opened, setOpened] = useState<Opened | null>(() => linkedRun(identity.namespace));
   const [detail, setDetail] = useState<RunGetResponse | null>(null);
@@ -1411,13 +1409,13 @@ export function Runs() {
       <PageHeader
         title="Runs"
         tab={tab === "history" ? "History" : "Active"}
-        description={tab === "history" ? ABOUT : ABOUT_ACTIVE}
+        description={about}
         actions={
           <IconButton
             icon="info-in-circle"
             size="sm"
             label="About runs"
-            tooltip={phone ? `${ABOUT} ${ABOUT_MORE}` : ABOUT_MORE}
+            tooltip={phone ? `${about} ${aboutMore}` : aboutMore}
           />
         }
       >
@@ -1444,17 +1442,19 @@ export function Runs() {
           }}
         />
       )}
-      <Tabs value={tab} onValueChange={selectTab}>
+      {/* Each tab's list toolbar reaches 8 px past the column (ListToolbar's -mx-2): the tabs
+          and their panels leave it that room, so it overflows no box between it and the page. */}
+      <Tabs value={tab} onValueChange={selectTab} className={TOOLBAR_ROOM}>
         <Tabs.TriggersList className="mb-4" aria-label="Runs">
           <TabTrigger value="active">Active</TabTrigger>
           <TabTrigger value="history">History</TabTrigger>
         </Tabs.TriggersList>
-        <Tabs.Content value="active">
+        <Tabs.Content value="active" className={TOOLBAR_ROOM}>
           {tab === "active" && (
             <ActiveBoard onOpenRun={openActive} onShowHistory={() => selectTab("history")} dialogOpen={open !== null} />
           )}
         </Tabs.Content>
-        <Tabs.Content value="history">
+        <Tabs.Content value="history" className={TOOLBAR_ROOM}>
           {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null} />}
         </Tabs.Content>
       </Tabs>
@@ -1465,7 +1465,7 @@ export function Runs() {
         onOpenChange={(v) => {
           if (!v) closeRun();
         }}
-        title={(open && goalText(open)) || "Run"}
+        title={(open && goalText(open.goal)) || "Run"}
         className="max-w-[820px] w-full"
         initialFocus="dialog"
         onCloseAutoFocus={(e) => {

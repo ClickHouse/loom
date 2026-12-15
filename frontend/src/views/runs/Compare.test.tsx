@@ -4,6 +4,7 @@ import type { RunGetResponse, RunIntent, RunRow } from "../../api";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { NO_CHECKS, NO_CODE, NOT_REPORTED } from "../../lib/runWords";
 import { COULD_NOT_LOAD, Compare } from "./Compare";
 
 // Compare reads each run with run.get in its own namespace and draws them side by side: the
@@ -30,8 +31,24 @@ const detail = (runId: string, over: Partial<RunGetResponse> = {}): RunGetRespon
   unpriced_turns: 0,
   elapsed_seconds: 0,
   over_budget: [],
+  checks: [],
+  code: { commits: [], prs: [], pending: [] },
+  intents: [],
   ...over,
 });
+
+/** The cells of the Files table's rows, each without its column's label: the stacked layout
+ *  puts the label in the cell, so what follows it is the value. */
+function fileRows(table: HTMLElement, labels: string[]): string[][] {
+  return within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .map((r) =>
+      within(r)
+        .getAllByRole("cell")
+        .map((c, i) => (c.textContent ?? "").slice(labels[i].length)),
+    );
+}
 
 const RUNS = [
   { namespace: "team", runId: "cc-1" },
@@ -69,21 +86,28 @@ describe("Compare", () => {
       ["dev", "ops", "cx-2"],
     ]);
     const table = await within(dialog).findByRole("table", { name: "Files" });
-    // Each cell carries its column's label for the stacked layout: what follows it is the value.
-    const labels = ["Path", "A", "B", "Only in"];
-    const rows = within(table).getAllByRole("row").slice(1);
-    const values = rows.map((r) =>
-      within(r)
-        .getAllByRole("cell")
-        .map((c, i) => (c.textContent ?? "").slice(labels[i].length)),
-    );
-    expect(values).toEqual([
+    expect(fileRows(table, ["Path", "A", "B", "Only in"])).toEqual([
       ["src/billing.py", "edited", "declared", ""],
       ["src/tax.py", "declared", "", "only in A"],
     ]);
     expect(within(dialog).getByText("2 commits · PR #812")).toBeInTheDocument();
-    expect(within(dialog).getByText("No commits linked yet")).toBeInTheDocument();
-    expect(within(dialog).getAllByText("No checks reported")).toHaveLength(2);
+    expect(within(dialog).getByText(NO_CODE)).toBeInTheDocument();
+    expect(within(dialog).getAllByText(NO_CHECKS)).toHaveLength(2);
+  });
+
+  // Fails when a server a release behind, which sends no checks or code, reads as a run that
+  // has none: that would deny checks and commits that exist.
+  it("says what a server does not report, rather than that there is none", async () => {
+    vi.mocked(getRun).mockImplementation(async (_id, runId) => {
+      const { checks: _checks, code: _code, ...behind } = detail(runId);
+      return runId === "cc-1" ? behind : detail(runId);
+    });
+    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
+    await within(dialog).findByRole("table", { name: "Files" });
+    expect(within(dialog).getAllByText(NOT_REPORTED)).toHaveLength(2);
+    expect(within(dialog).getByText(NO_CHECKS)).toBeInTheDocument();
+    expect(within(dialog).getByText(NO_CODE)).toBeInTheDocument();
   });
 
   // Fails when one refused run blanks the comparison of the others.
@@ -97,7 +121,9 @@ describe("Compare", () => {
     await waitFor(() =>
       expect(within(dialog).getAllByText(COULD_NOT_LOAD, { exact: false }).length).toBeGreaterThan(0),
     );
-    expect(within(dialog).getByText("src/billing.py")).toBeInTheDocument();
+    // B's files are not known: A's path is not "only in A".
+    const table = within(dialog).getByRole("table", { name: "Files" });
+    expect(fileRows(table, ["Path", "A", "B", "Only in"])).toEqual([["src/billing.py", "edited", "", ""]]);
   });
 
   it("names the task's runs it left out, and closes", async () => {

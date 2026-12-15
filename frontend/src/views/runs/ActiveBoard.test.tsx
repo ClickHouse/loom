@@ -9,6 +9,7 @@ import {
   boardRequest,
   COMPARE_CAP,
   maintainersSee,
+  NO_OTHER_TASK_RUN,
   noneOfYours,
   PICK_REPOSITORY,
   PR_NEEDS_NEWER,
@@ -34,7 +35,12 @@ vi.mock("../../lib/questions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/questions")>();
   return { ...actual, openQuestion: vi.fn() };
 });
+vi.mock("../../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/Toast")>()),
+  toast: vi.fn(),
+}));
 import { ApiError, activeRuns, getRun } from "../../api";
+import { toast } from "../../components/Toast";
 import { openQuestion } from "../../lib/questions";
 
 const member = (namespace: string, role: MyNamespaceEntry["role"] = "writer"): MyNamespaceEntry => ({
@@ -115,20 +121,25 @@ describe("the Active board", () => {
     useStore.setState({ identity: null, whoami: null, myNamespaces: null, membershipSettled: false });
   });
 
-  // Fails when the board reads one namespace at a time, or the selected one is not first.
-  it("asks run.active once for every namespace the viewer reads, the selected one first", async () => {
+  // Fails when the board reads one namespace at a time, or reads the same set again when the
+  // selected namespace changes.
+  it("asks run.active once for every namespace the viewer reads, and not again on a switch", async () => {
     vi.mocked(activeRuns).mockResolvedValue(answer([run()]));
     show();
     await screen.findByRole("button", { name: "rename the invoice total" });
     expect(activeRuns).toHaveBeenCalledTimes(1);
     expect(vi.mocked(activeRuns).mock.calls[0][0]).toBe("dev");
     expect(asked()[0]).toEqual({
-      namespaces: ["team", "ops"],
+      namespaces: ["ops", "team"],
       my_repos: true,
       with_intents: true,
       closed_within_seconds: 3600,
       limit: 200,
     });
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "ops", agent: "loom-ui" } }));
+    await act(async () => {});
+    expect(activeRuns).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "rename the invoice total" })).toBeInTheDocument();
   });
 
   // Fails when a surface reads before the membership list settles, or for a role-less user.
@@ -287,7 +298,7 @@ describe("the Active board", () => {
     expect(field).toHaveValue("812");
     await waitFor(() =>
       expect(asked().at(-1)).toEqual({
-        namespaces: ["team", "ops"],
+        namespaces: ["ops", "team"],
         repos: ["1111111111"],
         pr_number: 812,
         closed_within_seconds: 2_592_000,
@@ -310,6 +321,49 @@ describe("the Active board", () => {
     expect(screen.queryByRole("button", { name: "rename the invoice total" })).toBeNull();
   });
 
+  // Fails when a server a release behind, which refuses a pull request's 30-day window,
+  // leaves the last filter's runs on screen as the PR's.
+  it("lists no run for a PR the server refuses to look up, and says it needs a newer server", async () => {
+    vi.mocked(activeRuns).mockImplementation(async (_org, req) => {
+      if (req.pr_number)
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_ERROR",
+          message: "closed_within_seconds above 86400 needs task_id",
+        });
+      return answer([run()]);
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    show();
+    await screen.findByRole("button", { name: "rename the invoice total" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Pull request" }), "812");
+    expect(await screen.findByText(PR_NEEDS_NEWER)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "rename the invoice total" })).toBeNull();
+    expect(screen.queryByText("1 run")).toBeNull();
+    // It answers the same on every tick: the board stops asking.
+    const sent = vi.mocked(activeRuns).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(activeRuns).toHaveBeenCalledTimes(sent);
+  });
+
+  // Fails when a failed read for a new filter leaves the last filter's rows under it.
+  it("shows the error for a filter whose read failed, never the rows of the one before", async () => {
+    vi.mocked(activeRuns).mockImplementation(async (_org, req) => {
+      if (req.states) throw new ApiError({ status: 500, code: "", message: "boom" });
+      return answer([run()]);
+    });
+    show();
+    await screen.findByRole("button", { name: "rename the invoice total" });
+    await pick("State", "stuck");
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "rename the invoice total" })).toBeNull();
+    expect(screen.queryByText("1 run")).toBeNull();
+    await pick("State", "*");
+    await screen.findByRole("button", { name: "rename the invoice total" });
+  });
+
   // Fails when a PR no readable run worked on reads as an empty fleet.
   it("says no readable run is linked to the PR", async () => {
     vi.mocked(activeRuns).mockImplementation(async (_org, req) => answer(req.pr_number ? [] : [run()]));
@@ -319,11 +373,17 @@ describe("the Active board", () => {
     expect(await screen.findByText(/No run you can read is linked/)).toBeInTheDocument();
   });
 
-  // Fails when a server without the op shows an error rather than the way to the list.
-  it("sends a server without run.active to History", async () => {
+  // Fails when a server without the op shows an error rather than the way to the list, or is
+  // asked again on every tick.
+  it("sends a server without run.active to History, and asks it once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(activeRuns).mockRejectedValue(new ApiError({ status: 404, code: "", message: "" }));
     show();
     expect(await screen.findByText("Active runs need a newer server")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(activeRuns).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "Show history" }));
     expect(onShowHistory).toHaveBeenCalledTimes(1);
   });
@@ -334,6 +394,35 @@ describe("the Active board", () => {
     show();
     await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await screen.findByRole("button", { name: "rename the invoice total" });
+  });
+
+  // Fails when a poll swaps the error state for the skeleton and back: its Retry would be a
+  // new node every tick, and the keyboard's focus would drop to the page.
+  it("keeps the error state and its focused Retry while the board reads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const boom = new ApiError({ status: 500, code: "", message: "boom" });
+    let fail: (e: unknown) => void = () => {};
+    vi.mocked(activeRuns)
+      .mockRejectedValueOnce(boom)
+      .mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      );
+    show();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(activeRuns).toHaveBeenCalledTimes(2));
+    // The poll's read is out: the state stays, marked busy.
+    expect(retry).toHaveFocus();
+    expect(document.getElementById("runs-board")).toHaveAttribute("aria-busy", "true");
+    await act(async () => fail(boom));
+    expect(retry).toBeInTheDocument();
+    expect(retry).toHaveFocus();
   });
 
   // Fails when a viewer is offered a connect that their role refuses.
@@ -412,7 +501,7 @@ describe("the Active board", () => {
     );
     show();
     expect(await screen.findByText("Overlap: src/billing.py with another run (details hidden)")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Overlaps with 2 runs" }));
+    await userEvent.click(screen.getByRole("button", { name: "2 overlaps" }));
     expect(await screen.findByText("Overlap: src/tax.py with another run (details hidden)")).toBeInTheDocument();
   });
 
@@ -473,6 +562,16 @@ describe("the Active board", () => {
     expect(within(dialog).getByText(/^A: t-6/)).toBeInTheDocument();
   });
 
+  // Fails when Compare opens on the row's own run alone.
+  it("says a task with no other run to read has nothing to compare", async () => {
+    vi.mocked(activeRuns).mockResolvedValue(answer([run({ task_id: "T-1" })]));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: COMPARE_TASK }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(NO_OTHER_TASK_RUN, "info"));
+    expect(screen.queryByRole("dialog", { name: "Compare runs" })).toBeNull();
+    expect(getRun).not.toHaveBeenCalled();
+  });
+
   it("remembers the refresh choice", async () => {
     vi.mocked(activeRuns).mockResolvedValue(answer([run()]));
     show();
@@ -501,6 +600,27 @@ describe("the Active board", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
     expect(activeRuns).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a refresh remounts the rows: the focused row would lose its focus, and the
+  // runs picked for Compare their check.
+  it("keeps the focused row focused and the selection across a refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(activeRuns).mockImplementation(async () =>
+      answer([run(), run({ run_id: "cc-2", goal: "fix the footer" })]),
+    );
+    show();
+    const open = await screen.findByRole("button", { name: "rename the invoice total" });
+    await userEvent.click(screen.getByRole("checkbox", { name: "Compare run cc-2" }));
+    act(() => open.focus());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(activeRuns).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByLabelText("Board filters").closest("[aria-busy]")).toBeNull());
+    expect(open).toBeInTheDocument();
+    expect(open).toHaveFocus();
+    expect(screen.getByRole("checkbox", { name: "Compare run cc-2" })).toBeChecked();
   });
 
   it("says the board shows the first runs only when the server sent no more", async () => {

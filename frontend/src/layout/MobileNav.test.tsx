@@ -194,6 +194,23 @@ describe("the tabs", () => {
     expect([...nav.children].map((e) => e.textContent?.trim())).toEqual(["Memories", "Library", "Runs", "More"]);
     expect(nav.querySelector('[data-focus-key="assistant-launcher"]')).toBeNull();
   });
+
+  // Fails when a phone, where Runs is a tab and not in the sidebar, never says a run needs
+  // its person.
+  it("the Runs tab counts the viewer's runs that need them, by name", () => {
+    useStore.setState({ runsNeedYou: 2 });
+    try {
+      const { unmount } = render(<MobileNav />);
+      const runs = screen.getByRole("link", { name: /^Runs/ });
+      expect(within(runs).getByRole("img", { name: "2 runs need you" })).toHaveTextContent("2");
+      unmount();
+      useStore.setState({ runsNeedYou: 0 });
+      render(<MobileNav />);
+      expect(screen.getByRole("link", { name: "Runs" })).not.toHaveTextContent(/\d/);
+    } finally {
+      useStore.setState({ runsNeedYou: null });
+    }
+  });
 });
 
 describe("the More sheet's New", () => {

@@ -619,7 +619,8 @@ names an agent, a served item or a request opens it.
   to answer. When every open question waits in an inbox you do not read, the count opens
   nothing and says so.
 - **Overlaps.** One overlap is a warning badge naming the file or symbol and the other
-  run; several are a button, "Overlaps with 2 runs", that lists them.
+  run; several are a button, "3 overlaps", that lists them. The count is of overlaps, one a
+  file or symbol, not of runs: one other run can overlap on several files.
 - **Filters.** Person, client, state and repository are fields of the read (`mine`,
   `actors`, `clients`, `states`, `repos`), so they cover every run the server holds. A
   pull request number lists the [runs of that pull request](#runs-of-a-pull-request) in
@@ -633,11 +634,12 @@ names an agent, a served item or a request opens it.
   runs of its task and says how many it left out.
 - **Refresh.** The board reads again every 15 seconds while the tab is visible. The
   Refresh control sets 60 seconds or pauses it, and the browser keeps the choice.
-- **The rail badge.** The sidebar's Runs entry counts your runs, in the namespaces you
-  read, that need you: a question (in an inbox or in the session), a permission prompt or a
-  task blocked on a person, and stuck runs. A run whose turn ended, waiting for your next prompt, is not counted. It is
-  read after the page paints and every minute while the tab is visible (`run.active` with
-  `mine` and `states`); a server without `run.active` shows no badge.
+- **The rail badge.** The sidebar's Runs entry, and the Runs tab on a phone, count your
+  runs, in the namespaces you read, that need you: a question (in an inbox or in the
+  session), a permission prompt or a task blocked on a person, and stuck runs. A run whose
+  turn ended, waiting for your next prompt, is not counted. The count is read after the
+  page paints and every minute while the tab is visible (`run.active` with `mine` and
+  `states`); a server without `run.active` shows no badge.
 
 ## Intents and overlaps
 

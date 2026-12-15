@@ -23,7 +23,9 @@ export interface CoordinationScenario {
   viewer?: string;
   /** The runs `run.active` holds (ActiveRun rows, `activeRunSeeds`). A call keeps those its
    *  `mine`, `states`, `actors`, `clients`, `repos`, `task_id` and `pr_number` match, and a
-   *  closed one only with `closed_within_seconds`, as the server does. */
+   *  closed one only with `closed_within_seconds`, as the server does. With `questions`, a
+   *  run's `open_questions` and `oldest_question` are those of its questions still open
+   *  (`q_run_id`), so an answer clears them from the next read. */
   activeRuns?: Record<string, unknown>[];
   /** What else `run.active` answers: `repos_read`, `presence_scope`, `truncated`. */
   activeAnswer?: Record<string, unknown>;
@@ -60,23 +62,42 @@ export async function installCoordination(page: Page, scenario: CoordinationScen
   const bodyOf = (raw: unknown): Record<string, unknown> => (isRecord(raw) ? raw : {});
   const { runDetails, questions, activeRuns } = scenario;
   if (questions) await routeQuestions(page, scenario, questions, record);
+  // A run's open questions as the server counts them: those it asked that wait on a person,
+  // the oldest named.
+  const withOpenQuestions = (r: Record<string, unknown>): Record<string, unknown> => {
+    if (!questions) return r;
+    const open = questions
+      .map((q) => q.task)
+      .filter((t) => t.q_run_id === r.run_id && t.status === "blocked")
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const oldest = open[0];
+    return {
+      ...r,
+      open_questions: open.length,
+      oldest_question: oldest
+        ? { question_id: oldest.task_id, inbox: oldest.inbox, namespace: oldest.namespace }
+        : null,
+    };
+  };
   if (activeRuns) {
     await page.route("**/v1/run.active", async (route) => {
       const body = bodyOf(route.request().postDataJSON());
       record("run.active", body);
       const list = (key: string) => (Array.isArray(body[key]) ? (body[key] as unknown[]).map(String) : null);
       const [states, actors, clients, repos] = ["states", "actors", "clients", "repos"].map(list);
-      const runs = activeRuns.filter(
-        (r) =>
-          (!body.mine || r.own === true) &&
-          (!states || states.includes(String(r.state))) &&
-          (!actors || actors.some((a) => a.toLowerCase() === String(r.actor).toLowerCase())) &&
-          (!clients || clients.includes(String(r.client))) &&
-          (!repos || repos.includes(String(r.repo_id)) || repos.includes(String(r.repo))) &&
-          (!body.task_id || r.task_id === body.task_id) &&
-          (!body.pr_number || (Array.isArray(r.pr_numbers) && r.pr_numbers.includes(body.pr_number))) &&
-          (!r.closed_at || Number(body.closed_within_seconds ?? 0) > 0),
-      );
+      const runs = activeRuns
+        .map(withOpenQuestions)
+        .filter(
+          (r) =>
+            (!body.mine || r.own === true) &&
+            (!states || states.includes(String(r.state))) &&
+            (!actors || actors.some((a) => a.toLowerCase() === String(r.actor).toLowerCase())) &&
+            (!clients || clients.includes(String(r.client))) &&
+            (!repos || repos.includes(String(r.repo_id)) || repos.includes(String(r.repo))) &&
+            (!body.task_id || r.task_id === body.task_id) &&
+            (!body.pr_number || (Array.isArray(r.pr_numbers) && r.pr_numbers.includes(body.pr_number))) &&
+            (!r.closed_at || Number(body.closed_within_seconds ?? 0) > 0),
+        );
       await route.fulfill({
         json: {
           runs,

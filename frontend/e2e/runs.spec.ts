@@ -66,7 +66,13 @@ test("Back from a document opened from a run restores the run, and so does a rel
   await expect(dialog).toBeVisible();
   const run = new URL(page.url()).searchParams.get("run") ?? "";
   expect(run).toMatch(/^run-\d{4}$/);
-  const address = new RegExp(`/runs\\?namespace=${NAMESPACE}&tab=history&run=${run}$`);
+  // The run, on History, in the namespace: the keys' order is not part of the address.
+  const address = (url: URL) =>
+    url.pathname === "/runs" &&
+    [...url.searchParams]
+      .map(([k, v]) => `${k}=${v}`)
+      .sort()
+      .join("&") === `namespace=${NAMESPACE}&run=${run}&tab=history`;
   await expect(page).toHaveURL(address);
 
   // By its whole name: the row's "Report a problem…" button is named with the address too.
