@@ -657,16 +657,16 @@ async def _retire_refused(
     `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
     it can read, and no later commit need touch what it wrote. It reads the rules at
     `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
-    rows, the size of a batch it retires), and walks no commits. A pass retires at most
-    one such batch. The budget is checked before each page and each batch. When the
-    budget runs out, the batch is retired, or the cap cuts a batch short (refused paths
+    rows), and walks no commits. A pass retires at most that many paths, in one batch a
+    page. The budget is checked before each page and each batch. When the budget runs
+    out, or a batch brings the pass to that cap or is cut short by it (refused paths
     left on the page), the retirement stops for this pass: the position is saved in the
     namespace's state (`_RETIRE_SCAN_KEY`) and the next pass resumes there. The owed
     record and both marks come from one read of the namespace's state. A scan that
     reaches the last path starts again from the first once
     `code_reconcile_interval_seconds` has passed (`_RETIRE_DONE_KEY`). A tombstone that
     fails is recorded in `result.errors`, and its path, still live and refused, is
-    retried by the next scan; it does not count toward the batch, so failing paths
+    retried by the next scan; it does not count toward the cap, so failing paths
     cannot hold the scan at their page. Dependents are recorded before each batch is
     written, as the reconcile records them. A pass that stopped after the last tombstone
     and before the dependents step left that record with no refused path to find, so the
@@ -722,7 +722,7 @@ async def _retire_refused(
                 owed = {}
                 retired += len(done)
                 if retired >= size or len(batch) < len(refused):
-                    # One heal batch a pass at most, and a batch the cap cut short leaves
+                    # At most `size` paths a pass, and a batch the cap cut short leaves
                     # refused paths on the page: the next pass reads this page again, and
                     # the paths retired here have left it.
                     await keep(after)

@@ -8800,7 +8800,7 @@ async def test_a_high_sets_failed_fence_after_its_commit_is_recorded(
     monkeypatch.setattr(pg_memory, "settled_head_versions", _no_head)
     monkeypatch.setattr(set_commit, "commit_set_rows", _commit)
     monkeypatch.setattr(pg_publish, "publish", _publish)
-    for name in ("_lift_above_deletes", "_lift_after_insert", "_announce_set"):
+    for name in ("_lift_before_insert", "_lift_after_insert", "_announce_set"):
         monkeypatch.setattr(set_commit, name, _nothing)
     monkeypatch.setattr(set_commit, "project_stated_relations", _nothing)
     monkeypatch.setattr(high_fence, "fence_high", _down)
@@ -8850,7 +8850,7 @@ async def test_a_high_set_on_clickhouse_is_fenced_after_a_failed_lift(
 
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(set_commit, "insert_memory_versions", _nothing)
-    monkeypatch.setattr(set_commit, "_lift_above_deletes", _nothing)
+    monkeypatch.setattr(set_commit, "_lift_before_insert", _nothing)
     monkeypatch.setattr(set_commit, "_lift_after_insert", _lift_fails)
     monkeypatch.setattr(set_commit, "_announce_set", _nothing)
     monkeypatch.setattr("server.observability.audit.emit_strict", _nothing)
@@ -9275,7 +9275,7 @@ async def test_a_postgres_bulk_batch_of_high_rows_is_fenced_once_its_commit_may_
         seen.append(confirmed)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(bulk_set, "lift_above_deletes", _no_lift)
+    monkeypatch.setattr(bulk_set, "lift_before_insert", _no_lift)
     monkeypatch.setattr(bulk_set, "_vectors_to_retire", lambda state: {})
     monkeypatch.setattr(bulk_set, "_high_winners", lambda state: [(key, 7)])
     monkeypatch.setattr(bulk_set, "_commit_batch", _commit)

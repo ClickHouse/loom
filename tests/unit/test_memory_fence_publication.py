@@ -339,7 +339,7 @@ async def test_acknowledged_point_write_records_after_release_cancellation(
     revision = AsyncMock(side_effect=functools.partial(follow, "revision"))
     monkeypatch.setattr(set_commit, "_audit_set_receipt", receipt)
     monkeypatch.setattr(set_commit, "_announce_set", announce)
-    monkeypatch.setattr(set_commit, "_lift_above_deletes", AsyncMock())
+    monkeypatch.setattr(set_commit, "_lift_before_insert", AsyncMock())
     monkeypatch.setattr(set_commit, "_lift_after_insert", AsyncMock(return_value=source.version))
     monkeypatch.setattr(store, "tombstone_vectors_of", AsyncMock())
     monkeypatch.setattr(store, "search_document_row", lambda *a, **k: {})

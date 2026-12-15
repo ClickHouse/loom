@@ -202,6 +202,11 @@ module ClickHouse
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_status" => OpSpec.new("knowledge.ingest_status", "knowledge", "ingest_status", true, true, "viewer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.inspect" => OpSpec.new("knowledge.inspect", "knowledge", "inspect_", true, true, "viewer", "experimental", %w[org namespace sample_limit source_uri finding sample_cursor document_budget_bytes section_budget_bytes check_texts].freeze, %w[org namespace].freeze),
+        "knowledge.legal_hold.get" => OpSpec.new("knowledge.legal_hold.get", "knowledge", "legal_hold_get", true, false, "admin", "experimental", %w[org namespace hold_id documents limit cursor].freeze, %w[org namespace hold_id].freeze),
+        "knowledge.legal_hold.list" => OpSpec.new("knowledge.legal_hold.list", "knowledge", "legal_hold_list", true, false, "admin", "experimental", %w[org namespace namespaces include_released limit cursor].freeze, %w[org namespace].freeze),
+        "knowledge.legal_hold.place" => OpSpec.new("knowledge.legal_hold.place", "knowledge", "legal_hold_place", false, false, "admin", "experimental", %w[org namespace reason targets dry_run].freeze, %w[org namespace reason targets].freeze),
+        "knowledge.legal_hold.release" => OpSpec.new("knowledge.legal_hold.release", "knowledge", "legal_hold_release", false, false, "admin", "experimental", %w[org namespace hold_id dry_run confirm preview_sha256].freeze, %w[org namespace hold_id].freeze),
+        "knowledge.legal_hold.update" => OpSpec.new("knowledge.legal_hold.update", "knowledge", "legal_hold_update", false, false, "admin", "experimental", %w[org namespace hold_id add_targets remove_targets reason dry_run confirm preview_sha256].freeze, %w[org namespace hold_id].freeze),
         "knowledge.list" => OpSpec.new("knowledge.list", "knowledge", "list", true, true, "viewer", "stable", %w[org namespace namespaces tags tags_every tags_none since until uri_prefix include_superseded property_equals exclude_replaced order limit cursor delimiter fields has_open_draft my_drafts protected stale repo mine holds_hidden_text hidden_not_checked].freeze, %w[org namespace].freeze),
         "knowledge.move" => OpSpec.new("knowledge.move", "knowledge", "move", true, false, "writer", "experimental", %w[org namespace to_namespace source_uris].freeze, %w[org namespace to_namespace source_uris].freeze),
         "knowledge.outline" => OpSpec.new("knowledge.outline", "knowledge", "outline", true, true, "viewer", "experimental", %w[org namespace source_uri section_path include_children include_hidden].freeze, %w[org namespace source_uri].freeze),
@@ -399,7 +404,7 @@ module ClickHouse
         "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals max_ontology_proposals draft_entity_types].freeze, %w[org namespace].freeze),
         "namespace.tune_apply" => OpSpec.new("namespace.tune_apply", "namespace", "tune_apply", true, false, "writer", "experimental", %w[org namespace proposals min_rows max_category_proposals].freeze, %w[org namespace proposals].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
-        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds upstream_key].freeze, %w[org namespace].freeze),
+        "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds upstream_key count_only].freeze, %w[org namespace].freeze),
         "observe.crystallize" => OpSpec.new("observe.crystallize", "observe", "crystallize", true, false, "writer", "stable", %w[org namespace agent user_id session_id max_observations].freeze, %w[org namespace agent].freeze),
         "observe.record" => OpSpec.new("observe.record", "observe", "record", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id tool_name tool_input tool_output file_paths error tags observation_date action_type metadata observed_at].freeze, %w[org namespace agent tool_name].freeze),
         "ops.capabilities" => OpSpec.new("ops.capabilities", "ops", "capabilities", true, true, "viewer", "stable", %w[org consumer].freeze, [].freeze),
@@ -1893,6 +1898,41 @@ module ClickHouse
         # Required: org, namespace.
         def inspect_(body = nil, request_options: nil, **fields)
           call_op("knowledge.inspect", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.get` (admin, Idempotency-Key, experimental).
+        # One legal hold, released ones too, and with `documents` a page of the documents it
+        # Required: org, namespace, hold_id.
+        def legal_hold_get(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.get", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.list` (admin, Idempotency-Key, experimental).
+        # A namespace's legal holds, newest first, with what each covers.
+        # Required: org, namespace.
+        def legal_hold_list(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.list", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.place` (admin, experimental).
+        # Preserve a namespace's documents for a legal matter: the documents of each source
+        # Required: org, namespace, reason, targets.
+        def legal_hold_place(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.place", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.release` (admin, experimental).
+        # Release a legal hold: its documents can be deleted and moved again. When anything
+        # Required: org, namespace, hold_id.
+        def legal_hold_release(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.release", body, fields, request_options)
+        end
+
+        # `knowledge.legal_hold.update` (admin, experimental).
+        # Add or remove a hold's targets, or change its matter. When a removal lets
+        # Required: org, namespace, hold_id.
+        def legal_hold_update(body = nil, request_options: nil, **fields)
+          call_op("knowledge.legal_hold.update", body, fields, request_options)
         end
 
         # `knowledge.list` (viewer, read-only).

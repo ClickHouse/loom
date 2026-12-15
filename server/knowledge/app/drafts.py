@@ -42,7 +42,13 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient
-from server.knowledge.api.models_anchors import DraftOut, LastDecisionOut, MarkRef
+from server.knowledge.api.models_anchors import (
+    DraftOut,
+    DraftReviewOut,
+    LastDecisionOut,
+    MarkRef,
+    OpenDraftOut,
+)
 from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput, KnowledgeDraftDecideOutput
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import (
@@ -52,10 +58,13 @@ from server.knowledge.app import (
     document_rules,
     source_claims,
 )
+from server.knowledge.app.mark_refs import ref
 from server.knowledge.domain import drafts, mark_notes, write_outcome
-from server.knowledge.domain.drafts import DraftRow, DraftState, Live
+from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
+from server.knowledge.domain.marks import Mark, actor_kind, open_parts
+from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.store import document_drafts as store
-from server.knowledge.store import document_marks
+from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
@@ -70,6 +79,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("loom.knowledge.drafts")
 
 _KEEP = timedelta(days=drafts.DRAFT_KEEP_DAYS)
+OPEN_DRAFTS_MAX = 1000  # not a setting: the effective-open drafts one lister's read returns
 
 
 def live_of(prior: DocumentRow | None) -> Live:
@@ -230,8 +240,10 @@ class DraftBatch:
                 waiting = await store.open_counts(
                     self.org, [self.namespace], actor=self.stamp["actor"]
                 )
-            total, mine = waiting.get(self.namespace, (0, 0))
-            self._counts = DraftCounts(mine=mine, total=total)
+            counted = waiting.get(self.namespace)
+            self._counts = DraftCounts(
+                mine=counted.mine if counted else 0, total=counted.total if counted else 0
+            )
         code = drafts.limit_refusal(self._counts.mine, self._counts.total)
         if code:
             raise DraftLimitError(
@@ -640,13 +652,26 @@ class GetReads:
     own_texts: list[DraftRow]
     now: datetime
 
-    def served(self, live: Live) -> GetDrafts:
-        """The caller's own draft of the document against `live` (its newest effective-open
-        one from any session, which its next write may name, else the last one decided
-        within the keep window), the draft it asks for with its text (`draft_id`: a writer
-        of the namespace or its author; `mine`: that open one), and for a writer every
-        draft of the document within the window, open first. A draft the caller may not
-        read is served as an unknown id is: null."""
+    def cleared(self, live: Live, marks: Sequence[Mark]) -> frozenset[str]:
+        """The ids of the open `marks` an effective-open draft of the document clears, for
+        a writer of the namespace (none for another reader): leave those sections to it."""
+        if not self.writer:
+            return frozenset()
+        waiting = [r for r in self.rows if drafts.effective_state(r, live) == "open"]
+        return frozenset(m.mark_id for r in waiting for m in drafts.clears(r, marks))
+
+    async def served(
+        self, org: str, prior: DocumentRow | None, *, synced_from: str = ""
+    ) -> GetDrafts:
+        """The caller's own draft of the document against its head `prior` (its newest
+        effective-open one from any session, which its next write may name, else the last
+        one decided within the keep window), the draft it asks for with its text
+        (`draft_id`: a writer of the namespace or its author; `mine`: that open one), and
+        for a writer every draft of the document within the window, open first. A writer's
+        `draft_id` draft carries what publishing it does (`reviewed`; `synced_from` the
+        source the document syncs from). A draft the caller may not read is served as an
+        unknown id is: null."""
+        live = live_of(prior)
         mine = drafts.open_of(self.rows, actor=self.actor, live=live)
         own_open = mine[0] if mine else None
         yours = own_open or drafts.last_decision(
@@ -658,9 +683,14 @@ class GetReads:
         if asked is None and own_open is not None:
             asked = next((r for r in self.own_texts if r.draft_id == own_open.draft_id), None)
         lives = {(r.namespace, r.source_uri): live for r in self.rows}
+        draft = None
+        if asked is not None:
+            draft = draft_out(asked, live, content=True)
+            if self.writer and asked is self.asked:  # named by draft_id
+                draft.review = await reviewed(org, asked, prior, synced_from=synced_from)
         return GetDrafts(
             your_draft=draft_out(yours, live) if yours is not None else None,
-            draft=draft_out(asked, live, content=True) if asked is not None else None,
+            draft=draft,
             drafts=[draft_out(r, live) for r in _ordered(self.rows, lives)]
             if self.writer
             else None,
@@ -817,10 +847,139 @@ async def review_counts(org: str, namespaces: Sequence[str]) -> dict[str, tuple[
     if not namespaces:
         return {}
     drafts_by, marks_by = await asyncio.gather(
-        store.open_counts(org, namespaces, actor=""),
-        document_marks.namespace_open_counts(org, namespaces),
+        waiting_counts(org, namespaces), document_marks.namespace_open_counts(org, namespaces)
     )
-    return {ns: (drafts_by.get(ns, (0, 0))[0], marks_by.get(ns, 0)) for ns in namespaces}
+    return {ns: (drafts_by[ns][0], marks_by.get(ns, 0)) for ns in namespaces}
+
+
+# ---- What a person reviews ----
+
+
+async def open_rows_for(
+    org: str, docs: Sequence[tuple[str, str]], *, writer_namespaces: Collection[str]
+) -> list[OpenRow]:
+    """The effective-open drafts of those of the (namespace, source_uri) `docs` in
+    `writer_namespaces`, oldest first, without their text; none for no such document."""
+    wanted = sorted({d for d in docs if d[0] in writer_namespaces})
+    if not wanted:
+        return []
+    namespaces = sorted({ns for ns, _ in wanted})
+    return await store.open_rows(org, namespaces, docs=wanted, limit=OPEN_DRAFTS_MAX)
+
+
+def open_drafts_of(
+    rows: Sequence[OpenRow],
+    marks: Mapping[tuple[str, str], Sequence[Mark]],
+    lookups: Mapping[tuple[str, str], SectionLookup],
+    *,
+    now: datetime,
+) -> dict[tuple[str, str], list[OpenDraft]]:
+    """(namespace, source_uri) -> the open drafts of `rows` there, oldest first, each
+    naming the open `marks` of its document publishing it clears by their sections'
+    addresses in the document's `lookups`."""
+    out: dict[tuple[str, str], list[OpenDraft]] = {}
+    for r in rows:
+        key = (r.namespace, r.source_uri)
+        drafted = drafts.open_draft(r, marks.get(key, ()), lookups.get(key), now=now)
+        out.setdefault(key, []).append(drafted)
+    return out
+
+
+async def section_lookups(
+    org: str, docs: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], SectionLookup]:
+    """The sections of each of `docs` with a live parse record, which name a mark's
+    section as a read of the document's marks names it."""
+    found = await document_parses.sections_of_many(org, docs)
+    return {key: SectionLookup(from_record(cols)) for key, cols in found.items()}
+
+
+async def open_drafts_for(
+    org: str, docs: Sequence[tuple[str, str]], *, writer_namespaces: Collection[str]
+) -> dict[tuple[str, str], list[OpenDraft]]:
+    """The open drafts of those of `docs` in `writer_namespaces` (`open_drafts_of`),
+    against each document's open marks and sections."""
+    rows = await open_rows_for(org, docs, writer_namespaces=writer_namespaces)
+    if not rows:
+        return {}
+    keys = sorted({(r.namespace, r.source_uri) for r in rows})
+    marks, lookups = await asyncio.gather(
+        document_marks.open_of_documents(org, keys), section_lookups(org, keys)
+    )
+    return open_drafts_of(rows, marks, lookups, now=naive_utc_now_ms())
+
+
+def open_draft_out(d: OpenDraft) -> OpenDraftOut:
+    return OpenDraftOut(
+        draft_id=d.draft_id,
+        author=d.author,
+        author_kind=author_kind(d.author),
+        age_s=d.age_s,
+        clears_marks=[address for _mark_id, address in d.clears],
+        change_note=d.change_note,
+        base_revision=d.base_revision,
+        bytes_delta=d.bytes_delta,
+    )
+
+
+async def waiting_counts(
+    org: str, namespaces: Collection[str], *, held: copy_freshness.Withheld | None = None
+) -> dict[str, tuple[int, datetime | None]]:
+    """namespace -> (its effective-open drafts, the oldest one's `created_at`; 0 and None
+    for none), for each of `namespaces`. A draft at a copy address of an assigned source
+    nobody verified within the bound (`held`, read here when not given) is not counted,
+    as `listed` lists none there."""
+    wanted = sorted(set(namespaces))
+    if held is None:
+        held = await copy_freshness.withheld(org, wanted)
+    got = await store.open_counts(org, wanted, exclude=held.sql)
+    return {ns: (c.total, c.oldest) if (c := got.get(ns)) else (0, None) for ns in namespaces}
+
+
+async def reviewed(
+    org: str, row: DraftRow, prior: DocumentRow | None, *, synced_from: str = ""
+) -> DraftReviewOut:
+    """What publishing `row` does against the document's head `prior`: the live revision
+    it replaces and who published that and, for an effective-open draft, what
+    `_publishing` reads (nothing for a draft that can no longer be published)."""
+    live = live_of(prior)
+    head = prior if live.exists and prior is not None else None
+    is_open = drafts.effective_state(row, live) == "open"
+    clears, after, outdates = await _publishing(org, row) if is_open else ([], [], [])
+    return DraftReviewOut(
+        clears_marks=clears,
+        after_draft_marks=after,
+        outdates=outdates,
+        synced_from=synced_from,
+        live_revision=live.revision,
+        published_author=head.actor if head is not None else "",
+        published_author_kind=actor_kind(head.actor) if head is not None and head.actor else "",
+        published_at=head.ingested_at if head is not None else None,
+    )
+
+
+async def _publishing(
+    org: str, row: DraftRow
+) -> tuple[list[MarkRef], list[MarkRef], list[OpenDraftOut]]:
+    """The open marks publishing `row` clears, apart from those it does not address, and
+    the document's other open drafts it outdates, each mark named by its section's address
+    in the document's sections. Read here, not taken from knowledge.get's own reads: its
+    drafts carry no size of the live text (`OpenRow.live_bytes`), and its marks are
+    missing when their read failed."""
+    key = (row.namespace, row.source_uri)
+    marks_by, others, lookups = await asyncio.gather(
+        document_marks.open_of_documents(org, [key]),
+        store.open_rows(org, [row.namespace], docs=[key], limit=OPEN_DRAFTS_MAX),
+        section_lookups(org, [key]),
+    )
+    marks, lookup = marks_by.get(key, []), lookups.get(key)
+    rest = [o for o in others if o.draft_id != row.draft_id]
+    outdated = open_drafts_of(rest, marks_by, lookups, now=naive_utc_now_ms()).get(key, [])
+    return (
+        [ref(m, open_parts(m), lookup) for m in drafts.clears(row, marks)],
+        [ref(m, open_parts(m), lookup) for m in drafts.after_draft(row, marks)],
+        [open_draft_out(d) for d in outdated],
+    )
 
 
 # ---- Expiry ----

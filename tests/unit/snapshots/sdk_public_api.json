@@ -1123,6 +1123,26 @@
               "body",
               "options"
             ],
+            "legal_hold_get": [
+              "body",
+              "options"
+            ],
+            "legal_hold_list": [
+              "body",
+              "options"
+            ],
+            "legal_hold_place": [
+              "body",
+              "options"
+            ],
+            "legal_hold_release": [
+              "body",
+              "options"
+            ],
+            "legal_hold_update": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"

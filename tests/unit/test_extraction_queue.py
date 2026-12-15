@@ -1716,6 +1716,7 @@ class _RunWorld:
         self.heads: dict[str, Any] = {}
         self.revised: list[list[str]] = []
         self.reemitted: dict[str, list[dict[str, Any]]] = {}
+        self.versions: dict[str, int] = {}  # the version each key's memory row was written at
         self.retention_reads: list[dict[str, Any]] = []
 
     def write(self, n: int, **cols: Any) -> str:
@@ -1772,13 +1773,17 @@ class _RunWorld:
         self.revised.append(list(ids))
         for mid in ids:
             changed = dict(update(self.heads[mid]))
-            assert isinstance(changed.pop("version"), int)
+            self.versions[self.heads[mid].memory_key] = changed.pop("version")
             self.heads[mid] = self.heads[mid].model_copy(update=changed)
         return len(ids)
 
-    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
-        self.reemitted.setdefault(identity[-1], []).append(overrides)
-        return 1
+    async def reemit_embedding_rows_for_keys(
+        self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
+    ) -> int:
+        for identity, overrides in items:
+            assert overrides.pop("version") == self.versions[identity[-1]]
+            self.reemitted.setdefault(identity[-1], []).append(overrides)
+        return len(items)
 
 
 @pytest.fixture
@@ -1795,7 +1800,7 @@ def run_world(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(run_handlers, "_now", lambda: REPLAYED_AT)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", world.write_versions_by_ids)
         monkeypatch.setattr(
-            memory_repo, "reemit_embedding_rows_for_key", world.reemit_embedding_rows_for_key
+            memory_repo, "reemit_embedding_rows_for_keys", world.reemit_embedding_rows_for_keys
         )
         return world
 

@@ -1,0 +1,213 @@
+// Agents' drafts of documents held for a person under Agent drafts: reading one with what
+// publishing it does, and deciding it (`knowledge.draft_decide`, a person's act). Not
+// re-exported by `api.ts`: only the Library and the Review queue read it.
+import { post } from "../api";
+import type { Identity } from "../api";
+import { parseChTime } from "../lib/chTime";
+import { isCollectionName } from "../lib/namespace";
+
+export type DraftState = "open" | "outdated" | "published" | "rejected";
+export type AuthorKind = "person" | "agent";
+
+/** Mirrors `server/knowledge/api/models_anchors.py::MarkRef`. */
+export interface MarkRef {
+  mark_id: string;
+  /** The section's address; "" for the document level. */
+  section: string;
+  cause: "code" | "source";
+  parts: string[];
+}
+
+/** Mirrors `OpenDraftOut`: an open draft of a document, without its text. */
+export interface OpenDraft {
+  draft_id: string;
+  author: string;
+  author_kind: AuthorKind;
+  age_s: number;
+  /** The sections publishing it clears. */
+  clears_marks: string[];
+  change_note?: string;
+  base_revision?: number;
+  /** Its size in bytes minus the live revision's. */
+  bytes_delta?: number;
+}
+
+/** Mirrors `DraftReviewOut`: what publishing a draft does. */
+export interface DraftReview {
+  clears_marks: MarkRef[];
+  after_draft_marks: MarkRef[];
+  outdates: OpenDraft[];
+  synced_from: string;
+  live_revision: number;
+  published_author: string;
+  published_author_kind: "person" | "agent" | "worker" | "";
+  published_at: string | null;
+}
+
+/** Mirrors `DraftOut`. */
+export interface Draft {
+  draft_id: string;
+  namespace: string;
+  source_uri: string;
+  title: string;
+  author: string;
+  author_kind: AuthorKind;
+  session_id: string;
+  base_revision: number;
+  /** Sent back as `approved_sha256` to publish exactly the text read. */
+  content_sha256: string;
+  change_note?: string;
+  state: DraftState;
+  note?: string;
+  decided_by?: string;
+  decided_channel?: string;
+  decided_at?: string | null;
+  published_revision?: number;
+  bytes?: number;
+  created_at: string;
+  updated_at: string;
+  content?: string | null;
+  review?: DraftReview | null;
+}
+
+/** A draft as the review reads it: the published text beside it. */
+export interface DraftRead {
+  draft: Draft | null;
+  /** The live revision's text; "" when no document is live at the address. */
+  published: string;
+  found: boolean;
+  revision: number;
+}
+
+/** The draft `draftId` of the document at `sourceUri`, with its text and, for a writer,
+ *  what publishing it does; `draft` null for an unknown id or one the caller may not read. */
+export async function getDraft(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  draftId: string,
+  signal?: AbortSignal,
+): Promise<DraftRead> {
+  const r = await post<{ found: boolean; revision?: number; content?: string; draft?: Draft | null }>(
+    "/v1/knowledge.get",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri, draft_id: draftId },
+    signal,
+  );
+  return {
+    draft: r.draft ?? null,
+    published: r.found ? (r.content ?? "") : "",
+    found: r.found,
+    revision: r.revision ?? 0,
+  };
+}
+
+export interface DecideResult {
+  outcome: "published" | "rejected";
+  revision: number;
+  draft: Draft;
+  marks_cleared?: MarkRef[];
+  outdated_drafts?: string[];
+  ignored_args?: string[];
+}
+
+/** Publish the draft whose text was read (its content_sha256), or reject it with a note. */
+export async function decideDraft(
+  id: Pick<Identity, "org" | "namespace">,
+  draft: Pick<Draft, "source_uri" | "draft_id" | "content_sha256">,
+  decision: "publish" | "reject",
+  note: string,
+): Promise<DecideResult> {
+  return post<DecideResult>("/v1/knowledge.draft_decide", {
+    org: id.org,
+    namespace: id.namespace,
+    source_uri: draft.source_uri,
+    draft_id: draft.draft_id,
+    decision,
+    approved_sha256: decision === "publish" ? draft.content_sha256 : "",
+    note,
+    client_channel: "dashboard",
+  });
+}
+
+/** A document with the open drafts that wait for review. */
+export interface DocumentWithDrafts {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  open_drafts: OpenDraft[];
+}
+
+/** The documents of `id`'s namespace with an open draft (writers of it only), with their
+ *  open drafts, at most 200 documents. */
+export async function listDocumentDrafts(
+  id: Pick<Identity, "org" | "namespace">,
+  signal?: AbortSignal,
+): Promise<DocumentWithDrafts[]> {
+  const r = await post<{
+    rows?: { namespace?: string; source_uri: string; title?: string; open_drafts?: OpenDraft[] | null }[];
+  }>(
+    "/v1/knowledge.list",
+    { org: id.org, namespace: id.namespace, has_open_draft: true, limit: 200, fields: ["source_uri", "title"] },
+    signal,
+  );
+  return (r.rows ?? []).map((row) => ({
+    namespace: row.namespace || id.namespace,
+    source_uri: row.source_uri,
+    title: row.title ?? "",
+    open_drafts: row.open_drafts ?? [],
+  }));
+}
+
+/** An author as a person reads it: the account without its kind prefixes (an end user's
+ *  `human:user:<id>` has two), and its kind. */
+export function authorLabel(actor: string, kind: string): string {
+  const name = actor.replace(/^(?:(?:process|human|user|agent):)+/, "");
+  return kind ? `${name} (${kind})` : name;
+}
+
+/** How long ago, in its largest unit. */
+export function ageLabel(seconds: number): string {
+  for (const [unit, size] of [
+    ["d", 86_400],
+    ["h", 3_600],
+    ["min", 60],
+  ] as const) {
+    if (seconds >= size) return `${Math.floor(seconds / size)} ${unit}`;
+  }
+  return `${Math.max(0, Math.floor(seconds))} s`;
+}
+
+/** How long ago `at` was (a ClickHouse time, UTC though it names no zone), in its largest
+ *  unit. */
+export function ageSince(at: string, now = Date.now()): string {
+  return ageLabel((now - (parseChTime(at)?.getTime() ?? now)) / 1000);
+}
+
+/** A collection or namespace the caller publishes in, with the open document drafts that
+ *  wait there. */
+export interface DraftsWaiting {
+  namespace: string;
+  title: string;
+  open_document_drafts: number;
+}
+
+/** The places the caller publishes in where document drafts wait (`namespace.list_mine`
+ *  with its review counts), most first. */
+export async function draftsWaiting(org: string, signal?: AbortSignal): Promise<DraftsWaiting[]> {
+  const r = await post<{
+    rows: { namespace: string; title?: string; open_document_drafts?: number | null }[];
+  }>("/v1/namespace.list_mine", { org, include_review_counts: true }, signal);
+  return r.rows
+    .filter((row) => (row.open_document_drafts ?? 0) > 0)
+    .map((row) => ({
+      namespace: row.namespace,
+      title: row.title ?? "",
+      open_document_drafts: row.open_document_drafts ?? 0,
+    }))
+    .sort((a, b) => b.open_document_drafts - a.open_document_drafts);
+}
+
+/** The Library address that opens the review of a draft: the server's `review_path`
+ *  keys, its document (`doc`) and, for a collection's, the collection. */
+export function reviewQuery(namespace: string, sourceUri: string, draftId: string): Record<string, string> {
+  return { ...(isCollectionName(namespace) ? { collection: namespace } : {}), doc: sourceUri, draft: draftId };
+}

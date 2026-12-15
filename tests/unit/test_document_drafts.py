@@ -289,7 +289,9 @@ async def test_a_batch_refuses_each_entry_whose_links_a_draft_cannot_hold(
     monkeypatch.setattr(document_rules, "_protections", AsyncMock(return_value={}))
     insert = AsyncMock()
     monkeypatch.setattr(store, "of_documents", AsyncMock(return_value=[]))
-    monkeypatch.setattr(store, "open_counts", AsyncMock(return_value={"ns": (0, 0)}))
+    monkeypatch.setattr(
+        store, "open_counts", AsyncMock(return_value={"ns": drafts.OpenCounts(0, 0, AT)})
+    )
     monkeypatch.setattr(store, "insert", insert)
     monkeypatch.setattr(app, "_dry_run", AsyncMock(return_value=app._DryRun()))
     monkeypatch.setattr(app, "_token_creator", AsyncMock(return_value=""))
@@ -371,7 +373,7 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
     stale = _row(source_uri="a.md")  # on revision 3, overtaken by 4
     rejected = _row(source_uri="d.md", draft_id="d4", state="rejected", content_sha256="d" * 64)
     reads = AsyncMock(return_value=[stale, rejected])
-    counts = AsyncMock(return_value={"ns": (0, 0)})
+    counts = AsyncMock(return_value={"ns": drafts.OpenCounts(0, 0, AT)})
     full = AsyncMock(side_effect=lambda *_a: [stale] if sequential_reads_active() else [])
     insert = AsyncMock()
     for name, fake in (
@@ -479,13 +481,14 @@ async def test_the_authors_own_draft_text_is_read_with_its_drafts_sequentially(
     monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=False))
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
     reads = await app.get_reads("o", "ns", "a.md", mine=True, draft_id=None)
-    served = reads.served(Live(True, 3))
+    head = _head("a.md").model_copy(update={"revision": 3})
+    served = await reads.served("o", head)
     full.assert_awaited_once_with("o", [("ns", "a.md", own)])
     assert served.draft is not None and served.draft.content == "# A\n\nNewest.\n"
     assert served.your_draft is not None and served.your_draft.draft_id == own
     assert served.drafts is None
     unasked = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=None)
-    assert unasked.served(Live(True, 3)).draft is None
+    assert (await unasked.served("o", head)).draft is None
 
 
 @pytest.mark.parametrize(
@@ -517,9 +520,13 @@ async def test_a_get_is_the_servers_when_an_unread_writer_check_alone_withholds_
     monkeypatch.setattr(store, "full_rows", AsyncMock(return_value=[]))
     monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=verdict))
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
+    # what publishing the named draft does, which a writer is served beside it
+    monkeypatch.setattr(app.document_marks, "open_of_documents", AsyncMock(return_value={}))
+    monkeypatch.setattr(store, "open_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.document_parses, "sections_of_many", AsyncMock(return_value={}))
     request_work.begin()
     reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id)
-    served = reads.served(Live(True, 3))
+    served = await reads.served("o", _head("a.md").model_copy(update={"revision": 3}))
     assert (served.draft is not None) is (bool(verdict) or author == AGENT)
     assert fail_closed.answered_unverified() is marked
 
@@ -545,9 +552,10 @@ async def test_a_get_that_names_no_draft_is_not_the_servers_on_an_unread_writer_
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
     request_work.begin()
     unknown = "00000000-0000-4000-8000-000000000009"
+    head = _head("a.md").model_copy(update={"revision": 3})
     for draft_id in (None, unknown):
         reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=draft_id)
-        served = reads.served(Live(True, 3))
+        served = await reads.served("o", head)
         assert (served.draft, served.drafts) == (None, None)
     assert fail_closed.answered_unverified() is False
 

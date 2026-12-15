@@ -26,6 +26,7 @@ export const VIEW_LOADERS = {
   "admin:health": () => import("./admin/Health"),
   "admin:guardrails": () => import("./admin/Blacklist"),
   "admin:policies": () => import("./admin/Policies"),
+  "admin:legal_holds": () => import("./admin/LegalHolds"),
   "admin:suites": () => import("./admin/Suites"),
   "admin:activity": () => import("./admin/Audit"),
   "admin:usage": () => import("./admin/Spending"),

@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
 import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
+import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -21,6 +22,10 @@ export interface KnowledgeEntry {
   ingested_at: string;
   chunk_count: number;
   superseded: boolean;
+  /** Whether an active legal hold preserves the document, with the holds that do: answered
+   *  to a namespace admin alone. */
+  on_hold?: boolean;
+  hold_ids?: string[];
   /** True when the original uploaded file was preserved and is
    *  downloadable. False for plain-text uploads. */
   has_blob?: boolean;
@@ -65,6 +70,9 @@ export interface KnowledgeEntry {
   protected_by?: string | null;
   protected_at?: string | null;
   protected_prefix?: string | null;
+  /** For a writer of its namespace, the agents' drafts of the document that wait for
+   *  review, without their text; absent when none waits or the caller does not write there. */
+  open_drafts?: OpenDraft[] | null;
 }
 
 export interface KnowledgeListResponse {
@@ -389,6 +397,8 @@ export async function listKnowledge(
     excludeReplaced?: boolean;
     /** Only protected documents: one by one, or under a protected prefix. */
     protected?: boolean;
+    /** Only documents with an agent's draft waiting for review (writers of their place). */
+    has_open_draft?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -419,6 +429,7 @@ export async function listKnowledge(
     ...(opts.propertyEquals && Object.keys(opts.propertyEquals).length ? { property_equals: opts.propertyEquals } : {}),
     ...(opts.excludeReplaced ? { exclude_replaced: true } : {}),
     ...(opts.protected ? { protected: true } : {}),
+    ...(opts.has_open_draft ? { has_open_draft: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
@@ -693,6 +704,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** To a writer of its namespace, every author's drafts of the document from the last 30
+   *  days, open first, without their text; null to another reader. */
+  drafts?: Draft[] | null;
 }
 
 /** A passage of a document's text that its original file hid. */

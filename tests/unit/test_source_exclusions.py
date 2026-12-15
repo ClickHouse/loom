@@ -31,6 +31,7 @@ from server.knowledge.domain.assigned_source import assigned_prefix, assigned_ur
 from server.knowledge.domain.source_exclusions import Exclusion
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import legal_holds as legal_holds_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import sources as source_store
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -38,6 +39,7 @@ from tests.unit import test_assigned_source as assigned
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.conftest import ExclusionRows
+from tests.unit.legal_holds_fake import HoldsWorld
 from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import registry as registry  # the fixture
@@ -229,6 +231,26 @@ def test_the_row_keeps_the_address_the_upstream_id_and_the_title(
     ]
     # The list's lists were one read for both sources, not one a source.
     assert exclusion_rows.reads[-2] == (ORG, HOME, ("notes", "decks"))
+
+
+def test_excluding_a_copy_under_legal_hold_writes_nothing(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the exclusion of a copy a legal hold covers writes the list or retires
+    a copy: an excluded copy is deleted, so the hold refuses the whole call (423)."""
+    src = world.assign()
+    gone, kept = library.seed(src.source_id, "page-1"), library.seed(src.source_id, "page-2")
+    holds = HoldsWorld()
+    holds.seed(1, ("document", gone), ns=HOME)
+    monkeypatch.setattr(legal_holds_store, "active_rows", holds.active_rows)
+    status, code, _ = _refused(lambda: _exclude(add=[kept, gone]))
+    assert (status, code) == (423, "LEGAL_HOLD")
+    assert exclusion_rows.writes == [] and library.deletes == []
+    assert library.copies(src.source_id) == [gone, kept]
 
 
 def test_an_address_of_another_source_is_refused(
