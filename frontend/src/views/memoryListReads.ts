@@ -15,6 +15,7 @@ import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import {
   KEYWORD_PAGE,
+  searchReadIds,
   keywordThenRanked,
   listPages,
   hasWriterTuple,
@@ -345,9 +346,7 @@ export function useMemorySearch(
           const rac = new AbortController();
           const promise = searchMemory(identity, rawQuery, {
             agent: filter.agent || undefined,
-            // Ranked search already spans unnamed users and sessions.
-            user_id: identity.user_id === "*" ? undefined : identity.user_id,
-            session_id: identity.session_id === "*" ? undefined : identity.session_id,
+            ...searchReadIds(identity),
             top_k: 50,
             explain: true,
             legs: ["memory"],

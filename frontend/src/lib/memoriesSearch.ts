@@ -75,6 +75,14 @@ export function memoryListScope(
   return { user_id, session_id };
 }
 
+/** Ranked search already spans unnamed users and sessions. */
+export function searchReadIds({ user_id, session_id }: Identity) {
+  return {
+    ...(user_id && user_id !== "*" ? { user_id } : {}),
+    ...(session_id && session_id !== "*" ? { session_id } : {}),
+  };
+}
+
 export type SearchWriter = Pick<SearchHit, "namespace" | "agent" | "user_id" | "session_id">;
 
 /** Older search responses name the agent but may omit its user or session. */

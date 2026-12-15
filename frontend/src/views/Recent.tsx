@@ -4,7 +4,6 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,7 +12,7 @@ import {
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { TextField } from "@clickhouse/click-ui/TextField";
+import { MemoryReadScope } from "../components/MemoryReadScope";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   getMemory,
@@ -56,14 +55,7 @@ import { Unavailable } from "../components/ui";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import {
-  memoryListScope,
-  parseSearchQuery,
-  type SearchQuery,
-  namesWriter,
-  rowIdOf,
-  toggleQueryToken,
-} from "../lib/memoriesSearch";
+import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "../lib/readScope";
@@ -168,92 +160,27 @@ export function Recent() {
   const [time, setTime] = usePastTime();
   // `?changed_since=` shows what changed after that record time in place of a list.
   const changedSince = useUrlParam(CHANGED_SINCE);
-  const identity = useIdentity();
-  const token = storedToken();
-  const whoami = useStore((s) => s.whoami);
-  const { user_id, session_id } = memoryListScope(token, identity, whoami);
-  const scope = useMemo(() => ({ ...identity, user_id, session_id }), [identity, user_id, session_id]);
-  const list = (listIdentity: Identity, fields?: ReactNode) => {
-    // Only a server pin can change user without changing either id in the request.
-    const key = JSON.stringify([listIdentity.user_id ?? whoami?.subject, listIdentity.session_id]);
-    if (changedSince) {
-      return (
-        <MemoriesChanged key={key} identity={listIdentity} since={changedSince}>
-          {fields}
-        </MemoriesChanged>
-      );
-    }
-    return timeChosen(time) ? (
-      <MemoriesAtTime key={key} identity={listIdentity} time={time} onTime={setTime}>
-        {fields}
-      </MemoriesAtTime>
-    ) : (
-      <MemoryList key={key} listIdentity={listIdentity} onTime={setTime}>
-        {fields}
-      </MemoryList>
-    );
-  };
-  if (scope.user_id === "" || scope.session_id === "") {
-    return (
-      <MemoryReadFields key={JSON.stringify([whoami?.subject, scope])} scope={scope}>
-        {list}
-      </MemoryReadFields>
-    );
-  }
-  return list(scope);
-}
-
-// An unpinned token names no user, and the login session is unrelated to a memory's
-// session. Wait for the ids this token requires before mounting either list.
-function MemoryReadFields({
-  scope,
-  children,
-}: {
-  scope: Identity;
-  children: (id: Identity, fields: ReactNode) => ReactNode;
-}) {
-  const [user, setUser] = useState("");
-  const [session, setSession] = useState("");
-  const [selected, setSelected] = useState<Identity>();
-  // The form moves into the list on submit. Give focus to the same control there.
-  const focusAfter = useRef("");
-  useLayoutEffect(() => {
-    if (focusAfter.current) document.getElementById(focusAfter.current)?.focus();
-    focusAfter.current = "";
-  }, [selected]);
-  const valid = (id: string) => !!id.trim() && !["*", "-"].includes(id.trim());
-  const ready = (scope.user_id !== "" || valid(user)) && (scope.session_id !== "" || valid(session));
-  const fields = (
-    <form
-      className="mb-3 flex flex-wrap items-end gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!ready) return;
-        const focused = document.activeElement;
-        if (focused && e.currentTarget.contains(focused)) focusAfter.current = focused.id;
-        setSelected({
-          ...scope,
-          user_id: scope.user_id === "" ? user.trim() : scope.user_id,
-          session_id: scope.session_id || session.trim(),
-        });
-      }}
-    >
-      {scope.user_id === "" && <TextField id="memories-user" label="User id" value={user} onChange={setUser} />}
-      {scope.session_id === "" && (
-        <TextField id="memories-session" label="Session id" value={session} onChange={setSession} />
-      )}
-      <Button id="memories-submit" type="secondary" htmlType="submit" disabled={!ready}>
-        Show memories
-      </Button>
-    </form>
-  );
-  if (selected) return children(selected, fields);
   return (
-    <PageContainer>
-      <PageHeader title="Memories" description="Your token requires these details to list memories." />
-      <MemoryTabs active="memories" />
-      {fields}
-    </PageContainer>
+    <MemoryReadScope active="memories">
+      {(listIdentity, fields) => {
+        if (changedSince) {
+          return (
+            <MemoriesChanged identity={listIdentity} since={changedSince}>
+              {fields}
+            </MemoriesChanged>
+          );
+        }
+        return timeChosen(time) ? (
+          <MemoriesAtTime identity={listIdentity} time={time} onTime={setTime}>
+            {fields}
+          </MemoriesAtTime>
+        ) : (
+          <MemoryList listIdentity={listIdentity} onTime={setTime}>
+            {fields}
+          </MemoryList>
+        );
+      }}
+    </MemoryReadScope>
   );
 }
 
