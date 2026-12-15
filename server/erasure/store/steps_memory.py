@@ -1545,19 +1545,7 @@ async def _scrub_link_cursors(
         value = _scrubbed(str(r["state_key"]), str(r["state_value"]), org, namespaces, user_id)
         if value is not None:
             version += 1
-            await ch.insert(
-                _CURSORS,
-                [
-                    {
-                        "org": "",
-                        "namespace": _LINK_CURSOR_NS,
-                        "state_key": r["state_key"],
-                        "state_value": value,
-                        "updated_at": naive_utc_now(),
-                        "version": version,
-                    }
-                ],
-            )
+            await ch.insert(_CURSORS, [_cursor_row(str(r["state_key"]), value, version)])
         await ch.execute(
             f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}} "
             "AND state_key = {key:String} AND version < {v:UInt64} "
@@ -1576,11 +1564,15 @@ async def _scrub_rescan_entries(
     the org's entries is deleted: one insert, and one delete for each group of entries a
     parameter carries, however many entries the org has. An entry's key names a range, never
     a memory."""
-    rows = await ch.query_all(
-        f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-        "WHERE org = '' AND namespace = {ns:String} AND startsWith(state_key, {entries:String})",
-        params={"ns": _LINK_CURSOR_NS, "entries": rescan_key(org)},
-    )
+    # The worker writes the entries under the lease this step holds, and a sequential read
+    # sees its last write, so each version read is the newest: the delete keeps it alone.
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+            "WHERE org = '' AND namespace = {ns:String} "
+            "AND startsWith(state_key, {entries:String})",
+            params={"ns": _LINK_CURSOR_NS, "entries": rescan_key(org)},
+        )
     current: list[tuple[str, int]] = []
     rewritten: list[dict[str, Any]] = []
     for r in rows:
@@ -1588,16 +1580,7 @@ async def _scrub_rescan_entries(
         after = json.loads(str(r["state_value"]) or "{}").get("after")
         if after and _names_erased(after, org, namespaces, user_id):
             version += 1
-            rewritten.append(
-                {
-                    "org": "",
-                    "namespace": _LINK_CURSOR_NS,
-                    "state_key": key,
-                    "state_value": "{}",
-                    "updated_at": naive_utc_now(),
-                    "version": version,
-                }
-            )
+            rewritten.append(_cursor_row(key, "{}", version))
         current.append((key, version))
     if rewritten:
         await ch.insert(_CURSORS, rewritten)
@@ -1609,6 +1592,18 @@ async def _scrub_rescan_entries(
             "SETTINGS lightweight_deletes_sync = 2",
             params={"ns": _LINK_CURSOR_NS, "keys": [k for k, _ in part], "current": part},
         )
+
+
+def _cursor_row(key: str, value: str, version: int) -> dict[str, Any]:
+    """A row of the link worker's state (`_CURSORS`)."""
+    return {
+        "org": "",
+        "namespace": _LINK_CURSOR_NS,
+        "state_key": key,
+        "state_value": value,
+        "updated_at": naive_utc_now(),
+        "version": version,
+    }
 
 
 def _entry_widths(entry: tuple[str, int]) -> tuple[int, int]:
