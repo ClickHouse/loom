@@ -5705,6 +5705,7 @@ full stop covers it.
      `namespace.list_mine` rows `open_document_drafts` and `open_marks`; N-1 serves none
      of them. A rollback leaves the copied rows, which N-1 enforces as rules 285 and 291
      say.
+
 294. **Intents are recorded by N only, and the plugins call `run.intent` only when health
      advertises it** (`loom.run_intents`, migration `243_run_intents.sql`): N-1 serves no
      `run.intent` and answers it 404, reads no `X-Loom-Run-Id` claim, and answers
@@ -5718,6 +5719,7 @@ full stop covers it.
      which expire 30 days after a key was last reported. `tests/unit/test_run_intent.py`
      checks the answer of a run with no live-state row; the mixed-version gate does not
      check this rule.
+
 295. **A recheck time on a memory** (migration `244_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,

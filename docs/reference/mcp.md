@@ -535,8 +535,8 @@ when and how to list one.
 A listing with a `coding` part (`coding`, `coding+tracker`, `core+coding`) lists
 `loom_memory_set` and `loom_memory_pin` without the recheck fields (`recheck_at`,
 `recheck_after_seconds`, `clear_recheck`): the `coding` roster is at its end-state ceiling,
-the two write tools match on every listing, and the code links keep a coding agent's facts
-about code fresh. The calls still accept them
+the two write tools list the same recheck fields on every listing, and the code links keep
+a coding agent's facts about code fresh. The calls still accept them
 ([facts to recheck](../features/memory/writing.md#facts-to-recheck)).
 
 ## Results

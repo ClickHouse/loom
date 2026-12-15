@@ -2026,10 +2026,9 @@ window control, and **List all** is its one control over how many rows are read.
 kind that holds a waiting row is a section (Conflicts, Disputed definitions, Contradicted
 by the user, Evidence changed, Upstream changes, Possibly stale sections, Reports, Stale
 verifications, Due for a recheck, Reviews, Proposals, Drafted answers, Skill drafts, Draft
-suite cases, Corrections) with why its rows wait and its count; a count the server could
-only bound reads "at least M". A section shows five rows, and **Show the other N listed**
-shows the rest of a kind the card read whole. A kind the dashboard does not know yet
-shows under its
+suite cases, Corrections) with why its rows wait and its count; a count the server could only
+bound reads "at least M". A section shows five rows, and **Show the other N listed** shows the
+rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key a steward line
 has one of four forms: "Steward <name>", followed by what keeps the steward from acting
