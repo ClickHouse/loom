@@ -148,9 +148,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
     are written per leg) → the repositories' Markdown files as documents
     (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
-    table counts), after the last leg, or in Postgres mode right after each entry's own
-    last unit (`_serve`). Each loop checks the pass budget before starting a unit; past
-    it the pass records where it stopped and returns a success with `partial: true`."""
+    table counts), after the last leg, or in the leader's pass in Postgres mode right
+    after each entry's own last unit (`_serve`). Each loop checks the pass budget before
+    starting a unit; past it the pass records where it stopped and returns a success with
+    `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches

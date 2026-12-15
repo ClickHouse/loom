@@ -264,7 +264,8 @@ async def test_in_postgres_mode_a_background_refresh_waits_at_most_a_pollers_pas
 
 
 def _store_unanswered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Postgres mode with a lease store that does not answer; the passes run, in order."""
+    """Postgres mode with a lease store that does not answer; returns the list a pass
+    that runs appends to."""
     from server.core import leases
 
     _postgres_mode(monkeypatch)
