@@ -155,7 +155,10 @@ describe("MemoryInspector decision trust", () => {
     expect(screen.getByText("Confirmed by ana@acme.com (participant)")).toBeInTheDocument();
     expect(getMemoryById).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Review history" }));
-    expect(getMemoryById).toHaveBeenCalledWith("dev", DECISION.memory_id, { include_reviews: true });
+    expect(getMemoryById).toHaveBeenCalledWith("dev", DECISION.memory_id, {
+      include_reviews: true,
+      omit_high_value: true,
+    });
     expect(await screen.findByText(/ana@acme.com \(participant\) ·/)).toBeInTheDocument();
   });
 

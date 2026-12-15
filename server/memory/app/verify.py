@@ -35,10 +35,11 @@ Rules, all enforced here rather than trusted from the body:
     out-of-date mark however often it is given. Revoking a row that has no
     attestation writes nothing.
   * A decision's confirmation is its review records (`server.memory.app.decision_review`):
-    under the decision's review lease the call records a `confirm` (a person), a
-    `process_checked` (a service account) or, for a revoke of a standing one, `cleared`,
-    then writes the attestation the records project, which names the earliest person
-    other than the writer whose confirmation stands at this content (else the writer).
+    under the decision's review lease the call reads the head again, records a `confirm`
+    (a person), a `process_checked` (a service account) or, for a revoke of a standing
+    one, `cleared`, then writes over that head the attestation the records project, which
+    names the earliest person other than the writer whose confirmation stands at this
+    content (else the writer).
 """
 
 from __future__ import annotations
@@ -102,6 +103,22 @@ def _actor_for_caller(requested: str) -> str:
     return actor
 
 
+async def _head_by_id(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+    """The id's head in `namespace`, read current. A read by id has no expiry filter: a
+    row past its expiry is dropped here."""
+    import server.memory.store as memory_repo
+
+    row = await memory_repo.get_by_id(
+        memory_id, org=org, namespace=namespace, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+    )
+    expired = (
+        row is not None
+        and row.expires_at is not None
+        and to_naive_utc(row.expires_at) <= naive_utc_now()
+    )
+    return None if expired else row
+
+
 async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
     import server.memory.store as memory_repo
 
@@ -113,22 +130,7 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
         if namespace is None:
             return None
-        row = await memory_repo.get_by_id(
-            input.memory_id,
-            org=input.org,
-            namespace=namespace,
-            fresh=True,
-            strong=True,
-            scope=WHOLE_NAMESPACE,
-        )
-        # A read by id has no expiry filter: the row past its expiry is dropped here.
-        if (
-            row is not None
-            and row.expires_at is not None
-            and to_naive_utc(row.expires_at) <= naive_utc_now()
-        ):
-            return None
-        return row
+        return await _head_by_id(input.org, namespace, input.memory_id)
     if not (input.namespace and input.memory_key):
         raise HTTPException(
             status_code=422,
@@ -168,6 +170,21 @@ def current_content_sha256(row: MemoryRow) -> str:
     return served_content_sha256(row.value)
 
 
+def _matched_sha(row: MemoryRow, if_match_sha256: str) -> str:
+    """The row's content hash. Another hash than `if_match_sha256` names answers 409: the
+    caller read other content, and an attestation or a revoke would record a verdict on
+    text the caller did not see."""
+    sha = current_content_sha256(row)
+    if if_match_sha256 and if_match_sha256 != sha:
+        raise PreconditionFailedError(
+            "the memory holds other content than if_match_sha256 names; "
+            "read it again before attesting or revoking",
+            # A refusal leaves no audit row, so it carries no hash of a `high` row.
+            current_sha256="" if row.sensitivity == "high" else sha,
+        )
+    return sha
+
+
 async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     # An attestation is a write: WRITER on the row's namespace, by the canonical
     # check (grants count; a scoped token's ns_roles entry is its ceiling).
@@ -195,16 +212,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     if row is None:
         return MemoryVerifyOutput(found=False)
 
-    sha = current_content_sha256(row)
-    if input.if_match_sha256 and input.if_match_sha256 != sha:
-        # The caller read other content than the row holds: an attestation or a revoke
-        # would record a verdict on text the caller did not see.
-        raise PreconditionFailedError(
-            "the memory holds other content than if_match_sha256 names; "
-            "read it again before attesting or revoking",
-            # A refusal leaves no audit row, so it carries no hash of a `high` row.
-            current_sha256="" if row.sensitivity == "high" else sha,
-        )
+    sha = _matched_sha(row, input.if_match_sha256)
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
     # A decision's stored columns may be behind its records (a projection that failed
     # after its record stood), so whether there is anything to revoke is the records'
@@ -220,6 +228,14 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             else trust.fold_principal(_actor_for_caller(input.actor))
         )
         async with decision_review.review_lease(row.org, str(row.memory_id)):
+            # Another review of this decision may have written a version while this call
+            # waited for the lease: the record and the attestation go over the head read
+            # under it.
+            row = await _head_by_id(row.org, row.namespace, str(row.memory_id))
+            if row is None:
+                return MemoryVerifyOutput(found=False)
+            sha = _matched_sha(row, input.if_match_sha256)
+            before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
             plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)
             if not plan.write:  # a revoke with nothing to revoke
                 return _unchanged(row, before, sha)

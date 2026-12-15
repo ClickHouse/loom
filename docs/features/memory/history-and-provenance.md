@@ -564,7 +564,10 @@ none, or restored by `namespace.restore`, reads `confirmed` at once: a read fold
 an `upgrade` record of the attestation's actor, and the `decision_cascade` worker stores
 that record. A decision holds at most 500 records; past that, `memory.verify` answers 422
 `review_history_full` and the decision reads `unconfirmed`. Record it again with
-`decision.record` to review it.
+`decision.record` to review it. A read that could not fold a decision's records names
+`decision_trust: review_records_unread` (or `review_records_over_cap`, past the limit)
+in `degraded` and serves it `unconfirmed`; the dashboard then says the decision's reviews
+could not be read instead of labelling it.
 
 A review writes its record, then the attestation. When the second write fails, a retry
 finishes it (a repeat writes no record), and so does the `decision_cascade` worker's next

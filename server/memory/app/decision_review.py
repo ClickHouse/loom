@@ -15,11 +15,12 @@ Records and the leg are written only once every replica runs the build that read
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -30,7 +31,7 @@ from server.auth import aliases, machines
 from server.core import ch, leases, org_registry
 from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_dt, to_naive_utc, utc_now
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
 from server.memory.app.decision_trust import row_facts
@@ -81,6 +82,7 @@ _VERIFY: Final = "memory.verify"
 _STEWARD: Final = "stewardship.review"
 _BUSY: Final = "another review of this decision is being saved; retry"
 _LAPSED: Final = "the review's hold lapsed; retry it"
+_CHANGED: Final = "the decision changed since it was read; read it again and review what it says"
 
 _ready_until = 0.0
 _logged = LogOnce()
@@ -104,15 +106,22 @@ class ProjectionBehind(Exception):
     or the review leg writes it."""
 
 
+class _Via(NamedTuple):
+    op: str
+    repeat: bool  # the op wrote no confirm: its actor's confirmation already stood
+
+
 # The op whose own records already stand while memory.verify writes their projection.
-_VIA: ContextVar[str] = ContextVar("decision_review_via", default="")
+_VIA: ContextVar[_Via | None] = ContextVar("decision_review_via", default=None)
 
 
 @contextmanager
-def via(name: str) -> Iterator[None]:
+def via(name: str, *, repeat: bool) -> Iterator[None]:
     """While set, `on_verify` inserts no record: the op named (stewardship.review) wrote
-    its own, and memory.verify writes only their projection."""
-    token = _VIA.set(name)
+    its own, and memory.verify writes only their projection. `repeat`: the op found its
+    actor's confirmation standing and wrote none, so the projection moves `verified_at`
+    past every record as a repeat's does; otherwise it takes the op's new record's time."""
+    token = _VIA.set(_Via(name, repeat))
     try:
         yield
     finally:
@@ -138,16 +147,12 @@ async def review_lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> Asyn
     may leave the record standing, and the retry takes the repeat path."""
     name = f"decision_review:{org}:{memory_id}"
     try:
-        lease = await leases.take(name, ttl_s=REVIEW_LEASE_TTL_S, wait_s=wait_s, raise_busy=True)
+        async with leases.cluster_lease(name, ttl_s=REVIEW_LEASE_TTL_S, wait_s=wait_s):
+            yield
     except leases.LeaseBusy as e:
         raise OverloadedError(_BUSY, retry_after_s=1) from e
     except leases.LeaseUnavailable as e:
         raise OverloadedError(_BUSY, retry_after_s=2) from e
-    if lease is None:
-        raise OverloadedError(_BUSY, retry_after_s=1)
-    try:
-        async with lease.renewed():
-            yield
     except leases.LeaseLost as e:
         raise OverloadedError(_LAPSED, retry_after_s=2) from e
 
@@ -333,12 +338,17 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     confirmation already stands at this content writes no record and still moves
     `verified_at` past every record (what clears an out-of-date mark); a revoke writes
     `cleared` only when a confirmation or a process check stands at this content. Under
-    `via` the op's own records stand already and none is written."""
+    `via` the op's own records stand already and none is written. `row` is the head read
+    under the lease."""
     facts = row_facts(row, current_sha256=sha)
     records = await _adopted_stored(row, facts)
     repeat = None if revoke else repeat_of(records, actor=actor, current_sha256=sha)
     new: ReviewRecord | None = None
-    if not _VIA.get():
+    outer = _VIA.get()
+    if outer is not None:
+        if not outer.repeat:
+            repeat = None  # the confirm the op just wrote is what `repeat_of` found
+    else:
         if revoke and stands_at(records, sha):
             new = _new_record(row, records, action="cleared", via_op=_VERIFY, actor=actor, sha=sha)
         elif repeat is None and not revoke:
@@ -354,28 +364,41 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     return VerifyPlan(proj, write)
 
 
-async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> None:
+async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     """stewardship.review of a decision, under its own review lease, released before the
     memory.verify that follows takes it: `confirmed` records a confirm (none for the
     steward's repeat); `correction_requested` clears a standing confirmation or process
     check; `needs_evidence` clears one and records the request unless one stands. Where
-    no verify follows (a result other than `confirmed` on columns that attest nothing)
-    it writes the projection itself."""
+    no verify follows (a result other than `confirmed` on `row`'s columns that attest
+    nothing) it writes the projection itself. The records fold the head read under the
+    lease; one gone or holding other content than `row`, the content the steward
+    reviewed, refuses (409) before anything is written. True for the steward's repeat of
+    a confirmation (`via`'s `repeat`)."""
     async with review_lease(row.org, str(row.memory_id)):
-        facts = row_facts(row)
-        sha = facts.current_sha256
-        records = await _adopted_stored(row, facts)
+        sha = trust.row_content_sha256(row)
+        head = await _head(row.org, row.namespace, str(row.memory_id))
+        live = trust.row_content_sha256(head) if head is not None else ""
+        if head is None or live != sha:
+            raise PreconditionFailedError(
+                _CHANGED,
+                # A refusal leaves no audit row, so it carries no hash of a `high` row.
+                current_sha256="" if head is None or head.sensitivity == "high" else live,
+            )
+        facts = row_facts(head, current_sha256=sha)
+        records = await _adopted_stored(head, facts)
         new: list[ReviewRecord] = []
+        repeat = False
 
         def record(action: str) -> None:
             new.append(
                 _new_record(
-                    row, [*records, *new], action=action, via_op=_STEWARD, actor=actor, sha=sha
+                    head, [*records, *new], action=action, via_op=_STEWARD, actor=actor, sha=sha
                 )
             )
 
         if result == "confirmed":
-            if repeat_of(records, actor=actor, current_sha256=sha) is None:
+            repeat = repeat_of(records, actor=actor, current_sha256=sha) is not None
+            if not repeat:
                 record("confirm")
         else:
             if stands_at(records, sha):
@@ -385,9 +408,11 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> None:
             )
             if result == "needs_evidence" and not folded.needs_evidence:
                 record("needs_evidence")
-        await store.insert_records([_stored_row(row, r) for r in new])
+        await store.insert_records([_stored_row(head, r) for r in new])
+        # `row`'s columns, as the caller's choice of whether a verify follows reads them.
         if result != "confirmed" and not trust.attests(row.verified_by, row.verified_sha256, sha):
-            await _project_now(row, actor=actor, cause=result)
+            await _project_now(head, actor=actor, cause=result)
+        return repeat
 
 
 async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
@@ -402,23 +427,31 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
         degradations.partial("stewardship.review", "followup_behind", e)
 
 
+async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+    """The decision's head, read where its last write went: under the review lease, the
+    version another review wrote while this one waited for it."""
+    with own_write_reads():
+        heads = await heads_by_ids(org, namespace, [memory_id], strong=True)
+    return heads.get(memory_id)
+
+
 async def _reread(
     org: str, namespace: str, memory_id: str
 ) -> tuple[MemoryRow | None, list[ReviewRecord]]:
     """The decision's head and records, read where their last writes went."""
     with own_write_reads():
-        heads, read = await asyncio.gather(
-            heads_by_ids(org, namespace, [memory_id], strong=True),
-            store.records_of(org, [(namespace, memory_id)]),
+        head, read = await asyncio.gather(
+            _head(org, namespace, memory_id), store.records_of(org, [(namespace, memory_id)])
         )
-    return heads.get(memory_id), read.get(memory_id)
+    return head, read.get(memory_id)
 
 
 async def sync_projection(
     row: MemoryRow, records: Sequence[ReviewRecord], *, cause: str, caller: str
-) -> int:
+) -> int | None:
     """Rewrite the attestation columns to what `adopted(records, row)` projects, when they
-    disagree; the version written, or the row's. An upgrade record (an attestation a build
+    disagree; the version written, None when nothing was (the columns agree, or the head
+    is gone). An upgrade record (an attestation a build
     without decision reviews wrote after every record) is stored before any rewrite, which
     would otherwise erase the only trace of that confirmation. A head that moved is read
     again, at most PROJECTION_ATTEMPTS times; a memory deletion's fence raises at once."""
@@ -429,7 +462,7 @@ async def sync_projection(
         folded = adopted(records, facts)
         proj = projection(folded, current_sha256=facts.current_sha256, head_actor=facts.head_actor)
         if attestation_agrees(facts, folded, proj):
-            return int(row.version)
+            return None
         if (extra := _unstored(records, folded)) is not None:
             stored = await persist_adopted(row.org, row.namespace, row, extra, on_unread="skip")
             if stored is None:
@@ -440,7 +473,7 @@ async def sync_projection(
                 folded, current_sha256=facts.current_sha256, head_actor=facts.head_actor
             )
             if attestation_agrees(facts, folded, proj):
-                return int(row.version)
+                return None
         try:
             version = await write_attestation(
                 row, actor=proj.actor, verified_at=_second(proj.at), sha=facts.current_sha256
@@ -448,7 +481,7 @@ async def sync_projection(
         except (HeadMoved, AdmissionContendedError, OverloadedError):
             head, records = await _reread(row.org, row.namespace, str(row.memory_id))
             if head is None:
-                return int(row.version)
+                return None
             row = head
             continue
         await audit.emit(
@@ -520,20 +553,38 @@ async def review_records_leg(org: str, refused: Collection[str], *, stop_at: flo
     return LegCounts(reconciled, backfilled)
 
 
+def _pending(pairs: Iterable[Sequence[str]]) -> list[list[str]]:
+    """The pairs still to repair, each once, in order, cut one past PENDING_MAX: an
+    overflow holds `reconciled_through` back."""
+    unique = dict.fromkeys((ns, mid) for ns, mid in pairs)
+    return [list(p) for p in itertools.islice(unique, PENDING_MAX + 1)]
+
+
 async def _reconcile(org: str, state: dict[str, Any], stop_at: float) -> int:
     """Pending rows first, then the decisions with a record since `reconciled_through`, a
-    keyset page at a time from `after`; the state is stored after each page and on stop."""
-    pending = [p for raw in state.get("pending") or () if (p := _pair(raw)) is not None]
+    keyset page at a time from `after`; the state is stored after each page and on stop.
+    A pass that examined no row, resumed no run and left the pending rows as they were
+    stores nothing and keeps the older `reconciled_through`, which the `at` minmax index
+    reads from cheaply."""
+    stored_pending = state.get("pending") or []
+    resumed = bool(state.get("after"))
+    pending = [p for raw in stored_pending if (p := _pair(raw)) is not None]
     repaired, left = await _repair_pairs(org, pending[:PENDING_MAX])
-    state["pending"] = [list(p) for p in left]
+    state["pending"] = _pending(left)
     since = _when(state.get("reconciled_through")) or datetime(1970, 1, 1, tzinfo=UTC)
-    if not state.get("after"):
+    if not resumed:
         state["run_started_at"] = _iso(_now())
     after = _pair(state.get("after"))
+    examined_any = False
+
+    async def save() -> None:
+        if examined_any or resumed or state["pending"] != stored_pending:
+            await store.save_leg_state(org, state)
+
     while True:
         pass_context.check_stop()
         if time.monotonic() >= stop_at:
-            await store.save_leg_state(org, state)
+            await save()
             return repaired
         page = await store.reviewed_since(
             org, to_naive_utc(since), after=after, limit=BACKFILL_ROWS + 1
@@ -541,8 +592,9 @@ async def _reconcile(org: str, state: dict[str, Any], stop_at: float) -> int:
         examined = page[:BACKFILL_ROWS]
         fixed, left = await _repair_pairs(org, examined)
         repaired += fixed
-        state["pending"] = (state["pending"] + [list(p) for p in left])[: PENDING_MAX + 1]
+        state["pending"] = _pending([*state["pending"], *left])
         if examined:
+            examined_any = True
             after = examined[-1]
             state["after"] = list(after)
         if len(page) <= BACKFILL_ROWS:
@@ -553,7 +605,7 @@ async def _reconcile(org: str, state: dict[str, Any], stop_at: float) -> int:
     if len(state["pending"]) <= PENDING_MAX:
         state["reconciled_through"] = _iso(started - timedelta(seconds=RECONCILE_MARGIN_S))
     state["pending"] = state["pending"][:PENDING_MAX]
-    await store.save_leg_state(org, state)
+    await save()
     return repaired
 
 
@@ -586,25 +638,26 @@ async def _repair_pairs(
             )
             if attestation_agrees(facts, folded, proj):
                 continue
-            if await _repair(org, ns, mid):
-                repaired += 1
-            else:
+            try:
+                repaired += await _repair(org, ns, mid)
+            except Exception as e:  # noqa: BLE001 — one row's repair must not stop the org's
+                if _once_a_day("pending", mid):
+                    log.warning("decision review leg: %s kept pending: %s", mid, type(e).__name__)
                 left.append((ns, mid))
     return repaired, left
 
 
-async def _repair(org: str, namespace: str, memory_id: str) -> bool:
-    """One decision's projection rewritten under its review lease, never waited for."""
-    try:
-        async with review_lease(org, memory_id, wait_s=0):
-            head, records = await _reread(org, namespace, memory_id)
-            if head is None:
-                return True
-            await sync_projection(head, records, cause="reconcile", caller=RECONCILE_ACTOR)
-    except Exception as e:  # noqa: BLE001 — one row's repair must not stop the org's
-        if _once_a_day("pending", memory_id):
-            log.warning("decision review leg: %s kept pending: %s", memory_id, type(e).__name__)
-        return False
+async def _repair(org: str, namespace: str, memory_id: str) -> int:
+    """One decision's projection rewritten under its review lease, never waited for: 1
+    when a version was written, 0 when the row read under the lease needed none (gone, or
+    a review since wrote it)."""
+    async with review_lease(org, memory_id, wait_s=0):
+        head, records = await _reread(org, namespace, memory_id)
+        if head is None:
+            return 0
+        written = await sync_projection(head, records, cause="reconcile", caller=RECONCILE_ACTOR)
+    if written is None:
+        return 0
     await audit.emit(
         "decision.review.reconcile",
         org=org,
@@ -616,7 +669,7 @@ async def _repair(org: str, namespace: str, memory_id: str) -> bool:
             "cause": "projection",
         },
     )
-    return True
+    return 1
 
 
 async def _backfill(org: str, state: dict[str, Any], stop_at: float) -> int:

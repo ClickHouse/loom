@@ -2402,9 +2402,9 @@ fold, with no I/O: `live_reviews`, `derive_confirmation`, `projection`, `repeat_
   review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
   the head, write the record, then the projected attestation. A repeat by an actor who
   already stands at the current content writes no record: its `verified_at` moves to the
-  next millisecond after the newest record, so an event that made the memory stale reads
-  fresh again. A revoke decides from the records, not from the column, whether anything
-  stands.
+  first whole second after the newest record, so an event that made the memory stale
+  reads fresh again. A revoke decides from the records, not from the column, whether
+  anything stands.
 - **Reads.** `decision_trust.trust_fields` reads the records of a page in one statement
   (at most 500 per decision and 20,000 per statement; a decision past the first reads
   unconfirmed and names `review_records_over_cap` in `degraded`) and folds

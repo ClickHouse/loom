@@ -837,17 +837,18 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
             # A refusal leaves no audit row, so it carries no hash of a `high` row.
             current_sha256="" if row.sensitivity == "high" else sha,
         )
+    repeat = False
     if row.memory_type == "decision" and await decision_review.review_fleet_ready():
         # The review's records, under the decision's review lease; the verify below writes
         # the attestation they project.
-        await decision_review.on_stewardship(
+        repeat = await decision_review.on_stewardship(
             row, result=input.result, actor=trust.fold_principal(deciding_actor() or "-")
         )
     attested = trust.verification_state(row.verified_by, row.verified_sha256, sha)
     confirm = input.result == "confirmed"
     if not confirm and attested not in ("human", "process"):
         return int(row.version)
-    with decision_review.via("stewardship.review"):
+    with decision_review.via("stewardship.review", repeat=repeat):
         verified = await handle_memory_verify(
             MemoryVerifyInput(
                 org=input.org,

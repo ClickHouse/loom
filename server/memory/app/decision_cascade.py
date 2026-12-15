@@ -151,10 +151,14 @@ async def _review_leg(
 ) -> None:
     """The review leg of every org holding mined decisions or review records, round-robin
     across passes from the cursor's `review_after`, until `stop_at` (monotonic). It runs
-    whatever decision_cascade_enabled says: a decision's attestation follows its records."""
-    review_orgs = sorted(
-        {o for o, _ in namespaces} | set(await decision_reviews.reviewed_orgs(refused=refused))
-    )
+    whatever decision_cascade_enabled says: a decision's attestation follows its records.
+    When the orgs with records cannot be read, the ring's orgs are visited alone."""
+    try:
+        reviewed = await decision_reviews.reviewed_orgs(refused=refused)
+    except Exception as e:  # noqa: BLE001 — the review leg must not stop the lineage ring
+        pass_context.note_failure(e, "review_leg")
+        reviewed = []
+    review_orgs = sorted({o for o, _ in namespaces} | set(reviewed))
     last = str(cursor.get("review_after") or "")
     first = bisect.bisect_right(review_orgs, last) if last else 0
     for org in review_orgs[first:] + review_orgs[:first]:

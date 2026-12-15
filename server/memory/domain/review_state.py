@@ -21,7 +21,9 @@ from pydantic import BaseModel, Field
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
 
-DECISION_REVIEW_MIGRATION = 251  # tests/unit/test_decision_review_gate.py ties it to the file
+# Tied to the migration file by
+# tests/unit/test_decision_review.py::test_the_gate_names_the_migration_that_creates_the_table.
+DECISION_REVIEW_MIGRATION = 251
 REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw")
 RECORD_ACTIONS = (*REVIEW_ACTIONS, "cleared", "process_checked", "needs_evidence")
 VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
@@ -221,17 +223,19 @@ def adopted(records: Sequence[ReviewRecord], row: RowFacts) -> list[ReviewRecord
     records, or (b) it is strictly newer than every record's second and its actor has no
     standing record of its kind at the current content. Only a build without decision
     reviews writes (b); this build's attestations carry a projection's time or a standing
-    actor's repeat. Callers find the upgrade record as the one not in `records`."""
+    actor's repeat. A projected `<erased>` actor (`human:<erased>`) is the records'
+    `<erased>`. Callers find the upgrade record as the one not in `records`."""
     ordered = _ordered(records)
     if not trust.attests(row.verified_by, row.verified_sha256, row.current_sha256):
         return ordered
     actor = trust.fold_principal(row.verified_by)
+    recorded = _recorded(actor)
     verified_at = _aware(row.verified_at)
     if ordered:
         newest = max(_second(r.at) for r in ordered)
         if verified_at is None or verified_at <= newest:
             return ordered
-        if repeat_of(ordered, actor=actor, current_sha256=row.current_sha256) is not None:
+        if _standing(ordered, recorded, kind_of(actor), row.current_sha256):
             return ordered
     process = actor.startswith(trust.PROCESS_PREFIX)
     record = ReviewRecord(
@@ -239,7 +243,7 @@ def adopted(records: Sequence[ReviewRecord], row: RowFacts) -> list[ReviewRecord
         memory_id=row.memory_id,
         action="process_checked" if process else "confirm",
         via="upgrade",
-        actor=actor,
+        actor=recorded,
         at=verified_at or _EPOCH,
         participant=False,
         sha256_before=row.current_sha256,
@@ -300,6 +304,14 @@ def _named(actor: str, process: bool) -> str:
     return (trust.PROCESS_PREFIX if process else trust.HUMAN_PREFIX) + ERASED
 
 
+_ERASED_NAMES = frozenset(_named(ERASED, process) for process in (False, True))
+
+
+def _recorded(actor: str) -> str:
+    """A folded `verified_by` as records hold its actor: `_named` undone."""
+    return ERASED if actor in _ERASED_NAMES else actor
+
+
 def projection(
     records: Sequence[ReviewRecord], *, current_sha256: str, head_actor: str
 ) -> Projection:
@@ -328,13 +340,19 @@ def repeat_of(
     """`actor`'s newest standing record of its kind at the current content: its confirm
     or correct for a person, its process check for a process; None when it has none. A
     new confirmation by that actor writes no record."""
-    kinds = kind_of(actor)
-    standing = [
+    standing = _standing(records, actor, kind_of(actor), current_sha256)
+    return standing[-1] if standing else None
+
+
+def _standing(
+    records: Sequence[ReviewRecord], actor: str, kinds: Sequence[str], current_sha256: str
+) -> list[ReviewRecord]:
+    """`actor`'s standing records of `kinds` at the current content, oldest first."""
+    return [
         r
         for r in live_reviews(records)
         if r.actor == actor and r.action in kinds and r.sha256_after == current_sha256
     ]
-    return standing[-1] if standing else None
 
 
 def stands_at(records: Sequence[ReviewRecord], current_sha256: str) -> bool:

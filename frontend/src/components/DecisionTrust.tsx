@@ -141,18 +141,31 @@ export function confirmationText(origin: DecisionOrigin, c: DecisionConfirmation
   return c.needs_evidence ? `${text} · A steward asked for evidence` : text;
 }
 
+// The `degraded` notes of a read whose review records were not folded: its confirmation
+// reads unconfirmed whatever the records say.
+const REVIEWS_UNREAD = ["decision_trust: review_records_unread", "decision_trust: review_records_over_cap"];
+
+/** Whether the read's `degraded` notes say the decision's review records went unread. */
+export function reviewsUnread(degraded: readonly string[] | undefined): boolean {
+  return (degraded ?? []).some((n) => REVIEWS_UNREAD.some((note) => n.startsWith(note)));
+}
+
 /** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
- *  whose lifecycle badge says it, and none from a server a release behind. */
+ *  whose lifecycle badge says it, and none from a server a release behind. A read whose
+ *  review records went unread says so instead of "Unconfirmed". */
 export function ConfirmationLabel({
   origin,
   confirmation,
   status,
+  degraded,
 }: {
   origin: DecisionOrigin;
   confirmation: DecisionConfirmation | undefined;
   status?: string | null;
+  degraded?: readonly string[];
 }) {
   if (!confirmation || status === "rejected" || (origin !== "meeting" && origin !== "chat")) return null;
+  if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
   return <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
@@ -189,7 +202,9 @@ function ReviewLine({ review, actions }: { review: DecisionReview; actions: Map<
   );
 }
 
-/** The decision's review history, oldest first, read when it is opened. */
+/** The decision's review history, oldest first, read when it is opened. An answer without
+ *  `reviews` (records unread or past the cap, or a server a release behind that ignored
+ *  `include_reviews`) reads as a failed read, never as a decision no one reviewed. */
 export function ReviewHistory({ org, memoryId }: { org: string; memoryId: string }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -198,9 +213,12 @@ export function ReviewHistory({ org, memoryId }: { org: string; memoryId: string
   useEffect(() => {
     if (!open || reviews !== null || failed) return;
     let live = true;
-    getMemoryById(org, memoryId, { include_reviews: true })
+    // Only the reviews are read: a `high` decision's value is neither sent nor audited.
+    getMemoryById(org, memoryId, { include_reviews: true, omit_high_value: true })
       .then((r) => {
-        if (live) setReviews(r.reviews ?? []);
+        if (!live) return;
+        if (r.reviews) setReviews(r.reviews);
+        else setFailed(true);
       })
       .catch(() => {
         if (live) setFailed(true);

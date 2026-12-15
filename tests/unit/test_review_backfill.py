@@ -150,6 +150,58 @@ async def test_a_busy_decision_stays_pending_under_its_namespace(leg: _Leg) -> N
     assert leg.state["pending"] == []
 
 
+async def test_a_row_another_write_fixed_or_removed_is_neither_audited_nor_counted(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read outside the lease disagrees; the read under it finds the attestation a
+    concurrent verify wrote, then no head at all: nothing is written, audited or kept."""
+    alice = leg.world.add("confirm", "human:alice", 1)
+    fixed = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=alice.at)
+    leg.reviewed = [("ns", MID)]
+    reads: list[dict[str, MemoryRow]] = []
+
+    async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> Any:
+        return reads.pop(0)
+
+    monkeypatch.setattr(dr, "heads_by_ids", heads_by_ids)
+    for under_lease in ({MID: fixed}, {}):
+        reads[:] = [{MID: _decision()}, under_lease]
+        leg.state.pop("reconciled_through", None)
+        assert (await leg.run()).reconciled == 0
+        assert reads == [] and leg.writes == [] and leg.world.audits == []
+        assert leg.state["pending"] == []
+
+
+async def test_a_pair_that_fails_again_is_pending_once(leg: _Leg) -> None:
+    leg.world.add("confirm", "human:alice", 1)
+    leg.heads[("B", MID)] = _decision(namespace="B")
+    leg.state = {"converges": list(dr.CONVERGES), "pending": [["B", MID]]}
+    leg.reviewed = [("B", MID)]
+    leg.world.busy = True
+    await leg.run()
+    assert leg.state["pending"] == [["B", MID]]
+
+
+async def test_an_idle_pass_stores_no_state(leg: _Leg) -> None:
+    through = (T0 - timedelta(hours=1)).isoformat()
+    leg.state = {
+        "converges": list(dr.CONVERGES),
+        "pending": [],
+        "reconciled_through": through,
+        "backfill_completed_at": T0.isoformat(),
+    }
+    await leg.run()
+    assert leg.saved == [] and len(leg.pages) == 1
+    # A record since moves the cursor.
+    alice = leg.world.add("confirm", "human:alice", 1)
+    leg.heads[("ns", MID)] = _decision(
+        verified_by="human:alice", verified_sha256=SHA, verified_at=alice.at
+    )
+    leg.reviewed = [("ns", MID)]
+    await leg.run()
+    assert len(leg.saved) == 1 and leg.state["reconciled_through"] != through
+
+
 async def test_a_decision_past_the_record_limit_is_neither_repaired_nor_pending(leg: _Leg) -> None:
     leg.world.over_cap.add(MID)
     leg.heads[("ns", MID)] = _decision()

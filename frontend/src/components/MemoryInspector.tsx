@@ -1863,6 +1863,7 @@ export function MemoryInspector({
                           origin={detail.origin}
                           confirmation={detail.confirmation}
                           status={detail.status}
+                          degraded={detail.degraded}
                         />
                       </dd>
                     )}

@@ -259,6 +259,36 @@ def test_an_attestation_newer_than_every_record_is_adopted_once() -> None:
     assert by(adopted([a], revoked)) == [A]
 
 
+def test_an_erased_projected_confirmer_is_the_records_erased_actor() -> None:
+    """The projection names an erased confirmer `human:<erased>` while the records hold
+    `<erased>`: another person's repeat, which moves `verified_at` past every record,
+    adopts no confirmer that does not exist."""
+    erased = rec("confirm", ERASED, 1)
+    b = rec("confirm", B, 2)
+    proj = projection([erased, b], current_sha256=S, head_actor=EXTRACTOR)
+    assert proj.actor == "human:" + ERASED
+    repeated = facts(
+        verified_by=proj.actor, verified_sha256=S, verified_at=T0 + timedelta(seconds=3)
+    )
+    folded = adopted([erased, b], repeated)
+    assert folded == [erased, b] and by(folded) == [B, ERASED]
+    assert attestation_agrees(repeated, folded, proj)
+    # An erased process check keeps its kind: a person's record by `<erased>` explains none.
+    check = rec("process_checked", ERASED, 1)
+    later = T0 + timedelta(seconds=3)
+    checked = facts(verified_by="process:" + ERASED, verified_sha256=S, verified_at=later)
+    assert adopted([check], checked) == [check]
+    (person,) = adopted(
+        [], facts(verified_by="human:" + ERASED, verified_sha256=S, verified_at=later)
+    )
+    assert (person.action, person.actor) == ("confirm", ERASED)
+    unexplained = adopted([erased], checked)
+    assert [(r.action, r.actor) for r in unexplained] == [
+        ("confirm", ERASED),
+        ("process_checked", ERASED),
+    ]
+
+
 def test_upgrade_ids_differ_by_attestation_time() -> None:
     one = upgrade_review_id(MID, S, A, T0)
     assert one != upgrade_review_id(MID, S, A, T0 + timedelta(seconds=1))

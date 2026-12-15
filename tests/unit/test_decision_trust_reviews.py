@@ -142,6 +142,27 @@ async def test_a_decision_over_the_record_cap_alone_reads_unconfirmed(reads, mon
     assert any("decision_trust: review_records_over_cap" in n for n in noted)
 
 
+@pytest.mark.asyncio
+async def test_a_row_without_head_columns_whose_head_went_unread_is_not_folded(reads, monkeypatch):
+    """A served dict without the attestation columns, whose head read failed, keeps the
+    unconfirmed default rather than a confirmation folded from columns it lacks, and the
+    read names its records unread, as a reader of `degraded` checks."""
+    row = {k: v for k, v in _decision().items() if not k.startswith("verified")}
+    whole = _decision(memory_key="whole")
+    reads.records[whole["memory_id"]] = [_record(whole["memory_id"], "confirm")]
+
+    async def guidance_heads(keys):
+        raise RuntimeError("heads unreachable")
+
+    monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
+    with degradations.scoped() as noted:
+        out = await trust_fields(ORG, [row, whole], with_reviews=True)
+    lacking = out[row["memory_id"]]
+    assert lacking.confirmation.state == "unconfirmed" and lacking.reviews is None
+    assert out[whole["memory_id"]].confirmation.state == "confirmed"
+    assert any(n.startswith("decision_trust: review_records_unread") for n in noted)
+
+
 # ------------------------------------------------------------------ a correction's texts
 
 

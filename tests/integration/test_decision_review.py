@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import random
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -158,9 +159,35 @@ def test_two_people_confirm_and_the_first_is_projected(control_plane_url: str) -
     assert len(team.by_id(row["memory_id"], include_reviews=True)["reviews"]) == 3
 
 
+def test_two_people_confirming_at_once_both_stand(control_plane_url: str) -> None:
+    """Fails when the confirmation that waited for the decision's review lease answers an
+    error after its record is stored: it writes over the version the first wrote."""
+    team = _Team(control_plane_url, "decision-review-race")
+    row = team.record("pin the runner image by digest")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(
+            pool.map(
+                lambda who: team.post(
+                    "memory.verify",
+                    who,
+                    memory_id=row["memory_id"],
+                    if_match_sha256=row["content_sha256"],
+                ),
+                (ANA, BO),
+            )
+        )
+    assert [a.status_code for a in answers] == [200, 200], [a.text[:300] for a in answers]
+    got = team.by_id(row["memory_id"], include_reviews=True)
+    first = got["reviews"][0]["actor"]
+    assert sorted(r["actor"] for r in got["reviews"]) == [f"human:{ANA}", f"human:{BO}"]
+    assert got["verified_by"] == first
+    assert _at(got["verified_at"]) == _at(got["reviews"][1]["at"]).replace(microsecond=0)
+
+
 def test_a_stewards_review_of_a_decision_is_recorded(control_plane_url: str) -> None:
-    """Fails when stewardship.review `confirmed` writes no `confirm` record, when a repeat
-    writes another, or when `needs_evidence` is not recorded and read."""
+    """Fails when stewardship.review `confirmed` writes no `confirm` record or projects it
+    at another time than its own second, when a repeat writes another, or when
+    `needs_evidence` is not recorded and read."""
     team = _Team(control_plane_url, "decision-steward")
     row = team.record("pin the runner image by digest")
     team.call("namespace.register", owner_email="lead@loom.test")
@@ -178,6 +205,8 @@ def test_a_stewards_review_of_a_decision_is_recorded(control_plane_url: str) -> 
         )
 
     review("confirmed")
+    got = team.by_id(row["memory_id"], include_reviews=True)
+    assert _at(got["verified_at"]) == _at(got["reviews"][0]["at"]).replace(microsecond=0)
     review("confirmed")
     got = team.by_id(row["memory_id"], include_reviews=True)
     assert [(r["action"], r["via"], r["actor"]) for r in got["reviews"]] == [

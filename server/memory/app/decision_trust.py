@@ -18,7 +18,7 @@ import json
 import time
 from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, TypeGuard
 
 from pydantic import BaseModel
 
@@ -291,7 +291,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
     )
 
 
-def _lacks_facts(row: Row) -> bool:
+def _lacks_facts(row: Row) -> TypeGuard[Mapping[str, Any]]:
     """A served dict without the head columns `row_facts` reads: its head is read too."""
     return isinstance(row, Mapping) and not all(c in row for c in _FACT_COLUMNS)
 
@@ -374,7 +374,8 @@ async def _review_round(
 ) -> _Reviews:
     """The review records of every decision, the heads of the rows served without the
     columns the fold reads, and with `with_reviews` the namespaces the caller may write,
-    side by side; a failed read is named in `degraded`."""
+    side by side; a failed read is named in `degraded`. A row whose head was not read is
+    left out of the facts."""
     lacking = [r for r in decisions if _lacks_facts(r)]
     namespaces = sorted({str(_field(r, "namespace")) for r in decisions})
     pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
@@ -394,10 +395,20 @@ async def _review_round(
         degradations.partial("decision_trust", "roles_unread", writable)
         writable = set()
     found: dict[str, RowFacts] = {}
+    unfolded = False
     for r in decisions:
-        head = heads.get((org, *_key(r))) if _lacks_facts(r) else None
-        merged: Row = {**r, **head} if head and isinstance(r, Mapping) else r
+        merged: Row = r
+        if _lacks_facts(r):
+            head = heads.get((org, *_key(r)))
+            if not head:
+                unfolded = True
+                continue
+            merged = {**r, **head}
         found[str(_field(r, "memory_id"))] = row_facts(merged)
+    if unfolded and records is not None:
+        # A row whose head was not read keeps the unconfirmed default, never a confirmation
+        # folded from the columns it lacks, and the read says its records went unread.
+        degradations.partial("decision_trust", "review_records_unread")
     return _Reviews(found, records, frozenset(writable))
 
 

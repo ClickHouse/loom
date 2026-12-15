@@ -92,7 +92,7 @@ class _World:
         self.mark_reads: list[str] = []
         self.refused: list[str] | None = []
         self.deadline = 100.0
-        self.reviewed_orgs: list[str] = []
+        self.reviewed_orgs: list[str] | Exception = []
         self.review_legs: list[str] = []
         self.leg_answers: dict[str, Any] = {}
         self.leg_cost = 0.0
@@ -169,6 +169,8 @@ class _World:
             return self.refused
 
         async def reviewed_orgs(*, refused: Any, ch: Any = None) -> Any:
+            if isinstance(self.reviewed_orgs, Exception):
+                raise self.reviewed_orgs
             return [o for o in self.reviewed_orgs if o not in refused]
 
         async def review_records_leg(org: str, refused: Any, *, stop_at: float) -> Any:
@@ -627,6 +629,15 @@ async def test_one_orgs_failed_review_leg_does_not_stop_the_next(world: _World) 
     _out, ctx = await world.run()
     assert world.review_legs == ["a", "b"]
     assert [f[0] for f in ctx.failures] == ["review_leg"]
+
+
+async def test_an_unread_list_of_reviewed_orgs_leaves_the_ring_running(world: _World) -> None:
+    world.edge_namespaces = [("o", "ns")]
+    world.reviewed_orgs = RuntimeError("decision_reviews unreachable")
+    out, ctx = await world.run()
+    assert world.review_legs == ["o"]
+    assert [f[0] for f in ctx.failures] == ["review_leg"]
+    assert out["namespaces"] == 1
 
 
 async def test_the_review_leg_resumes_round_robin_from_its_cursor(world: _World) -> None:

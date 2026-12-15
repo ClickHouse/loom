@@ -306,6 +306,22 @@ describe("ConfirmationLabel", () => {
       cleanup();
     }
   });
+
+  it.each(["review_records_unread (TimeoutError)", "review_records_over_cap"])(
+    "says the reviews went unread rather than unconfirmed when the read names %s",
+    (effect) => {
+      render(
+        <ConfirmationLabel
+          origin="meeting"
+          confirmation={NOBODY}
+          status="active"
+          degraded={["decision_trust: roles_unread", `decision_trust: ${effect}`]}
+        />,
+      );
+      expect(screen.getByText("Reviews could not be read")).toBeInTheDocument();
+      expect(screen.queryByText(/Unconfirmed/)).toBeNull();
+    },
+  );
 });
 
 const review = (over: Partial<DecisionReview>): DecisionReview => ({
@@ -350,7 +366,7 @@ describe("ReviewHistory", () => {
     const { container } = render(<ReviewHistory org="acme" memoryId="m-1" />);
     expect(getMemoryById).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Review history" }));
-    expect(getMemoryById).toHaveBeenCalledWith("acme", "m-1", { include_reviews: true });
+    expect(getMemoryById).toHaveBeenCalledWith("acme", "m-1", { include_reviews: true, omit_high_value: true });
     const items = await screen.findAllByRole("listitem");
     expect(items.map((li) => li.textContent)).toEqual([
       "Confirmed · ana@acme.com (participant) · Mar 4, 2026, 14:02 UTC",
@@ -372,5 +388,16 @@ describe("ReviewHistory", () => {
     render(<ReviewHistory org="acme" memoryId="m-2" />);
     await userEvent.click(screen.getByRole("button", { name: "Review history" }));
     expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
+  });
+
+  it.each<[string, Record<string, string[]>]>([
+    ["records went unread", { degraded: ["decision_trust: review_records_unread (TimeoutError)"] }],
+    ["a server a release behind ignored the option", { ignored_args: ["include_reviews"] }],
+  ])("reads no reviews as a failed read when %s", async (_why, answer) => {
+    vi.mocked(getMemoryById).mockResolvedValue({ found: true, ...answer } as unknown as MemoryById);
+    render(<ReviewHistory org="acme" memoryId="m-3" />);
+    await userEvent.click(screen.getByRole("button", { name: "Review history" }));
+    expect(await screen.findByText("The review history could not be read.")).toBeInTheDocument();
+    expect(screen.queryByText("No one has reviewed this decision.")).toBeNull();
   });
 });
