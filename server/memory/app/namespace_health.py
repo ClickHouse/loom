@@ -19,16 +19,16 @@ row. Nothing raises.
 
 from __future__ import annotations
 
-import asyncio
+import contextvars
+import functools
 import logging
-import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from server.core.background import detached_task
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -81,13 +81,15 @@ class NamespaceHealth:
 
 
 # (org, namespace) -> (health or None, why it is None or "", monotonic time it is due again).
-# An entry past due still serves until its replacement lands.
+# An entry past due still serves, for as long again, until its replacement lands; an older
+# one is gone and the pack waits for the audit.
 _Entry = tuple[NamespaceHealth | None, str, float]
 _cache: TtlCache[tuple[str, str], _Entry] = TtlCache(
-    math.inf, name="memory.namespace_health", maxsize=2048
+    lambda: 2 * settings.namespace_health_ttl_seconds,
+    name="memory.namespace_health",
+    maxsize=2048,
 )
-# The audit running now for each (org, namespace).
-_computing: dict[tuple[str, str], asyncio.Task[_Entry]] = {}
+_computing: SingleFlight[tuple[str, str], _Entry] = SingleFlight()
 
 
 def reset_cache() -> None:
@@ -134,22 +136,21 @@ async def namespace_health(
 ) -> NamespaceHealth | None:
     """The cached health of (org, namespace); None when the TTL is 0 (the
     section is off), when the lookup failed, or when a failure is still
-    remembered. Past due, the cached answer serves while one audit replaces it; only a
-    namespace with no answer yet waits, on that same audit. Never raises."""
+    remembered. Past due, the cached answer serves while one audit replaces it, up to twice
+    its life; a namespace with no answer that young waits, on that same audit. Never
+    raises."""
     ttl = int(settings.namespace_health_ttl_seconds)
     if ttl <= 0:
         return None
     key = (str(org), str(namespace))
     hit = _cache.get(key)
     if hit is None or time.monotonic() >= hit[2]:
-        task = _computing.get(key)
-        if task is None:
-            # Every pack of the namespace reads its answer: no caller's context.
-            task = detached_task(_audit(key, window_seconds, ttl), name="memory.namespace_health")
-            _computing[key] = task
-            task.add_done_callback(lambda _: _computing.pop(key, None))
+        audit = functools.partial(_audit, key, window_seconds, ttl)
+        # Every pack of the namespace reads its answer: no caller's context.
         if hit is None:
-            hit = await asyncio.shield(task)
+            hit = await _computing.run(key, audit, context=contextvars.Context())
+        else:
+            _computing.start(key, audit, context=contextvars.Context())
     if hit[1]:
         # every pack served from the remembered failure says so
         degradations.partial("context.pack", "namespace_health_dropped", hit[1])
@@ -175,7 +176,7 @@ async def _audit(key: tuple[str, str], window_seconds: int, ttl: int) -> _Entry:
         health, failure = None, caller_text(exc)
     life = ttl if health is not None else min(ttl, settings.memory_namespace_health_failure_ttl_s)
     entry = (health, failure, started + life)
-    _cache.put(key, entry, fresh_s=life)
+    _cache.put(key, entry, ttl_s=2 * life, fresh_s=life, started=started)
     return entry
 
 

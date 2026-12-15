@@ -172,7 +172,6 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/graph_write_marks.py::_projecting": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
-    "server/memory/app/namespace_health.py::_computing": _IN_FLIGHT,
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
