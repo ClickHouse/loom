@@ -829,11 +829,8 @@ def test_a_plain_answer_replays_as_stored() -> None:
 
 
 def _sealed_table_name(call: ast.Call, path: Path) -> str:
-    """The table a `SealedTable(...)` call names, as its first argument or `table=`."""
-    if call.args:
-        arg = call.args[0]
-    else:
-        arg = next((k.value for k in call.keywords if k.arg == "table"), None)
+    """The table a `SealedTable(...)` call names (`table=`)."""
+    arg = next((k.value for k in call.keywords if k.arg == "table"), None)
     assert isinstance(arg, ast.Constant) and isinstance(arg.value, str), (
         f"{path}:{call.lineno} names its SealedTable's table by no string literal"
     )
@@ -869,14 +866,27 @@ def test_the_boot_seals_every_table_a_sealing_module_declares() -> None:
     assert len(declared) == 5
 
 
-def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
-    """The page's keys come from their stored sizes alone; whether a row is sealed, which
-    reads the whole value, is asked only of the rows the byte bound let in."""
+async def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
+    """The page's keys come from their stored sizes alone, and past its first row it takes
+    rows only while those before them store under the byte bound; whether a row is
+    sealed, which reads the whole value, is asked only of the rows the bound let in."""
     from server.knowledge.domain import sealed_documents
 
     table = sealed_documents.HEADS
-    page = content_keys._page(table, ("o", "n", "kb://a"))
-    assert "pg_column_size(row)" in page and table.sealed_sql not in page
-    assert "LIMIT $4) s) p WHERE before < $5" in page
-    plain = content_keys._plain_rows(table)
-    assert f"WHERE NOT ({table.sealed_sql})" in plain and plain.endswith("FOR UPDATE OF t")
+    page = content_keys._page(table, None)
+    assert table.sealed_sql not in page
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _PageConn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            if sql == page:
+                return [{"org": "o", "namespace": "n", "source_uri": u, "size": 10} for u in "abc"]
+            return []  # both rows let in are sealed already
+
+    assert await content_keys.seal_plain(_PageConn(), table, None, 1000, 15) == (
+        0,
+        ("o", "n", "b"),
+    )
+    assert sent[0][1] == (1000,)
+    assert sent[1][1] == (["o", "o"], ["n", "n"], ["a", "b"])

@@ -274,6 +274,33 @@ async def test_a_dropped_last_row_takes_its_sources_key(conn: Any) -> None:
     assert ("n", name_key_id("kb://b")) in await _keys(conn)
 
 
+async def test_a_take_back_waits_out_an_erasure_past_the_commit_lock_timeout(
+    conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer taking its commit back waits for the namespace's document lock while an
+    erasure holds it across its ClickHouse reads, however long past a commit's lock
+    timeout, and then takes the source's key with its last row."""
+    import asyncpg
+
+    from server.settings import settings
+
+    await _seal(conn)
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 50)
+    erasure = await asyncpg.connect(dsn)
+    try:
+        async with erasure.transaction():
+            await erasure.execute(
+                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
+            )
+            take_back = asyncio.create_task(pg_documents.drop_version("o", "n", "kb://a", 3))
+            await asyncio.sleep(0.5)
+            assert not take_back.done()
+        await asyncio.wait_for(take_back, 5)
+    finally:
+        await erasure.close()
+    assert ("n", name_key_id("kb://a")) not in await _keys(conn)
+
+
 async def test_a_read_leaves_an_unbacked_head_while_a_commit_holds_its_namespace(
     conn: Any, dsn: str
 ) -> None:
@@ -321,7 +348,8 @@ async def test_an_erasure_deletes_the_key_a_source_clickhouse_alone_holds_kept(
     )
 
     async def published(*_args: Any) -> AsyncIterator[list[tuple[str, str, str]]]:
-        yield [("n", "kb://a", str(uuid.uuid4()))]
+        # ClickHouse also holds an address Postgres cannot store, which has no key.
+        yield [("n", "kb://a", str(uuid.uuid4())), ("n", "kb://a\x00.md", str(uuid.uuid4()))]
 
     monkeypatch.setattr(steps_pg, "documents_in_clickhouse", published)
     await steps_pg._erase_knowledge_once("o", None if user_id else ["n"], user_id)

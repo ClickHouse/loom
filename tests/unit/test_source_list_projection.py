@@ -97,6 +97,30 @@ async def test_postgres_projects_only_bounded_preview_and_preserves_other_fields
     assert not ch.calls
 
 
+async def test_a_sealed_head_lists_its_sealed_preview_without_reading_its_text(world, monkeypatch):
+    import os
+
+    from server.core.seal import SEALED
+    from server.knowledge.domain.sealed_documents import LISTED, seal_document
+
+    row, ch = world
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    key = os.urandom(32)
+    plain = {k: v for k, v in row.items() if k != "content_preview"}
+    plain["ingested_at"] = row["ingested_at"].isoformat()
+    sealed = seal_document({**plain, "content": "a" + "é" * 200}, key)
+    listed = {k: v for k, v in sealed.items() if k not in (SEALED, "content_bytes")}
+    fetch = AsyncMock(return_value={"row": listed, "content_key": key, "preview": ""})
+    monkeypatch.setattr(store.pg, "fetchrow", fetch)
+    result = await store.list_projection("acme", row["namespace"], row["source_uri"], 11, 0)
+    # The preview's 220 bytes end inside a character, as the statement cuts a plain one.
+    assert result["content_preview"] == "a" + "é" * 109 + "\ufffd"
+    assert result["description"] == "Description" and LISTED not in result
+    sql = fetch.await_args.args[0]
+    assert f"h.row -> '{LISTED}'" in sql and f"h.row -> '{SEALED}'" not in sql
+    assert not ch.calls
+
+
 async def test_missing_postgres_head_never_falls_back_to_clickhouse(world, monkeypatch):
     row, ch = world
     monkeypatch.setattr(store.pg, "enabled", lambda: True)

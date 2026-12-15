@@ -426,10 +426,7 @@ async def head_revisions(
     )
     return {
         str(r["source_uri"]): HeadRevision(
-            int(r["version"]),
-            int(r["revision"]),
-            bool(r["deleted"]),
-            int(r["text_bytes"] or 0),
+            int(r["version"]), int(r["revision"]), bool(r["deleted"]), int(r["text_bytes"] or 0)
         )
         for r in got
     }
@@ -532,14 +529,6 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
             await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
         if live:
             await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
-
-
-async def _lock_namespace(conn: Any, org: str, namespace: str) -> None:
-    """The namespace's document lock alone, first in a transaction that may delete a
-    source's key (`DROP_KEYS`): no commit is then between making the key and committing
-    the rows sealed under it."""
-    await pg.bound_lock_waits(conn)
-    await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
 
 
 async def committed_revision(
@@ -886,7 +875,12 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
     lease (`pg.LEASE_LEFT_S`), which the writer waits out before it cleans ClickHouse:
     a holder of it may still land the row."""
     async with pg.transaction() as conn:
-        await _lock_namespace(conn, org, namespace)
+        # The namespace's document lock alone, as it may delete the source's key
+        # (`DROP_KEYS`): no commit is then between making the key and committing the rows
+        # sealed under it. Waited for without the commit's lock timeout: an erasure holds
+        # it across its ClickHouse reads, and a take-back that fails leaves its copy half
+        # removed.
+        await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
         live = await conn.fetchval(
             "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
             "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",

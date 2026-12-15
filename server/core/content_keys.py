@@ -94,23 +94,31 @@ def _names(sealed: SealedTable) -> list[str]:
 
 
 def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
-    """The statement reading the keys of the next page of `sealed` after `after` (None:
-    from its first row), in key order. Its last two parameters bound the page: at most
-    `limit` rows, and past the first only while the rows before stored under `max_bytes`.
-    `pg_column_size` reads a large value's TOAST pointer, not the value, so the statement
-    reads no document."""
+    """The statement reading the keys of up to `limit` rows (its last parameter) of
+    `sealed` after `after` (None: from its first row), in key order, each with its stored
+    `size`. `pg_column_size` reads a large value's TOAST pointer, not the value, so the
+    statement reads no document."""
     names = ", ".join(_names(sealed))
     n = len(sealed.key) if after is not None else 0
     places = ", ".join(f"${i + 1}" for i in range(n))
     cursor = f"({names}) > ({places}) AND " if after is not None else ""
     return (
-        f"SELECT {names} FROM (SELECT {names}, "
-        f"sum(size) OVER (ORDER BY {names}) - size AS before "
-        f"FROM (SELECT {names}, pg_column_size({sealed.column}) AS size "
-        f"FROM loom.{sealed.table} WHERE {cursor}{sealed.column} IS NOT NULL "
-        f"ORDER BY {names} LIMIT ${n + 1}) s) p "
-        f"WHERE before < ${n + 2} ORDER BY {names}"
+        f"SELECT {names}, pg_column_size({sealed.column}) AS size FROM loom.{sealed.table} "
+        f"WHERE {cursor}{sealed.column} IS NOT NULL ORDER BY {names} LIMIT ${n + 1}"
     )
+
+
+def _within(rows: list[Any], max_bytes: int) -> list[Any]:
+    """The first of `rows`, and each next one while the rows before it store under
+    `max_bytes`."""
+    taken: list[Any] = []
+    total = 0
+    for row in rows:
+        if taken and total >= max_bytes:
+            break
+        taken.append(row)
+        total += row["size"]
+    return taken
 
 
 def _plain_rows(sealed: SealedTable) -> str:
@@ -142,10 +150,12 @@ def _update(sealed: SealedTable) -> str:
 async def seal_plain(
     conn: Any, sealed: SealedTable, after: tuple[Any, ...] | None, limit: int, max_bytes: int
 ) -> tuple[int, tuple[Any, ...] | None]:
-    """Seal the plain rows of the next page of `sealed` after `after` (`_page`), in this
-    transaction: how many, and the key of the page's last row (None: no row was left)."""
+    """Seal the plain rows of the next page of `sealed` after `after` in this transaction:
+    up to `limit` rows, and past the first only while the rows before it store under
+    `max_bytes`. Returns how many, and the key of the page's last row (None: no row was
+    left)."""
     names = _names(sealed)
-    page = await conn.fetch(_page(sealed, after), *(after or ()), limit, max_bytes)
+    page = _within(await conn.fetch(_page(sealed, after), *(after or ()), limit), max_bytes)
     if not page:
         return 0, None
     rows = await conn.fetch(_plain_rows(sealed), *[[r[c] for r in page] for c in names])

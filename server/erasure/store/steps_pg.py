@@ -624,9 +624,11 @@ async def _erase_knowledge_once(
             await _keep_evidence(conn, org, [(ns, doc_id) for ns, _, doc_id in page], quiet_s)
             # A source ClickHouse alone holds still has its key when a writer took its head
             # back while an older delivery of it was owed (`pg_documents.drop_version`).
-            # Only a namespace holding such a key is locked for it.
+            # Only a namespace holding such a key is locked for it. An address Postgres
+            # cannot store has no key: a commit refuses it (`refuse_unstorable_keys`).
+            sources = sorted({(ns, uri) for ns, uri, _ in page if not pg.unstorable(uri)})
             unheld = await conn.fetch(
-                UNHELD_KEYS, org, [ns for ns, _, _ in page], [uri for _, uri, _ in page]
+                UNHELD_KEYS, org, [ns for ns, _ in sources], [uri for _, uri in sources]
             )
             more, locked = await _drop_document_keys(
                 conn, org, {(r["namespace"], r["uri"]) for r in unheld}, locked

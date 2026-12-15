@@ -74,7 +74,7 @@ def name_key_id_sql(name: str) -> str:
     return f"substr(encode(sha256(convert_to({name}, 'UTF8')), 'hex'), 1, 32)::uuid"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SealedTable:
     """A table whose writer stores `column` sealed: the boot seals the rows it finds
     stored plain (`content_keys.seal_plain`)."""

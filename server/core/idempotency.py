@@ -345,12 +345,12 @@ def _seal_answer(body: Any, key: bytes) -> dict[str, str]:
 
 # The answers the boot seals where they are stored plain.
 ANSWERS = SealedTable(
-    "idempotency",
-    (("org", "text"), ("key_hash", "text")),
-    "response_body",
-    f"jsonb_typeof(response_body) = 'object' AND response_body ? '{SEALED}'",
-    lambda row: _answer_key(str(row["org"]), str(row["key_hash"])),
-    _seal_answer,
+    table="idempotency",
+    key=(("org", "text"), ("key_hash", "text")),
+    column="response_body",
+    sealed_sql=f"jsonb_typeof(response_body) = 'object' AND response_body ? '{SEALED}'",
+    key_ref=lambda row: _answer_key(str(row["org"]), str(row["key_hash"])),
+    seal=_seal_answer,
 )
 
 _PG_READ = """
@@ -522,6 +522,10 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
     return CacheHit(status_code=200, body=body, headers={"X-Loom-Idempotent-Replay": "committed"})
 
 
+class _NotStored(Exception):
+    """The claim's row no longer holds this request's token: no answer is stored."""
+
+
 async def _pg_store(
     org: str,
     key: str,
@@ -557,10 +561,6 @@ async def _pg_store(
     except Exception as e:  # noqa: BLE001 — the answer stands; a retry gets the committed replay
         # Its type and code only: the error may quote the answer.
         log.warning("idempotency.store failed for key=%s: %s", key, error_summary(e))
-
-
-class _NotStored(Exception):
-    """The claim's row no longer holds this request's token: no answer is stored."""
 
 
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:

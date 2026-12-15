@@ -544,23 +544,34 @@ and every other field stays plain. The title stays plain, as a memory's key does
 read it before they admit a caller to the text. One key covers every version of a source in
 its namespace; its `key_id` is the first 16 bytes of the SHA-256 of the source's address. A
 commit makes its sources' keys once it holds their heads' locks, under the namespace's
-document lock, which it takes shared. Readers open a sealed row as memory readers do. The
-list's preview, which SQL cuts from a plain row, is cut once a sealed row is opened, and the
-head revision read, which measures a head's text in SQL, reads a sealed head's
-`content_bytes`, the same measure kept plain beside its ciphertext. A delivery claimed for
-publication is opened in its own publish, so one that cannot be opened fails alone. Whatever
-deletes a source's last head and owed delivery deletes the source's key in its transaction,
-holding the namespace's document lock alone, so no commit is between making a key and
-committing the rows sealed under it: the erasure step, a writer taking a commit back
-(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. That drop
-runs from a read, so it only tries the lock and, while a commit or an erasure holds it,
-leaves the head for a later read to drop; the read leaves the head out either way. A settled
-delivery, which no reader opens without its head, keeps no key. A head taken back while an
-older delivery is owed leaves the key to that delivery, and once it is published ClickHouse
-alone holds the source: the erasure step also deletes the keys of the sources ClickHouse
-holds in its scope that Postgres holds no row of. A user's scope locks only the namespaces
-it holds Postgres rows in, so it reads which of those sources have such a key first and
-locks each namespace that holds one before it deletes the key.
+document lock, which it takes shared. Readers open a sealed row as memory readers do. A
+sealed row also seals the list's preview (the text's first 220 bytes) and the description
+under the same key apart from the text (`enc_listed`), so a listing does not read the whole
+text; SQL cuts a plain row's preview. The head revision read, which measures a head's text
+in SQL, reads a sealed head's `content_bytes`, the same measure kept plain beside its
+ciphertext. A delivery claimed for publication is opened in its own publish, so one that
+cannot be opened fails alone. Whatever deletes a source's last head and owed delivery
+deletes the source's key in its transaction, holding the namespace's document lock alone, so
+no commit is between making a key and committing the rows sealed under it: the erasure step,
+a writer taking a commit back (`pg_documents.drop_version`) and the drop of a head
+ClickHouse no longer backs. That drop runs from a read, so it only tries the lock and, while
+a commit or an erasure holds it, leaves the head for a later read to drop; the read leaves
+the head out either way. A settled delivery, which no reader opens without its head, keeps
+no key. A head taken back while an older delivery is owed leaves the key to that delivery,
+and once it is published ClickHouse alone holds the source: the erasure step also deletes
+the keys of the sources ClickHouse holds in its scope that Postgres holds no row of. A
+user's scope locks only the namespaces it holds Postgres rows in, so it reads which of those
+sources have such a key first and locks each namespace that holds one before it deletes the
+key.
+
+The key is the source's, whoever wrote each version, so a user's erasure leaves it while
+another user's head or owed delivery of the source holds it, as a memory's leaves the rows
+of the memory's other identities and their key: the versions the erased user wrote stay
+readable in freed pages, the WAL and base backups until the source's last row and its key
+go. An ingestion job (`loom.knowledge_jobs`) keeps the title and description its writer gave
+plain until it expires, 30 days after its last update; an erasure deletes the job, and those
+bytes stay in freed pages, the WAL and base backups as a plain row's do, outside the bound
+above.
 
 A replay answer (`loom.idempotency`) is stored sealed in `response_body` under a key of its
 own, in no namespace, whose `key_id` is the SHA-256 prefix of the row's key hash

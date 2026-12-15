@@ -87,23 +87,23 @@ def sealed_rows(
 
 # The memory tables the boot seals, in key order as a commit locks them.
 HEADS = SealedTable(
-    "memory_current",
-    tuple(
+    table="memory_current",
+    key=tuple(
         (c, "text") for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
     ),
-    "row",
-    row_sealed_sql("row"),
-    key_ref,
-    seal_row,
+    column="row",
+    sealed_sql=row_sealed_sql("row"),
+    key_ref=key_ref,
+    seal=seal_row,
     extra=("memory_id",),
 )
 # Only the revisions whose payload is kept.
 REVISIONS = SealedTable(
-    "memory_revisions",
-    (("org", "text"), ("namespace", "text"), ("seq", "bigint")),
-    "row",
-    row_sealed_sql("row"),
-    key_ref,
-    seal_row,
+    table="memory_revisions",
+    key=(("org", "text"), ("namespace", "text"), ("seq", "bigint")),
+    column="row",
+    sealed_sql=row_sealed_sql("row"),
+    key_ref=key_ref,
+    seal=seal_row,
     extra=("memory_id",),
 )
