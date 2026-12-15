@@ -173,6 +173,10 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),
     ),
+    # The listing names the calls it never makes, each in a code span.
+    "integrations/claude-code-plugin/skills/loom-runs": Text(
+        operation=_names("decision.record question.answer task.cancel task.complete"),
+    ),
     "integrations/claude-code-plugin/skills/loom-switch": Text(),
     # The served copy tells the agent to pass the id `run.begin` returned.
     "server/transport/served_skills/loom-code": Text(
@@ -291,6 +295,7 @@ MIRRORS: dict[str, str] = {
             "loom-mentor",
             "loom-optimize",
             "loom-promote",
+            "loom-runs",
             "loom-session",
             "loom-setup",
             "loom-status",

@@ -1295,7 +1295,9 @@ in.
   (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
   `password=`-style assignments: best effort, not a guarantee); Loom's own tools
   and the harness's meta tools are skipped (`LOOM_OBSERVE_SKIP_TOOLS` overrides
-  the list), and a read of the same file repeated within `LOOM_OBSERVE_DEDUPE_S`
+  the list), and so is a shell call that runs `bin/loom-runs.mjs`, whose output
+  is the person's runs and questions read back from Loom (`observesCall` in
+  lib/after-tool.mjs). A read of the same file repeated within `LOOM_OBSERVE_DEDUPE_S`
   (60) seconds is posted once. After a `loom_code_*` result it stashes the trace
   id and paths, and a later Read of a returned path or a grep reports
   `code.outcome`. After a Loom memory read it stashes the keys served, for the
@@ -1304,7 +1306,8 @@ in.
   detached process only where the script records something of it
   (`recordsToolCall` in lib/after-tool.mjs, which the script's own checks read
   too). With the memory plane that is every call but one of a tool the skip list
-  names that is no Loom memory read. With the code plane it is a loom_code_*
+  names that is no Loom memory read, and a shell call that runs the listing
+  script. With the code plane it is a loom_code_*
   result and, while the session's stash file exists, a Read of a file, the Grep
   tool and a shell command that runs `rg` or `grep`; in code mode nothing else
   is handed off, so a session that asked the index nothing starts no detached

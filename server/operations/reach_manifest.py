@@ -1522,6 +1522,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "run.active": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "run.begin": (
@@ -1691,6 +1692,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.list": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "task.progress": ("sdk_method",),

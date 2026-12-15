@@ -54,6 +54,8 @@ EXPECTED: dict[str, set[str]] = {
     # `agents/openai.yaml`: Codex's setting that keeps the model from loading the skill.
     "integrations/claude-code-plugin/skills/loom-switch": {"path_host_dir"},
     "integrations/codex-plugin/skills/loom-switch": {"path_host_dir"},
+    "integrations/claude-code-plugin/skills/loom-runs": {"path_host_dir"},
+    "integrations/codex-plugin/skills/loom-runs": {"path_host_dir"},
     "server/transport/served_skills/loom-code": set(),
     "server/transport/served_skills/loom-memory": set(),
     "skills/loom": set(),
