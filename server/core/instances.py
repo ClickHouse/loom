@@ -89,6 +89,9 @@ async def _no_read(_ch: Any) -> None:
 _workers_lease: Callable[[], str] = _no_lease
 _on_beat: Callable[[Any], Awaitable[None]] = _no_read
 _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at once
+# The leader's dead-key sweep runs in its own task, at most one at a time, so it never
+# extends a heartbeat tick.
+_dead_sweep: asyncio.Task[None] | None = None
 # (monotonic read time, the live rows of this deployment); None = never read.
 _live: tuple[float, list[dict[str, Any]]] | None = None
 _live_seq = 0
@@ -393,10 +396,23 @@ async def _prune(ch: Any) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("cell heartbeat sweep failed: %s", e)
+
+
+async def _sweep_dead_keys(ch: Any) -> None:
     try:
         await control_state.sweep_dead(ch)
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("control state sweep failed: %s", e)
+
+
+def _start_dead_sweep(ch: Any) -> None:
+    """Bound the dead-key sweep off the heartbeat: its own task, no overlap."""
+    global _dead_sweep
+    if not control_state.dead_prefixes():
+        return
+    if _dead_sweep is not None and not _dead_sweep.done():
+        return
+    _dead_sweep = asyncio.create_task(_sweep_dead_keys(ch))
 
 
 async def tick(ch: Any, *, leader: bool) -> None:
@@ -428,6 +444,7 @@ async def tick(ch: Any, *, leader: bool) -> None:
     if leader and live is not None:
         await deployment_config.publish(ch, live=live, published_by=_label)
         await _prune(ch)  # each table's sweep catches its own failure
+        _start_dead_sweep(ch)  # its own task, bounded per pass
     if leader:
         org_registry.sweep_readers()  # Postgres, in a task of its own
 
@@ -498,12 +515,13 @@ async def stop(ch: Any) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat
+    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat, _dead_sweep
     _live = None
     _live_seq = 0
     _live_cached_seq = 0
     _pruned_at = -math.inf
     _on_beat = _no_read
+    _dead_sweep = None
 
 
 __all__ = [

@@ -495,3 +495,32 @@ def test_stale_publish_config_read_does_not_clobber_newer_live_rows(
         assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
 
     asyncio.run(_run())
+
+
+def test_the_leader_runs_the_dead_sweep_off_its_heartbeat_without_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[bool] = []
+
+    async def slow(_ch: Any) -> int:
+        calls.append(True)
+        started.set()
+        await release.wait()
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", slow)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+
+    async def run() -> None:
+        ch = _Ch()
+        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.wait_for(instances.tick(ch, leader=True), timeout=1.0)
+        assert calls == [True], "a second tick does not start an overlapping sweep"
+        release.set()
+        assert instances._dead_sweep is not None
+        await asyncio.wait_for(instances._dead_sweep, timeout=1.0)
+
+    asyncio.run(run())
