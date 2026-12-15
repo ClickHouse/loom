@@ -103,8 +103,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # A link, a date, anchor warnings, the properties, the living fields, a replacer and the
 # protection come with a list row whatever `fields` names: a reader that asked for one by
 # name would get a 422 from a replica still on a build without it. A projected row carries
-# no key for one that holds the value of a document without it, given here; `properties`
-# is `{}`, not None, for a document parsed with no property.
+# no key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_link": None,
     "source_modified_at": None,
@@ -633,7 +634,7 @@ def list_entries(
     if keep is not None:
         for e in rows:
             e._projection = keep | {
-                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) != unset
+                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) not in (None, unset)
             }
     return rows
 

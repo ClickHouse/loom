@@ -97,9 +97,10 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     `stale_sections_oldest_days` the whole days the oldest that alarms has (one whose
     open parts are all back to the text does not), zero included.
     `document_drafts_pending` is the number of agents' document drafts waiting for a
-    person, zero included, and `document_drafts_oldest_days` the whole days the oldest
-    has waited, present when it has waited at least a day. The eight are read side by
-    side. A count that cannot be read raises, and nothing is posted from a partial read."""
+    person, as the worklist counts them (none at a withheld copy), zero included, and
+    `document_drafts_oldest_days` the whole days the oldest has waited, present when it
+    has waited at least a day. The eight are read side by side. A count that cannot be
+    read raises, and nothing is posted from a partial read."""
     # Nested: one gather keeps the types of at most six reads.
     (queue, reports, drafts, alert, checks, sources), stale, held = await asyncio.gather(
         asyncio.gather(

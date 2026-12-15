@@ -1487,7 +1487,6 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "steward": ANA,
         "responsible": ANA,
         "steward_problem": "",
-        "open_drafts": None,
     }
     # It waits since its confirmed review ran out, 100 days ago; the other since its
     # assignment.
@@ -1650,7 +1649,6 @@ def test_a_suspected_dispute_is_listed_and_leaves_when_one_claim_is_revised(
         "state": "suspected",
         "label": "active user",
         **NO_STEWARD,
-        "open_drafts": None,
     }
     claims = _claims(tenant, "active user")
     assert set(claims) == {"definition/active-user", "definition/active-user-finance"}
@@ -1821,7 +1819,6 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
             "state": "draft",
             "label": name,
             **NO_STEWARD,
-            "open_drafts": None,
         }
         assert _since(waiting_since) == _since(listed[name]["saved_at"])
     # The oldest save first.
@@ -2054,7 +2051,6 @@ def test_a_suite_with_pending_drafts_is_listed_to_an_admin_until_they_are_taken_
         "state": "pending",
         "label": "2 draft cases",
         **NO_STEWARD,
-        "open_drafts": None,
     }
     # The suite waits since its oldest pending draft was filed.
     read = tenant.call("knowledge.suites.get", {"suite": "billing"})
@@ -2184,7 +2180,6 @@ def test_open_reports_are_listed_to_an_admin_oldest_first(tenant: _Tenant) -> No
             "label": "incorrect",
             # The reported key has no assignment.
             **NO_STEWARD,
-            "open_drafts": None,
         }
         # Since the report was filed, not since it last changed.
         assert _since(waiting_since) == BASE_AT + timedelta(seconds=n)
@@ -3005,7 +3000,6 @@ def test_a_pending_curator_draft_is_listed_to_an_admin_only(tenant: _Tenant) -> 
         "state": "pending",
         "label": key,
         **NO_STEWARD,
-        "open_drafts": None,
     }
     assert _since(waiting_since) == BASE_AT
     assert (out["items"], out["not_listed"]) == ([], [])
@@ -3222,7 +3216,6 @@ def test_an_interrupted_correction_is_listed_and_opens_its_record(tenant: _Tenan
             "state": "interrupted",
             "label": "",
             **NO_STEWARD,
-            "open_drafts": None,
         }
         # The id opens the record, which reports the same state and the same last change.
         record = tenant.call("knowledge.corrections.get", {"correction_id": entry["ref"]}, token)

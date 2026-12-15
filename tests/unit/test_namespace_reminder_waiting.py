@@ -141,7 +141,9 @@ class Counted:
         self._read("stale", org, namespace)
         return self.stale.get(namespace, (0, None))
 
-    async def drafts_waiting(self, org: str, namespaces: list[str]) -> dict[str, OpenCounts]:
+    async def drafts_waiting(
+        self, org: str, namespaces: list[str], **_: Any
+    ) -> dict[str, OpenCounts]:
         (namespace,) = namespaces
         self._read("document_drafts", org, namespace)
         held = self.document_drafts.get(namespace)

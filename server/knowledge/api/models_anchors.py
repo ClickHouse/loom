@@ -475,8 +475,9 @@ class OpenDraftOut(BaseModel):
     author_kind: Literal["person", "agent"]
     # Seconds since the draft was written.
     age_s: int
-    # The section addresses of the open marks publishing it clears ("" for the document
-    # level): leave those sections to the draft.
+    # The section addresses of the open marks publishing it clears, as the document's
+    # marks name them (`section`; "" for the document level): leave those sections to the
+    # draft.
     clears_marks: list[str] = Field(default_factory=list)
     change_note: str = ""
     # The revision the draft builds on.

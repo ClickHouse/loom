@@ -36,6 +36,7 @@ from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.drafts import OpenDraft, OpenRow
 from server.knowledge.domain.mark_notes import CheckView, WriteMode
+from server.knowledge.domain.sections import SectionLookup
 from server.knowledge.domain.text_owner import TextOwner, text_owner
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
@@ -438,8 +439,10 @@ async def read_living(org: str, rows: Sequence[DocumentListRow], selection: Sele
     served = marks_read.served(page) if page is not None else {}
     open_drafts = None
     if waiting is not None:
-        marks = {k: [r.mark for r in d.marks] for k, d in page.docs.items()} if page else {}
-        open_drafts = drafts.open_drafts_of(waiting, marks, now=naive_utc_now_ms())
+        docs = page.docs if page else {}
+        marks = {k: [r.mark for r in d.marks] for k, d in docs.items()}
+        lookups = {k: SectionLookup(d.index.sections) for k, d in docs.items() if d.index}
+        open_drafts = drafts.open_drafts_of(waiting, marks, lookups, now=naive_utc_now_ms())
     return Living(org, page, served, _document_stewards(attention), selection, writers, open_drafts)
 
 

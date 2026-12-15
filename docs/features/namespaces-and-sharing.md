@@ -1348,7 +1348,8 @@ no later publish outdated. It is listed to a writer of the namespace
 `knowledge.draft_decide` takes, `revision` the revision the draft builds on, `state`
 `open`, `agent` `-` and `waiting_since` when the draft was made. The entries are ordered
 by that time, oldest first. An entry carries no author, change note or text, which
-`knowledge.get` with `draft_id` serves. `total` is exact.
+`knowledge.get` with `draft_id` serves. A draft of a copy of a source that is withheld
+is neither listed nor counted. `total` is exact.
 
 A draft leaves the kind when a person publishes or rejects it (`settle_op:
 knowledge.draft_decide`, `settle_role: writer`), or when a publish of the document

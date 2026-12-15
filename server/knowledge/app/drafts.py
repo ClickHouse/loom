@@ -61,8 +61,9 @@ from server.knowledge.app.mark_refs import ref
 from server.knowledge.domain import drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
 from server.knowledge.domain.marks import Mark, actor_kind, open_parts
+from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.store import document_drafts as store
-from server.knowledge.store import document_marks
+from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
@@ -860,29 +861,45 @@ async def open_rows_for(
 
 
 def open_drafts_of(
-    rows: Sequence[OpenRow], marks: Mapping[tuple[str, str], Sequence[Mark]], *, now: datetime
+    rows: Sequence[OpenRow],
+    marks: Mapping[tuple[str, str], Sequence[Mark]],
+    lookups: Mapping[tuple[str, str], SectionLookup],
+    *,
+    now: datetime,
 ) -> dict[tuple[str, str], list[OpenDraft]]:
     """(namespace, source_uri) -> the open drafts of `rows` there, oldest first, each
-    naming the open `marks` of its document publishing it clears."""
+    naming the open `marks` of its document publishing it clears by their sections'
+    addresses in the document's `lookups`."""
     out: dict[tuple[str, str], list[OpenDraft]] = {}
     for r in rows:
         key = (r.namespace, r.source_uri)
-        out.setdefault(key, []).append(drafts.open_draft(r, marks.get(key, ()), now=now))
+        drafted = drafts.open_draft(r, marks.get(key, ()), lookups.get(key), now=now)
+        out.setdefault(key, []).append(drafted)
     return out
+
+
+async def section_lookups(
+    org: str, docs: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], SectionLookup]:
+    """The sections of each of `docs` with a live parse record, which name a mark's
+    section as a read of the document's marks names it."""
+    found = await document_parses.sections_of_many(org, docs)
+    return {key: SectionLookup(from_record(cols)) for key, cols in found.items()}
 
 
 async def open_drafts_for(
     org: str, docs: Sequence[tuple[str, str]], *, writer_namespaces: Collection[str]
 ) -> dict[tuple[str, str], list[OpenDraft]]:
     """The open drafts of those of `docs` in `writer_namespaces` (`open_drafts_of`),
-    against each document's open marks."""
+    against each document's open marks and sections."""
     rows = await open_rows_for(org, docs, writer_namespaces=writer_namespaces)
     if not rows:
         return {}
-    marks = await document_marks.open_of_documents(
-        org, sorted({(r.namespace, r.source_uri) for r in rows})
+    keys = sorted({(r.namespace, r.source_uri) for r in rows})
+    marks, lookups = await asyncio.gather(
+        document_marks.open_of_documents(org, keys), section_lookups(org, keys)
     )
-    return open_drafts_of(rows, marks, now=naive_utc_now_ms())
+    return open_drafts_of(rows, marks, lookups, now=naive_utc_now_ms())
 
 
 def open_draft_out(d: OpenDraft) -> OpenDraftOut:
@@ -899,11 +916,16 @@ def open_draft_out(d: OpenDraft) -> OpenDraftOut:
 
 
 async def waiting_counts(
-    org: str, namespaces: Collection[str]
+    org: str, namespaces: Collection[str], *, held: copy_freshness.Withheld | None = None
 ) -> dict[str, tuple[int, datetime | None]]:
     """namespace -> (its effective-open drafts, the oldest one's `created_at`; 0 and None
-    for none), for each of `namespaces`."""
-    got = await store.open_counts(org, sorted(set(namespaces)))
+    for none), for each of `namespaces`. A draft at a copy address of an assigned source
+    nobody verified within the bound (`held`, read here when not given) is not counted,
+    as `listed` lists none there."""
+    wanted = sorted(set(namespaces))
+    if held is None:
+        held = await copy_freshness.withheld(org, wanted)
+    got = await store.open_counts(org, wanted, exclude=held.sql)
     return {ns: (c.total, c.oldest) if (c := got.get(ns)) else (0, None) for ns in namespaces}
 
 
@@ -933,20 +955,22 @@ async def _publishing(
     org: str, row: DraftRow
 ) -> tuple[list[MarkRef], list[MarkRef], list[OpenDraftOut]]:
     """The open marks publishing `row` clears, apart from those it does not address, and
-    the document's other open drafts it outdates. Read here, not taken from knowledge.get's
-    own reads: its drafts carry no size of the live text (`OpenRow.live_bytes`), and its
-    marks are missing when their read failed."""
+    the document's other open drafts it outdates, each mark named by its section's address
+    in the document's sections. Read here, not taken from knowledge.get's own reads: its
+    drafts carry no size of the live text (`OpenRow.live_bytes`), and its marks are
+    missing when their read failed."""
     key = (row.namespace, row.source_uri)
-    marks_by, others = await asyncio.gather(
+    marks_by, others, lookups = await asyncio.gather(
         document_marks.open_of_documents(org, [key]),
         store.open_rows(org, [row.namespace], docs=[key], limit=OPEN_DRAFTS_MAX),
+        section_lookups(org, [key]),
     )
-    marks = marks_by.get(key, [])
+    marks, lookup = marks_by.get(key, []), lookups.get(key)
     rest = [o for o in others if o.draft_id != row.draft_id]
-    outdated = open_drafts_of(rest, marks_by, now=naive_utc_now_ms()).get(key, [])
+    outdated = open_drafts_of(rest, marks_by, lookups, now=naive_utc_now_ms()).get(key, [])
     return (
-        [ref(m, open_parts(m), None) for m in drafts.clears(row, marks)],
-        [ref(m, open_parts(m), None) for m in drafts.after_draft(row, marks)],
+        [ref(m, open_parts(m), lookup) for m in drafts.clears(row, marks)],
+        [ref(m, open_parts(m), lookup) for m in drafts.after_draft(row, marks)],
         [open_draft_out(d) for d in outdated],
     )
 

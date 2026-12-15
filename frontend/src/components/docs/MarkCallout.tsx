@@ -146,7 +146,7 @@ export function MarkCallout({
   // A deleted source is no longer in the Library to open.
   const viewed = parts.find((p) => p.source?.readable && p.source.source_uri && p.state !== "deleted")?.source;
   const mode: ConfirmMode = missingOnly ? "ignore" : "confirm";
-  // `clears_marks` names each section by its address, "" for the document level.
+  // `clears_marks` names each section as the document's marks do, "" for the document level.
   const clearing = onReviewDraft ? openDrafts?.find((d) => d.clears_marks.includes(mark.section)) : undefined;
   return (
     <section

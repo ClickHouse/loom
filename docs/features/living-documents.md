@@ -1362,10 +1362,11 @@ days, open first. A viewer gets `draft: null` and `drafts: null`, as for an unkn
 When the drafts cannot be read, the document is still served, the three fields are null
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
-no drafts either, and `knowledge.list` lists none of its drafts. `knowledge.list`
-`has_open_draft: true` keeps the documents with an open draft in the namespaces you
-write, and `my_drafts: true` those you hold a draft of; either answers the drafts in
-`drafts`, and neither combines with `delimiter`.
+no drafts either: `knowledge.list`, the worklist, the weekly reminder and
+`namespace.list_mine`'s review counts list or count none of its drafts.
+`knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
+namespaces you write, and `my_drafts: true` those you hold a draft of; either answers
+the drafts in `drafts`, and neither combines with `delimiter`.
 
 ### Reviewing drafts
 

@@ -18,7 +18,7 @@ from server.knowledge.domain.drafts import OpenRow
 from server.observability import degradations
 from tests.unit.test_knowledge_list_stale import AT, World, _input, _row
 from tests.unit.test_knowledge_list_stale import world as world  # the list's reads
-from tests.unit.test_marks_read import NS, URI, _mark
+from tests.unit.test_marks_read import AUTH, BILLING, NS, URI, _index, _mark
 
 
 def _waiting(n: int, *, clears: tuple[tuple[str, str], ...] = ()) -> OpenRow:
@@ -42,14 +42,16 @@ async def test_a_writers_list_row_names_the_open_drafts_and_the_sections_each_cl
     world: World,
 ) -> None:
     """Fails when a writer's list row does not carry the document's open drafts, each
-    with the section addresses publishing it clears, a mark one clears does not tell the
-    writer to leave the section, a draft that closes only part of a mark claims it, or a
-    viewer's row carries any or reads them."""
-    cleared = _mark("s", ("Guide", "Auth"), mark_id="m1")
-    other = _mark("t", ("Guide", "Tokens"), mark_id="m2")
+    with the sections publishing it clears named as the row's marks name them (a nested
+    section by its title alone), a mark one clears does not tell the writer to leave the
+    section, a draft that closes only part of a mark claims it, or a viewer's row
+    carries any or reads them."""
+    cleared = _mark(AUTH, ("Guide", "Auth"), mark_id="m1")
+    other = _mark(BILLING, ("Billing",), mark_id="m2")
     part = cleared.parts[0]["key"]
     world.rows = [_row(URI)]
     world.marked = {(NS, URI): [cleared, other]}
+    world.indexes = {(NS, URI): _index()}
     world.drafts = [
         _waiting(1, clears=(("m1", part),)),
         _waiting(2, clears=(("m2", "not-its-only-part"),)),
@@ -62,7 +64,7 @@ async def test_a_writers_list_row_names_the_open_drafts_and_the_sections_each_cl
             "author": "process:ci-bot",
             "author_kind": "agent",
             "age_s": row.open_drafts[0].age_s,  # type: ignore[index]
-            "clears_marks": ["Guide > Auth"],
+            "clears_marks": ["Auth"],
             "change_note": "note 1",
             "base_revision": 6,
             "bytes_delta": 300,
@@ -79,6 +81,7 @@ async def test_a_writers_list_row_names_the_open_drafts_and_the_sections_each_cl
             "bytes_delta": 300,
         },
     ]
+    assert [m.section for m in row.marks if m.mark_id == "m1"] == ["Auth"]
     notes = {m.mark_id: m.note for m in row.marks}
     assert mark_notes.LEAVE_DRAFT in notes["m1"]
     assert mark_notes.LEAVE_DRAFT not in notes["m2"]
@@ -89,6 +92,20 @@ async def test_a_writers_list_row_names_the_open_drafts_and_the_sections_each_cl
     assert row.open_drafts is None
     assert all(mark_notes.LEAVE_DRAFT not in m.note for m in row.marks)
     assert world.asked["open_drafts"][-1] == ([(NS, URI)], [])
+
+
+async def test_a_projected_row_carries_open_drafts_only_when_one_waits(world: World) -> None:
+    """Fails when a list that names `fields` drops `open_drafts` from a row where a
+    draft waits, or carries it on a row where none does or, as null, to a reader who
+    does not write the namespace."""
+    world.rows = [_row(URI), _row("doc://plain.md")]
+    world.drafts = [_waiting(1)]
+    rows = (await document_reads.handle_knowledge_list(_input(fields=["title"]))).rows
+    waiting, plain = (r.model_dump(mode="json") for r in rows)
+    assert ("open_drafts" in waiting, "open_drafts" in plain) == (True, False)
+    world.writes = set()
+    rows = (await document_reads.handle_knowledge_list(_input(fields=["title"]))).rows
+    assert ["open_drafts" in r.model_dump(mode="json") for r in rows] == [False, False]
 
 
 async def test_a_failed_drafts_read_leaves_them_out_and_notes_it(

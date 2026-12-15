@@ -23,6 +23,7 @@ from typing import Literal, NamedTuple
 from urllib.parse import urlencode
 
 from server.knowledge.domain.marks import Mark, open_parts, section_address
+from server.knowledge.domain.sections import SectionLookup
 
 DRAFT_KEEP_DAYS = 30  # not a setting: decided drafts are kept, listed and purged by it
 AUTHOR_DRAFTS_MAX = 20  # not a setting: waiting drafts per author per namespace
@@ -105,7 +106,8 @@ class OpenCounts(NamedTuple):
 class OpenDraft:
     """An open draft of a document as a list row, a stale row, a worklist entry and the
     stewardship list name it: who wrote it, how long it has waited, what it builds on and
-    changes, and the open marks publishing it clears, each as (mark_id, section address)."""
+    changes, and the open marks publishing it clears, each as (mark_id, section address),
+    the address a read of the document's marks names the section by."""
 
     namespace: str
     source_uri: str
@@ -265,8 +267,11 @@ def after_draft(row: DraftRow, marks: Sequence[Mark]) -> list[Mark]:
     return [m for m in marks if m.open and m.mark_id not in addressed]
 
 
-def open_draft(row: OpenRow, marks: Sequence[Mark], *, now: datetime) -> OpenDraft:
-    """`row` as the listers serve it at `now`, against its document's open `marks`."""
+def open_draft(
+    row: OpenRow, marks: Sequence[Mark], lookup: SectionLookup | None, *, now: datetime
+) -> OpenDraft:
+    """`row` as the listers serve it at `now`, against its document's open `marks`, whose
+    sections `lookup` (the document's sections; None for no parse record) names."""
     return OpenDraft(
         namespace=row.namespace,
         source_uri=row.source_uri,
@@ -278,7 +283,7 @@ def open_draft(row: OpenRow, marks: Sequence[Mark], *, now: datetime) -> OpenDra
         change_note=row.change_note,
         bytes_delta=row.bytes - row.live_bytes,
         clears=tuple(
-            (m.mark_id, section_address(m.section_key, m.section_path, None))
+            (m.mark_id, section_address(m.section_key, m.section_path, lookup))
             for m in clears_of(row.clears, marks)
         ),
     )

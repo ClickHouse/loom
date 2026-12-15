@@ -68,7 +68,8 @@ _DELETE = {"lightweight_deletes_sync": 2}
 # base, as `drafts.effective_state` reads it (the live head's revision, or for a draft at
 # a new address that replaces others no live document there). `org` names the org's
 # parameter, so a list statement can bind its own; `detail` adds what a lister serves (the
-# stored dry run and both sizes); `docs` keeps the drafts of `{docs}` only.
+# stored dry run and both sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
+# (`documents.excluded_sql`) leaves out the drafts at the addresses its term leaves out.
 # The head is ClickHouse's: under the Postgres memory authority it trails the committed
 # head by the revision's publication, and for that long a count or a list reads a draft
 # the new head overtook as open and one written on that head as overtaken. Only the limits
@@ -82,8 +83,12 @@ _DETAIL_OUTER = (
 _LIVE_BYTES = ", content.size AS live_bytes"
 
 
-def _effective_open(org: str, *, detail: bool = False, docs: bool = False) -> str:
-    keys = " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}" if docs else ""
+def _effective_open(
+    org: str, *, detail: bool = False, docs: bool = False, excluded: str = ""
+) -> str:
+    # What both reads of the drafts table keep.
+    kept = " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}" if docs else ""
+    kept += excluded
     return f"""
 SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor,
        o.created_at AS created_at{_DETAIL_OUTER if detail else ""}
@@ -91,7 +96,7 @@ FROM (
     SELECT namespace, source_uri, actor, base_revision, replaces,
            created_at{_DETAIL_INNER if detail else ""}
     FROM loom.document_drafts FINAL
-    WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}} AND state = 'open'{keys}
+    WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}} AND state = 'open'{kept}
 ) AS o
 LEFT JOIN (
     SELECT namespace, source_uri, revision, 1 AS live{_LIVE_BYTES if detail else ""}
@@ -100,7 +105,7 @@ LEFT JOIN (
       AND (namespace, source_uri) IN (
           SELECT namespace, source_uri FROM loom.document_drafts
           WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}
-            AND state = 'open'{keys})
+            AND state = 'open'{kept})
       AND superseded_at IS NULL
 ) AS h ON o.namespace = h.namespace AND o.source_uri = h.source_uri
 WHERE (o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revision)
@@ -260,18 +265,30 @@ async def open_of_documents(
 
 
 async def open_counts(
-    org: str, namespaces: Sequence[str], *, actor: str = "", ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    actor: str = "",
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, OpenCounts]:
     """namespace -> its effective-open drafts, those `actor` wrote and the oldest one's
-    `created_at`, for those of `namespaces` that hold one (S-D3)."""
+    `created_at`, for those of `namespaces` that hold one (S-D3), but those at the
+    addresses `exclude` leaves out (`documents.excluded_sql`)."""
     if not namespaces:
         return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "dns": sorted(set(namespaces)),
+        "actor": actor,
+        "n": len(namespaces),
+    }
+    effective = _effective_open("org", excluded=excluded_sql(params, exclude))
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, count() AS total, countIf(actor = {actor:String}) AS mine,"
-        " min(created_at) AS oldest"
-        f" FROM ({_effective_open('org')}) GROUP BY namespace"
+        f" min(created_at) AS oldest FROM ({effective}) GROUP BY namespace"
         " LIMIT {n:UInt32} SETTINGS join_use_nulls = 0",
-        {"org": org, "dns": sorted(set(namespaces)), "actor": actor, "n": len(namespaces)},
+        params,
     )
     return {
         str(r["namespace"]): OpenCounts(int(r["total"]), int(r["mine"]), r["oldest"]) for r in rows
@@ -284,18 +301,22 @@ async def open_rows(
     *,
     docs: Sequence[tuple[str, str]] | None = None,
     limit: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[OpenRow]:
     """The effective-open drafts of `namespaces` (of the `docs` documents only, when
-    given), oldest first, without their text: what the listers serve."""
+    given), oldest first, without their text, but those at the addresses `exclude` leaves
+    out (`documents.excluded_sql`): what the listers serve."""
     if not namespaces or (docs is not None and not docs):
         return []
     params: dict[str, Any] = {"org": org, "dns": sorted(set(namespaces)), "n": limit}
     if docs is not None:
         params["docs"] = [tuple(d) for d in docs]
+    effective = _effective_open(
+        "org", detail=True, docs=docs is not None, excluded=excluded_sql(params, exclude)
+    )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT * FROM ({_effective_open('org', detail=True, docs=docs is not None)})"
-        " ORDER BY created_at, namespace, source_uri, draft_id"
+        f"SELECT * FROM ({effective}) ORDER BY created_at, namespace, source_uri, draft_id"
         " LIMIT {n:UInt32} SETTINGS join_use_nulls = 0",
         params,
     )

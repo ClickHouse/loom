@@ -1015,14 +1015,19 @@ census, in the Postgres authority's heads and owed rows first, as the step does.
 statement (`document_drafts.open_rows`: no text, oldest first, at most 1,000 a read) for
 the documents of the namespaces the caller writes, and names the open marks each draft
 clears from its stored dry run (`drafts.clears_of`): a mark every open part of which the
-dry run closes. A mark the dry run neither cleared nor kept open was opened, or given a
+dry run closes. Each is named by its section's address in the document's parse record,
+as the document's marks are, so a nested section unique in its document is named by its
+title alone. A mark the dry run neither cleared nor kept open was opened, or given a
 part, after the draft was written (`drafts.after_draft`): the review names it apart,
 since publishing leaves it open. `knowledge.list` rows, `stale_section` worklist entries
 and `stewardship.list` items read the same rows, and a mark note tells a writer to leave
 a section an open draft clears. `knowledge.get` with `draft_id` adds `review` for a
 writer: the marks the draft clears and those after it, the other open drafts publishing
-outdates and who published the live revision. The worklist's `document_draft` kind and
-the reminder's `document_drafts_pending` count the same set (`document_drafts.open_counts`).
+outdates and who published the live revision. The worklist's `document_draft` kind,
+the reminder's `document_drafts_pending` and `namespace.list_mine`'s
+`open_document_drafts` count the same set (`drafts.waiting_counts`), and like
+`knowledge.list` leave out the drafts at a copy of an assigned source nobody verified
+within the bound (`copy_freshness.withheld`).
 Over MCP, `knowledge.draft_decide` answers that a person decides drafts in the Library;
 a person also decides one with `loom docs publish | reject`
 ([feature](../features/living-documents.md#reviewing-drafts)).

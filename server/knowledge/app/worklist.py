@@ -241,14 +241,16 @@ async def document_drafts_waiting(
     """The namespace's agent drafts waiting for a person (effective-open): the whole
     count, and at most `limit` of them, the oldest first. Every writer is answered the
     same. An entry holds the document's address, the draft's id and the revision it
-    builds on; no author, note or text."""
+    builds on; no author, note or text. A draft at a withheld copy is neither counted nor
+    listed, as no read serves it: both statements leave it out."""
+    held = await copy_freshness.withheld(org, [namespace])
     rows: list[OpenRow] = []
     if limit == 0:
-        counted = await drafts.waiting_counts(org, [namespace])
+        counted = await drafts.waiting_counts(org, [namespace], held=held)
     else:
         counted, rows = await asyncio.gather(
-            drafts.waiting_counts(org, [namespace]),
-            document_drafts.open_rows(org, [namespace], limit=limit),
+            drafts.waiting_counts(org, [namespace], held=held),
+            document_drafts.open_rows(org, [namespace], limit=limit, exclude=held.sql),
         )
     total = counted[namespace][0]
     entries = [

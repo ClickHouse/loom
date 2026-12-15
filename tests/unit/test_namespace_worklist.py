@@ -373,11 +373,13 @@ class _WaitingDrafts:
         self.open_drafts: dict[tuple[str, str], list[OpenDraft]] = {}
         self.asked: list[list[tuple[str, str]]] = []
 
-    async def open_counts(self, org: str, namespaces: list[str]) -> dict[str, OpenCounts]:
+    async def open_counts(self, org: str, namespaces: list[str], **_: Any) -> dict[str, OpenCounts]:
         assert (org, namespaces) == ("o", ["n"])
         return {"n": OpenCounts(len(self.rows), 0, AT)} if self.rows else {}
 
-    async def open_rows(self, org: str, namespaces: list[str], *, limit: int) -> list[OpenRow]:
+    async def open_rows(
+        self, org: str, namespaces: list[str], *, limit: int, **_: Any
+    ) -> list[OpenRow]:
         assert (org, namespaces) == ("o", ["n"])
         return self.rows[:limit]
 
@@ -677,7 +679,6 @@ def test_every_state_before_due_is_listed_and_due_and_current_are_not(
         "steward": "ana@example.com",
         "responsible": "ana@example.com",
         "steward_problem": "",
-        "open_drafts": None,
     }
     # Counted without being listed, the kind keeps its whole count.
     out = _run(kinds=[])
@@ -949,7 +950,6 @@ def test_a_dispute_entry_names_the_names_and_state_and_holds_no_claim(
         "steward": "",
         "responsible": "",
         "steward_problem": "",
-        "open_drafts": None,
     }
     served = entry.model_dump_json()
     assert not [text for text in (*CLAIM_TEXT, "team-") if text in served]
@@ -1124,7 +1124,6 @@ def test_a_skill_draft_entry_carries_no_file_text_description_author_or_hash(
         "steward": "",
         "responsible": "",
         "steward_problem": "",
-        "open_drafts": None,
     }
     served = entry.model_dump_json()
     assert not [t for t in ("Description of", "author@example.com", "sha-") if t in served]
@@ -1155,7 +1154,6 @@ def test_document_draft_entries_hold_no_text(
             "steward": "",
             "responsible": "",
             "steward_problem": "",
-            "open_drafts": None,
         }
         for n in (1, 2)
     ]
@@ -1190,7 +1188,8 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, waiting_drafts: _WaitingDrafts
 ) -> None:
     """Fails when a writer's stale section does not carry the open drafts of its
-    document with the sections each clears, or another reader's carries any."""
+    document with the sections each clears, another reader's carries any, or an entry
+    of another kind carries the field at all."""
     stale_marks.rows = [
         {
             "source_uri": "guides/1.md",
@@ -1233,8 +1232,11 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
     _as(monkeypatch, "viewer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
-    assert stale.open_drafts is None
+    assert stale.model_dump()["open_drafts"] is None
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
+    # Another kind's entry pays no tokens for the field.
+    entry = stale.model_copy(update={"kind": "report"})
+    assert "open_drafts" not in entry.model_dump()
 
 
 async def _no_index(org: str, keys: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
@@ -3314,7 +3316,7 @@ def test_a_curator_draft_entry_names_the_candidate_and_key_and_no_text(
     drafts.rows = [_draft(1), _draft(2, agent="")]
     _ch([]).install(monkeypatch)
     out = _run()
-    unnamed = {"steward": "", "responsible": "", "steward_problem": "", "open_drafts": None}
+    unnamed = {"steward": "", "responsible": "", "steward_problem": ""}
     assert [e.model_dump() for e in out.entries] == [
         {
             "kind": "curator_draft",
@@ -3499,7 +3501,6 @@ def test_a_partly_applied_plan_is_labelled_with_its_counts(
         "steward": "",
         "responsible": "",
         "steward_problem": "",
-        "open_drafts": None,
     }
     # A call that does not name the kind counts it with one row read and lists nothing.
     out = _run(kinds=["report"])

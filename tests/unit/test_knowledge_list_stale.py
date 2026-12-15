@@ -29,7 +29,7 @@ from server.knowledge.app import (
     source_listing,
 )
 from server.knowledge.app.copy_freshness import Withheld
-from server.knowledge.app.marks_read import DocumentMarks, PageMarks
+from server.knowledge.app.marks_read import DocumentMarks, PageMarks, SectionIndex
 from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
@@ -89,6 +89,7 @@ class World:
         self.rows: list[dict[str, Any]] = []
         self.keys: list[StaleKey] = []
         self.marked: dict[tuple[str, str], Any] = {}  # key -> its open marks
+        self.indexes: dict[tuple[str, str], SectionIndex] = {}  # key -> its parse record
         self.checks = {"r1": _check()}
         self.reads = {"widgets": True}
         self.scopes = ["r1"]
@@ -149,7 +150,9 @@ class World:
         return PageMarks(
             org=org,
             docs={
-                k: DocumentMarks(k, None, tuple(_read(m) for m in self.marked.get(k, ())), ())
+                k: DocumentMarks(
+                    k, self.indexes.get(k), tuple(_read(m) for m in self.marked.get(k, ())), ()
+                )
                 for k in docs
             },
             code_reads=self.reads,

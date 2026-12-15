@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 
 from server.knowledge.api.models_anchors import OpenDraftOut
 from server.memory.api.models_upstream import UpstreamChange
+from server.memory.domain.worklist import STALE_SECTION
 
 
 class NamespaceWorklistInput(BaseModel):
@@ -174,16 +175,19 @@ class WorklistEntry(BaseModel):
     upstream_dependents_flagged: int | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).
-    # None to another reader, on other kinds, and when the drafts could not be read.
+    # Null to another reader and when the drafts could not be read; absent under every
+    # other kind.
     open_drafts: list[OpenDraftOut] | None = None
 
     @model_serializer(mode="wrap")
-    def _omit_upstream_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # An entry of another kind pays no tokens for the upstream fields.
+    def _omit_other_kinds_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # An entry pays no tokens for the fields of another kind.
         data: dict[str, Any] = handler(self)
         if self.upstream is None:
             for name in _UPSTREAM_FIELDS:
                 data.pop(name, None)
+        if self.kind != STALE_SECTION:
+            data.pop("open_drafts", None)
         return data
 
 
