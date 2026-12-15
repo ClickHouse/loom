@@ -284,7 +284,8 @@ def _integer(digits: str) -> int | float:
 def decode_answer(raw: bytes | str) -> Any:
     """One answer, frame or text block object as strict JSON: UTF-8 with no byte order
     mark, no constant that is not JSON, a number of any length, and no more than
-    ``_DEPTH`` arrays and objects inside one another. Anything else raises ``ValueError``."""
+    ``_DEPTH`` arrays and objects inside one another. Anything else raises ``ValueError``,
+    or ``RecursionError`` where the nesting passes the interpreter's own limit."""
     text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     value = json.loads(text, parse_constant=refuse_constant, parse_int=_integer)
     level = [value]
