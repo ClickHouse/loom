@@ -52,7 +52,7 @@ HOURS_PER_PASS = 24
 # not a setting: how long an hour whose reads failed waits, so a run of failing hours
 # does not take every pass's slots from the hours after it
 RETRY_AFTER = timedelta(hours=1)
-# The pass deadline, which bounds the day's Postgres scan with room for its writes.
+# not a setting: the pass deadline; HELD_SCAN_S and the writes after it fit inside
 MAX_PASS_S = 900.0
 HELD_SCAN_S = 600.0  # not a setting: inside MAX_PASS_S
 
