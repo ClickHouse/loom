@@ -3423,7 +3423,9 @@
           "revision",
           "include_hidden",
           "include_turns",
-          "turns_cursor"
+          "turns_cursor",
+          "draft",
+          "draft_id"
         ],
         "grep": [
           "pattern",
@@ -4182,7 +4184,8 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
-          "coverage_sweep"
+          "coverage_sweep",
+          "document_review"
         ],
         "register_category": [
           "name",

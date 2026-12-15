@@ -51,9 +51,9 @@ INTENT_SUMMARY_CHARS = 200
 INTENT_SUBAGENT_CHARS = 128
 # The rows one call writes, per kind: what it names is bounded above, and the code index
 # can add symbols a diff touches and their callers.
-PATH_ROWS = 200
-SYMBOL_ROWS = 250
-RADIUS_ROWS = 500
+PATH_ROWS = 200  # not a setting: one call's file rows, the most paths a call names
+SYMBOL_ROWS = 250  # not a setting: one call's symbol rows, named and touched by its diff
+RADIUS_ROWS = 500  # not a setting: one call's caller rows, the bound of its caller read
 # What one answer lists.
 OVERLAPS = 20
 THEIR_PATHS = 5

@@ -292,10 +292,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/steps_principals.py": {
         ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
     },
-    # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
+    # A transfer's stored bundle bytes, a deleted transfer's older versions, and every
+    # version of one a boot carried into a job, by its id.
     "server/identity/store/instance_transfers.py": {
         ("drop_parts", "DELETE FROM", "{PARTS}"): 1,
         ("drop_older_versions", "DELETE FROM", "{LEDGER}"): 1,
+        ("drop_transfers", "DELETE FROM", "{LEDGER}"): 1,
     },
     "server/insights/domain/analysis.py": {("entity_sql", "INSERT INTO", "{db}"): 1},
     "server/insights/domain/provider_prepared_ddl.py": {

@@ -897,8 +897,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "names, with `members_total`), `prefix` to find names, or neither for the namespace's "
         'lists. Send `decided_by: "person"` to answer who decided something: the default '
         "`all` with `entity` adds the automatic joins and the joins the upgrade separated.\n"
-        "WHEN NOT: Changing identity: a namespace admin decides it. Tell the user which "
-        "names and what is wrong.\n"
+        "WHEN NOT: Changing identity: a namespace admin decides it in the dashboard (Graph "
+        "view, select the name, then Identity; or Settings → Structure → Entity identity). "
+        "Tell the user which names and what is wrong.\n"
         "ARGS: entity or prefix; decided_by; only (one list); limit; cursor (the previous "
         "`next_cursor`, sent with the same filters)."
     ),
@@ -1610,8 +1611,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "not finish: tell the user, and do not add the pattern again.\n"
         "WHEN NOT: Forgetting one saved fact is memory.delete; many, "
         "memory.apply with action=delete. To keep a name out of the entity graph, a "
-        "namespace admin marks it not an entity; blacklist.add refuses every memory write "
-        "that contains the pattern.\n"
+        "namespace admin marks it not an entity in the dashboard (Graph view); blacklist.add "
+        "refuses every memory write that contains the pattern.\n"
         "ARGS: pattern; optional pattern_type (substring | regex); scope: "
         "namespace (default), org (needs org admin) or global (needs platform "
         "admin); reason; sweep."

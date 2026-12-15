@@ -42,6 +42,7 @@ MAX_LINES = 400
 MAX_MERGE_WALK = 20_000
 MAX_COMMITS_SHOWN = 8
 # The in-window commits no PR claims that an answer names (`unmapped_commits`).
+# not a setting: the `code.blame_range` reference tells clients it names at most 20
 MAX_UNMAPPED_COMMITS = 20
 
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
