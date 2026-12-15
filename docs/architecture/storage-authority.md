@@ -1418,8 +1418,7 @@ confirm is sent and no marker is written.
   deadline cuts counts as lag and runs on. A search that answers 503 after a failed confirm
   logs one warning with its error code. To serve searches meanwhile, the operator takes the
   replica out of the load balancer and out of the cluster's list, which the next confirm
-  reads
-  ([operations](../operations/postgres.md#a-clickhouse-replica-that-does-not-answer)).
+  reads ([operations](../operations/postgres.md#a-clickhouse-replica-that-does-not-answer)).
 - **The sweep.** Each lane pass reads up to 1,000 of the oldest markers of its share (marker
   id modulo `LOOM_PG_PUBLISH_LANES`) and asks one confirm. A marker goes once every replica
   shows its row at its version or newer, or, once the insert bound (`pg.insert_bound_s`) has

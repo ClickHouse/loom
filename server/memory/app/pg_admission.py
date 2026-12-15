@@ -172,13 +172,13 @@ async def wait_confirmed(
     them itself, deleting what every replica shows (`visibility.settle`), as
     `wait_searchable` publishes what it waits for; searches of one scope share one confirm
     at a time, run outside the starter's best-effort block and scan slots
-    (`shared_context`). ProjectionBehindError at `deadline` (monotonic), naming an
-    unanswered replica, with one warning, when the last confirm this wait saw end failed: a
-    listed replica that is down holds every search of a namespace with markers until it
-    answers or leaves the cluster."""
+    (`shared_context`). At `deadline` (monotonic) it raises ProjectionBehindError. When the
+    last confirm it saw end failed, the error names an unanswered replica and the wait logs
+    one warning: a listed replica that is down holds every search of a namespace with
+    markers until it answers or leaves the cluster."""
     scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
     pause = 0.005
-    failed: Exception | None = None
+    failed: str | None = None
     while stored := await unconfirmed.captured(
         org, namespaces, marked, behind, visibility.SETTLE_ROWS
     ):
@@ -191,7 +191,7 @@ async def wait_confirmed(
             left = stored
             # A deadline cut is lag: the confirm runs on for the searches that share it.
             if not budget.expired():
-                failed = e
+                failed = error_summary(e)
         if not left:
             continue
         if time.monotonic() >= deadline:
@@ -200,7 +200,7 @@ async def wait_confirmed(
                     "pg_admission: the confirm of %d unconfirmed markers on the replicas "
                     "LOOM_CH_CLUSTER lists failed: %s",
                     len(stored),
-                    error_summary(failed),
+                    failed,
                 )
                 raise ProjectionBehindError(
                     "earlier writes could not be confirmed: "
