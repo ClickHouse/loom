@@ -596,11 +596,12 @@ fails. Inside the sandbox Maven reaches public repositories through the job's re
 that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
 compiler plugin declared in the module's pom; the harness README has the setup and the
 module rules. An upload builds only a module the entry keeps a source of: one whose sources
-all lie outside its `path_prefixes` or are refused by its `exclude` globs or the built-in
-denylist is a skip line with no scip-java build of its own. The root `mvn install` still
-builds every module the root pom lists, so a refused module that fails there fails the
-pass when a kept module is Scala-only or resolves a sibling the install left out: take
-such a module out of the root pom's `<modules>`. A JVM upload from any other uploader
+all lie outside its `path_prefixes` or are refused by its `exclude` globs, or by the
+built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a skip line with no
+scip-java build of its own. The root `mvn install` still builds every module the root pom
+lists, so a refused module that fails there fails the pass when a kept module is
+Scala-only or resolves a sibling the install left out: take such a module out of the root
+pom's `<modules>`. A JVM upload from any other uploader
 (`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
 second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
 the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit

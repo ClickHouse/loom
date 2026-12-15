@@ -316,10 +316,11 @@ fi
 
 # An upload builds only the modules the entry keeps a source of: the apply drops
 # every row of a path outside the entry's prefixes or refused by its denylist
-# (`vendor/`, an `exclude` glob), so such a module's own build is wasted, and its
-# failure (an IT fixture's pom) would fail every pass. The root install below
-# still builds every module the root pom lists, refused or not. kept.txt: the
-# tracked sources the entry keeps, sorted for `comm`.
+# (an `exclude` glob, or `vendor/` with LOOM_CODE_INGEST_DENYLIST_BUILTIN on), so
+# such a module's own build is wasted, and its failure (an IT fixture's pom)
+# would fail every pass. The root install below still builds every module the
+# root pom lists, refused or not. kept.txt: the tracked sources the entry
+# keeps, sorted for `comm`.
 if [[ -n "$KEEP" ]]; then
   (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
 import json, os, sys

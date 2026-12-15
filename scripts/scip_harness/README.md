@@ -431,14 +431,15 @@ sources, and those rows would never be re-emitted or tombstoned. Each
 a parent) compiles nothing, so it claims no source and the harness runs no
 build there. An upload builds only a module the entry keeps a source of: one
 whose sources all lie outside the entry's `path_prefixes` or are refused by its
-path denylist (`exclude` globs, the built-in `vendor/` and `build/` rules) is
-a skip line, since the apply drops every row of those paths, and gets no
-scip-java build of its own. The root `mvn install` still builds every module
-the root pom's `<modules>` lists, refused or not: when a refused one fails
-there (an IT fixture's pom Maven cannot resolve), the failed install fails every
-kept Scala-only module, and a kept module that resolves a sibling the install
-left out fails its own build. Such a module belongs outside the root pom's
-`<modules>`. A tree with JVM sources and no `pom.xml` at all fails the pass.
+path denylist (`exclude` globs, and the built-in `vendor/` and `build/` rules
+when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on) is a skip line, since the apply
+drops every row of those paths, and gets no scip-java build of its own. The
+root `mvn install` still builds every module the root pom's `<modules>` lists,
+refused or not: when a refused one fails there (an IT fixture's pom Maven
+cannot resolve), the failed install fails every kept Scala-only module, and a
+kept module that resolves a sibling the install left out fails its own build.
+Such a module belongs outside the root pom's `<modules>`. A tree with JVM
+sources and no `pom.xml` at all fails the pass.
 One rule retires compiler rows: a Java or Scala source of the pass's change
 list (every tracked source in a full run) that the pass index holds no
 document for (its pom deleted, a source outside every module, compiler
