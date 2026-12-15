@@ -68,9 +68,8 @@ MAX_BATCHES: Final = 16  # not a setting: bounds the statements one pass sends
 PAGE: Final = MAX_BATCHES * BATCH_DOCUMENTS + 1  # the extra record tells a full page
 # The share of the pass deadline spent starting batches: the rest is for the one in hand.
 BUDGET_SHARE: Final = 0.8  # not a setting: derived from the pass deadline
-# The finished-records selection reads every org's records whole, so it runs at most this
-# often unless the last one filled its page.
-# not a setting: it paces a read of every org's records
+# The finished-records selection runs at most this often unless the last one filled its page.
+# not a setting: that selection reads every org's records whole
 SWEEP_EVERY_S: Final = 6 * 3600
 START: Final = ("", "", "", "")
 

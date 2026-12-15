@@ -56,27 +56,17 @@ def test_a_pipelines_own_actor_names_no_principal() -> None:
 
 def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> None:
     """The question task's stamps are no token's actor, so a service account whose
-    subject spells one's name still writes as itself, in a row and as a session's writer."""
-    from server.memory.store import reads
+    subject spells one's name is still its rows' writer, and no pipeline that
+    `session_writers` passes over."""
     from server.tasks.domain.questions import ANSWER_ACTOR, QUESTION_INBOX_CREATOR
 
-    class _CH:
-        sent: list[dict[str, Any]] = []
-
-        async def query_all(self, sql: str, params: Any = None) -> list[Any]:
-            self.sent.append(params or {})
-            return []
-
-    ch = _CH()
-    asyncio.run(reads.session_writers([("acme", NS_8, "a", "-", "s1")], ch=ch))  # type: ignore[arg-type]
-    passed_over = set(ch.sent[0]["pipeline"])
     for stamp in (QUESTION_INBOX_CREATOR, ANSWER_ACTOR):
         assert trust.subject_of(stamp) == ""
         name = stamp.partition(":")[2]
         actor = trust.actor_for(name, is_service_account=True)
         row = {"org": "acme", "namespace": NS_8, "actor": actor}
         assert model_attribution.attribution_for(row, {}).subject == name
-        assert actor not in passed_over
+        assert not provenance.is_pipeline_actor(actor)
 
 
 def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> None:
