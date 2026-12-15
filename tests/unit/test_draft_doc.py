@@ -11,9 +11,16 @@ from typing import Any
 import pytest
 
 from server.code.domain import draft_doc as dd
+from server.code.domain.anchor_globs import matches
 from server.code.domain.index.test_gate import is_test_path
 from server.core.yaml_shape import load_mapping
-from server.knowledge.domain.anchor_grammar import EXPLICIT_ANCHORS_MAX, INLINE_COVERS
+from server.knowledge.domain.anchor_grammar import (
+    EXPLICIT_ANCHORS_MAX,
+    INLINE_COVERS,
+    AnchorRules,
+    parse_document,
+)
+from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.section_split import frontmatter_block
 
 COMMIT = "4be1c2d0a9f3" + "0" * 28
@@ -187,11 +194,7 @@ def test_callers_and_callees_outside_the_scope() -> None:
         3,
         -2,
     )
-    callees = [
-        {"to_symbol_id": "s3", "path": "services/upload/api.py", "line": 4},
-        {"to_symbol_id": "s3", "path": "services/upload/api.py", "line": 8},
-        {"to_symbol_id": "own", "path": "services/upload/api.py", "line": 9},
-    ]
+    sites = {"s3": 2, "own": 1, "library": 5}
     spans = {
         "s3": {
             "qualified_name": "store.s3::S3::put",
@@ -206,7 +209,7 @@ def test_callers_and_callees_outside_the_scope() -> None:
             "end_line": 2,
         },
     }
-    (fact,) = dd.calls_into_facts(callees, spans, UPLOAD)
+    (fact,) = dd.calls_into_facts(sites, spans, UPLOAD)
     assert (fact.text, fact.path, fact.start, fact.end) == (
         "`S3::put`, called from 2 places here",
         "store/s3.py",
@@ -345,6 +348,39 @@ def test_render_writes_frontmatter_anchors_and_decisions() -> None:
         assert _frontmatter(dd.render(_doc(scope=scope))[1])["paths"] == [glob]
 
 
+def test_render_anchors_only_what_the_grammar_reads() -> None:
+    """A path holding a glob metacharacter, a '#' or a backslash draws no covers line,
+    and the `paths` glob matches the scope's literal directory."""
+    scope = dd.Scope("app/[slug]", is_dir=True)
+    public = [
+        _fact("public", "`Page` (function)", "app/[slug]/page.tsx", symbol="m::Page", rank=(0,)),
+        _fact("public", "`Tag` (function)", "app/c#/tag.ts", symbol="m::Tag", rank=(1,)),
+        _fact("public", "`Esc` (function)", "app/a\\b.ts", symbol="m::Esc", rank=(2,)),
+        _fact("public", "`Ok` (function)", "app/ok.ts", symbol="m::Ok", rank=(3,)),
+    ]
+    _, content = dd.render(_doc(scope=scope, cut=dd.cut(public)))
+    parsed = parse_document(
+        text=content,
+        frontmatter=read_frontmatter(content),
+        source_uri="code-doc:app/[slug]",
+        tags=(),
+        trunk_repo="",
+        frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
+        previous_sections=[],
+    )
+    assert parsed.warnings == []
+    glob, symbol = parsed.explicit
+    assert (symbol.kind, symbol.path, symbol.name) == ("symbol", "app/ok.ts", "Ok")
+    assert glob.glob is not None and glob.declared == "app/[[]slug]/**"
+    assert matches(glob.glob, "app/[slug]/page.tsx")
+    assert not matches(glob.glob, "app/s/page.tsx")
+    file_glob = _frontmatter(dd.render(_doc(scope=dd.Scope("app/[slug]/page.tsx", False)))[1])
+    assert file_glob["paths"] == ["app/[[]slug]/page.tsx"]
+
+
 def test_render_escapes_code_text() -> None:
     name = dd.code("a`b")
     assert name == "`` a`b ``"
@@ -444,7 +480,7 @@ def test_change_note() -> None:
     )
     assert longest.endswith("your edits. It replaces text edited after the last draft.")
     assert "; only the first 5,000 files under the path were read. Check" in longest
-    assert len(longest) <= 500
+    assert len(longest) <= 400
 
 
 def test_index_page_lists_modules_and_not_drafted() -> None:

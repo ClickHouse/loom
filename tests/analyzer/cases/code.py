@@ -186,6 +186,18 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The review brief's reading order: the calls among its touched definitions
     await repo.call_edges_among(ORG, NS, ["s1", "s2"], limit=2000)
+    # A module document's callers from outside it, and its call sites per callee
+    await repo.edges_for_symbols(
+        ORG,
+        NS,
+        ["s1", "s2"],
+        direction="callers",
+        per_match=5,
+        production_only=True,
+        min_confidence=0.8,
+        outside=("", "src/"),
+    )
+    await repo.callee_site_counts(ORG, NS, ["s1", "s2"], min_confidence=0.8, limit=5000)
     await repo.live_edges_to_symbols(
         ORG,
         NS,

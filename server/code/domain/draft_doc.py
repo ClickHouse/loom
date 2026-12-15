@@ -19,9 +19,10 @@ from types import MappingProxyType
 from typing import Any, Literal
 from urllib.parse import urlencode
 
-from server.code.domain.anchor import IDENT, bare_name
+from server.code.domain.anchor import bare_name
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import host_owner_name
+from server.knowledge.domain.anchor_grammar import Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
 PurposeFrom = Literal["docstring", "readme", "model", "none"]
@@ -40,7 +41,7 @@ _HEADINGS: Mapping[Section, str] = MappingProxyType(
         "tests": "Tests",
     }
 )
-DECISIONS_MAX = 20  # not a setting: the Decisions section's cap, which the digest reads
+DECISIONS_MAX = 20  # not a setting: the most decisions a document lists
 PURPOSE_SENTENCES_MAX = 5  # not a setting: a Purpose is one short paragraph
 PURPOSE_MAX_TOKENS = 400  # not a setting: one model call writes one short paragraph
 # Raised by one when the purpose prompt changes, so every model-written purpose redrafts.
@@ -101,6 +102,9 @@ REPLACES_EDITS = " It replaces text edited after the last draft."
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _PARAGRAPH_END = re.compile(r"\n[ \t]*\n")
 _TICKS = re.compile(r"`+")
+# A glob metacharacter of a literal path, written as the one-character class that
+# `search_scope.glob_to_re2` matches literally.
+_GLOB_META = re.compile(r"[\[*?{]")
 # CommonMark punctuation that opens a link, an HTML tag or comment, or emphasis.
 _MARKUP = re.compile(r"([\\\[\]<>*_])")
 
@@ -348,19 +352,16 @@ def called_by_facts(edges: Sequence[Mapping[str, Any]], scope: Scope) -> list[Fa
 
 
 def calls_into_facts(
-    edges: Sequence[Mapping[str, Any]], spans: Mapping[str, Mapping[str, Any]], scope: Scope
+    sites: Mapping[str, int], spans: Mapping[str, Mapping[str, Any]], scope: Scope
 ) -> list[Fact]:
-    """One fact per definition outside the scope that its code calls (`spans`: target
-    id to its span), citing the definition, the most called first."""
-    sites: dict[str, set[tuple[str, int]]] = {}
-    for e in edges:
-        target = str(e["to_symbol_id"])
-        span = spans.get(target)
-        if span is not None and _start(span) > 0 and not scope.covers(str(span["path"])):
-            sites.setdefault(target, set()).add((str(e["path"]), int(e["line"])))
+    """One fact per definition outside the scope that its code calls (`sites`: target
+    id to how many of the scope's call sites reach it; `spans`: target id to its span),
+    citing the definition, the most called first."""
     out = []
-    for target, at in sites.items():
-        span, n = spans[target], len(at)
+    for target, n in sites.items():
+        span = spans.get(target)
+        if span is None or _start(span) <= 0 or scope.covers(str(span["path"])):
+            continue
         name = str(span["qualified_name"])
         text = f"{code(short(name))}, called from {n} {'place' if n == 1 else 'places'} here"
         out.append(
@@ -624,7 +625,7 @@ def change_note(
     replaces_edits: bool,
     files_truncated: bool,
 ) -> str:
-    """The draft's change note: under 400 characters with 6-digit counts, within the
+    """The draft's change note: at most 400 characters with 6-digit counts, within the
     500 a change note takes."""
     note = CHANGE_NOTE.format(
         commit=commit[:12],
@@ -687,9 +688,12 @@ def _sentences(doc: str) -> list[str]:
 
 
 def _glob(scope: Scope) -> str:
+    """The `paths` glob of the scope: its literal path, so `app/[slug]` covers that
+    directory, not `app/s`."""
+    literal = _GLOB_META.sub(r"[\g<0>]", scope.path)
     if not scope.is_dir:
-        return scope.path
-    return f"{scope.path}/**" if scope.path else "**"
+        return literal
+    return f"{literal}/**" if literal else "**"
 
 
 def _citation(f: Fact, link: Callable[[str, int, int], str | None]) -> str:
@@ -711,12 +715,13 @@ def _paragraph(purpose: Sequence[Fact], link: Callable[[str, int, int], str | No
 
 
 def _covers(facts: Sequence[Fact]) -> list[str]:
-    """An inline anchor per listed symbol whose name the anchor grammar reads, a path
-    with white space quoted; a path holding a quote or a control character is left out."""
+    """An inline anchor per listed symbol whose entry the anchor grammar reads (it
+    refuses a path holding a glob metacharacter, a '#' or a backslash), a path with
+    white space quoted; a path holding a quote or a control character is left out."""
     out: dict[str, None] = {}
     for f in facts:
-        name, entry = bare_name(f.symbol), f"{f.path}#{bare_name(f.symbol)}"
-        if not f.symbol or not IDENT.fullmatch(name) or '"' in entry or not entry.isprintable():
+        entry = f"{f.path}#{bare_name(f.symbol)}"
+        if '"' in entry or not entry.isprintable() or not isinstance(parse_entry(entry), Declared):
             continue
         out[f'"{entry}"' if " " in entry else entry] = None
     return [f"<!-- loom:covers {entry} -->" for entry in out]

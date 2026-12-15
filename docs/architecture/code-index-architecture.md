@@ -1818,11 +1818,17 @@ file under a path prefix. Four reads take a range of their table's
 `(org, namespace, path)` key: `files_in_scope` (at most 5,000 files, plus one row to
 detect a cut), `scope_groups` (a tree's module groups, leaving out a group with no
 code file), `facets_in_scope` (entry points, HTTP routes, commands) and
-`test_map_in_scope` (in `test_map_for`'s order). Public symbols, their non-test fan-in,
-callers from outside the scope and callees outside it reuse the symbol, stats and edge
-reads, with edges kept at confidence 0.8 or above. A failed callers, callees or tests
-read leaves that section marked unread and records a `code_index` degradation; the
-other sections still render.
+`test_map_in_scope` (in `test_map_for`'s order). Public symbols and their non-test
+fan-in reuse the symbol and stats reads. Call edges count at confidence 0.8 or above.
+The callers read (`edges_for_symbols` with `outside`) leaves out the call sites inside
+the scope before it keeps five a symbol, so the scope's own calls never crowd out a
+caller from outside. The callees read (`callee_site_counts`) counts the call sites per
+target in the statement, so its limit drops the least called targets, never the calls
+of the files read last.
+The purpose comes from the scope's `__init__.py` docstring, else the package comment
+of a Go file directly in the directory (a subpackage's describes the subpackage), else
+the directory's README. A failed callers, callees or tests read leaves that section
+marked unread and records a `code_index` degradation; the other sections still render.
 
 `verify_index_citations` is the index leg of `code.verify_citations` without its git
 and line-reference passes, public so a module document's citations resolve the same way

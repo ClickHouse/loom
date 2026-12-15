@@ -54,16 +54,31 @@ S3 = "def put(data):\n    return data\n"
 BILLING = "from services.upload.api import handle\n\n\ndef charge():\n    return handle()\n"
 README = "# Billing\n\nCharges for uploads. Monthly.\n\n## Usage\n\nCall charge.\n"
 TEST_API = "from services.upload.api import handle\n\n\ndef test_handle():\n    assert handle()\n"
+# Five calls inside the module, at a path that sorts ahead of web/app.py's one, and a
+# second call out of it
+ROUTES = (
+    "from services.store.s3 import put\nfrom services.upload.api import handle\n\n\n"
+    "def _serve():\n" + "    handle()\n" * 5 + "    return put(1)\n"
+)
+WEB = "from services.upload.api import handle\n\n\ndef index():\n    return handle()\n"
 GUIDE = "# Guide\n\nHow to upload.\n"
+QUEUE = "package jobs\n\n// Run starts the queue.\nfunc Run() {}\n"
+RETRY = (
+    "// Package retry implements backoff.\npackage retry\n\n// Backoff waits.\nfunc Backoff() {}\n"
+)
 FILES = {  # in index order: a call binds to a definition indexed before it
     "services/store/s3.py": S3,
     "services/upload/api.py": API,
     "services/upload/__init__.py": INIT,
+    "services/upload/routes.py": ROUTES,
     "services/upload/tests/test_api.py": TEST_API,
     "services/billing/x.py": BILLING,
+    "web/app.py": WEB,
     "services/billing/README.md": README,
     "services/uploads_legacy/old.py": "def old():\n    return 0\n",
     "services/docs/guide.md": GUIDE,
+    "jobs/queue.go": QUEUE,
+    "jobs/retry/retry.go": RETRY,
 }
 
 
@@ -72,6 +87,7 @@ class _Env:
     repo: Any  # CodeRepo
     cfg: Any  # RepoConfig
     ns: str
+    head: str  # the indexed commit
 
 
 @pytest.fixture
@@ -114,7 +130,7 @@ async def env(ch_client: Any, tmp_path: Path) -> AsyncIterator[_Env]:
             evidence="stem 'api'",
         )
         await repo.insert_rows("code_test_map", [row])
-        yield _Env(repo, cfg, cfg.namespace)
+        yield _Env(repo, cfg, cfg.namespace, head)
     set_registry_repos([], frozenset())
 
 
@@ -147,8 +163,9 @@ async def _verdicts(env: _Env, facts: list[Any]) -> set[tuple[str, str]]:
 
 async def test_gather_lists_public_symbols_and_entry_points_at_the_head(env: _Env) -> None:
     """AC 1: the public symbols (by `__all__`, so not `_helper` or `app`), the route,
-    the caller outside the module, the definition it calls outside it, its test and its
-    docstring, each citation resolved by the verifier."""
+    the callers outside the module (web/app.py too, though five call sites inside it sort
+    first), the definition it calls outside it and from how many places, its test and
+    its docstring, each citation resolved by the verifier."""
     facts = await _gather(env, "services/upload")
     by = {
         s: [f for f in facts.facts if f.section == s]
@@ -162,14 +179,15 @@ async def test_gather_lists_public_symbols_and_entry_points_at_the_head(env: _En
     assert [(f.text, f.path) for f in by["entry_points"]] == [
         ("`GET /upload` (HTTP route)", "services/upload/api.py")
     ]
-    assert [(f.text, f.path) for f in by["called_by"]] == [
+    assert sorted((f.text, f.path) for f in by["called_by"]) == [
         (
             "`services.billing.x::charge` calls `services.upload.api::handle`",
             "services/billing/x.py",
-        )
+        ),
+        ("`web.app::index` calls `services.upload.api::handle`", "web/app.py"),
     ]
     assert [(f.text, f.path, f.start) for f in by["calls_into"]] == [
-        ("`services.store.s3::put`, called from 1 place here", "services/store/s3.py", 1)
+        ("`services.store.s3::put`, called from 2 places here", "services/store/s3.py", 1)
     ]
     assert [(f.text, f.path, f.start) for f in by["tests"]] == [
         (
@@ -183,11 +201,12 @@ async def test_gather_lists_public_symbols_and_entry_points_at_the_head(env: _En
     assert (facts.unread, facts.files_truncated, facts.commit) == (
         frozenset(),
         False,
-        facts.commit[:12],
+        env.head[:12],
     )
     assert [p for p, _ in facts.files] == [
         "services/upload/__init__.py",
         "services/upload/api.py",
+        "services/upload/routes.py",
         "services/upload/tests/test_api.py",
     ]
     assert await _verdicts(env, [*facts.purpose, *facts.facts]) == {("resolved", "")}
@@ -203,12 +222,24 @@ async def test_gather_reads_a_readme_purpose(env: _Env) -> None:
     assert await _verdicts(env, list(facts.purpose)) == {("resolved", "")}
 
 
+async def test_a_go_purpose_is_the_directory_own_package_comment(env: _Env) -> None:
+    """A subpackage's comment describes the subpackage, never the directory above it."""
+    facts = await _gather(env, "jobs")
+    assert (facts.purpose_from, facts.purpose) == ("none", ())
+    facts = await _gather(env, "jobs/retry")
+    assert facts.purpose_from == "docstring"
+    assert [(f.text, f.path) for f in facts.purpose] == [
+        ("Package retry implements backoff.", "jobs/retry/retry.go")
+    ]
+    assert await _verdicts(env, list(facts.purpose)) == {("resolved", "")}
+
+
 async def test_resolve_scope_and_closest_paths(env: _Env) -> None:
     from server.code.app import draft_doc_facts
 
     sf = await draft_doc_facts.resolve_scope(env.repo, ORG, env.ns, "services/upload")
     assert sf is not None and sf.scope.is_dir and not sf.truncated
-    assert len(sf.files) == 3
+    assert len(sf.files) == 4
     sf = await draft_doc_facts.resolve_scope(env.repo, ORG, env.ns, "services/upload/api.py")
     assert sf is not None and not sf.scope.is_dir
     assert [f["path"] for f in sf.files] == ["services/upload/api.py"]
@@ -237,11 +268,11 @@ async def test_scope_groups_group_by_module(env: _Env) -> None:
     assert await groups("") == [
         ("services/billing", 2),
         ("services/store", 1),
-        ("services/upload", 3),
+        ("services/upload", 4),
         ("services/uploads_legacy", 1),
     ]
     assert await groups("services/store") == [
-        ("services/upload", 3),
+        ("services/upload", 4),
         ("services/uploads_legacy", 1),
     ]
 

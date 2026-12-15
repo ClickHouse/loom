@@ -22,8 +22,9 @@ from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.observability import degradations
 
-ENTRY_KINDS = ["entry_point", "http_route", "command"]
 CALLER_TARGETS_MAX = 200  # not a setting: the public symbols whose callers are read
+CALLER_SITES_PER_TARGET = 5  # not a setting: the outside call sites read for each target
+CALLEE_TARGETS_READ_MAX = 5_000  # not a setting: one batch's most called targets
 CALLEE_SPANS_MAX = 500  # not a setting: the targets one spans read takes
 CLOSEST_READ_MAX = 2_000  # not a setting: the paths a refusal's suggestions rank
 # Parser call edges below this bind a name repository-wide by a guess; a document lists
@@ -83,7 +84,9 @@ async def gather(repo: CodeRepo, org: str, ns: str, sf: ScopeFiles, *, commit: s
     langs = {f["path"]: f["lang"] for f in sf.files}
     symbols, facets, tests = await asyncio.gather(
         repo.live_symbols_for_paths(org, ns, paths, "treesitter"),
-        repo.facets_in_scope(org, ns, prefix=scope.prefix, exact=scope.exact, kinds=ENTRY_KINDS),
+        repo.facets_in_scope(
+            org, ns, prefix=scope.prefix, exact=scope.exact, kinds=list(dd.KIND_WORDS)
+        ),
         repo.test_map_in_scope(org, ns, prefix=scope.prefix, exact=scope.exact),
     )
     public, heading = dd.public_symbols(symbols, langs, is_test=is_test_path)
@@ -93,17 +96,17 @@ async def gather(repo: CodeRepo, org: str, ns: str, sf: ScopeFiles, *, commit: s
     test_paths = list(dict.fromkeys(str(r["test_path"]) for r in tests))
     unread: set[dd.Section] = set()
     callers, callees, first_tests, (purpose, purpose_from) = await asyncio.gather(
-        _leg("called_by", unread, _callers(repo, org, ns, targets[:CALLER_TARGETS_MAX])),
+        _leg("called_by", unread, _callers(repo, org, ns, targets[:CALLER_TARGETS_MAX], scope)),
         _leg("calls_into", unread, _callees(repo, org, ns, symbols)),
         _leg("tests", unread, _first_tests(repo, org, ns, test_paths[: dd.SECTION_CAPS["tests"]])),
-        _purpose(repo, org, ns, sf, symbols),
+        _purpose(repo, org, ns, scope, langs, symbols),
     )
     facts = [*dd.entry_point_facts(facets), *dd.public_facts(public, calls)]
     if callers is not None:
         facts += dd.called_by_facts(callers, scope)
     if callees is not None:
-        edges, spans = callees
-        facts += dd.calls_into_facts(edges, spans, scope)
+        sites, spans = callees
+        facts += dd.calls_into_facts(sites, spans, scope)
     if first_tests is not None:
         facts += dd.test_facts(tests, first_tests)
     return dd.Facts(
@@ -128,26 +131,35 @@ async def _leg[T](section: dd.Section, unread: set[dd.Section], read: Awaitable[
         return None
 
 
-async def _callers(repo: CodeRepo, org: str, ns: str, targets: list[str]) -> list[dict[str, Any]]:
-    """The production call sites of the most called public symbols, five a symbol."""
+async def _callers(
+    repo: CodeRepo, org: str, ns: str, targets: list[str], scope: dd.Scope
+) -> list[dict[str, Any]]:
+    """Production call sites from outside the scope into its most called public
+    symbols, CALLER_SITES_PER_TARGET a symbol. The statement leaves the scope's own
+    sites out before that cut, so they take none of it; the root has no outside."""
+    if not scope.path:
+        return []
     return await repo.edges_for_symbols(
         org,
         ns,
         targets,
         direction="callers",
         edge_kinds=["calls"],
-        limit=2000,
-        per_match=5,
+        limit=CALLER_TARGETS_MAX * CALLER_SITES_PER_TARGET,
+        per_match=CALLER_SITES_PER_TARGET,
         production_only=True,
         min_confidence=EDGE_CONFIDENCE_MIN,
+        outside=(scope.exact, scope.prefix),
     )
 
 
 async def _callees(
     repo: CodeRepo, org: str, ns: str, symbols: Symbols
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """The calls the scope's functions outside tests make, and the spans of the
-    most called definitions they reach outside the scope's own symbols."""
+) -> tuple[Counter[str], dict[str, dict[str, Any]]]:
+    """The call sites per target of the scope's functions outside tests, counted in the
+    statement, and the spans of the most called definitions they reach outside the
+    scope's own symbols. A batch past CALLEE_TARGETS_READ_MAX targets loses its least
+    called ones."""
     inside = {str(s["symbol_id"]) for rows in symbols.values() for s in rows}
     sources = sorted(
         str(s["symbol_id"])
@@ -156,30 +168,30 @@ async def _callees(
         for s in rows
         if s["kind"] in FUNCTION_KINDS
     )
-    edges: list[dict[str, Any]] = []
+    sites: Counter[str] = Counter()
     for batch in batched(sources, EDGE_READ_IDS_MAX):
-        edges += await repo.edges_for_symbols(
-            org,
-            ns,
-            list(batch),
-            direction="callees",
-            edge_kinds=["calls"],
-            limit=5000,
-            min_confidence=EDGE_CONFIDENCE_MIN,
+        sites.update(
+            await repo.callee_site_counts(
+                org,
+                ns,
+                list(batch),
+                min_confidence=EDGE_CONFIDENCE_MIN,
+                limit=CALLEE_TARGETS_READ_MAX,
+            )
         )
-    called = Counter(str(e["to_symbol_id"]) for e in edges)
-    outside = sorted((t for t in called if t not in inside), key=lambda t: (-called[t], t))
+    outside = sorted((t for t in sites if t not in inside), key=lambda t: (-sites[t], t))
     rows = await repo.symbol_spans_by_ids(org, ns, outside[:CALLEE_SPANS_MAX], source_only=True)
     spans: dict[str, dict[str, Any]] = {}
     for r in sorted(rows, key=lambda r: (str(r["path"]), int(r["start_line"] or 0))):
         spans.setdefault(str(r["symbol_id"]), r)
-    return edges, spans
+    return sites, spans
 
 
 async def _first_tests(
     repo: CodeRepo, org: str, ns: str, test_paths: list[str]
 ) -> dict[str, tuple[int, int]]:
-    """Each test file's first function span, which its line in Tests cites."""
+    """A function span of each test file, the earliest the read returns, which its line
+    in Tests cites."""
     rows = await repo.functions_for_paths(org, ns, test_paths, limit=400)
     out: dict[str, tuple[int, int]] = {}
     for r in sorted(rows, key=lambda r: (str(r["path"]), int(r["start_line"] or 0))):
@@ -190,18 +202,22 @@ async def _first_tests(
 
 
 async def _purpose(
-    repo: CodeRepo, org: str, ns: str, sf: ScopeFiles, symbols: Symbols
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    scope: dd.Scope,
+    langs: Mapping[str, str],
+    symbols: Symbols,
 ) -> tuple[tuple[dd.Fact, ...], dd.PurposeFrom]:
     """The first source that states the module's purpose: a Python package's
-    `__init__.py` docstring (a file's own), a Go package comment (the directory's own
-    package first), else the first paragraph of the directory's README."""
-    scope = sf.scope
-    langs = {f["path"]: f["lang"] for f in sf.files}
+    `__init__.py` docstring (a file's own), the package comment of a Go file directly
+    in the directory (a subpackage's describes the subpackage), else the first
+    paragraph of the directory's README."""
     if scope.is_dir:
-        python = [p for p in (f"{scope.prefix}__init__.py",) if langs.get(p) == "python"]
-        go = sorted(
-            (p for p, lang in langs.items() if lang == "go"), key=lambda p: (p.count("/"), p)
-        )
+        init = f"{scope.prefix}__init__.py"
+        python = [init] if langs.get(init) == "python" else []
+        depth = scope.prefix.count("/")
+        go = sorted(p for p, lang in langs.items() if lang == "go" and p.count("/") == depth)
         readme = next((p for n in README_NAMES if (p := f"{scope.prefix}{n}") in langs), "")
     else:
         python = [scope.path] if langs.get(scope.path) == "python" else []
