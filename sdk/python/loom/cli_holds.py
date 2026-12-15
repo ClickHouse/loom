@@ -14,21 +14,23 @@ id and the preview's hash; at a terminal the command previews and asks for the h
 instead. When nothing waits, update and release apply at once.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
---json prints the operation's answer. Exit 0 on success, 1 when the server refuses or a
-change needs a confirmation, 2 on a usage error.
+--json prints the operation's answer on stdout and every other line (a preview, the
+prompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a
+confirmation, 2 on a usage error.
 """  # noqa: E501 — the usage lines are the commands as typed
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import re
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, TextIO
 
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
@@ -522,19 +524,25 @@ def _paged(args: argparse.Namespace, body: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
-def _refused(e: LoomError) -> int:
+def _refused(args: argparse.Namespace, e: LoomError) -> int:
     """A refusal, exit 1: a stale preview prints the fresh counts and how to go on, any
     other `loom holds: <code>: <message>`."""
     if e.detail.get("reason") == "preview_stale":
-        _print([*run_lines(e.detail.get("would_run") or {}), _STALE])
+        _print(args, [*run_lines(e.detail.get("would_run") or {}), _STALE])
         return 1
     message = str(e.detail.get("message") or e)
     print(f"loom holds: {e.code}: {_line(message)}", file=sys.stderr)
     return 1
 
 
-def _print(lines: Sequence[str]) -> None:
-    print("\n".join(lines))
+def _text_out(args: argparse.Namespace) -> TextIO:
+    """Where the lines for a person go: stderr under --json, which keeps stdout for the
+    answer a script parses."""
+    return sys.stderr if args.json else sys.stdout
+
+
+def _print(args: argparse.Namespace, lines: Sequence[str]) -> None:
+    print("\n".join(lines), file=_text_out(args))
 
 
 def _dry_run_tail(args: argparse.Namespace, would_run: Mapping[str, Any] | None) -> list[str]:
@@ -601,11 +609,12 @@ def _confirm_at_terminal(
     """Preview the change, ask for the hold id, and apply it with the preview's hash."""
     preview = asyncio.run(_call(args, base_url, {**body, "dry_run": True}))
     would_run = preview.get("would_run") or {}
-    _print(preview_lines(args, preview.get("hold") or {}, would_run))
+    _print(args, preview_lines(args, preview.get("hold") or {}, would_run))
     verb = "release" if args.holds_cmd == "release" else "apply"
-    typed = input(f"Type {hold_label(args)} to {verb} it: ").strip().upper()
+    with contextlib.redirect_stdout(_text_out(args)):  # input() writes its prompt there
+        typed = input(f"Type {hold_label(args)} to {verb} it: ").strip().upper()
     if typed != hold_label(args):
-        print("Nothing was changed.")
+        _print(args, ["Nothing was changed."])
         return 1
     sent = {**body, "confirm": typed, "preview_sha256": would_run.get("preview_sha256") or ""}
     return _answered(args, asyncio.run(_call(args, base_url, sent)))
@@ -617,7 +626,7 @@ def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError)
     if sys.stdin.isatty():
         return _confirm_at_terminal(args, base_url, _body(args))
     would_run = e.detail.get("would_run") or {}
-    _print([*preview_lines(args, {}, would_run), _OFF_TERMINAL])
+    _print(args, [*preview_lines(args, {}, would_run), _OFF_TERMINAL])
     return 1
 
 
@@ -633,8 +642,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             try:
                 return _needs_confirm(args, base_url, e)
             except LoomError as again:
-                return _refused(again)
-        return _refused(e)
+                return _refused(args, again)
+        return _refused(args, e)
     return _answered(args, answer)
 
 
@@ -642,5 +651,5 @@ def _answered(args: argparse.Namespace, answer: Any) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
-        _print(_render(args, answer))
+        _print(args, _render(args, answer))
     return 0

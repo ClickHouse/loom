@@ -102,6 +102,10 @@ function HoldList({ all }: { all: boolean }) {
   const [placing, setPlacing] = useState(false);
   const scope = { org: identity.org, namespace: identity.namespace };
   const body = { namespaces: wide ? ["*"] : [], include_released: released };
+  // A collection by its title, as the hold panel names it; read only when the rows name places.
+  const collections = useSharedCollections(wide ? identity.org : null);
+  const mine = useStore((s) => s.myNamespaces);
+  const placeOf = (namespace: string) => collectionTitleOf(namespace, collections, mine);
 
   useAbortableEffect(
     (signal, live) => {
@@ -220,7 +224,7 @@ function HoldList({ all }: { all: boolean }) {
                     <Button
                       type="empty"
                       htmlType="button"
-                      aria-label={`Open legal hold ${h.hold_id} in ${h.namespace}`}
+                      aria-label={`Open legal hold ${h.hold_id} in ${placeOf(h.namespace)}`}
                       onClick={() => navigate("admin:legal_holds", holdLink(h, { all: wide }))}
                     >
                       {h.hold_id}
@@ -228,7 +232,7 @@ function HoldList({ all }: { all: boolean }) {
                     </Button>
                   ),
                 },
-                ...(wide ? [{ label: <span className="font-mono text-xs">{h.namespace}</span> }] : []),
+                ...(wide ? [{ label: placeOf(h.namespace) }] : []),
                 { label: <span title={h.reason}>{h.reason}</span> },
                 { label: `Covers ${plural(h.documents, "document")}` },
                 {
@@ -336,7 +340,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
         <Alert
           role="alert"
           state="danger"
-          text={missing ? `This legal hold doesn't exist in ${namespace}.` : readFailure(error, false)}
+          text={missing ? `This legal hold doesn't exist in ${place}.` : readFailure(error, false)}
         />
         {!missing && (
           <Button type="secondary" htmlType="button" onClick={refresh}>

@@ -1286,15 +1286,24 @@ async def retire_absent(
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
     (nothing is retired) and None when the turn must stop (it records why). A document
-    under legal hold is kept, and looked up for nothing; unread holds retire nothing."""
+    under legal hold, by any source tag of its head or its address, is kept and looked up
+    for nothing; unread holds retire nothing."""
     held = await _held_or_none(src)
     if held is None:
         return
     docs = await store.source_revisions(src.org, *home(src), searchable_only=False)
-    for doc in docs:
-        address = listed.get(doc["file_id"])
-        if address == doc["source_uri"] or held.covers(src.name, doc["source_uri"]):
+    absent = [doc for doc in docs if listed.get(doc["file_id"]) != doc["source_uri"]]
+    try:
+        kept = await legal_holds.held_documents(
+            src.org, home(src)[0], [doc["source_uri"] for doc in absent], held=held
+        )
+    except HoldsUnreadable as e:
+        log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
+        return
+    for doc in absent:
+        if doc["source_uri"] in kept:
             continue
+        address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
             return

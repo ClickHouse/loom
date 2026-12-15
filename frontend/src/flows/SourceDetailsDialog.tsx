@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
+import type { LegalHold } from "../api/legalHolds";
 import { LegalHoldBadge } from "../components/LegalHoldBadge";
 import {
   absentHeldLine,
@@ -143,6 +144,7 @@ export function SourceDetailsDialog({
   name,
   noun,
   caller,
+  holdFacts,
   onChanged,
   onShowDocuments,
   onClose,
@@ -154,6 +156,8 @@ export function SourceDetailsDialog({
   noun: PlaceNoun;
   /** Who looks at the source: decides which exclusion buttons carry a reason. */
   caller: SourceCaller;
+  /** The list's read of the namespace's holds, for the badge's tooltip. */
+  holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the exclusion list. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
@@ -308,7 +312,7 @@ export function SourceDetailsDialog({
               <MetaRow label="Legal hold">
                 {detail.on_hold && detail.hold_ids?.length ? (
                   <div>
-                    <LegalHoldBadge holdIds={detail.hold_ids} namespace={namespace} />
+                    <LegalHoldBadge holdIds={detail.hold_ids} namespace={namespace} facts={holdFacts} />
                   </div>
                 ) : null}
                 {detail.documents_on_hold ? (

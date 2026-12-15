@@ -53,6 +53,7 @@ class HoldsWorld:
     hidden: set[str] = field(default_factory=set)  # what the org-wide view may not read
     pages: list[tuple[Any, Any]] = field(default_factory=list)  # rows_page calls
     active_reads: list[list[str]] = field(default_factory=list)  # active_rows_in calls
+    statements: list[str] = field(default_factory=list)  # each store and source read sent
 
     # ---- seeding ----
 
@@ -219,7 +220,6 @@ class HoldsWorld:
                 "source_uri": u,
                 "title": docs[u].title,
                 "tags": docs[u].tags,
-                "superseded_at": None,
                 "item_time": None,
             }
             for u in covered[:limit]
@@ -311,6 +311,16 @@ class HoldsWorld:
         return self.admin
 
 
+def _counted(w: HoldsWorld, name: str, read: Any) -> Any:
+    """`read`, noting each call in `w.statements`: one call stands for one statement."""
+
+    async def call(*a: Any, **k: Any) -> Any:
+        w.statements.append(name)
+        return await read(*a, **k)
+
+    return call
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
     w = HoldsWorld()
@@ -333,9 +343,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "page_source_combos",
         "page_document_presence",
     ):
-        monkeypatch.setattr(store, name, getattr(w, name))
-    monkeypatch.setattr(sources_store, "list_sources", w.list_sources)
-    monkeypatch.setattr(sources_store, "active_sources_in", w.active_sources_in)
+        monkeypatch.setattr(store, name, _counted(w, name, getattr(w, name)))
+    for name in ("list_sources", "active_sources_in"):
+        monkeypatch.setattr(sources_store, name, _counted(w, name, getattr(w, name)))
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)
     monkeypatch.setattr(machines, "fleet_at", w.fleet_at)

@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listLegalHolds, type WouldRun } from "../api/legalHolds";
 import { ApiError } from "./errors";
+import { useStore } from "./state";
 import {
   CAUSE_BY,
   CAUSE_WORDS,
@@ -12,6 +13,7 @@ import {
   letGoSentence,
   forgetPlacements,
   nothingRuns,
+  openHoldAction,
   placeHoldItems,
   runSentences,
   usePlacement,
@@ -210,5 +212,31 @@ describe("holdErrorCopy", () => {
     );
     expect(holdErrorCopy(new ApiError({ status: 500, code: "INTERNAL_ERROR", message: "x" }), "delete")).toBeNull();
     expect(holdErrorCopy(new Error("x"), "delete")).toBeNull();
+  });
+
+  it("words an edit's refusal: the server's for a retag or an exclusion, saved for unread holds", () => {
+    const retag = held({ hold_ids: ["H-7"], held: ["docs://a"], held_count: 1 }, "keep its source tags");
+    expect(holdErrorCopy(retag, "edit")).toEqual({
+      text: "keep its source tags",
+      holdId: "H-7",
+      held: ["docs://a"],
+      moved: [],
+    });
+    const unread = new ApiError({ status: 503, code: "HOLDS_UNREADABLE", message: "x" });
+    expect(holdErrorCopy(unread, "edit")?.text).toBe(
+      "Loom couldn't check legal holds, so nothing was saved. Try again in a minute.",
+    );
+  });
+});
+
+describe("openHoldAction", () => {
+  it("opens the hold a refusal names to an admin, and offers nothing to anyone else", () => {
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => undefined);
+    const action = openHoldAction({ text: "", holdId: "H-7", held: [], moved: [] }, "eng");
+    expect(action?.label).toBe("Open the hold");
+    action?.run();
+    expect(navigate).toHaveBeenCalledWith("admin:legal_holds", holdLink({ hold_id: "H-7", namespace: "eng" }));
+    expect(openHoldAction({ text: "", holdId: null, held: [], moved: [] }, "eng")).toBeUndefined();
+    navigate.mockRestore();
   });
 });

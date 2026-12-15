@@ -169,6 +169,30 @@ def test_a_held_document_missing_from_the_listing_is_never_looked_up(
     assert turn.removed == 1
 
 
+def test_a_document_held_by_another_source_tag_is_never_looked_up(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold on another source covers a document by its head's tags, which the
+    listing's rows do not carry: they are read once, for every absent document."""
+    deletes, asked = _absent_world(sync, monkeypatch)
+    sync["held"] = HeldSet({"board": (9,)}, {})
+    heads: list[list[str]] = []
+
+    async def source_tags_of(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        heads.append(list(uris))
+        names = {"kb://eng/held.md": {"weekly", "board"}, "kb://eng/free.md": {"weekly"}}
+        return {u: (frozenset(names[u]), "") for u in uris}
+
+    async def gone(file_id: str) -> bool:
+        asked.append(file_id)
+        return True
+
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
+    asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), source_sync.TurnResult()))
+    assert heads == [["kb://eng/held.md", "kb://eng/free.md"]]
+    assert (asked, deletes.deleted) == (["f-free"], ["kb://eng/free.md"])
+
+
 def test_unread_holds_retire_nothing_absent_from_the_listing(
     sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

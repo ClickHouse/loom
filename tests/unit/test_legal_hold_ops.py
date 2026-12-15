@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
+from server.core.cursors import encode_bound_key
 from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
@@ -435,6 +437,24 @@ def test_removing_a_source_counts_what_another_hold_still_keeps(corpus: HoldsWor
     assert update(remove_targets=[_src("a")]).changed  # no confirm needed
 
 
+def test_the_audit_subject_says_whether_the_matter_changed(corpus: HoldsWorld) -> None:
+    """The answer carries only the new matter: the same matter sent again is no change."""
+    corpus.seed(7, ("source", "a"), ("source", "b"))
+
+    async def subject(**kw: Any) -> dict[str, Any]:
+        body = KnowledgeLegalHoldUpdateInput(org=ORG, namespace=NS, hold_id="H-7", **kw)
+        out = await legal_holds.handle_knowledge_legal_hold_update(body)
+        return legal_holds.update_audit_subject(body, out.model_dump())
+
+    for kw, changed in (
+        ({"reason": " Matter 2026-14 ", "dry_run": True}, False),
+        ({"reason": "Matter 2026-15", "dry_run": True}, True),
+        ({"remove_targets": [_src("b")]}, False),
+        ({"reason": "Matter 2026-15"}, True),
+    ):
+        assert asyncio.run(subject(**kw))["reason_changed"] is changed, kw
+
+
 def test_a_document_target_is_stored_and_covered_by_address(
     corpus: HoldsWorld, placing: None
 ) -> None:
@@ -659,6 +679,40 @@ def test_get_and_list_read_a_stored_holds_coverage_alike(
     assert got.coverage == listed.coverage and got.documents == listed.documents == 33
 
 
+class _SeenClient:
+    """A ClickHouse client that notes, per statement, whether it read past every cache."""
+
+    def __init__(self) -> None:
+        self.sequential: list[bool] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.sequential.append(sequential_reads_active())
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.sequential.append(sequential_reads_active())
+
+
+def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
+    """get, a release's preview and list read a hold's row sequentially: the statements
+    that read its targets inside do too, so a lagging replica never answers what an older
+    version covered beside the current row."""
+    from server.knowledge.store import legal_holds as real_store
+
+    client: Any = _SeenClient()  # a store client in duck type
+    holds = [(NS, 7)]
+
+    async def reads() -> None:
+        await real_store.page_source_combos(ORG, holds, ch=client)
+        await real_store.page_document_presence(ORG, holds, ch=client)
+        await real_store.documents_page(ORG, NS, 7, after="", limit=1, ch=client)
+        await real_store.let_go(ORG, NS, 7, ["k"], ch=client)
+        await real_store.on_hold_by_source(ORG, [NS], ch=client)
+
+    asyncio.run(reads())
+    assert client.sequential == [True] * 6
+
+
 def test_unreadable_holds_answer_503(corpus: HoldsWorld) -> None:
     corpus.seed(7, ("source", "a"))
     corpus.unreadable = True
@@ -756,6 +810,63 @@ def test_an_org_wide_read_never_runs_unfiltered() -> None:
         asyncio.run(real_store.rows_page(ORG, None, include_released=False, after=None, limit=1))
 
 
+def test_the_org_wide_filter_applies_before_the_limit() -> None:
+    from server.knowledge.store import legal_holds as real_store
+
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Client:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            sent.append((sql, params))
+            return []
+
+    where = " AND namespace NOT IN {ns_hidden:Array(String)}"
+    visible = (where, {"ns_hidden": ["r"], "col_readable": ["col-a"]})
+    client: Any = Client()  # a store client in duck type
+    asyncio.run(
+        real_store.rows_page(
+            ORG, None, include_released=False, after=None, limit=2, visible=visible, ch=client
+        )
+    )
+    ((sql, params),) = sent
+    assert sql.index(where) < sql.index("ORDER BY") < sql.index("LIMIT")
+    assert params["ns_hidden"] == ["r"] and params["col_readable"] == ["col-a"]
+
+
+def test_a_hidden_namespaces_holds_never_shorten_a_page(
+    org_view: dict[str, Any], corpus: HoldsWorld
+) -> None:
+    """300 holds of a restricted namespace sort before the visible ones: the page is
+    still full, and it holds and covers none of them."""
+    for n in range(1, 301):
+        corpus.seed(n, ("source", "a"), ns="a-restricted")
+    for n in range(1, 4):
+        corpus.seed(n, ("source", "a"))
+    org_view["params"] = {"ns_hidden": ["a-restricted"]}
+    first = _list(namespaces=["*"], limit=2)
+    assert [(h.namespace, h.hold_id) for h in first.holds] == [(NS, "H-3"), (NS, "H-2")]
+    rest = _list(namespaces=["*"], limit=2, cursor=first.next_cursor)
+    assert [(h.namespace, h.hold_id) for h in rest.holds] == [(NS, "H-1")]
+    assert rest.next_cursor is None and rest.partial is True
+
+
+def test_a_cursor_is_bound_to_the_hidden_set_it_was_issued_under(
+    org_view: dict[str, Any], corpus: HoldsWorld
+) -> None:
+    for ns in ("eng", "ops", "r"):
+        corpus.seed(1, ("source", "a"), ns=ns)
+    org_view["params"] = {"ns_hidden": ["r"]}
+    first = _list(namespaces=["*"], limit=1)
+    assert [h.namespace for h in first.holds] == ["eng"] and first.next_cursor
+    for hidden in ({"ns_hidden": ["ops", "r"]}, {}):
+        org_view["params"] = hidden
+        with pytest.raises(ValidationError):
+            _list(namespaces=["*"], limit=1, cursor=first.next_cursor)
+    org_view["params"] = {"ns_hidden": ["r"]}
+    nxt = _list(namespaces=["*"], limit=1, cursor=first.next_cursor)
+    assert [h.namespace for h in nxt.holds] == ["ops"]
+
+
 def test_naming_a_namespace_the_caller_does_not_administer_is_refused(corpus: HoldsWorld) -> None:
     from server.core.errors import AuthInsufficientError
 
@@ -777,6 +888,53 @@ def test_a_cursor_is_bound_to_its_scope(corpus: HoldsWorld) -> None:
             _list(limit=2, cursor=first.next_cursor, **kw)
     again = _list(limit=2, cursor=first.next_cursor, namespaces=[NS])
     assert [h.hold_id for h in again.holds] == ["H-1"] and again.next_cursor is None
+
+
+def test_a_named_cursor_is_refused_org_wide_and_in_another_org(
+    org_view: dict[str, Any], corpus: HoldsWorld
+) -> None:
+    for n in range(1, 4):
+        corpus.seed(n, ("source", "a"))
+    first = _list(limit=2)
+    with pytest.raises(ValidationError):
+        _list(limit=2, cursor=first.next_cursor, namespaces=["*"])
+    elsewhere = KnowledgeLegalHoldListInput(
+        org="other", namespace=NS, limit=2, cursor=first.next_cursor
+    )
+    with pytest.raises(ValidationError):
+        asyncio.run(legal_holds.handle_knowledge_legal_hold_list(elsewhere))
+
+
+@pytest.mark.parametrize("key", [f"{NS}7", f"{NS}\x00H-7", f"{NS}\x00{2**32}"])
+def test_a_cursor_whose_key_is_not_a_namespace_and_number_is_refused(
+    corpus: HoldsWorld, key: str
+) -> None:
+    """A key the op signed but never wrote: no separator, or no hold number after it."""
+    scope = legal_holds._list_scope(ORG, legal_holds._names_key([NS]), False)
+    with pytest.raises(ValidationError):
+        _list(cursor=encode_bound_key(scope, key))
+
+
+def test_a_page_of_holds_over_50_namespaces_takes_five_statements(corpus: HoldsWorld) -> None:
+    """The page, its namespaces' row counts, and one combination read, one presence
+    read and one source list for every hold's coverage, however many namespaces."""
+    names = [f"n{i:02}" for i in range(50)]
+    for ns in names:
+        corpus.source("a", ns=ns)
+        for d in range(1000):
+            corpus.doc(f"docs://{ns}/{d}", "a", ns=ns)
+        corpus.seed(1, ("source", "a"), ("document", f"docs://{ns}/0"), ns=ns)
+    corpus.statements.clear()
+    out = _list(namespaces=names, limit=50)
+    assert [h.namespace for h in out.holds] == names and out.next_cursor is None
+    assert {h.documents for h in out.holds} == {1000}
+    assert corpus.statements == [
+        "rows_page",
+        "document_rows",
+        "page_source_combos",
+        "page_document_presence",
+        "active_sources_in",
+    ]
 
 
 def test_a_page_reads_coverage_of_its_first_namespaces_only(

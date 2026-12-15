@@ -137,7 +137,15 @@ import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
-import { canPlace, holdErrorCopy, holdLink, openHoldItems, useHoldFacts, usePlacement } from "../lib/legalHolds";
+import {
+  canPlace,
+  holdErrorCopy,
+  holdLink,
+  openHoldAction,
+  openHoldItems,
+  useHoldFacts,
+  usePlacement,
+} from "../lib/legalHolds";
 import type { LegalHold } from "../api/legalHolds";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
@@ -1090,19 +1098,7 @@ export function Documents() {
     } catch (e) {
       const held = holdErrorCopy(e, "delete");
       if (held) {
-        // `hold_ids` is answered to the namespace's admin alone.
-        const holdId = held.holdId;
-        toast(held.text, "error", {
-          action: holdId
-            ? {
-                label: "Open the hold",
-                run: () =>
-                  useStore
-                    .getState()
-                    .navigate("admin:legal_holds", holdLink({ hold_id: holdId, namespace: place.namespace })),
-              }
-            : undefined,
-        });
+        toast(held.text, "error", { action: openHoldAction(held, place.namespace) });
         return;
       }
       if (!isPublicationPending(e)) {

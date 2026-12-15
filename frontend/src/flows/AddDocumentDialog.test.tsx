@@ -210,6 +210,32 @@ describe("AddDocumentDialog", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it("words a write a legal hold refused, or whose holds could not be read, and keeps the form", async () => {
+    vi.mocked(addKnowledge)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 423,
+          code: "LEGAL_HOLD",
+          message: "A namespace admin has preserved this document, so its source:* tags can't be changed now.",
+          detail: { held: ["kb://runbook"], held_count: 1 },
+        }),
+      )
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "HOLDS_UNREADABLE", message: "x" }));
+    const { dialog } = mount();
+    const user = await paste(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /^A namespace admin has preserved this document, so its source:\* tags can't be changed now\.$/,
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Loom couldn't check legal holds, so nothing was saved. Try again in a minute.",
+      ),
+    );
+    expect(within(dialog).getByLabelText("Content")).toHaveValue("Step 1: page the owner.");
+  });
+
   it("refuses a format no extractor reads before anything is sent", async () => {
     const { dialog } = mount();
     await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());

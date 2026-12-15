@@ -941,7 +941,10 @@ documents by address. While a hold covers a document, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
 `LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
 stays searchable. How it is built, and why a hold refuses a table TTL:
-[legal holds](../../architecture/legal-holds.md).
+[legal holds](../../architecture/legal-holds.md). An operator leaves
+`LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` unset while holds are in
+use: `place` refuses them, but nothing stops them being set after a hold is placed, and
+their table TTL would delete documents the hold keeps.
 
 This release reads, changes and releases holds, and answers a placement's dry run with the
 coverage it would have. Placing one answers 409 `PRECONDITION_FAILED`, `detail.reason`

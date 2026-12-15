@@ -16,6 +16,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
@@ -123,6 +124,9 @@ _CONFIRM = (
     "{what} lets deletions or erasures run. Preview with dry_run, then send confirm equal "
     "to the hold id and the dry run's preview_sha256."
 )
+# Whether this request's update changes the hold's matter: the transport builds the audit
+# subject from the answer, which carries the new matter alone.
+_reason_changed: ContextVar[bool] = ContextVar("loom_hold_reason_changed", default=False)
 
 
 async def place_ready() -> bool:
@@ -893,6 +897,7 @@ async def handle_knowledge_legal_hold_update(
     add, remove = _targets(input.add_targets), _targets(input.remove_targets)
     hold = await _stored_hold(org, ns, no)
     change = await _change(org, hold, add, remove, input.reason)
+    _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed)
     if input.dry_run:
         draft = replace(hold, targets=change.targets, reason=change.reason)
@@ -912,6 +917,7 @@ async def handle_knowledge_legal_hold_update(
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
         change = await _change(org, hold, add, remove, input.reason)
+        _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
         changed = (change.targets, change.reason) != (hold.targets, hold.reason)
@@ -1047,8 +1053,7 @@ async def _org_wide_scope(org: str) -> _ListScope:
         )
     readable = scope.params.get("col_readable")
     partial = bool(scope.params.get("ns_hidden")) or (
-        readable is not None
-        and any(c not in set(readable) for c in (await sharing.tree(org)).parent)
+        readable is not None and not set(readable).issuperset((await sharing.tree(org)).parent)
     )
     key = (
         "*"
@@ -1198,7 +1203,7 @@ def update_audit_subject(input: KnowledgeLegalHoldUpdateInput, response: Any) ->
         "hold_id": response["hold"]["hold_id"],
         "added": _kinds(input.add_targets),
         "removed": _kinds(input.remove_targets),
-        "reason_changed": input.reason is not None,
+        "reason_changed": _reason_changed.get(),
         "would_run": _would_run_counts(response),
         "dry_run": input.dry_run,
     }

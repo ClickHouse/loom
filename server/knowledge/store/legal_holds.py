@@ -1,6 +1,8 @@
 """Statements of `loom.legal_holds`, and the reads of `loom.documents` that say what a hold
 covers. Every statement binds its values, filters on the `(org, namespace)` prefix and
-carries a LIMIT where it can return many rows. The app builds every column of a write."""
+carries a LIMIT where it can return many rows. The app builds every column of a write.
+A statement that reads stored holds' targets inside reads past every cache, as the app
+reads the hold rows, so what it answers is about the version the app read."""
 
 from __future__ import annotations
 
@@ -244,16 +246,17 @@ async def page_source_combos(
         return {}
     targets = held_targets_sql(_PAGE_HOLDS)
     sources = f"SELECT namespace, concat('source:', value) FROM ({targets}) WHERE kind = 'source'"
-    rows = await _ch(ch).query_all(
-        "SELECT namespace, held, count() AS n FROM (SELECT namespace, source_uri, "
-        "arraySort(groupUniqArray(stag)) AS held FROM loom.documents FINAL "
-        f"ARRAY JOIN {_STAGS} AS stag "
-        "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
-        f"AND hasAny(tags, (SELECT groupArray(concat('source:', value)) FROM ({targets}) "
-        f"WHERE kind = 'source')) AND (namespace, stag) IN ({sources}) "
-        "GROUP BY namespace, source_uri) GROUP BY namespace, held",
-        params=_page_params(org, holds),
-    )
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT namespace, held, count() AS n FROM (SELECT namespace, source_uri, "
+            "arraySort(groupUniqArray(stag)) AS held FROM loom.documents FINAL "
+            f"ARRAY JOIN {_STAGS} AS stag "
+            "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+            f"AND hasAny(tags, (SELECT groupArray(concat('source:', value)) FROM ({targets}) "
+            f"WHERE kind = 'source')) AND (namespace, stag) IN ({sources}) "
+            "GROUP BY namespace, source_uri) GROUP BY namespace, held",
+            params=_page_params(org, holds),
+        )
     out: dict[str, dict[frozenset[str], int]] = {}
     for r in rows:
         out.setdefault(str(r["namespace"]), {})[_combo(r["held"])] = int(r["n"])
@@ -268,14 +271,15 @@ async def page_document_presence(
     if not holds:
         return {}
     targets = held_targets_sql(_PAGE_HOLDS)
-    rows = await _ch(ch).query_all(
-        f"SELECT namespace, source_uri, {_HEAD_STAGS} "
-        "AS stags, argMax(title, version) AS title FROM loom.documents "
-        "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
-        f"AND (namespace, source_uri) IN (SELECT namespace, value FROM ({targets}) "
-        "WHERE kind = 'document') GROUP BY namespace, source_uri",
-        params=_page_params(org, holds),
-    )
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, source_uri, {_HEAD_STAGS} "
+            "AS stags, argMax(title, version) AS title FROM loom.documents "
+            "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+            f"AND (namespace, source_uri) IN (SELECT namespace, value FROM ({targets}) "
+            "WHERE kind = 'document') GROUP BY namespace, source_uri",
+            params=_page_params(org, holds),
+        )
     return {
         (str(r["namespace"]), str(r["source_uri"])): (
             source_names_of(r["stags"]),
@@ -293,10 +297,11 @@ async def let_go(
     client = _ch(ch)
     params = {"org": org, "held_ns": [namespace], "h": hold_no, "gone": gone}
     released = released_sql()
-    total = await client.query_one(f"SELECT count() AS n FROM ({released})", params=params)
     others = held_targets_sql(OTHER_HOLDS)
-    rows = await client.query_all(
-        f"""
+    with sequential_reads():
+        total = await client.query_one(f"SELECT count() AS n FROM ({released})", params=params)
+        rows = await client.query_all(
+            f"""
 SELECT hold_no, uniqExact(source_uri) AS n FROM (
   SELECT t.hold_no AS hold_no, d.source_uri AS source_uri
   FROM (SELECT namespace, source_uri, stag FROM loom.documents FINAL
@@ -310,8 +315,8 @@ SELECT hold_no, uniqExact(source_uri) AS n FROM (
   WHERE kind = 'document' AND (namespace, value) IN ({released})
 ) GROUP BY hold_no ORDER BY hold_no
 """,
-        params=params,
-    )
+            params=params,
+        )
     return int(total["n"]) if total else 0, {int(r["hold_no"]): int(r["n"]) for r in rows}
 
 
@@ -319,22 +324,23 @@ async def documents_page(
     org: str, namespace: str, hold_no: int, *, after: str, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """One page of the documents a hold (any state) covers, by address after `after`."""
-    return await _ch(ch).query_all(
-        "SELECT source_uri, title, tags, superseded_at, parseDateTime64BestEffortOrNull("
-        "JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') AS item_time "
-        "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_uri > {after:String} "
-        f"AND (namespace, source_uri) IN ({held_documents_sql(ONE_HOLD)}) "
-        "ORDER BY source_uri LIMIT {lim:UInt32}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "held_ns": [namespace],
-            "h": hold_no,
-            "after": after,
-            "lim": limit,
-        },
-    )
+    with sequential_reads():
+        return await _ch(ch).query_all(
+            "SELECT source_uri, title, tags, parseDateTime64BestEffortOrNull("
+            "JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') AS item_time "
+            "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri > {after:String} "
+            f"AND (namespace, source_uri) IN ({held_documents_sql(ONE_HOLD)}) "
+            "ORDER BY source_uri LIMIT {lim:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "held_ns": [namespace],
+                "h": hold_no,
+                "after": after,
+                "lim": limit,
+            },
+        )
 
 
 async def on_hold_by_source(
@@ -344,13 +350,14 @@ async def on_hold_by_source(
     with two tags counts under both."""
     if not namespaces:
         return {}
-    rows = await _ch(ch).query_all(
-        f"SELECT namespace, stag AS tag, count() AS n FROM loom.documents FINAL "
-        f"ARRAY JOIN {_STAGS} AS stag WHERE org = {{org:String}} "
-        "AND namespace IN {held_ns:Array(String)} "
-        f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) GROUP BY namespace, tag",
-        params={"org": org, "held_ns": namespaces},
-    )
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, stag AS tag, count() AS n FROM loom.documents FINAL "
+            f"ARRAY JOIN {_STAGS} AS stag WHERE org = {{org:String}} "
+            "AND namespace IN {held_ns:Array(String)} "
+            f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) GROUP BY namespace, tag",
+            params={"org": org, "held_ns": namespaces},
+        )
     return {(str(r["namespace"]), str(r["tag"])): int(r["n"]) for r in rows}
 
 

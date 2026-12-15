@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -203,19 +204,46 @@ def test_at_a_terminal_a_stale_confirm_prints_the_new_counts(
     assert (code, err) == (1, "") and out.splitlines()[-len(fresh) :] == fresh
 
 
-def test_at_a_terminal_json_prints_the_answer(
+def _typed(answer: str) -> Any:
+    """`input` as Python runs it off a console: the prompt written to sys.stdout."""
+
+    def typed(prompt: str = "") -> str:
+        sys.stdout.write(prompt)
+        return answer
+
+    return typed
+
+
+def test_at_a_terminal_json_prints_the_answer_alone_on_stdout(
     wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt: "H-7")
+    monkeypatch.setattr("builtins.input", _typed("H-7"))
     refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
     done = {"released": True, "would_run": WAITING, "hold": HOLD}
     wired(
         (422, refusal), (200, {"released": False, "would_run": WAITING, "hold": HOLD}), (200, done)
     )
-    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
-    assert code == 0
-    assert json.loads(out[out.index("\n{") :]) == done
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
+    assert code == 0 and json.loads(out) == done
+    assert "Type H-7 to release it: " in err and cli_holds.run_lines(WAITING)[0] in err
+
+
+@pytest.mark.parametrize("tty", [True, False], ids=["terminal", "script"])
+def test_json_keeps_a_refusals_lines_off_stdout(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tty: bool
+) -> None:
+    """At a terminal a stale confirm, off one a change that needs confirming: the lines
+    for a person go to stderr, and stdout stays empty."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
+    monkeypatch.setattr("builtins.input", _typed("H-7"))
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wired(
+        (422, refusal), (200, {"released": False, "would_run": WAITING, "hold": HOLD}), (409, STALE)
+    )
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
+    last = cli_holds._STALE if tty else cli_holds._OFF_TERMINAL
+    assert (code, out) == (1, "") and err.splitlines()[-1] == last
 
 
 def test_the_help_names_where_the_sources_are(capsys: pytest.CaptureFixture[str]) -> None:

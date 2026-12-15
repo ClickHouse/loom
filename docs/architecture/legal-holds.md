@@ -93,7 +93,9 @@ So a hold can't coexist with a TTL that reaches documents or chunks:
 
 - `LOOM_RETENTION_DOCUMENTS_DAYS` or `LOOM_RETENTION_CHUNKS_DAYS` set on the deployment:
   `place` answers `BAD_CONFIG`, `detail.reason` `table_ttl`, `detail.ttl` `deployment`.
-  The operator unsets them first.
+  The operator unsets them first. Nothing refuses setting them once a hold is placed, since
+  a deployment setting is read at boot: the operator leaves them unset while holds are in
+  use ([configuration](../reference/configuration.md#retention)).
 - A namespace's `retention_days`, where it reaches `loom.documents` or `loom.chunks`
   (`server.storage.retention_overrides.namespace_retention_applies`): `place` answers
   `table_ttl` with `detail.ttl` `namespace`, and `namespace.register` refuses to turn it
@@ -184,7 +186,10 @@ store's own copies) before an org is deleted.
 - No document a hold covers is tombstoned: every tombstone goes through the funnel, which
   reads the holds.
 - An unreadable hold list holds every document of its namespace.
-- No table TTL that reaches documents or chunks is in force while a hold is active.
+- A hold is placed only while no table TTL reaches documents or chunks, and a namespace's
+  retention is not turned on or changed while one of its holds is active. The deployment's
+  `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` are the operator's to
+  leave unset.
 - Only a namespace admin learns a hold's id or matter.
 
 ## Related

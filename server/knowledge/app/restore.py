@@ -331,9 +331,9 @@ async def _undo(
                 pass  # the retired row is committed: the delivery worker publishes it
             except (HeadMoved, DocumentErased):
                 pass  # a later write took the source, or an erasure removed it
-            except (LegalHoldError, HoldsUnreadableError):
+            except (LegalHoldError, HoldsUnreadableError) as e:
                 if newest.superseded_at is None:
-                    log.info("knowledge.restore: %s kept restored: legal hold", uri)
+                    log.info("knowledge.restore: %s kept restored: %s", uri, e.code)
                     return False
     await _relist(doc, ingestions, at)
     return True

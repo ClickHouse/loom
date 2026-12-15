@@ -1,11 +1,12 @@
 // Legal holds in words and links: the one link to a hold, the cause words every surface
 // prints for why a document was or will be deleted, what a release or a removal lets go,
-// and the copy of a delete or move a hold refused.
+// and the copy of a delete, move or edit a hold refused, with the way to the hold.
 import { useCallback, useRef, useState } from "react";
 import { listLegalHolds, type LegalHold, type Placement, type WouldRun } from "../api/legalHolds";
+import type { ToastAction } from "../components/Toast";
 import { ApiError } from "./errors";
 import { useAbortableEffect, useMounted } from "./hooks";
-import type { NavOptions } from "./state";
+import { type NavOptions, useStore } from "./state";
 
 /** The link to a hold: by its namespace and id, since hold numbers restart in each
  *  namespace. `?namespace=` stays the page's. */
@@ -275,4 +276,15 @@ export function holdErrorCopy(err: unknown, action: HoldAction, total = 1, names
     ? `All ${plural(total, "document")} are preserved by a namespace admin`
     : `Nothing was ${verb}: ${count.toLocaleString()} of ${total.toLocaleString()} documents ${count === 1 ? "is" : "are"} preserved by a namespace admin`;
   return { text: `${lead}${ids.length ? ` (${ids.join(", ")})` : ""}.`, holdId: ids[0] ?? null, held, moved };
+}
+
+/** A refusal toast's **Open the hold**, for the namespace admin its hold ids are answered
+ *  to; none for anyone else. `namespace`: the one the refused call wrote in. */
+export function openHoldAction(held: HoldRefusal, namespace: string): ToastAction | undefined {
+  const holdId = held.holdId;
+  if (!holdId) return undefined;
+  return {
+    label: "Open the hold",
+    run: () => useStore.getState().navigate("admin:legal_holds", holdLink({ hold_id: holdId, namespace })),
+  };
 }

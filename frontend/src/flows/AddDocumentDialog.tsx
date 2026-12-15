@@ -23,6 +23,7 @@ import { displayLink } from "../lib/displayLink";
 import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import { holdErrorCopy } from "../lib/legalHolds";
 import {
   CREATE_ONLY,
   type WriteConflict,
@@ -123,6 +124,12 @@ const DATE_FIELD = "source_modified_at";
 function goesOn(sourceUri: string, replacing: boolean): string {
   const shows = replacing ? "its new revision shows" : "it is in the Library";
   return `${sourceUri} goes on extracting; ${shows} once it publishes and the list is reloaded`;
+}
+
+/** A failed write's line: a Replace that drops a held document's source tag, or met holds
+ *  that could not be read, in the hold copy; anything else in the error's words. */
+function failureLine(e: unknown): string {
+  return holdErrorCopy(e, "edit")?.text ?? humanizeError(e);
 }
 
 /**
@@ -514,7 +521,7 @@ export function AddDocumentDialog({
         onOpenChange(false);
         return;
       }
-      setError(humanizeError(e));
+      setError(failureLine(e));
     }
     setBusy(null);
   };
@@ -552,7 +559,7 @@ export function AddDocumentDialog({
       // keeps what was typed: the same text is added once results exist for its hash.
       const refused = suiteHold(e);
       setHold(refused);
-      if (!refused) setError(humanizeError(e));
+      if (!refused) setError(failureLine(e));
       setBusy(null);
     }
   };

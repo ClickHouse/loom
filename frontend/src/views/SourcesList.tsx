@@ -73,7 +73,8 @@ import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords"
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
-import { holdLink, openHoldItems, placeHoldItems, usePlacement } from "../lib/legalHolds";
+import type { LegalHold } from "../api/legalHolds";
+import { holdLink, openHoldItems, placeHoldItems, useHoldFacts, usePlacement } from "../lib/legalHolds";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -188,12 +189,15 @@ function SourceRow({
   s,
   namespace,
   items,
+  holdFacts,
   onOpen,
   onMenu,
 }: {
   s: KnowledgeSource;
   namespace: string;
   items: RowMenuItem[];
+  /** The page's read of the namespace's holds, for the badge's tooltip. */
+  holdFacts: ReadonlyMap<string, LegalHold>;
   onOpen: () => void;
   /** The row's menu opens. */
   onMenu?: () => void;
@@ -247,7 +251,7 @@ function SourceRow({
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
               by keyboard from the row menu. */}
           {s.on_hold && s.hold_ids?.length ? (
-            <LegalHoldBadge holdIds={s.hold_ids} namespace={namespace} inRow />
+            <LegalHoldBadge holdIds={s.hold_ids} namespace={namespace} facts={holdFacts} inRow />
           ) : null}
           {assigned && (
             // Who syncs it, and the subject that assigned it, which alone edits, pauses and
@@ -533,6 +537,11 @@ function ScopedSourcesList({
   };
   // Whether a namespace admin may place a legal hold here: read as a menu first opens.
   const { placement, ask: askPlacement } = usePlacement({ org, namespace }, manageable);
+  // The facts behind the held sources' badges: one read of the namespace's holds.
+  const holdFacts = useHoldFacts(
+    org,
+    state.kind === "ready" && state.sources.some((s) => s.on_hold) ? [namespace] : [],
+  );
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
@@ -769,6 +778,7 @@ function ScopedSourcesList({
               s={s}
               namespace={namespace}
               items={menu(s)}
+              holdFacts={holdFacts}
               onOpen={() => setDetails(s.name)}
               onMenu={askPlacement}
             />
@@ -814,6 +824,7 @@ function ScopedSourcesList({
             name={details}
             noun={place.noun}
             caller={caller}
+            holdFacts={holdFacts}
             // The row is read again for its count, and the page that lists the place's
             // documents is told: an exclusion retired a copy it may show.
             onChanged={() => {

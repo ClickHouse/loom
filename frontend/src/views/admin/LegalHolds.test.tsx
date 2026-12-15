@@ -178,6 +178,20 @@ describe("the list", () => {
     expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
   });
 
+  it("names a collection's holds by the collection's title across namespaces", async () => {
+    seed(["ORG_ADMIN"]);
+    window.history.replaceState(null, "", "/admin/legal-holds?all=1");
+    vi.mocked(listCollections).mockResolvedValue({
+      collections: [{ namespace: "col-handbook", parent: "", personal: false, role: "admin", title: "Handbook" }],
+      next_cursor: null,
+    });
+    vi.mocked(listLegalHolds).mockResolvedValue(list([{ ...HOLD, hold_id: "H-1", namespace: "col-handbook" }]));
+    page();
+    expect(await screen.findByRole("button", { name: "Open legal hold H-1 in Handbook" })).toBeInTheDocument();
+    expect(screen.getByText("Handbook")).toBeInTheDocument();
+    expect(screen.queryByText("col-handbook")).toBeNull();
+  });
+
   it("marks the kept rows busy while a reload reads", async () => {
     seed();
     let answer: (r: LegalHoldList) => void = () => {};
@@ -253,6 +267,20 @@ describe("a hold", () => {
     );
     page();
     expect(await screen.findByText("This legal hold doesn't exist in eng.")).toBeInTheDocument();
+  });
+
+  it("says a collection's hold that is not there by the collection's title", async () => {
+    seed();
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=col-handbook");
+    vi.mocked(listCollections).mockResolvedValue({
+      collections: [{ namespace: "col-handbook", parent: "", personal: false, role: "admin", title: "Handbook" }],
+      next_cursor: null,
+    });
+    vi.mocked(getLegalHold).mockRejectedValue(
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in col-handbook" }),
+    );
+    page();
+    expect(await screen.findByText("This legal hold doesn't exist in Handbook.")).toBeInTheDocument();
   });
 
   it("removes a target that lets nothing run without a confirm or a hash", async () => {
