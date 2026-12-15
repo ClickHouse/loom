@@ -1635,6 +1635,16 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+# The keys of the namespace with a pinned version, found without FINAL through the pinned
+# skip index: under FINAL a filter on `pinned` reads every row of the namespace. A key
+# whose newest version is pinned has one, so FINAL over these keys keeps the same rows.
+_KEYS_WITH_A_PINNED_VERSION = """(agent, user_id, session_id, memory_key) IN (
+    SELECT agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String} AND pinned = 1
+)"""
+
+
 def _content_where(
     where: list[str],
     params: dict[str, Any],
@@ -1655,6 +1665,7 @@ def _content_where(
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
+        where.append(_KEYS_WITH_A_PINNED_VERSION)
     if conflicted_only:
         where.append("status = 'conflicted'")
     if undecided_only:
