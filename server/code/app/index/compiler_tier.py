@@ -30,7 +30,6 @@ from server.code.app.index.entry_lock import (
     EntryLockLost,
     WrittenHere,
     check_held,
-    entry_lease,
     entry_lock,
     tier_lease,
     writing_here,
@@ -257,26 +256,6 @@ async def _entry_held(
     elif pg.enabled():
         held = tier_lease(tier, org, ns)
     async with held:
-        with writing_here(watermark, org, ns):
-            yield
-
-
-def batch_held(tier: str, org: str, ns: str) -> contextlib.AbstractAsyncContextManager[None]:
-    """What an uploaded batch of `tier` holds from its apply through its watermark's move
-    (`scip_apply`), so no native pass of the tier writes the entry's compiler rows in
-    between and leaves its older rows under the batch's watermark: what the tier's native
-    pass holds (`_entry_held`), the entry's lease for the C++ tier, whose passes take the
-    entry's lock (`entry_lease`), without the host's file. `EntryLockHeld` at once when a
-    pass holds it."""
-    watermark = watermark_key_for(tier)
-    if tier == "clang":
-        return _with_entry_lease(watermark, org, ns)
-    return _entry_held(tier, watermark, org, ns, entry_locked=False)
-
-
-@contextlib.asynccontextmanager
-async def _with_entry_lease(watermark: str, org: str, ns: str) -> AsyncIterator[None]:
-    async with entry_lease(org, ns):
         with writing_here(watermark, org, ns):
             yield
 
@@ -811,8 +790,9 @@ def target_stamp() -> datetime:
     return naive_utc_now_seconds() - CLOCK_MARGIN
 
 
-# not a setting: the reconnects between a statement's attempts, as the blob-age floor
-# (`Settings._check_blob_age_covers_a_write`) counts them
+# The reconnects between a statement's attempts, as the blob-age floor
+# (`Settings._check_blob_age_covers_a_write`) counts them.
+# not a setting: the client's reconnect allowance the blob-age floor counts
 _RECONNECTS_S = 60
 
 

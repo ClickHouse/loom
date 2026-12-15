@@ -35,7 +35,10 @@ entry, so a batch completes only while its pass held the lease.
 In Postgres mode the leader's other code passes hold an entry's lease the same way,
 without the host's file (`tier_lease`, `fenced`): the Python, TypeScript and Go tiers
 take `code_tier:<tier>:<org>/<namespace>`, and the ingest pass the lease `code.refresh`
-takes, `code_refresh:<org>/<namespace>`.
+takes, `code_refresh:<org>/<namespace>`. An uploaded batch holds the lease its tier's
+pass takes from its apply through its watermark's move (`batch_held`), and in every mode
+a tier's pass and its batches in one process claim the tier's watermark of the entry
+(`writing_here`), so neither writes between the other's apply and move.
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -54,7 +57,7 @@ from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
 from server.code.store.index.base import write_fence
-from server.core import leases
+from server.core import leases, pg
 from server.settings import settings
 
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
@@ -273,6 +276,28 @@ def writing_here(watermark: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         _writing.discard(key)
+
+
+@contextlib.asynccontextmanager
+async def batch_held(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """What an uploaded batch of `tier` holds from its apply through its watermark's move
+    (`scip_apply`), so no native pass of the tier writes the entry's compiler rows in
+    between and leaves its older rows under the batch's watermark: the lease the tier's
+    native pass takes (`compiler_tier._entry_held`), the entry's for the C++ tier, whose
+    passes, the CLI's included, take the entry's lock in every mode (`entry_lease`,
+    without the host's file), else in Postgres mode the `code_tier:` lease; and this
+    process's claim on the tier's watermark (`writing_here`). `EntryLockHeld` at once
+    when a pass holds it."""
+    from server.code.domain.index.compiler_tiers import watermark_key_for
+
+    held: contextlib.AbstractAsyncContextManager[None] = contextlib.nullcontext()
+    if tier == "clang":
+        held = entry_lease(org, namespace)
+    elif pg.enabled():
+        held = tier_lease(tier, org, namespace)
+    async with held:
+        with writing_here(watermark_key_for(tier), org, namespace):
+            yield
 
 
 @contextlib.asynccontextmanager
