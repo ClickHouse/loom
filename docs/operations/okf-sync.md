@@ -47,9 +47,10 @@ A concept refused because a
 key is one of the failed, and the line adds the count:
 `2 failed (2 refused by a required suite)`. Each prints the suite and the content hash to
 record passing results under; the next sync then writes it.
-When an answer names a field the server did not apply, or a part it could not read, the
-export and the import each end with one line for it on standard error, with the number
-of calls that carried it: `not applied by the server: <field> (in <n> calls)` or
+When an answer names fields the server did not apply, or a part it could not read, the
+export and the import each end with one line for each distinct list of fields and one
+for each part on standard error, with the number of calls that carried it:
+`not applied by the server: <field>, ... (in <n> calls)` or
 `degraded: <entry> (in <n> calls)`.
 Exit 1 means the target could not be read or a write, link, delete, evidence batch or
 `--verify` failed; exit 2 means the import refused before any request: a lint finding, a

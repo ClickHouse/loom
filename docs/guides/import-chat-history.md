@@ -135,9 +135,10 @@ recorded and carries `source_class` `imported`, the client id in `metadata.sourc
 run's batch id in `metadata.import_batch`. A second run writes only the turns that are
 new. While a scan or the off-the-record check runs longer than two seconds, a terminal
 shows one status line on standard error, cleared before any other line; a pipe or a file
-gets none. A run whose answers name a field the server did not apply, or a part it could
-not read, ends with one line for each on standard error, with the number of calls that
-carried it: `not applied by the server: <field> (in <n> calls)` or
+gets none. A run whose answers name fields the server did not apply, or a part it could
+not read, ends with one line for each distinct list of fields and one for each part on
+standard error, with the number of calls that carried it:
+`not applied by the server: <field>, ... (in <n> calls)` or
 `degraded: <entry> (in <n> calls)`.
 
 A Claude Code or Codex session that the plugin already recorded in the target namespace

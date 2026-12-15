@@ -122,10 +122,11 @@ Now served: 2 of 2 entries in coding.
 Undo this import: loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
 ```
 
-A run, a dry run or an undo whose answers name a field the server did not apply, or a
-part it could not read, ends with one line for each on standard error, with the number
-of calls that carried it: `not applied by the server: <field> (in <n> calls)` or
-`degraded: <entry> (in <n> calls)`.
+A run, a dry run or an undo whose answers name fields the server did not apply, or a
+part it could not read, prints after its output, on standard error, one line for each
+distinct list of fields and one for each part, with the number of calls that carried
+it: `not applied by the server: <field>, ... (in <n> calls)` or
+`degraded: <entry> (in <n> calls)`. A dry run's `dry run:` line follows them.
 
 A run writes at most 500 notes; the next run carries on where it stopped. Each line
 names what happened to one note:
