@@ -368,6 +368,56 @@ async def test_a_stale_row_of_a_worker_with_no_pass_in_flight_does_not_hold_the_
         await _purge(world)
 
 
+def _recovery_row(world: _World, finished: datetime, **kw: Any) -> None:
+    world.rows.append(
+        {
+            "worker": "code_embed_recovery",
+            "pass_finished": finished.isoformat(),
+            "status": "idle",
+            "trigger": "interval",
+            "interval_s": 30.0,
+            "deadline_s": 120.0,
+            **kw,
+        }
+    )
+
+
+async def test_a_pass_started_after_the_idle_wait_holds_the_purge_while_it_runs(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an idle pass the supervisor sleeps the idle interval (120 s), not the interval
+    (30 s): the pass that follows an idle row at t=0 starts at t=120 and runs to t=240, so
+    an erasure recorded at t=180 is held by it, and one recorded past the longest wait plus
+    the deadline plus an interval (t=270) is not. The bound reads the worker's own spec."""
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _recovery_row(world, world.recorded - timedelta(seconds=180))
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.rows.pop()
+    _recovery_row(world, world.recorded - timedelta(seconds=260))
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+    world.rows.pop()
+    _recovery_row(world, world.recorded - timedelta(seconds=300))  # stopped: nothing in flight
+    assert await _purge(world) == 7
+
+
+async def test_a_failed_pass_backoff_longer_than_the_interval_holds_the_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed pass waits the retry backoff, up to `worker_backoff_cap_s`, which can exceed
+    the worker's interval: the retry then starts later than an interval after the row."""
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    monkeypatch.setattr(settings, "worker_backoff_cap_s", 300.0)
+    monkeypatch.setattr(settings, "code_embed_recovery_idle_interval_seconds", 5)
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    # Its retry starts at t=300 and runs to t=420; recorded at t=330 it is in flight.
+    _recovery_row(world, world.recorded - timedelta(seconds=330), status="error")
+    with pytest.raises(OverloadedError, match="code_embed_recovery pass that began before"):
+        await _purge(world)
+
+
 async def test_lite_still_waits_on_a_code_worker_it_runs(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

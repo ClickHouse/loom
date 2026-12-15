@@ -8,9 +8,11 @@ import logging
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from server.core import leases
 from server.core.errors import OverloadedError
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 # Their passes hold the entry lock, which names the namespace they are on.
@@ -38,13 +40,34 @@ async def being_erased(org: str, namespace: str) -> bool:
     return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows)
 
 
+def _longest_wait(name: str, row: dict[str, Any]) -> timedelta:
+    """The longest the supervisor of worker `name` sleeps between the end of a pass and the
+    start of the next: its interval, its idle or behind interval, a retry backoff (never
+    past `worker_backoff_cap_s`). Read from the worker's own spec and the settings; the row's
+    interval stands for a worker the registry does not know."""
+    from server.workers import registry
+
+    seconds = [float(row.get("interval_s") or 0), float(settings.worker_backoff_cap_s)]
+    try:
+        spec = registry.worker_spec(name)
+    except (StopIteration, ImportError):
+        return timedelta(seconds=max(seconds))
+    seconds += [
+        float(spec.interval_seconds),
+        float(spec.idle_interval_seconds or 0),
+        float(spec.behind_interval_seconds or 0),
+    ]
+    return timedelta(seconds=max(seconds))
+
+
 async def _pass_begun_before(recorded: datetime) -> str:
     """A code worker whose newest pass row finished an interval (none after a failure) before
     the erasure, so its next pass may have begun by then, and whose deadline is not past. An
     enabled one with no finished row (its first pass, while a supervisor reports) counts the
     same way. `recorded` is the second the erasure was recorded in, so a pass due anywhere in
-    that second counts as begun before it. A worker whose newest row is older than that
-    pass's deadline (and one more interval) has stopped and holds nothing. A status store
+    that second counts as begun before it. A worker whose newest row is older than the
+    longest wait before its next pass, that pass's deadline and one more interval has
+    stopped and holds nothing. A status store
     that cannot be read refuses, retryably, since nothing is then known."""
     from server.workers import registry, status_store
 
@@ -70,10 +93,14 @@ async def _pass_begun_before(recorded: datetime) -> str:
         rest = row.get("interval_s") if row.get("status") in ("ok", "idle", "partial") else 0
         began_by = datetime.fromisoformat(row["pass_finished"]) + timedelta(seconds=rest or 0)
         deadline = timedelta(seconds=row["deadline_s"] or 0)
-        # A live worker starts its next pass by `began_by` (an interval of slack for a late
-        # start) and writes a row when it ends, at the deadline at the latest. A newest row
-        # older than that is a worker that stopped, so no pass of it is in flight.
-        stopped = by >= began_by + deadline + timedelta(seconds=row.get("interval_s") or 0)
+        # A live worker starts its next pass after the longest wait its supervisor can take
+        # (the interval, the idle or behind interval, a retry backoff), plus an interval of
+        # slack for a late start, and writes a row when that pass ends, at the deadline at
+        # the latest. A newest row older than that is a worker that stopped, so no pass of
+        # it is in flight.
+        wait = _longest_wait(str(name), row)
+        slack = timedelta(seconds=row.get("interval_s") or 0)
+        stopped = by >= datetime.fromisoformat(row["pass_finished"]) + wait + deadline + slack
         if began_by < by and now < by + deadline and not stopped:
             return str(name)
     if not rows:  # no supervisor reports here, so no worker can be in its first pass
