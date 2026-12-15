@@ -206,4 +206,4 @@ a deleted one that can still be restored, keeps its map.
 
 Nothing is gated: a build that predates the table writes and reads no map, and its
 documents read `section` until their item changes in the store and a sync writes it
-again ([rule 299](rolling-upgrades.md)).
+again ([rule 300](rolling-upgrades.md)).

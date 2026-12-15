@@ -355,6 +355,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
+    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    "server/knowledge/store/discussion_turns.py": {
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
+    },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {
         ("delete_miss", "DELETE FROM", "{MISSES}"): 1,
