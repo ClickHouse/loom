@@ -227,7 +227,9 @@ class CodeRepoBase:
         a row written on a clock behind its key's newest would neither move
         `state_generation` nor, under FINAL, replace that row. The floor is the key's
         alone: a previous build still writes on its own clock, and another key's row
-        ahead of it must not put this build's rows past that build's next write."""
+        ahead of it must not put this build's rows past that build's next write. `at` is
+        the row's `updated_at` (a watermark's time from `watermark_time`), default now;
+        the version is still `next_version`."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
