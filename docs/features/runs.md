@@ -2075,10 +2075,13 @@ The replay shows what `run.get` answers of the run, under the run's id:
 - **The head**, for a run with [live state](#live-state): its [state](#states) in words,
   with the time the state names ("Waiting on you: question, asked 12m ago"), whose run it is,
   its client and its branch. A run waiting on a question you can read has **Answer in
-  Tasks** beside its state, which opens the oldest such question.
-- **Summary**: what it did and the items it dropped. With none, an active run reads
-  "Written when the run ends." and a closed one "Not recorded: conversation recording is
-  off for this session."
+  Tasks** beside its state, which opens the oldest such question. A run whose live state
+  `run.get` could not read says "Couldn't read this run's live state." in its place.
+- **Summary**: what it did and the items it dropped. The Claude Code and Codex plugins
+  fill it from the session's briefs ([a summary from a session
+  brief](#change-summary-and-requirements)), so with none their active run reads "Written
+  when the run ends." and their closed run "Not recorded: conversation recording is off
+  for this session." Any other run with none reads "No summary recorded."
 - **Checks**: each check name's newest result, how many in a row ended the same and how
   many failed, then **All check results** with each check's command, summary, source and
   requirement, and the run's **Requirements**, each "covered" or "no passing check".
@@ -2093,8 +2096,9 @@ The replay shows what `run.get` answers of the run, under the run's id:
   with **Open**, which opens the decision's memory.
 - **Questions**: each question it asked, its status, whom it is for, and its answer;
   an open one has **Answer in Tasks**, which opens it in its inbox, in the inbox's
-  namespace. A run waiting on questions all asked into inboxes you do not read says "It
-  waits on a question in an inbox you do not read."
+  namespace. A question settled by a precedent links the precedent's decision when you
+  read its namespace. A run waiting on questions all asked into inboxes you do not read
+  says "It waits on a question in an inbox you do not read."
 
 A section shows only when `run.get` answers its field, so against a server without it
 the replay shows the run as before rather than an empty section. A section whose part
@@ -2114,8 +2118,8 @@ switching namespace.
 The page reads the run with `run.get` under the reader's own token, whether or not the
 list shows it. A run id the namespace holds no run for and a run the reader may not read
 show one notice, "No run you can read has this id.", and neither prints the id or the
-namespace the address carried. A namespace the reader holds no role on opens the page that says so, as
-for [every address](dashboard.md#a-pages-address-and-its-namespace).
+namespace the address carried. A namespace the reader holds no role on opens the page
+that says so, as for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
 ## The Loom-Run trailer
 

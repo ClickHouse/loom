@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { QuestionSummary, RunGetResponse, RunRow, RunStateView } from "../../api";
+import type { MyNamespaceEntry, QuestionSummary, RunGetResponse, RunRow, RunStateView } from "../../api";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -164,7 +164,7 @@ const full: RunGetResponse = {
       outcome: "Round the total, not each line",
       reasoning: "",
       alternatives: ["Round each line"],
-      decision_maker: "claude-code",
+      decision_maker: "human:maya",
       run_id: "cc-1234",
       made_at: "2026-09-21T11:35:00Z",
       answered_via: "mcp",
@@ -190,7 +190,7 @@ describe("RunDetailSections", () => {
   });
   afterEach(() => {
     cleanup();
-    useStore.setState({ identity: null, whoami: null });
+    useStore.setState({ identity: null, whoami: null, myNamespaces: null });
   });
 
   // Fails when a section moves, or a full answer leaves one out.
@@ -205,20 +205,28 @@ describe("RunDetailSections", () => {
     expect(screen.getByText("PR #812")).toBeInTheDocument();
     expect(screen.getByText("PR #812 · by branch")).toBeInTheDocument();
     expect(screen.getByText("Waiting for PR history: an operator turns it on")).toBeInTheDocument();
-    expect(screen.getByText("answered by an agent (claude-code, run cc-1234)")).toBeInTheDocument();
+    expect(screen.getByText("answered by an agent (maya, run cc-1234)")).toBeInTheDocument();
     expect(screen.getByText("For anyone")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails when two runs' sections on one screen share the list id each disclosure controls.
   it("lists every check result behind a disclosure", async () => {
-    sections(full);
-    const all = screen.getByRole("button", { name: "All check results (1)" });
+    render(
+      <>
+        <RunDetailSections detail={full} namespace="team" status="active" />
+        <RunDetailSections detail={full} namespace="team" status="active" />
+      </>,
+    );
+    const [all, other] = screen.getAllByRole("button", { name: "All check results (1)" });
     expect(all).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("pytest tests/billing")).toBeNull();
     await userEvent.click(all);
     expect(all).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("pytest tests/billing")).toBeInTheDocument();
-    expect(screen.getByText("3 failed, 120 passed")).toBeInTheDocument();
+    const list = document.getElementById(all.getAttribute("aria-controls") ?? "");
+    expect(list).toHaveTextContent("pytest tests/billing");
+    expect(list).toHaveTextContent("3 failed, 120 passed");
+    expect(other.getAttribute("aria-controls")).not.toBe(all.getAttribute("aria-controls"));
   });
 
   // Fails when an empty field draws nothing, which reads as a server that did not send it.
@@ -226,6 +234,7 @@ describe("RunDetailSections", () => {
     sections(
       {
         ...base,
+        state: state({ state: "completed" }),
         summary: null,
         requirements: [],
         checks: [],
@@ -249,6 +258,30 @@ describe("RunDetailSections", () => {
     ]) {
       expect(screen.getByText(line)).toBeInTheDocument();
     }
+  });
+
+  // Fails when a run no plugin fills the summary of, such as a curator pass, is said to
+  // have had recording off.
+  it("says a closed run with no live state recorded no summary", () => {
+    sections(
+      {
+        ...base,
+        run: { ...run, run_id: "cur-1790000000", status: "completed" },
+        state: null,
+        summary: null,
+        requirements: [],
+        checks: [],
+        check_runs: [],
+        code: { commits: [], prs: [], pending: [] },
+        intents: [],
+        intents_expired: false,
+        decisions: [],
+        questions: [],
+      },
+      "completed",
+    );
+    expect(screen.getByText("No summary recorded.")).toBeInTheDocument();
+    expect(screen.queryByText("Not recorded: conversation recording is off for this session.")).toBeNull();
   });
 
   // Fails when a part run.get could not read, which it answers empty, is drawn as a run that
@@ -298,8 +331,16 @@ describe("RunDetailSections", () => {
     }
     cleanup();
     // The intents are read with the live state: a state that could not be read leaves them
-    // unread, and the other parts as they are.
-    sections({ ...empty, state: null, degraded: ["run_get: state_failed"] });
+    // unread, and the other parts as they are. The head says it could not read the state,
+    // rather than drawing nothing as for a run that has none.
+    const unreadState = { ...empty, state: null, degraded: ["run_get: state_failed"] };
+    render(
+      <>
+        <RunDetailHead detail={unreadState} />
+        <RunDetailSections detail={unreadState} namespace="team" status="active" />
+      </>,
+    );
+    expect(screen.getByText("Couldn't read this run's live state.")).toBeInTheDocument();
     expect(screen.getByText("Couldn't read this run's edited and declared paths.")).toBeInTheDocument();
     expect(screen.getByText("No checks reported")).toBeInTheDocument();
     expect(screen.getByText("No questions asked")).toBeInTheDocument();
@@ -367,6 +408,62 @@ describe("RunDetailSections", () => {
     expect(screen.getByText("For you")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Answer in Tasks" })).toBeNull();
     expect(screen.getByRole("button", { name: "Settled by precedent" })).toBeInTheDocument();
+  });
+
+  // Fails when an agent's answer prints the answering token's actor label.
+  it("names the agent that answered by its actor's name", () => {
+    sections({
+      ...full,
+      questions: [
+        question({
+          status: "answered",
+          answer: {
+            choice: "total",
+            label: "Round the total",
+            text: "",
+            note: "",
+            answered_by: "process:sa:factory-a1b2c3",
+            answered_via: "agent_http",
+            answered_at: "2026-09-21T11:45:00Z",
+            decision_key: "decision/q-1",
+            decision_namespace: "team",
+            decision_record_id: "r-1",
+          },
+        }),
+      ],
+    });
+    expect(screen.getByText(/answered by an agent's shell \(Factory bot\)/)).toBeInTheDocument();
+  });
+
+  // Fails when a precedent in a namespace the viewer does not read is linked: the inspector
+  // would open on a namespace that refuses them.
+  it("links a settled question's precedent only in a namespace the viewer reads", () => {
+    const settled = (ns: string) =>
+      question({
+        question_id: `q-${ns}`,
+        status: "settled_by_precedent",
+        answer: {
+          choice: "total",
+          label: `Round the total (${ns})`,
+          text: "",
+          note: "",
+          answered_by: "",
+          answered_via: "",
+          answered_at: "2026-09-21T11:45:00Z",
+          decision_key: "decision/rounding",
+          decision_namespace: ns,
+          decision_record_id: "r-1",
+        },
+      });
+    useStore.setState({
+      myNamespaces: [{ namespace: "shared", role: "viewer", status: "active" } as MyNamespaceEntry],
+    });
+    sections({ ...full, questions: [settled("private"), settled("shared")] });
+    const lines = screen.getAllByRole("listitem").filter((li) => li.textContent?.includes("Round the total ("));
+    const [elsewhere, shared] = lines;
+    expect(elsewhere).toHaveTextContent("Round the total (private)");
+    expect(within(elsewhere).queryByRole("button", { name: "Settled by precedent" })).toBeNull();
+    expect(within(shared).getByRole("button", { name: "Settled by precedent" })).toBeInTheDocument();
   });
 });
 

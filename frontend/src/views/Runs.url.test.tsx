@@ -363,7 +363,8 @@ describe("Runs replays a run of another namespace in that namespace", () => {
     useStore.setState({
       authed: true,
       whoami: { authenticated: true, subject: "ada", org: "dev", roles: [] },
-      myNamespaces: [mine("ns", "writer"), mine("other", "viewer")],
+      // The viewer reads the namespace the precedent was decided in: its link opens there.
+      myNamespaces: [mine("ns", "writer"), mine("other", "viewer"), mine("decisions", "viewer")],
       identity: { ...SCOPE, agent: "loom-ui" },
       deniedNamespace: null,
       view: "runs",

@@ -60,7 +60,8 @@ export interface StateText {
 // How long a run with no live signal yet reads "Starting" before "No live status".
 const STARTING_MS = 60_000;
 
-// The clients whose Loom plugin reports live state: an older plugin is the cause.
+// The clients a Loom plugin runs in: their runs report live state (an older plugin is the
+// cause when one does not) and have their summary filled from the session's briefs.
 const PLUGIN_CLIENTS = new Set(["claude-code", "codex"]);
 
 const WAITING_DETAIL: Record<string, string> = {
@@ -170,10 +171,12 @@ const ANSWERED_VIA: Record<string, string> = {
   http: "answered through the API",
 };
 
-/** Who made a decision, as `answeredViaWords` names an agent: its subject and, when the
- *  decision names its run, that run ("claude-code, run cc-1234"). */
+/** Who made a decision, as `answeredViaWords` names an agent: its actor's name and, when
+ *  the decision names its run, that run ("maya, run cc-1234"). An answer records its maker
+ *  as an actor label (`human:maya`, `process:sa:factory-a1b2c3`); a direct record can name
+ *  a bare agent (`claude-code`). */
 export function decisionMaker(maker: string, runId = ""): string {
-  const name = displaySubject(maker);
+  const name = actorName(maker);
   return runId ? `${name}, run ${runId}` : name;
 }
 
@@ -240,8 +243,11 @@ export function requirementWords(covered: boolean): string {
   return covered ? "covered" : "no passing check";
 }
 
-/** The Summary section of a run with none: an open run writes it as it ends. */
-export function summaryEmpty(status: string): string {
+/** The Summary section of a run with none. A coding plugin's run (`client`, from its live
+ *  state) has it filled from the session's briefs as it goes; any other run holds one only
+ *  when its caller sent one. */
+export function summaryEmpty(status: string, client: string): string {
+  if (!PLUGIN_CLIENTS.has(client)) return "No summary recorded.";
   return status === "active"
     ? "Written when the run ends."
     : "Not recorded: conversation recording is off for this session.";
@@ -285,6 +291,7 @@ export const INTENT_SOURCE_WORDS: Record<string, string> = { edited: "edited", d
 export const NO_DECISIONS = "No decisions recorded under this run";
 export const OPEN_DECISION = "Open";
 export const NO_QUESTIONS = "No questions asked";
+export const UNREAD_STATE = "Couldn't read this run's live state.";
 /** A section whose part run.get could not read, and answered empty. */
 export const UNREAD_PART = {
   checks: "Couldn't read this run's checks, or which requirements they cover.",

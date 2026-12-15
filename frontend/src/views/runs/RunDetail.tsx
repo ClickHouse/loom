@@ -3,7 +3,7 @@
 // and PRs, intents, decisions, questions. A section is drawn only when its field is in the
 // answer: a server a release behind sends none of them, and an empty section would deny
 // what it holds.
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -24,6 +24,7 @@ import type {
 import { CopyButton } from "../../components/CopyButton";
 import { RequirementList, RunStateChip, VisibleToLine } from "../../components/RunBits";
 import { ListTime, Panel, SectionHeading } from "../../components/ui";
+import { canReadNamespace } from "../../lib/namespace";
 import * as words from "../../lib/runWords";
 import { BACK_TO_RUN } from "../../lib/runsWords";
 import { savePick, useStore } from "../../lib/state";
@@ -72,10 +73,15 @@ function AnswerInTasks({ question }: { question: QuestionSummary }) {
 }
 
 /** The head of a run's detail: its state, and whose run it is where. Nothing for a run with
- *  no live state (an MCP session's, a curator's, or a server a release behind). */
+ *  no live state (an MCP session's, a curator's, or a server a release behind); a line that
+ *  says so for one whose live state run.get could not read. */
 export function RunDetailHead({ detail }: { detail: RunGetResponse }) {
   const state = detail.state;
-  if (!state) return null;
+  if (!state) {
+    return unreadParts(detail.degraded).has("state") ? (
+      <p className="mb-3 text-xs text-text-muted">{words.UNREAD_STATE}</p>
+    ) : null;
+  }
   const who = words.whoOf(state.actor, detail.own === true);
   // A run waiting on a question links its oldest, unless every one waits where the viewer
   // cannot read (run.get leaves those out): then the chip stands alone.
@@ -128,7 +134,9 @@ function unreadParts(degraded: readonly string[] = []): ReadonlySet<string> {
   const parts = new Set<string>();
   for (const note of degraded) {
     const part = /^run_get: (\w+)_failed\b/.exec(note)?.[1];
-    if (part) parts.add(part === "state" ? "intents" : part);
+    if (!part) continue;
+    parts.add(part);
+    if (part === "state") parts.add("intents");
   }
   return parts;
 }
@@ -143,12 +151,20 @@ function UnreadSection({ part }: { part: UnreadPart }) {
   );
 }
 
-function SummarySection({ summary, status }: { summary: RunSummaryWire | null; status: RunStatus }) {
+function SummarySection({
+  summary,
+  status,
+  client,
+}: {
+  summary: RunSummaryWire | null;
+  status: RunStatus;
+  client: string;
+}) {
   const done = summary?.done ?? "";
   const dropped = summary?.dropped ?? [];
   return (
     <Section title={words.SECTION.summary}>
-      {!done && dropped.length === 0 && <Empty>{words.summaryEmpty(status)}</Empty>}
+      {!done && dropped.length === 0 && <Empty>{words.summaryEmpty(status, client)}</Empty>}
       {done && <p className="text-sm whitespace-pre-wrap">{done}</p>}
       {dropped.length > 0 && (
         <div className="mt-2">
@@ -203,6 +219,7 @@ function ChecksSection({
   requirements: readonly RequirementCoverage[] | undefined;
 }) {
   const [all, setAll] = useState(false);
+  const listId = useId();
   return (
     <Section title={words.SECTION.checks}>
       {checks.length === 0 ? (
@@ -221,13 +238,13 @@ function ChecksSection({
             htmlType="button"
             iconLeft={all ? "chevron-down" : "chevron-right"}
             aria-expanded={all}
-            aria-controls="run-check-runs"
+            aria-controls={listId}
             onClick={() => setAll((v) => !v)}
           >
             {words.allCheckResults(runs.length)}
           </Button>
           {all && (
-            <ul id="run-check-runs" className="mt-1 space-y-2">
+            <ul id={listId} className="mt-1 space-y-2">
               {runs.map((r) => (
                 <CheckRunRow key={r.check_id} r={r} />
               ))}
@@ -380,7 +397,17 @@ function DecisionsSection({ decisions, namespace }: { decisions: readonly RunDec
   );
 }
 
-function QuestionLine({ q, subject }: { q: QuestionSummary; subject: string }) {
+/** One question the run asked. `readsPrecedent`: whether the viewer reads the namespace a
+ *  settled question's precedent is in, where its link opens. */
+function QuestionLine({
+  q,
+  subject,
+  readsPrecedent,
+}: {
+  q: QuestionSummary;
+  subject: string;
+  readsPrecedent: boolean;
+}) {
   const a = q.answer;
   return (
     <li className="text-sm space-y-0.5">
@@ -407,7 +434,7 @@ function QuestionLine({ q, subject }: { q: QuestionSummary; subject: string }) {
       {a && q.status === "settled_by_precedent" && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span>{a.label}</span>
-          {a.decision_key && (
+          {a.decision_key && readsPrecedent && (
             <Link
               component="button"
               type="button"
@@ -425,8 +452,22 @@ function QuestionLine({ q, subject }: { q: QuestionSummary; subject: string }) {
   );
 }
 
-function QuestionsSection({ questions, onQuestion }: { questions: readonly QuestionSummary[]; onQuestion: boolean }) {
+function QuestionsSection({
+  questions,
+  onQuestion,
+  namespace,
+}: {
+  questions: readonly QuestionSummary[];
+  onQuestion: boolean;
+  namespace: string;
+}) {
   const subject = useStore((s) => s.whoami?.subject ?? "");
+  const claims = useStore((s) => s.whoami?.namespaces);
+  const mine = useStore((s) => s.myNamespaces);
+  // run.get lists a question only from a namespace the viewer reads, but sends a settled
+  // one's precedent namespace whether or not they read it.
+  const reads = (q: QuestionSummary, ns: string) =>
+    ns === namespace || ns === q.inbox_namespace || canReadNamespace(ns, claims ?? [], mine);
   // Waiting on a question, and none listed still waits: every one waits in an inbox the
   // viewer does not read. The section says so rather than "No questions asked".
   const unread = onQuestion && !questions.some(isWaiting);
@@ -437,7 +478,12 @@ function QuestionsSection({ questions, onQuestion }: { questions: readonly Quest
       {questions.length > 0 && (
         <ul className={`space-y-3 ${unread ? "mt-2" : ""}`}>
           {questions.map((q) => (
-            <QuestionLine key={q.question_id} q={q} subject={subject} />
+            <QuestionLine
+              key={q.question_id}
+              q={q}
+              subject={subject}
+              readsPrecedent={!!q.answer && reads(q, q.answer.decision_namespace)}
+            />
           ))}
         </ul>
       )}
@@ -447,7 +493,8 @@ function QuestionsSection({ questions, onQuestion }: { questions: readonly Quest
 
 /** The run's sections, in the order a person reads a run: what it did, how it checked it,
  *  what it produced, what it touched, what it decided and what it asked. A section whose
- *  part run.get could not read says so. `namespace` is the run's, where its decisions open. */
+ *  part run.get could not read says so. `namespace` is the run's, where its decisions open
+ *  and which the viewer reads. */
 export function RunDetailSections({
   detail,
   namespace,
@@ -462,7 +509,9 @@ export function RunDetailSections({
     unread.has(part) ? <UnreadSection part={part} /> : section;
   return (
     <>
-      {detail.summary !== undefined && <SummarySection summary={detail.summary} status={status} />}
+      {detail.summary !== undefined && (
+        <SummarySection summary={detail.summary} status={status} client={detail.state?.client ?? ""} />
+      )}
       {/* The requirements' coverage is read from the checks: unread with them. */}
       {detail.checks !== undefined &&
         orUnread(
@@ -477,7 +526,11 @@ export function RunDetailSections({
       {detail.questions !== undefined &&
         orUnread(
           "questions",
-          <QuestionsSection questions={detail.questions} onQuestion={detail.state?.reason === "question"} />,
+          <QuestionsSection
+            questions={detail.questions}
+            onQuestion={detail.state?.reason === "question"}
+            namespace={namespace}
+          />,
         )}
     </>
   );

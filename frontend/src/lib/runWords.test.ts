@@ -251,22 +251,28 @@ describe("the fixture's sentences", () => {
     expect(UNREAD_QUESTION).toBe(fixture.unread_question);
   });
 
+  // Fails when the maker's actor prefix (`human:`, `process:`) is printed: an answer records
+  // its maker as the answering token's actor label.
   it("fills the maker an agent's answer names, with its run", () => {
-    expect(answeredViaWords("mcp", decisionMaker("claude-code", "cc-1234"))).toBe(
-      "answered by an agent (claude-code, run cc-1234)",
+    expect(answeredViaWords("mcp", decisionMaker("human:maya", "cc-1234"))).toBe(
+      "answered by an agent (maya, run cc-1234)",
     );
-    expect(answeredViaWords("agent_http", decisionMaker("sa:factory-a1b2c3"))).toBe(
+    expect(answeredViaWords("agent_http", decisionMaker("process:sa:factory-a1b2c3"))).toBe(
       "answered by an agent's shell (Factory bot)",
     );
+    expect(decisionMaker("claude-code")).toBe("claude-code");
     expect(answeredViaWords("", "anyone")).toBe("");
     expect(answeredViaWords("carrier_pigeon", "anyone")).toBe("");
   });
 });
 
 describe("the detail's lines", () => {
+  // Fails when a run no plugin fills the summary of is said to have had recording off.
   it("words a summary that is not there yet, a requirement and a linked commit", () => {
-    expect(summaryEmpty("active")).toBe("Written when the run ends.");
-    expect(summaryEmpty("completed")).toBe("Not recorded: conversation recording is off for this session.");
+    expect(summaryEmpty("active", "claude-code")).toBe("Written when the run ends.");
+    expect(summaryEmpty("completed", "codex")).toBe("Not recorded: conversation recording is off for this session.");
+    expect(summaryEmpty("completed", "")).toBe("No summary recorded.");
+    expect(summaryEmpty("active", "my-agent")).toBe("No summary recorded.");
     expect(requirementWords(true)).toBe("covered");
     expect(requirementWords(false)).toBe("no passing check");
     expect(linkedTo(812, "branch")).toBe("PR #812 · by branch");
