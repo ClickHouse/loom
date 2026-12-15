@@ -239,7 +239,7 @@ if [[ -n "$BASE" ]]; then
   # only the delta grows.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt" "$WORK/deleted.txt"; then
     head_files '*.java' '*.scala' >>"$WORK/changed.txt"
-    sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
+    LC_ALL=C sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
   fi
   CHANGE_LIST=$WORK/changed.txt
   # no changed file can yield a document (a docs file): a full rebuild's
@@ -294,7 +294,7 @@ if [[ -n "${MODULES:-}" ]]; then
 else
   mapfile -d '' -t DIRS < <(
     git_paths -C "$TREE" ls-files -z -- '**/pom.xml' 'pom.xml' \
-      | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | sort -zu
+      | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | LC_ALL=C sort -zu
   )
 fi
 # JVM sources and no pom at all (an sbt or Gradle build, or a Maven build whose
@@ -435,7 +435,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   done < <(
     # Only a build's own target/ output is a payload. A tracked fixture
     # under META-INF/semanticdb is repository data, not compiler output.
-    cd "$TREE/$dir" && find . -type d -path '*META-INF/semanticdb' -print0 | sort -z \
+    cd "$TREE/$dir" && find . -type d -path '*META-INF/semanticdb' -print0 | LC_ALL=C sort -z \
       | grep -zE '(^|/)target/' \
       | while IFS= read -r -d '' cand; do
         skip=0
@@ -516,7 +516,7 @@ fi
 if [[ -z "${MODULES:-}" ]]; then
   LC_ALL=C comm -z -23 <(grep -zE '\.(java|scala)$' "$CHANGE_LIST" | LC_ALL=C sort -zu) \
     <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
-  sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
+  LC_ALL=C sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
 fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)

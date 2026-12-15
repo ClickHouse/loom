@@ -1908,3 +1908,35 @@ def test_a_changed_parent_pom_beside_its_child_re_emits_the_child_s_sources(
     assert "deleted app/src/main/scala/S.scala" in calls
     assert "changed app/src/main/java/A.java" in calls
     assert "deleted app/src/main/java/A.java" not in calls
+
+
+# Two private-use characters that en_US.UTF-8 collates equal, so `sort -u` in that
+# locale keeps one name of the two.
+_SAME_IN_EN_US = ("", "")
+
+
+def test_names_a_locale_collates_equal_both_reach_the_converter(tmp_path: Path) -> None:
+    """In en_US.UTF-8 two distinct names can compare equal, and `sort -u` keeps one.
+    A pom change puts every tracked source in the change list and the window deletes
+    two sources: each list keeps both names of a pair, so every source is re-emitted
+    or retired, whatever locale the harness runs in."""
+    locale = {"LC_ALL": "en_US.UTF-8"}
+    pair = "".join(f"{c}\0" for c in _SAME_IN_EN_US).encode()
+    kept = subprocess.run(["sort", "-zu"], input=pair, capture_output=True, env=locale)
+    if kept.stdout.count(b"\0") != 1:
+        pytest.skip("no installed locale here collates the two names equal")
+    work = _payload_work(
+        tmp_path,
+        "collate-work",
+        {f"{stem}{c}.java": "class A {}\n" for stem in ("X", "Y") for c in _SAME_IN_EN_US},
+    )
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "renamed"))
+    for c in _SAME_IN_EN_US:
+        (work / f"Y{c}.java").unlink()
+    head = _commit_all(work, "pom change, two deletions")
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, base, head, **locale)
+    for c in _SAME_IN_EN_US:
+        assert f"changed X{c}.java" in calls
+        assert f"deleted Y{c}.java" in calls
