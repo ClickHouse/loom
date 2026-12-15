@@ -73,7 +73,7 @@ import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRe
 import { IconButton } from "../components/IconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
-import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { canWrite, needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, needsLine } from "../lib/callReason";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
@@ -86,6 +86,7 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
 import { isRepositoryDocument, LockBadge } from "../components/docs/LockBadge";
+import { DraftList } from "./library/DraftList";
 import { setDocumentProtection } from "../api/documentRules";
 import { Modal } from "../components/ui/Modal";
 import {
@@ -187,6 +188,8 @@ const StewardshipDialog = lazy(() =>
 );
 // Loaded when the Checks button opens the namespace's document check.
 const LibraryChecks = lazy(() => import("./LibraryChecks").then((m) => ({ default: m.LibraryChecks })));
+// Loaded when an address names a draft to review (`?draft=`).
+const DraftReview = lazy(() => import("./library/DraftReview").then((m) => ({ default: m.DraftReview })));
 // Loaded when a document's preview opens: the section reads only once it is unfolded.
 const ServedRevisionsSection = lazy(() =>
   import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
@@ -563,6 +566,34 @@ export function Documents() {
     setProtectedOnly(false);
     toast(docsText("ui.review.protected_ignored"), "info");
   };
+  // The Has draft filter: only documents with an agent's draft waiting for review (a writer's
+  // list). A link may set it (`?has_draft=1`); a server a release behind ignores it as it
+  // does Protected. A known viewer of the place shown has no draft listed, so neither the
+  // filter nor its button applies; All documents spans places the person may write.
+  const [draftAsked, setDraftAsked] = useState(() => urlParam("has_draft") === "1");
+  const listsDrafts = shown ? shown.role !== "viewer" : all || canWrite(roleRead.role);
+  const draftOnly = draftAsked && listsDrafts;
+  const draftSent = draftOnly ? { has_open_draft: true } : {};
+  const dropIgnoredDraft = () => {
+    setDraftAsked(false);
+    toast(docsText("ui.review.has_draft_ignored"), "info");
+  };
+  const draftButton = (className: string) =>
+    listsDrafts && (
+      <span className={className}>
+        <IconButton
+          icon="pencil"
+          type={draftOnly ? "secondary" : "ghost"}
+          label={docsText("ui.review.has_draft")}
+          tooltip={docsText("ui.review.has_draft_hint")}
+          aria-pressed={draftOnly}
+          onClick={() => {
+            setDraftAsked((v) => !v);
+            setViewParam("has_draft", null);
+          }}
+        />
+      </span>
+    );
   const protectedButton = (className: string) => (
     <span className={className}>
       <IconButton
@@ -677,6 +708,27 @@ export function Documents() {
   // answer for a namespace the page has left is aborted and dropped.
   const [reloads, setReloads] = useState(0);
   const reload = () => setReloads((n) => n + 1);
+  // The draft reviewed over the open preview (`?draft=`; the server's review link and the
+  // Review queue name it beside `?doc=`). It shows once the preview of its document has
+  // read it, a render after the preview opened, so it stacks over it: two dialogs opened
+  // in one render each hide the other from assistive technology. Closing it leaves the
+  // preview open.
+  const draftId = useUrlParam("draft");
+  const docParam = useUrlParam("doc");
+  const reviewed =
+    draftId && previewEntry && !previewLoading && (docParam === null || docParam === previewEntry.source_uri)
+      ? previewEntry
+      : null;
+  const [, setDraftMoves] = useState(0);
+  const setDraft = (id: string | null) => {
+    setViewParam("draft", id);
+    // The address moved without a navigation: the page reads it again.
+    setDraftMoves((n) => n + 1);
+  };
+  // A preview closed, or a document a link named that did not open, takes its draft with it.
+  useEffect(() => {
+    if (draftId && !docParam && !previewEntry) setViewParam("draft", null);
+  }, [draftId, docParam, previewEntry]);
   const reloadAfterWrite = () => {
     reload();
     invalidateSharedCollections();
@@ -732,7 +784,7 @@ export function Documents() {
   const shownScope = useRef("");
   // The tags, the date range and the filters the rows on screen were read for, and why the
   // last read failed.
-  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}/${protectedOnly}`;
+  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}/${protectedOnly}/${draftOnly}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
@@ -794,6 +846,7 @@ export function Documents() {
         holdsHiddenText: hiddenOnly,
         ...rangeSent,
         ...protectedSent,
+        ...draftSent,
         ...(tags.length ? { tags } : {}),
         ...livingOptions(filter),
       },
@@ -823,6 +876,7 @@ export function Documents() {
             toast(HIDDEN_FILTER_IGNORED, "info");
           }
           if (protectedOnly && r.protectedIgnored) dropIgnoredProtected();
+          if (draftOnly && r.draftIgnored) dropIgnoredDraft();
           setLoadError(null);
           setRows(ignored.length ? [] : r.rows);
           setRowsScope(scope);
@@ -834,7 +888,8 @@ export function Documents() {
           // range comes with the address, so the first read of a place can be inside one:
           // one that returned none says nothing of the library, and its passages are offered.
           if (r.rows?.length || readIsRanged) setListedScope(at);
-          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly && !protectedOnly) setListedScope("");
+          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly && !protectedOnly && !draftOnly)
+            setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
@@ -863,6 +918,7 @@ export function Documents() {
     serverTags,
     readRange,
     protectedOnly,
+    draftOnly,
     serverOrder,
     living,
     hiddenOnly,
@@ -905,6 +961,7 @@ export function Documents() {
     serverTags === "[]" &&
     tagKey === serverTags &&
     !protectedOnly &&
+    !draftOnly &&
     !ranged &&
     readRange === rangeKey &&
     !livingOn &&
@@ -953,6 +1010,7 @@ export function Documents() {
           holdsHiddenText: hiddenOnly,
           ...rangeSent,
           ...protectedSent,
+          ...draftSent,
           ...(readTags.length ? { tags: readTags } : {}),
           ...livingOptions(living),
         },
@@ -1184,6 +1242,24 @@ export function Documents() {
 
   // Bumped by each open and by leaving the place: what an older open reads arrives too late.
   const openSeq = useRef(0);
+  // The previewed document as read for open `opened`: at a record time, the passages of
+  // then; else with the passages its original hid, which a person reads to review them;
+  // null, said, when the read fails.
+  const readPreview = (r: KnowledgeEntry, opened: number) =>
+    getKnowledge(
+      placeOf(r),
+      r.source_uri,
+      then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
+    )
+      .then((d) => {
+        // No block: today's document from a server that did not read the time.
+        if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
+        return d;
+      })
+      .catch((e) => {
+        if (opened === openSeq.current) toastError("Open failed", e, { read: true });
+        return null;
+      });
   const onOpen = async (r: KnowledgeEntry) => {
     linkRead.current?.abort();
     // The open document is the page's URL (`?doc=`): a reload or Back reopens it. One of
@@ -1208,21 +1284,7 @@ export function Documents() {
     const opened = ++openSeq.current;
     try {
       // At a record time the passages of then are read, and never the original file.
-      // A person reads the passages the original hid, to review them.
-      const docPromise = getKnowledge(
-        at,
-        r.source_uri,
-        then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
-      )
-        .then((d) => {
-          // No block: today's document from a server that did not read the time.
-          if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
-          return d;
-        })
-        .catch((e) => {
-          if (opened === openSeq.current) toastError("Open failed", e, { read: true });
-          return null;
-        });
+      const docPromise = readPreview(r, opened);
       const blobPromise =
         r.has_blob && !then ? fetchKnowledgePreview(at, r.source_uri).catch(() => null) : Promise.resolve(null);
       const [d, blob] = await Promise.all([docPromise, blobPromise]);
@@ -1273,6 +1335,17 @@ export function Documents() {
     } finally {
       setChoosingHidden(false);
     }
+  };
+  // The open document read again where it stands, after a decision on one of its drafts:
+  // its text and drafts list follow the decision, and the review over it stays open (no
+  // loading state).
+  const rereadPreview = () => {
+    const r = previewEntry;
+    if (!r) return;
+    const opened = ++openSeq.current;
+    void readPreview(r, opened).then((d) => {
+      if (d && opened === openSeq.current) setPreviewDoc(d);
+    });
   };
   // One revision of the open document, chosen in the panel's list.
   const openRevision = async (revision: number) => {
@@ -2279,6 +2352,7 @@ export function Documents() {
                 room for it; a phone has it under the toolbar. */}
             {datesButton("hidden sm:inline-flex")}
             {protectedButton("hidden sm:inline-flex")}
+            {draftButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -2448,6 +2522,7 @@ export function Documents() {
         {sortSelect("w-32 shrink sm:w-40")}
         {datesButton("inline-flex shrink-0")}
         {protectedButton("inline-flex shrink-0")}
+        {draftButton("inline-flex shrink-0")}
       </div>
       {phone && hiddenFilter && <div className="-mt-1 mb-3">{hiddenFilter}</div>}
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
@@ -2544,6 +2619,14 @@ export function Documents() {
             sourceLink: replacing.entry.source_link,
             sourceModifiedAt: replacing.entry.source_modified_at,
             text: replacing.text,
+            openDrafts: replacing.entry.open_drafts ?? undefined,
+          }}
+          onReviewDraft={(id) => {
+            // The review opens over the document's preview, as from its drafts list.
+            const entry = replacing.entry;
+            setReplacing(null);
+            void onOpen(entry);
+            setDraft(id);
           }}
           onReload={(live) => reloadDocument(replacing.entry, live)}
         />
@@ -3024,6 +3107,7 @@ export function Documents() {
               onChoose={(visible) => void chooseHidden(visible)}
             />
           )}
+          {previewDoc?.drafts && <DraftList drafts={previewDoc.drafts} onOpen={setDraft} />}
           <button
             type="button"
             aria-expanded={showText}
@@ -3049,6 +3133,8 @@ export function Documents() {
               onUpload={() => replaceFromPreview(previewEntry)}
               onReplace={() => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
               onOpenSource={openPassage}
+              openDrafts={previewEntry.open_drafts ?? undefined}
+              onReviewDraft={setDraft}
               onConfirmed={reopenPreview}
               onReload={reopenPreview}
             />
@@ -3148,6 +3234,33 @@ export function Documents() {
             shown={pastDoc && !then ? (pastDoc.revision ?? null) : null}
             onChoose={(revision) => void openRevision(revision)}
           />
+        )}
+      </Modal>
+      {/* After the preview, so the review draws over it. */}
+      <Modal
+        open={!!reviewed}
+        onOpenChange={(v) => {
+          if (!v) setDraft(null);
+        }}
+        title={docsText("ui.review.title", { uri: reviewed?.source_uri ?? "" })}
+        className="max-w-[1100px] w-full"
+        initialFocus="dialog"
+      >
+        {reviewed && draftId && (
+          <Suspense fallback={<Loading label={docsText("ui.review.draft_loading")} className="h-24" />}>
+            <DraftReview
+              org={identity.org}
+              namespace={previewNs}
+              sourceUri={reviewed.source_uri}
+              draftId={draftId}
+              // A decision changes the document's drafts, a publish its text and its row's
+              // badge: the list and the preview under the review are read again.
+              onDecided={() => {
+                reload();
+                rereadPreview();
+              }}
+            />
+          </Suspense>
         )}
       </Modal>
       {tablesFor && (
@@ -3442,6 +3555,12 @@ const DocRow = memo(function DocRow({
               </span>
             )}
             {r.protected && <LockBadge compact protection={r} />}
+            {(r.open_drafts?.length ?? 0) > 0 && (
+              <span className="inline-flex shrink-0">
+                <Badge text={docsText("ui.review.draft_waiting")} state="warning" size="sm" aria-hidden="true" />
+                <span className="sr-only">{docsText("ui.review.draft_waiting_sr")}</span>
+              </span>
+            )}
           </span>
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">

@@ -5761,7 +5761,20 @@ full stop covers it.
      writes edges. A rollback leaves the table, which N-1 ignores
      ([decision lineage](decision-lineage.md)).
 
-297. **A recheck time on a memory** (migration `246_memory_recheck.sql`: `recheck_at` and
+297. **Draft review** (no migration): nothing is gated and nothing stored changes. N's
+     `knowledge.list` rows and `namespace.worklist` `stale_section` entries carry
+     `open_drafts`, its `knowledge.get` `draft` carries `review` for a writer who names
+     it, its `stewardship.list` document items carry `open_drafts`, and its
+     `knowledge.inspect` revisions `change_note` and `published_by`; N-1 serves none of
+     them, and the dashboard and `loom docs` read an absent field as not served. N-1's
+     `namespace.worklist` names `count_only` in `ignored_args` and answers the whole
+     worklist, with `document_draft` in `unknown_kinds`, so the Review queue's badge
+     counts no document draft from it. A reminder N-1 posts has no
+     `document_drafts_pending` and `document_drafts_oldest_days` keys and is not posted
+     for a waiting draft alone; the week's create key is the same, so the fleet posts one
+     reminder a week either way. A rollback leaves nothing behind.
+
+298. **A recheck time on a memory** (migration `246_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5837,7 +5850,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 297);
+  recheck columns (rule 298);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

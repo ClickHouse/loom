@@ -147,6 +147,7 @@ READS: dict[str, frozenset[str]] = {
             "extraction_by_format",
             "extraction_health",
             "format_unavailable_sources",
+            "head_notes",
             "hidden_text_by_reason",
             "hidden_text_health",
             "ingestion_health",
@@ -296,6 +297,12 @@ APPLIES = frozenset(
 # Readers that do not: name -> reason, and for `inner` the listed functions every chain
 # of calls that reaches it ends at (`chain_ends`).
 EXEMPT: dict[str, str | tuple[str, ...]] = {
+    # the revisions of documents `listed` and `one` served, which applied the bound
+    "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops.rechunk_namespace": "offline",

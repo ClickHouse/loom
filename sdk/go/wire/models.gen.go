@@ -6020,11 +6020,13 @@ type DocumentPassage struct {
 
 // DocumentRevision is a model used by Loom operations.
 type DocumentRevision struct {
-	DocVersion int64            `json:"doc_version"`
-	Revision   int64            `json:"revision"`
-	RecordedAt string           `json:"recorded_at"`
-	RetiredAt  Optional[string] `json:"retired_at,omitempty"`
-	Passages   int64            `json:"passages"`
+	DocVersion  int64            `json:"doc_version"`
+	Revision    int64            `json:"revision"`
+	RecordedAt  string           `json:"recorded_at"`
+	RetiredAt   Optional[string] `json:"retired_at,omitempty"`
+	Passages    int64            `json:"passages"`
+	ChangeNote  *string          `json:"change_note,omitempty"`
+	PublishedBy *string          `json:"published_by,omitempty"`
 }
 
 // DocumentRulesOut is a model used by Loom operations.
@@ -6058,26 +6060,39 @@ type DocumentTotals struct {
 
 // DraftOut is a model used by Loom operations.
 type DraftOut struct {
-	DraftID           string           `json:"draft_id"`
-	Namespace         string           `json:"namespace"`
-	SourceURI         string           `json:"source_uri"`
-	Title             string           `json:"title"`
-	Author            string           `json:"author"`
-	AuthorKind        string           `json:"author_kind"`
-	SessionID         string           `json:"session_id"`
-	BaseRevision      int64            `json:"base_revision"`
-	ContentSHA256     string           `json:"content_sha256"`
-	ChangeNote        *string          `json:"change_note,omitempty"`
-	State             string           `json:"state"`
-	Note              *string          `json:"note,omitempty"`
-	DecidedBy         *string          `json:"decided_by,omitempty"`
-	DecidedChannel    *string          `json:"decided_channel,omitempty"`
-	DecidedAt         Optional[string] `json:"decided_at,omitempty"`
-	PublishedRevision *int64           `json:"published_revision,omitempty"`
-	Bytes             *int64           `json:"bytes,omitempty"`
-	CreatedAt         string           `json:"created_at"`
-	UpdatedAt         string           `json:"updated_at"`
-	Content           Optional[string] `json:"content,omitempty"`
+	DraftID           string                   `json:"draft_id"`
+	Namespace         string                   `json:"namespace"`
+	SourceURI         string                   `json:"source_uri"`
+	Title             string                   `json:"title"`
+	Author            string                   `json:"author"`
+	AuthorKind        string                   `json:"author_kind"`
+	SessionID         string                   `json:"session_id"`
+	BaseRevision      int64                    `json:"base_revision"`
+	ContentSHA256     string                   `json:"content_sha256"`
+	ChangeNote        *string                  `json:"change_note,omitempty"`
+	State             string                   `json:"state"`
+	Note              *string                  `json:"note,omitempty"`
+	DecidedBy         *string                  `json:"decided_by,omitempty"`
+	DecidedChannel    *string                  `json:"decided_channel,omitempty"`
+	DecidedAt         Optional[string]         `json:"decided_at,omitempty"`
+	PublishedRevision *int64                   `json:"published_revision,omitempty"`
+	Bytes             *int64                   `json:"bytes,omitempty"`
+	CreatedAt         string                   `json:"created_at"`
+	UpdatedAt         string                   `json:"updated_at"`
+	Content           Optional[string]         `json:"content,omitempty"`
+	Review            Optional[DraftReviewOut] `json:"review,omitempty"`
+}
+
+// DraftReviewOut is a model used by Loom operations.
+type DraftReviewOut struct {
+	ClearsMarks         *[]MarkRef       `json:"clears_marks,omitempty"`
+	AfterDraftMarks     *[]MarkRef       `json:"after_draft_marks,omitempty"`
+	Outdates            *[]OpenDraftOut  `json:"outdates,omitempty"`
+	SyncedFrom          *string          `json:"synced_from,omitempty"`
+	LiveRevision        *int64           `json:"live_revision,omitempty"`
+	PublishedAuthor     *string          `json:"published_author,omitempty"`
+	PublishedAuthorKind *string          `json:"published_author_kind,omitempty"`
+	PublishedAt         Optional[string] `json:"published_at,omitempty"`
 }
 
 // EntityDecideInput is the request to entity.decide.
@@ -8730,6 +8745,7 @@ type KnowledgeListEntry struct {
 	TracksCodeIn         *[]string                   `json:"tracks_code_in,omitempty"`
 	Steward              Optional[string]            `json:"steward,omitempty"`
 	Responsible          Optional[string]            `json:"responsible,omitempty"`
+	OpenDrafts           Optional[[]OpenDraftOut]    `json:"open_drafts,omitempty"`
 	HiddenChecked        Optional[bool]              `json:"hidden_checked,omitempty"`
 	HoldsHiddenText      *bool                       `json:"holds_hidden_text,omitempty"`
 	HiddenNewSinceReview *bool                       `json:"hidden_new_since_review,omitempty"`
@@ -15161,6 +15177,7 @@ type NamespaceWorklistInput struct {
 	Limit       *int64             `json:"limit,omitempty"`
 	Kinds       Optional[[]string] `json:"kinds,omitempty"`
 	UpstreamKey Optional[string]   `json:"upstream_key,omitempty"`
+	CountOnly   *bool              `json:"count_only,omitempty"`
 }
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
@@ -15286,6 +15303,18 @@ type OpCapability struct {
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
+}
+
+// OpenDraftOut is a model used by Loom operations.
+type OpenDraftOut struct {
+	DraftID      string    `json:"draft_id"`
+	Author       string    `json:"author"`
+	AuthorKind   string    `json:"author_kind"`
+	AgeS         int64     `json:"age_s"`
+	ClearsMarks  *[]string `json:"clears_marks,omitempty"`
+	ChangeNote   *string   `json:"change_note,omitempty"`
+	BaseRevision *int64    `json:"base_revision,omitempty"`
+	BytesDelta   *int64    `json:"bytes_delta,omitempty"`
 }
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
@@ -19048,6 +19077,7 @@ type StewardshipItem struct {
 	LastReview           Optional[StewardshipReview] `json:"last_review,omitempty"`
 	RewrittenSinceReview *bool                       `json:"rewritten_since_review,omitempty"`
 	OpenMarks            Optional[int64]             `json:"open_marks,omitempty"`
+	OpenDrafts           Optional[int64]             `json:"open_drafts,omitempty"`
 }
 
 // StewardshipListInput is the request to stewardship.list.
@@ -21285,6 +21315,7 @@ type WorklistEntry struct {
 	Upstream                  Optional[UpstreamChange] `json:"upstream,omitempty"`
 	UpstreamChangedRows       Optional[int64]          `json:"upstream_changed_rows,omitempty"`
 	UpstreamDependentsFlagged Optional[int64]          `json:"upstream_dependents_flagged,omitempty"`
+	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 
 // WorklistItem is a model used by Loom operations.

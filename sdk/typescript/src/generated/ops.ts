@@ -6377,6 +6377,29 @@ export interface DraftOut {
   created_at: string; // date-time
   updated_at: string; // date-time
   content?: string | null;
+  review?: DraftReviewOut | null;
+}
+
+export interface DraftReviewOut {
+  clears_marks?: MarkRef[];
+  after_draft_marks?: MarkRef[];
+  outdates?: OpenDraftOut[];
+  synced_from?: string;
+  live_revision?: number;
+  published_author?: string;
+  published_author_kind?: "person" | "agent" | "worker" | "";
+  published_at?: string | null;
+}
+
+export interface OpenDraftOut {
+  draft_id: string;
+  author: string;
+  author_kind: "person" | "agent";
+  age_s: number;
+  clears_marks?: string[];
+  change_note?: string;
+  base_revision?: number;
+  bytes_delta?: number;
 }
 
 export interface KnowledgeDraftDecideOutput {
@@ -6796,6 +6819,8 @@ export interface DocumentRevision {
   recorded_at: string; // date-time
   retired_at?: string | null;
   passages: number;
+  change_note?: string;
+  published_by?: string;
 }
 
 export interface DerivedIntoOut {
@@ -7276,6 +7301,7 @@ export interface KnowledgeListEntry {
   tracks_code_in?: string[];
   steward?: string | null;
   responsible?: string | null;
+  open_drafts?: OpenDraftOut[] | null;
   hidden_checked?: boolean | null;
   holds_hidden_text?: boolean;
   hidden_new_since_review?: boolean;
@@ -14873,6 +14899,7 @@ export interface NamespaceWorklistInput {
   limit?: number;
   kinds?: string[] | null;
   upstream_key?: string | null;
+  count_only?: boolean;
 }
 
 export interface WorklistKind {
@@ -14934,6 +14961,7 @@ export interface WorklistEntry {
   upstream?: UpstreamChange | null;
   upstream_changed_rows?: number | null;
   upstream_dependents_flagged?: number | null;
+  open_drafts?: OpenDraftOut[] | null;
 }
 
 export interface WorklistNotListed {
@@ -17298,6 +17326,7 @@ export interface StewardshipItem {
   last_review?: StewardshipReview | null;
   rewritten_since_review?: boolean;
   open_marks?: number | null;
+  open_drafts?: number | null;
 }
 
 export interface StewardshipReview {

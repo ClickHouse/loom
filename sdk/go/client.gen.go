@@ -1424,6 +1424,9 @@ type DocumentTotals = wire.DocumentTotals
 // DraftOut is a model used by Loom operations.
 type DraftOut = wire.DraftOut
 
+// DraftReviewOut is a model used by Loom operations.
+type DraftReviewOut = wire.DraftReviewOut
+
 // EntityDecideInput is the request to entity.decide.
 type EntityDecideInput = wire.EntityDecideInput
 
@@ -3661,6 +3664,9 @@ type OntologyEntry = wire.OntologyEntry
 
 // OpCapability is a model used by Loom operations.
 type OpCapability = wire.OpCapability
+
+// OpenDraftOut is a model used by Loom operations.
+type OpenDraftOut = wire.OpenDraftOut
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
 type OpsCapabilitiesInput = wire.OpsCapabilitiesInput

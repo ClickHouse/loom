@@ -837,7 +837,10 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   server fills the template. **Fix in …** opens where the text is owned: the repository
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
-  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). Each
+  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). When an
+  open draft clears the section, **Review the draft** comes first and opens its
+  [review](#reviewing-drafts), and the **Replace…** dialog of a document with open drafts
+  says the new revision outdates them, with **Review the draft**. Each
   missing anchor offers **Update or remove the anchor** with its declaration. A page built
   from other documents has one callout for the document level, with the server's note on
   its sources and **View source**, which opens its first changed source the caller reads.
@@ -895,7 +898,8 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 - **Assistant worklist.** A `stale_section` entry is listed as **Possibly stale
   sections** and opens its document in the Library at the section's callout.
 - **Stewardship.** On the Review queue's Stewardship tab, a document's row shows **Open
-  marks: n** when its `open_marks` is above 0.
+  marks: n** when its `open_marks` is above 0, and **n drafts waiting** when its
+  `open_drafts` is.
 - **Knowledge sources.** A source registered with the shared credential takes **Repository
   its documents describe**, chosen from the repositories the person reads and sent as
   `repo`, so the names its documents write as code become anchors there. A server that
@@ -1358,10 +1362,92 @@ days, open first. A viewer gets `draft: null` and `drafts: null`, as for an unkn
 When the drafts cannot be read, the document is still served, the three fields are null
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
-no drafts either, and `knowledge.list` lists none of its drafts. `knowledge.list`
-`has_open_draft: true` keeps the documents with an open draft in the namespaces you
-write, and `my_drafts: true` those you hold a draft of; either answers the drafts in
-`drafts`, and neither combines with `delimiter`.
+no drafts either: `knowledge.list`, the worklist, the weekly reminder and
+`namespace.list_mine`'s review counts list or count none of its drafts.
+`knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
+namespaces you write, and `my_drafts: true` those you hold a draft of; either answers
+the drafts in `drafts`, and neither combines with `delimiter`.
+
+### Reviewing drafts
+
+A draft waits where a person who can publish it looks:
+
+- **The Library.** A row with an open draft shows **Draft waiting**, and **Has draft**
+  lists only those rows. A document's preview lists its drafts of the last 30 days,
+  outdated and decided ones included, and **Review** opens one. The link in an agent's
+  answer (`/library?...&doc=<uri>&draft=<id>`) opens the same review.
+- **The Review queue.** The **Document drafts** tab lists the namespace's open drafts by
+  document, each with its author, change note, age and size change, and links to its
+  review. Its count joins the queue's badge for writers. **Document drafts in collections
+  (n)** lists the collections, and the other namespaces you publish in, where drafts wait,
+  whatever namespace is open.
+- **The worklist and the reminder.** `namespace.worklist` lists the kind `document_draft`
+  (writers only, settled by `knowledge.draft_decide`; an entry holds no text), and the
+  namespace's weekly reminder counts `document_drafts_pending` with the oldest one's age.
+- **Stale rows and stewardship.** To a writer of the namespace, a `knowledge.list` row
+  carries `open_drafts`: each open draft's author, age, change note, base revision, size
+  change and `clears_marks`, the sections publishing it clears. A mark an open draft
+  clears carries the line `a draft waiting for review already changes this section:
+leave it`. A `namespace.worklist` `stale_section` entry carries the same
+  `open_drafts`, and a `stewardship.list` document item counts them in `open_drafts`.
+  Viewers get null.
+
+The review shows the author's change note first, then the draft beside the published
+revision, rendered (an image is shown as its address, never fetched), or as source with
+their diff; each side's author with its kind, the revision the draft builds on and its
+age; and what publishing does, from `knowledge.get` with `draft_id`, whose `draft.review`
+a writer of the namespace reads:
+
+| `draft.review` field                                                         | Shown as                                                                                  |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                  |
+| `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish |
+| `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`                                     |
+| `synced_from`                                                                | the source whose next sync overwrites a published edit: fix it upstream                   |
+| `live_revision`, `published_author`, `published_author_kind`, `published_at` | the published side's revision and who published it                                        |
+
+Every character that displays as nothing (zero-width, bidirectional and tag characters,
+variation selectors and fillers) in the draft, its diff and its change note is shown as
+`⟨U+XXXX⟩`, and a draft that adds any says how many above **Publish**. **Publish** takes
+an optional note and **Reject** a required one; an outdated draft offers only **Reject**,
+and a decided one shows its decision. A publish a required regression suite holds names
+the suite and leaves the draft open.
+
+`knowledge.inspect` serves each listed revision's `change_note` and `published_by`, for
+the live revision and for those published from drafts in the last 30 days.
+
+### Reviewing drafts from a terminal
+
+```bash
+loom docs drafts                                  # the namespace's open drafts, numbered
+loom docs diff --row 1                            # the change note, what publishing does, the diff
+loom docs diff 3f2a9c1e --uri knowledge:docs/doc://billing.md
+loom docs publish --row 1 --note "checked the new limit"
+loom docs reject --row 2 --note "the limit is 5, not 50"
+loom docs protect --prefix rfc/
+loom docs review-policy agent_drafts --apply
+```
+
+`drafts` lists the open drafts of `--namespace`'s documents (`--mine`: your own, open
+and decided), then those outdated or decided in the last 30 days, and saves the listing
+for `--row`. `diff` prints the same lines as the Library's review and a unified diff of
+the published revision and the draft, with the same escapes and count. A draft id, whole
+or its first characters, finds its document through `--uri`, which matches it against the
+document's drafts of the last 30 days, else through the saved drafts or `loom docs stale`
+listing: `stale` prints `draft waiting (<author>, <age>): loom docs diff <id> --uri
+knowledge:<namespace>/<uri>`, then the `--org`, `--server` and `--profile` the run was
+given, under a marked section whose document holds an open draft.
+`publish`, `reject`, `protect`, `unprotect` and `review-policy --apply` are a person's
+acts: each needs a terminal and asks before it sends anything; under `--json` it prints
+the answer of what it sent, and every other line on standard error. A decision, a
+document's protection and a collection's rules record the client `cli`; a namespace's
+rules go through `namespace.register`, which takes no client and records `http`.
+`publish` approves the `content_sha256` of the draft text it printed. `protect` and
+`review-policy` print what review does not stop and name the child collections that lack
+the rule; on a prefix or a policy they refuse a namespace or collection that is not
+registered. The commands exit 0 when done, also when `drafts` lists none, 1 when the
+person answered no, and 2 without a terminal, on a refusal, or against a server that does
+not apply a field they send.
 
 ### The change note
 

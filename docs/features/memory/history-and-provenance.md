@@ -788,7 +788,11 @@ have a state and nobody responsible: no steward that can act and no fallback ste
 that can. A document's item carries `open_marks`, the open marks on its sections
 ([stale documents](../living-documents.md#the-stale-list)): null for a memory and when
 the count could not be read, which the answer's `degraded` names as
-`open_marks_unread`. A namespace that named a reminder inbox gets a
+`open_marks_unread`. To a writer of the namespace it also carries `open_drafts`, the
+agents' drafts of the document that wait for review
+([reviewing drafts](../living-documents.md#reviewing-drafts)): null for a memory, to a
+viewer, and when the count could not be read (`open_drafts_unread`). A namespace that
+named a reminder inbox gets a
 [weekly reminder task](../../architecture/stewardship.md#reminders) while an item
 waits; it also counts the namespace's document sections to recheck.
 

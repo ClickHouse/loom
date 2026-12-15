@@ -1517,6 +1517,11 @@ The notice is the first of these that is due:
   this session's code lookups and the paths and line ranges of the local reads and
   searches its code hook checks, never file contents. The maintainers of _repo_ can see
   them.", then what `LOOM_SHUNT_REPORT=off` and `LOOM_CODE_SHUNT=off` each stop.
+- **A token that writes as a person where review holds agents.** Once per namespace on
+  this machine, where `namespace.get` answers `document_rules_note`: "Loom: This
+  session's Loom token writes as a person (_subject_): document protection and Agent
+  drafts in _namespace_ do not hold its writes. Use a coding-agent token (Settings ›
+  Tokens) so they apply." ([what protection does not stop](../living-documents.md#what-protection-does-not-stop))
 - **A token that writes as itself.** A Standard dashboard token, or a token from
   `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
   the sessions it wrote there while recording is off. Once on this machine you see:

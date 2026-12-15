@@ -4,8 +4,9 @@ names an id, a kind, a state and a time and no word of the report, and a documen
 address is named only for a document of the namespace itself that it still holds. Its
 lister of the regression suites whose draft cases wait: one entry a suite, with the
 suite's name, how many drafts it holds and when the oldest was filed, from one read
-made under sequential reads. The statements run against ClickHouse in
-tests/integration/test_namespace_worklist.py."""
+made under sequential reads. Its listers of stale sections and of the agents' document
+drafts leave a withheld copy out of both the count and the page. The statements run
+against ClickHouse in tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from server.knowledge.app import copy_freshness, suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.drafts import OpenCounts, OpenRow
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
@@ -308,12 +310,8 @@ class _Marks:
         return (await self._kept(org, namespace, exclude))[:limit]
 
     async def _kept(self, org: str, namespace: str, exclude: Term) -> list[dict[str, Any]]:
-        """The rows a statement keeps; fails unless `exclude` is the term of the
-        namespace's withheld copies."""
-        held = await copy_freshness.withheld(org, [namespace])
-        sent: dict[str, Any] = {}
-        want: dict[str, Any] = {}
-        assert (exclude(sent), sent) == (held.sql(want), want)
+        """The rows a statement keeps."""
+        held = await _withheld_by(org, namespace, exclude)
         return [r for r in self.rows if not held.hides(namespace, r["source_uri"])]
 
     async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
@@ -324,6 +322,15 @@ class _Marks:
             for k in keys
             if k[1] == "doc://indexed.md"
         }
+
+
+async def _withheld_by(org: str, namespace: str, exclude: Term) -> copy_freshness.Withheld:
+    """The namespace's withheld copies; fails unless `exclude` is their term."""
+    held = await copy_freshness.withheld(org, [namespace])
+    sent: dict[str, Any] = {}
+    want: dict[str, Any] = {}
+    assert (exclude(sent), sent) == (held.sql(want), want)
+    return held
 
 
 def _open(uri: str, key: str, path: tuple[str, ...], n: int) -> dict[str, Any]:
@@ -419,6 +426,84 @@ def test_stale_section_count_caps(monkeypatch: pytest.MonkeyPatch) -> None:
         knowledge_worklist.stale_sections("o", "n", 0, Caller("viewer", "bob"))
     )
     assert (total, capped, entries, reads.counted) == (cap, True, [], [cap + 1])
+
+
+# ---- Document drafts ----
+
+
+class _Drafts:
+    """The namespace's effective-open drafts, oldest first. The count and the page answer
+    as their statements do: without the drafts at the copies their `exclude` term leaves
+    out, before the limit."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[OpenRow]) -> None:
+        self.rows = rows
+        monkeypatch.setattr(knowledge_worklist.document_drafts, "open_counts", self.open_counts)
+        monkeypatch.setattr(knowledge_worklist.document_drafts, "open_rows", self.open_rows)
+
+    async def open_counts(
+        self, org: str, namespaces: list[str], *, exclude: Term
+    ) -> dict[str, OpenCounts]:
+        kept = await self._kept(org, namespaces, exclude)
+        return {"n": OpenCounts(len(kept), 0, kept[0].created_at)} if kept else {}
+
+    async def open_rows(
+        self, org: str, namespaces: list[str], *, limit: int, exclude: Term
+    ) -> list[OpenRow]:
+        return (await self._kept(org, namespaces, exclude))[:limit]
+
+    async def _kept(self, org: str, namespaces: list[str], exclude: Term) -> list[OpenRow]:
+        assert namespaces == ["n"]
+        held = await _withheld_by(org, "n", exclude)
+        return [r for r in self.rows if not held.hides(r.namespace, r.source_uri)]
+
+
+def _draft(uri: str, n: int) -> OpenRow:
+    return OpenRow(
+        namespace="n",
+        source_uri=uri,
+        draft_id=f"00000000-0000-4000-8000-00000000000{n}",
+        actor="process:ci-bot",
+        session_id="s-1",
+        base_revision=2,
+        change_note="",
+        created_at=FILED + timedelta(hours=n),
+        bytes=10,
+        live_bytes=8,
+        clears=(),
+        keeps_open=(),
+    )
+
+
+def test_drafts_at_a_withheld_copy_are_neither_counted_nor_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a draft at a copy of an assigned source nobody verified within the
+    bound is counted, by the kind or by the reminder and the review counts, or fills the
+    page so the drafts a writer can open are not listed: no read serves such a draft,
+    and its entry's review link would answer that the draft is gone."""
+    held = [withhold("o", "n", f"doc-{n}") for n in range(2)]
+    _Drafts(
+        monkeypatch,
+        [_draft(uri, n) for n, uri in enumerate(held)]
+        + [_draft("guides/a.md", 2), _draft("guides/b.md", 3)],
+    )
+    writer = Caller("writer", "bob")
+    total, capped, entries = asyncio.run(
+        knowledge_worklist.document_drafts_waiting("o", "n", 2, writer)
+    )
+    assert (total, capped) == (2, False)
+    assert [(e.target_key, e.ref) for e in entries] == [
+        ("guides/a.md", "00000000-0000-4000-8000-000000000002"),
+        ("guides/b.md", "00000000-0000-4000-8000-000000000003"),
+    ]
+    assert asyncio.run(knowledge_worklist.document_drafts_waiting("o", "n", 0, writer)) == (
+        2,
+        False,
+        [],
+    )
+    counted = asyncio.run(knowledge_worklist.drafts.waiting_counts("o", ["n"]))
+    assert counted == {"n": (2, FILED + timedelta(hours=2))}
 
 
 # ---- Suite drafts ----

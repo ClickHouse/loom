@@ -292,6 +292,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             ("report", "role"),
             ("curator_draft", "role"),
             ("skill_draft", "role"),
+            ("document_draft", "role"),
             ("suite_draft", "role"),
             ("correction", "role"),
         ]
