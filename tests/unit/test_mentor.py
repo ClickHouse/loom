@@ -957,9 +957,24 @@ def test_top_hint_line_reads_only_the_cache() -> None:
 
 
 def _call(
-    op: str, args: dict[str, Any], result: Any, *, session: str = "s1"
+    op: str,
+    args: dict[str, Any],
+    result: Any,
+    *,
+    session: str = "s1",
+    org: str = "o",
+    namespace: str = "ns",
 ) -> tuple[str, str] | None:
-    return m.call_hint(op, args, result, session_key=session, org="o", namespace="ns", agent="a")
+    return m.call_hint(
+        op, args, result, session_key=session, org=org, namespace=namespace, agent="a"
+    )
+
+
+# A session's state is held in the org and namespace of the call: a case marked with this
+# runs against another org and against another namespace of the same org, on one session key.
+_elsewhere = pytest.mark.parametrize(
+    "other", [{"org": "o2"}, {"namespace": "ns2"}], ids=["another_org", "another_namespace"]
+)
 
 
 def test_the_dashboard_and_the_assistant_get_no_call_hint() -> None:
@@ -1003,6 +1018,58 @@ def test_set_rules_duplicate_large_value_and_churn() -> None:
         "memory.set", {"memory_key": "hot", "value": "5"}, {"memory_id": "1"}, session="s9"
     )
     assert churn is not None and churn[0] == "set_churn" and "working_memory" in churn[1]
+
+
+@_elsewhere
+def test_set_churn_counts_a_keys_sets_in_one_org_namespace_and_session(
+    other: dict[str, str],
+) -> None:
+    hot = {"memory_key": "hot", "value": "v"}
+    stored = {"memory_id": "1"}
+    for _ in range(4):
+        assert _call("memory.set", hot, stored) is None
+    assert _call("memory.set", hot, stored, **other) is None
+    churn = _call("memory.set", hot, stored)
+    assert churn is not None and churn[0] == "set_churn" and "5 times" in churn[1]
+
+
+@_elsewhere
+def test_a_code_is_said_once_a_session_in_each_org_and_namespace(other: dict[str, str]) -> None:
+    miss = {"found": False}
+    here = _call("memory.get", {"memory_key": "k"}, miss)
+    assert here is not None and here[0] == "get_miss"
+    there = _call("memory.get", {"memory_key": "k"}, miss, **other)
+    assert there is not None and there[0] == "get_miss"
+    assert _call("memory.get", {"memory_key": "k2"}, miss) is None
+    assert _call("memory.get", {"memory_key": "k2"}, miss, **other) is None
+
+
+@_elsewhere
+def test_the_session_cap_counts_the_hints_of_one_org_and_namespace(
+    monkeypatch: pytest.MonkeyPatch, other: dict[str, str]
+) -> None:
+    monkeypatch.setattr(settings, "mentor_max_hints_per_session", 1, raising=False)
+    here = _call("memory.get", {"memory_key": "k"}, {"found": False})
+    assert here is not None and here[0] == "get_miss"
+    dup = {"memory_key": "k", "value": "v"}
+    assert _call("memory.set", dup, {"duplicate_of": "k0"}) is None
+    there = _call("memory.set", dup, {"duplicate_of": "k0"}, **other)
+    assert there is not None and there[0] == "set_duplicate"
+
+
+def test_a_caller_with_no_session_is_counted_under_its_org_namespace_and_agent() -> None:
+    """The three names are held apart, so a `/` inside one of them joins no two callers."""
+    for org, namespace, agent in (("a/b", "c", "d"), ("a", "b", "c/d")):
+        hint = m.call_hint(
+            "memory.get",
+            {"memory_key": "k"},
+            {"found": False},
+            session_key="",
+            org=org,
+            namespace=namespace,
+            agent=agent,
+        )
+        assert hint is not None and hint[0] == "get_miss"
 
 
 def test_run_over_budget_fires_only_when_run_get_names_a_budget() -> None:
@@ -1185,6 +1252,68 @@ def test_http_helper_rides_the_hint_as_headers() -> None:
     assert "search.query" in resp.headers["X-Loom-Hint"]
     assert ledger.current_hint_code() == "get_miss"
     ledger.set_hint_context("")
+
+
+def _mcp_code(body: dict[str, Any], mcp_session_id: str) -> str | None:
+    """The hint code an MCP `memory.get` miss with this body is told, or None."""
+    hint = mcp_outcome._mentor_hint(
+        "memory.get", body, {"found": False}, mcp_session_id, mcp_tools.mentor_namer(None)
+    )
+    return hint[0] if hint else None
+
+
+def _http_code(body: dict[str, Any]) -> str | None:
+    """The hint code an HTTP `memory.get` miss with this body is told, or None."""
+    from fastapi import Response
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http
+
+    resp = Response()
+    http._mentor_headers(OPERATIONS_BY_NAME["memory.get"], body, {"found": False}, resp)
+    return resp.headers.get("X-Loom-Hint-Code")
+
+
+_HERE = {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k"}
+_THERE = {"org": "o2", "namespace": "ns2", "agent": "a", "memory_key": "k"}
+
+
+def test_mcp_helper_holds_a_sessions_hints_in_the_org_and_namespace_of_the_call() -> None:
+    try:
+        assert _mcp_code(_HERE, "mcp-session-1") == "get_miss"
+        assert _mcp_code(_THERE, "mcp-session-1") == "get_miss"
+        assert _mcp_code(_HERE, "mcp-session-1") is None
+        assert _mcp_code(_THERE, "mcp-session-1") is None
+    finally:
+        ledger.set_hint_context("")
+
+
+def test_http_helper_holds_a_sessions_hints_in_the_org_and_namespace_of_the_call() -> None:
+    try:
+        assert _http_code({**_HERE, "session_id": "h1"}) == "get_miss"
+        assert _http_code({**_THERE, "session_id": "h1"}) == "get_miss"
+        assert _http_code({**_HERE, "session_id": "h1"}) is None
+        assert _http_code({**_THERE, "session_id": "h1"}) is None
+    finally:
+        ledger.set_hint_context("")
+
+
+def test_http_callers_with_no_session_hold_one_state_per_agent() -> None:
+    try:
+        assert _http_code(_HERE) == "get_miss"
+        assert _http_code(_HERE) is None
+        assert _http_code({**_HERE, "agent": "b"}) == "get_miss"
+    finally:
+        ledger.set_hint_context("")
+
+
+def test_http_org_namespace_and_session_are_held_apart_when_a_name_holds_a_slash() -> None:
+    try:
+        for org, namespace, session in (("a/b", "c", "d"), ("a", "b", "c/d")):
+            body = {**_HERE, "org": org, "namespace": namespace, "session_id": session}
+            assert _http_code(body) == "get_miss"
+    finally:
+        ledger.set_hint_context("")
 
 
 # --- context.pack -------------------------------------------------------------------
