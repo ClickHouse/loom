@@ -5740,7 +5740,7 @@
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,
@@ -6572,6 +6572,16 @@
           "type": "string",
           "description": "Client id registered at the IdP; also the audience each id_token must carry."
         },
+        "oidc_domain_authority": {
+          "default": "hd",
+          "enum": [
+            "hd",
+            "issuer",
+            "off"
+          ],
+          "type": "string",
+          "description": "Under `personal`, when the deployment's IdP is trusted for an email's domain, so a first sign-in joins the org that verified that domain (org.domain.verify): `hd` when the ID token's `hd` claim is the email's domain; `issuer` always (the IdP signs only addresses of domains it administers); `off` never."
+        },
         "oidc_issuer": {
           "default": "",
           "type": "string",
@@ -7079,6 +7089,11 @@
           "default": "",
           "type": "string",
           "description": "Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
+        },
+        "platform_public_email_domains": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated mail domains that no org may verify, beside the built-in public ones (gmail.com and the like): domains whose addresses unrelated people hold."
         },
         "policy_cache_ttl_seconds": {
           "default": 30,

@@ -48,7 +48,8 @@ NONCE = "n" * 20
 @pytest.fixture(autouse=True)
 def deployment(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A deployment serving org hosts with the env OIDC client, whose IdP signs in
-    bob@acme.com and answers every round trip it is sent."""
+    bob@acme.com (with the `hd` claim `hd`, when set) and answers every round trip it is
+    sent."""
     monkeypatch.setattr(settings, "public_base_url", OWN)
     monkeypatch.setattr(settings, "org_host_suffix", SUFFIX)
     monkeypatch.setattr(settings, "auth_required", True)
@@ -58,7 +59,7 @@ def deployment(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(settings, "cors_origins", "")
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
-    idp: dict[str, Any] = {"email": "bob@acme.com", "revoked": [], "asked": []}
+    idp: dict[str, Any] = {"email": "bob@acme.com", "hd": "", "revoked": [], "asked": []}
 
     async def authorize_url(*, state: str, prompt: str = "", **_: Any) -> str:
         idp["asked"].append(prompt)
@@ -68,7 +69,8 @@ def deployment(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {"id_token": "t", "access_token": "a", "refresh_token": "upstream"}
 
     async def claims(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"email": idp["email"], "email_verified": True, "iss": _IDP}
+        hd = {"hd": idp["hd"]} if idp["hd"] else {}
+        return {"email": idp["email"], "email_verified": True, "iss": _IDP, **hd}
 
     async def revoke(token: str, **_: Any) -> bool:
         idp["revoked"].append(token)
@@ -211,6 +213,19 @@ def test_a_cell_starts_no_round_trip_for_an_org_its_registry_does_not_hold(
     assert org_host.serves("acme") and not org_host.serves("beta")
 
 
+def test_the_org_host_signs_in_with_the_hd_its_cell_host_was_vouched(
+    monkeypatch: pytest.MonkeyPatch, deployment: dict[str, Any]
+) -> None:
+    """A domain join on the org host reads the `hd` the cell host's IdP round trip
+    carried, from the hand-off record."""
+    deployment["hd"] = "acme.com"
+    asked = _signs_in_as(monkeypatch, "acme")
+    acme = _client(ACME)
+    url = urlsplit(_handed_off(acme, _client(OWN)).headers["location"])
+    assert acme.get(f"{url.path}?{url.query}").status_code == 302
+    assert asked[0]["org"] == "acme" and asked[0]["hd"] == "acme.com"
+
+
 def test_the_org_host_finishes_the_sign_in_only_with_its_own_cookie(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -293,14 +308,14 @@ def _row(org: str, **kw: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def personal(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`personal` on the first cell; the index answers `rows`, and `personal_org` makes
-    u-abcdefghijkl."""
+    """`personal` on the first cell; the index answers `rows` and the org of the email's
+    domain (`domain`), and `personal_org` makes u-abcdefghijkl."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     monkeypatch.setattr(settings, "cell", "first")
-    index: dict[str, Any] = {"rows": [], "made": []}
+    index: dict[str, Any] = {"rows": [], "domain": None, "made": []}
 
-    async def lookup(email: str) -> list[dict[str, Any]]:
-        return list(index["rows"])
+    async def lookup(email: str) -> identity_index.Reach:
+        return identity_index.Reach(list(index["rows"]), index["domain"])
 
     async def personal_org(email: str) -> dict[str, Any]:
         index["made"].append(email)
@@ -427,6 +442,101 @@ def test_several_orgs_or_an_invitation_show_a_chooser(personal: dict[str, Any]) 
     assert "Gamma (invitation)" in page.text and "A new org of your own" in page.text
 
 
+# ── verified domains under `personal` ─────────────────────────────────────
+@pytest.mark.parametrize(
+    ("authority", "hd", "joins"),
+    [
+        ("hd", "acme.com", True),
+        ("hd", "", False),  # a consumer account under a work address carries no hd
+        ("hd", "other.example", False),
+        ("issuer", "", True),
+        ("off", "acme.com", False),
+    ],
+)
+def test_a_verified_email_at_a_claimed_domain_joins_its_org_where_the_idp_is_trusted(
+    personal: dict[str, Any],
+    deployment: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    authority: str,
+    hd: str,
+    joins: bool,
+) -> None:
+    monkeypatch.setattr(settings, "oidc_domain_authority", authority)
+    deployment["hd"] = hd
+    personal["domain"] = _row("corp", verified=False)
+    r = _shared_sign_in(_client(OWN))
+    assert r.status_code == 303
+    if joins:
+        assert r.headers["location"] == f"https://corp.{SUFFIX}/oauth/sso"
+        assert personal["made"] == []
+    else:  # a new org of the person's own, as with no domain org at all
+        assert r.headers["location"] == f"https://u-abcdefghijkl.{SUFFIX}/oauth/sso"
+        assert personal["made"] == ["bob@acme.com"]
+
+
+@pytest.mark.usefixtures("personal")
+def test_a_domain_join_on_this_cell_carries_the_hd_to_the_account(
+    personal: dict[str, Any], deployment: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment["hd"] = "acme.com"
+    personal["domain"] = _row("Corp", legacy_name=True, verified=False)
+    asked = _signs_in_as(monkeypatch, "Corp")
+    r = _shared_sign_in(_client(OWN))
+    assert r.status_code == 302 and "#token=" in r.headers["location"]
+    assert (asked[0]["org"], asked[0]["hd"]) == ("Corp", "acme.com")
+
+
+@pytest.mark.usefixtures("personal")
+def test_a_verified_org_comes_before_the_domains_org(
+    personal: dict[str, Any], deployment: dict[str, Any]
+) -> None:
+    deployment["hd"] = "acme.com"
+    personal["rows"] = [_row("beta")]
+    personal["domain"] = _row("corp", verified=False)
+    r = _shared_sign_in(_client(OWN))
+    assert r.status_code == 303 and r.headers["location"] == f"https://beta.{SUFFIX}/oauth/sso"
+
+
+@pytest.mark.usefixtures("personal")
+def test_an_invitation_offers_the_domains_org_in_place_of_a_new_one(
+    personal: dict[str, Any], deployment: dict[str, Any]
+) -> None:
+    deployment["hd"] = "acme.com"
+    personal["rows"] = [_row("gamma", role="invited", verified=False)]
+    personal["domain"] = _row("corp", verified=False)
+    own = _client(OWN)
+    page, ticket = _chooser(own)
+    assert "Gamma (invitation)" in page.text and "Corp" in page.text
+    assert "A new org" not in page.text
+    headers = {"Origin": OWN}
+    new = own.post("/oauth/choose", data={"ticket": ticket, "decision": "new"}, headers=headers)
+    assert new.status_code == 400 and personal["made"] == []
+    chosen = own.post("/oauth/choose", data={"ticket": ticket, "org": "corp"}, headers=headers)
+    assert chosen.status_code == 303
+    assert chosen.headers["location"] == f"https://corp.{SUFFIX}/oauth/sso"
+    # The domain's org already invited them: listed once.
+    personal["domain"] = _row("gamma", verified=False)
+    page, _ = _chooser(own)
+    assert page.text.count('value="gamma"') == 1 and "A new org" not in page.text
+
+
+@pytest.mark.usefixtures("personal")
+def test_a_domain_org_chosen_on_this_cell_carries_the_hd_to_the_account(
+    personal: dict[str, Any], deployment: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment["hd"] = "acme.com"
+    personal["rows"] = [_row("gamma", role="invited", verified=False)]
+    personal["domain"] = _row("Corp", legacy_name=True, verified=False)
+    asked = _signs_in_as(monkeypatch, "Corp")
+    own = _client(OWN)
+    _, ticket = _chooser(own)
+    chosen = own.post(
+        "/oauth/choose", data={"ticket": ticket, "org": "Corp"}, headers={"Origin": OWN}
+    )
+    assert chosen.status_code == 302 and "#token=" in chosen.headers["location"]
+    assert (asked[0]["org"], asked[0]["hd"]) == ("Corp", "acme.com")
+
+
 @pytest.mark.usefixtures("personal")
 def test_the_choosers_cookie_holds_only_the_binding(personal: dict[str, Any]) -> None:
     personal["rows"] = [_row(f"org-{n:02d}") for n in range(50)]
@@ -519,6 +629,18 @@ def test_a_later_cell_offers_its_own_orgs_and_no_new_one(
     later_cell["rows"] = [_later("acme", role="invited", verified=False)]
     text = _device_sign_in(monkeypatch).body.decode()
     assert "Acme (invitation)" in text and "A new org" not in text
+
+
+def test_a_later_cell_signs_a_domain_join_in_to_its_own_org(
+    later_cell: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later_cell["domain"] = _later("corp", verified=False)
+    asked = _signs_in_as(monkeypatch, "corp")
+    monkeypatch.setattr(device, "signed_in", AsyncMock(return_value=oauth.html_page("ok", "")))
+    pending = {"kind": "device", "user_code": "ABCDEFGH", "hd": "acme.com"}
+    vouched = {"hd": "acme.com"}
+    r = _run(platform_signin.route_platform_sign_in("addr", pending, "bob@acme.com", vouched, "up"))
+    assert r.status_code == 200 and asked[0]["org"] == "corp"
 
 
 def test_with_no_row_a_later_cell_signs_in_within_its_orgs_and_makes_none(

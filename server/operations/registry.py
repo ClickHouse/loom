@@ -26,6 +26,7 @@ from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_org as org_admin
+from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_sso as org_sso
@@ -137,6 +138,7 @@ _OPERATION_MODULES = (
     org_retention,
     org_sso,
     org_issuers,
+    org_domains,
     facts,
     profile,
     working_memory,

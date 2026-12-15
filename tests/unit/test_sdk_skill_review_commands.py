@@ -34,6 +34,7 @@ from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from server.observability.consumer import CLI_INSPECT_CONSUMER
 from tests.unit import skill_store
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.principals import acting_as, principal
 from tests.unit.skill_store import Skills
@@ -305,6 +306,44 @@ def test_the_command_a_plan_prints_reads_back_as_the_note_given(
     )
     words = shell.stdout.decode().split("\0")[:-1]
     assert words == ["skill", "reject", SKILL, "--revision", "1", "--note", note, "--apply"]
+
+
+def test_the_commands_of_a_plan_and_of_a_diff_carry_the_session_options(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command of a publish, reject or archive plan, or the publish line
+    of a diff, leaves out the `--org` and `--server` the run was given: copied, it decides
+    the skill in the org and on the server of the default session. Fails too when the
+    note a shell reads from the reject line is not the one given."""
+    session = ["--org", "dev", "--server", "https://loom.example"]
+    given = ("dev", "https://loom.example", None)
+    tail = " --apply --org dev --server https://loom.example"
+    first = _saved(server, folder, "Roll back with the last tag.", 0)
+    capsys.readouterr()
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", first]
+    assert cli.main([*publish, *session]) == 0
+    line = capsys.readouterr().out.splitlines()[-1].strip()
+    assert line == f"loom skill publish {SKILL} --revision 1 --sha256 {first}{tail}"
+    assert session_of(line) == given
+
+    note = "Names the wrong tag.\nIt isn't the last."
+    assert cli.main(["skill", "reject", SKILL, "--revision", "1", "--note", note, *session]) == 0
+    reject = parsed(capsys.readouterr().out.partition("To reject:\n")[2].strip())
+    assert (reject.action, reject.revision, reject.note, reject.apply) == ("reject", 1, note, True)
+    assert (reject.org, reject.server, reject.profile) == given
+
+    assert cli.main([*publish, "--apply"]) == 0
+    second = _saved(server, folder, "Roll back with the tag before the last.", 1)
+    capsys.readouterr()
+    assert cli.main(["skill", "diff", SKILL, *session]) == 0
+    line = capsys.readouterr().out.splitlines()[-1].strip()
+    assert line == f"loom skill publish {SKILL} --revision 2 --sha256 {second}{tail}"
+    assert session_of(line) == given
+
+    assert cli.main(["skill", "archive", SKILL, *session]) == 0
+    line = capsys.readouterr().out.splitlines()[-1].strip()
+    assert line == f"loom skill archive {SKILL}{tail}"
+    assert session_of(line) == given
 
 
 def test_diff_compares_the_published_revision_with_the_open_draft(

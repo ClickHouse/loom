@@ -62,6 +62,16 @@ thread for good when the token wrote all of it. When another writer wrote part o
 the server answers 403 (an admin of the namespace can delete it) and the store throws
 `LoomException`. See [the conversation operations](../../../docs/reference/operations/conversation.md).
 
+## Session protection
+
+On a client built with a session protection store, `updateMessages` is automatic capture:
+once the store reads anything but clean it reads the thread, sends no write and throws
+`AutomaticCaptureSuppressedException`, while reading and deleting messages go on. One
+`LoomChatMemoryStore` checks the one session protection store of its client for every
+memory id, so build one `LoomChatMemoryStore` per conversation on that conversation's
+client, or give every client the same store. See
+[session protection](../README.md#session-protection).
+
 ## Build and test
 
 ```bash

@@ -47,6 +47,14 @@ import java.util.UUID;
  *
  * <p>A read returns only the turns this class wrote under the thread's current log; other turns
  * in the thread are left alone.
+ *
+ * <p>On a client built with a session protection store, the two calls that write ({@code
+ * conversation.append} and {@code conversation.create}) go through {@link
+ * LoomClient#withAutomaticCapture()}: a chat framework sends them on its own. Once the store
+ * reads anything but clean, neither write is sent: {@link #replace} reads the thread and then
+ * throws {@link AutomaticCaptureSuppressedException}, under either {@link NotStored} setting,
+ * while {@link #read}, {@link #threadIds} and {@link #delete} go on. A window on a client
+ * without a store writes through the client as given.
  */
 public final class ConversationWindow {
   /** The metadata key of the window pointer: the window holds every turn from this log position on. */
@@ -84,10 +92,13 @@ public final class ConversationWindow {
   }
 
   private final LoomClient client;
+  /** Sends the session-content ops: the automatic client of a client that holds a store. */
+  private final LoomClient writer;
   private final NotStored onNotStored;
 
   public ConversationWindow(LoomClient client, NotStored onNotStored) {
     this.client = Objects.requireNonNull(client, "client");
+    this.writer = client.holdsSessionProtection() ? client.withAutomaticCapture() : client;
     this.onNotStored = Objects.requireNonNull(onNotStored, "onNotStored");
   }
 
@@ -201,7 +212,7 @@ public final class ConversationWindow {
         extra.put("metadata", t.metadata());
       }
       Results.ConversationAppendResult r =
-          client.conversationAppend(threadId, t.role(), t.content(), extra);
+          writer.conversationAppend(threadId, t.role(), t.content(), extra);
       if (onNotStored == NotStored.FAIL) {
         r.requireStored();
       }
@@ -223,7 +234,7 @@ public final class ConversationWindow {
     extra.put("title", state.title);
     extra.put("run_id", state.runId);
     extra.put("user_id", state.userId);
-    client.conversationCreate(threadId, extra);
+    writer.conversationCreate(threadId, extra);
   }
 
   private State load(String threadId) {

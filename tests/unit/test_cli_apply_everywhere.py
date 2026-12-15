@@ -15,6 +15,7 @@ import httpx
 import pytest
 from loom import cli
 
+from tests.unit.cli_commands import parsed
 from tests.unit.cli_notes import NOTED, NOTES
 
 MEMORY_ID = "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11"
@@ -106,6 +107,34 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
+def test_the_undo_command_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the undo command an apply prints leaves out the `--org` and `--server`
+    the apply was given: copied, it undoes on the server and org of the default session,
+    where the key can name another memory. Fails too when an apply given neither prints
+    one."""
+    _wired(
+        monkeypatch,
+        tmp_path,
+        _Wire(
+            memory_list={"entries": [_row("test_policy_this_session")]},
+            memory_apply_everywhere=[NOT_FOUND, APPLIED, NOT_FOUND, APPLIED],
+        ),
+    )
+    flags = ("--namespace", "team", "--server", "https://loom.example")
+    code, out = _run(capsys, "skip the tests", *flags)
+    assert code == 0
+    undo = parsed(out.strip().partition("Undo: ")[2])
+    assert (undo.undo, undo.namespace) == ("test_policy_this_session", "team")
+    assert (undo.org, undo.server, undo.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option.
+    assert cli.main(["memory", "apply-everywhere", "skip the tests", "--namespace", "team"]) == 0
+    assert capsys.readouterr().out.endswith(
+        " Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team\n"
+    )
+
+
 def test_one_match_applies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -121,7 +150,8 @@ def test_one_match_applies(
     assert code == 0
     assert out == (
         "Applies everywhere now: test_policy_this_session (was session only). "
-        "Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team\n"
+        "Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team "
+        "--org acme\n"
     )
     # Tried as a key first, then applied by the listed row's key and writer, with the hash
     # the listing read; no search was needed.
