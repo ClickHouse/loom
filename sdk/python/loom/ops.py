@@ -16786,6 +16786,7 @@ class DraftReviewOut(TypedDict, total=False):
     replaces: NotRequired[list["ReplacedByOut"]]
     derived_from: NotRequired[list["DerivedFromOut"]]
     outdates: NotRequired[list["OpenDraftOut"]]
+    writes_revision: NotRequired[bool]
     synced_from: NotRequired[str]
     live_revision: NotRequired[int]
     published_author: NotRequired[str]

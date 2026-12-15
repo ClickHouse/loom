@@ -153,17 +153,19 @@ def _proposed(p: Proposal | DraftRow) -> write_outcome.Proposed:
     )
 
 
-async def holds_replaces(
-    org: str, sent: Sequence[str] | None, prior: DocumentRow | None, *, builds_on_draft: bool
-) -> bool:
+async def holds_replaces(org: str, sent: Sequence[str] | None, prior: DocumentRow | None) -> bool:
     """Whether a draft over `prior` can hold the `replaces` a write sent
-    (`drafts.holds_replaces`): `[]` from a write that builds on a draft drops the draft's
-    when the document's field declares no link, read only then."""
+    (`drafts.holds_replaces`): whether the live document's field declares a link is read
+    for `[]` alone."""
     live = live_of(prior)
-    drops = builds_on_draft and sent is not None and not sent
-    if drops and live.exists and prior is not None:
-        drops = not await link_targets.declares_replaces(org, (prior.namespace, prior.source_uri))
-    return drafts.holds_replaces(sent, live, drops=drops)
+    declares = (
+        sent is not None
+        and not sent
+        and live.exists
+        and prior is not None
+        and await link_targets.declares_replaces(org, (prior.namespace, prior.source_uri))
+    )
+    return drafts.holds_replaces(sent, live, declares=declares)
 
 
 def holds(prior: DocumentRow | None, p: Proposal | DraftRow) -> bool:
@@ -325,20 +327,27 @@ class SentLinks:
 
 
 async def sent_links(
-    org: str, namespace: str, actor: str, named: Mapping[str, str]
+    org: str, namespace: str, named: Mapping[str, str], *, stamp: Mapping[str, str]
 ) -> dict[str, SentLinks]:
-    """The link fields of `actor`'s open draft of each document `named` names by its
-    content_sha256 (source_uri -> hash), read with sequential consistency, for a write
-    that builds on it: the `replaces` its publish sends (`_sent_replaces`, which reads a
-    new document's draft text) and its `derived_from`."""
+    """The link fields of the open draft a write of each document `named` builds on
+    (source_uri -> its `expected_draft_sha256`), picked as `DraftBatch.store` picks it
+    (`drafts.builds_on`): the author's draft of that hash, else the one of the write's
+    session, so a retry of a write that took them takes them again. Read with sequential
+    consistency: the `replaces` its publish sends (`_sent_replaces`, which reads a new
+    document's draft text) and its `derived_from`."""
     with sequential_reads():
         rows = await store.of_documents(
             org, namespace, list(named), since=naive_utc_now_ms() - _KEEP
         )
-    found: dict[str, DraftRow] = {}
-    for r in rows:  # the newest first, as `drafts.builds_on` picks
-        if r.actor == actor and r.state == "open" and r.content_sha256 == named[r.source_uri]:
-            found.setdefault(r.source_uri, r)
+    mine: dict[str, list[DraftRow]] = {}
+    for r in rows:  # the newest first, as `drafts.open_of` orders them
+        if r.actor == stamp["actor"] and r.state == "open":
+            mine.setdefault(r.source_uri, []).append(r)
+    found = {
+        uri: own
+        for uri, rs in mine.items()
+        if (own := drafts.builds_on(rs, session_id=stamp["session_id"], expected=named[uri]))
+    }
     texts = [(namespace, r.source_uri, r.draft_id) for r in found.values() if drafts.creates(r)]
     if texts:
         with sequential_reads():
@@ -1050,33 +1059,38 @@ async def reviewed(
     org: str, row: DraftRow, prior: DocumentRow | None, *, synced_from: str = ""
 ) -> DraftReviewOut:
     """What publishing `row` does against the document's head `prior`: the live revision
-    it replaces and who published that and, for an effective-open draft, what
-    `_publishing` reads, the documents it newly marks replaced (`_replaced`) and the
-    sources it records the text as built from (`links_read.named_sources`); nothing for a
-    draft that can no longer be published."""
+    it replaces and who published that and, for an effective-open draft, whether it
+    writes a revision (`_writes_revision`), the documents it newly marks replaced
+    (`_replaced`), the sources it records the text as built from
+    (`links_read.named_sources`), all read at once, then what `_publishing` reads;
+    nothing more for a draft that can no longer be published."""
     live = live_of(prior)
     head = prior if live.exists and prior is not None else None
-    is_open = drafts.effective_state(row, live) == "open"
-    clears, after, outdates = (
-        await _publishing(org, row, outdating=await _writes_revision(row, prior))
-        if is_open
-        else ([], [], [])
-    )
-    return DraftReviewOut(
-        clears_marks=clears,
-        after_draft_marks=after,
-        replaces=await _replaced(org, row) if is_open else [],
-        derived_from=(
-            await links_read.named_sources(org, row.namespace, _sent_sources(row) or [])
-            if is_open
-            else []
-        ),
-        outdates=outdates,
+    published = DraftReviewOut(
         synced_from=synced_from,
         live_revision=live.revision,
         published_author=head.actor if head is not None else "",
         published_author_kind=actor_kind(head.actor) if head is not None and head.actor else "",
         published_at=head.ingested_at if head is not None else None,
+    )
+    if drafts.effective_state(row, live) != "open":
+        return published
+    page, sources = (row.namespace, row.source_uri), _sent_sources(row) or []
+    writes, replaces, derived_from = await asyncio.gather(
+        _writes_revision(row, prior),
+        _replaced(org, row),
+        links_read.named_sources(org, page, sources),
+    )
+    clears, after, outdates = await _publishing(org, row, outdating=writes)
+    return published.model_copy(
+        update={
+            "clears_marks": clears,
+            "after_draft_marks": after,
+            "replaces": replaces,
+            "derived_from": derived_from,
+            "outdates": outdates,
+            "writes_revision": writes,
+        }
     )
 
 
@@ -1119,8 +1133,9 @@ async def _publishing(
 async def _replaced(org: str, row: DraftRow) -> list[ReplacedByOut]:
     """The documents publishing `row` newly marks replaced (`link_targets.newly_replaced`):
     those named by the `replaces` its publish sends and by its text's frontmatter, each
-    with its title while live; then an unreadable one for each entry of its `replaces`
-    the reviewer cannot replace, which refuses their publish, never saying why."""
+    with its title while live; then each entry of its `replaces` the reviewer cannot
+    replace, which refuses their publish, unreadable and named as its author sent it, as
+    `DraftOut.replaces` names it, never saying why."""
     page = (row.namespace, row.source_uri)
     declared = await link_targets.declared_of(page, row.tags, row.content)
     field = drafts.publish_replaces(row, {raw for _, raw in declared.links}) or ()
@@ -1131,7 +1146,8 @@ async def _replaced(org: str, row: DraftRow) -> list[ReplacedByOut]:
         ReplacedByOut(readable=True, namespace=ns, source_uri=uri, title=titles.get((ns, uri), ""))
         for ns, uri in targets
     ]
-    return named + [ReplacedByOut(readable=False) for _ in range(refused)]
+    refusals = [ReplacedByOut(readable=False, namespace=ns, source_uri=uri) for ns, uri in refused]
+    return named + refusals
 
 
 # ---- Expiry ----

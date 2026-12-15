@@ -87,9 +87,11 @@ function Consequences({ draft, namespace }: { draft: Draft; namespace: string })
         <div>
           <h3 className="m-0 text-xs font-semibold text-text-muted">{docsText("ui.review.replaces")}</h3>
           <ul className="m-0 pl-5">
-            {replaced.map((r, i) => (
-              <li key={r.readable ? `${r.namespace ?? ""}\n${r.source_uri ?? ""}` : `unreadable-${i}`}>
-                {r.readable ? linkedName(r, namespace) : docsText("ui.review.replaces_refused")}
+            {replaced.map((r) => (
+              <li key={`${r.namespace ?? ""}\n${r.source_uri ?? ""}`}>
+                {r.readable
+                  ? linkedName(r, namespace)
+                  : docsText("ui.review.replaces_refused", { name: linkedName(r, namespace) })}
               </li>
             ))}
           </ul>

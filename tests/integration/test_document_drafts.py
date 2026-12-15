@@ -567,12 +567,13 @@ async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -
     assert unknown.value.extra["reason"] == "replaces_unknown"
     assert waiting.found is False and waiting.draft is not None
     assert waiting.draft.state == "open"
-    # The review says publishing names a document the person cannot replace, unnamed:
-    # one in a namespace they cannot write, and one deleted since.
+    # The review says publishing names a document the person cannot replace, as the
+    # draft's `replaces` names it: one in a namespace they cannot write, and one deleted
+    # since.
     for read in (unreachable, waiting):
         assert read.draft is not None and read.draft.review is not None
         assert [r.model_dump() for r in read.draft.review.replaces] == [
-            {"readable": False, "namespace": "", "source_uri": "", "title": ""}
+            {"readable": False, "namespace": other, "source_uri": "old.md", "title": ""}
         ]
 
 

@@ -6282,6 +6282,7 @@ type DraftReviewOut struct {
 	Replaces            *[]ReplacedByOut  `json:"replaces,omitempty"`
 	DerivedFrom         *[]DerivedFromOut `json:"derived_from,omitempty"`
 	Outdates            *[]OpenDraftOut   `json:"outdates,omitempty"`
+	WritesRevision      *bool             `json:"writes_revision,omitempty"`
 	SyncedFrom          *string           `json:"synced_from,omitempty"`
 	LiveRevision        *int64            `json:"live_revision,omitempty"`
 	PublishedAuthor     *string           `json:"published_author,omitempty"`

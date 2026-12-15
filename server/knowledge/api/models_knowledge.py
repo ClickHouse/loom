@@ -1251,8 +1251,9 @@ class KnowledgeGetOutput(BaseModel):
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
-    # False when no document matched; every other field except `source_uri` and
-    # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
+    # False when no document matched; every other field except `source_uri`,
+    # `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held
+    # as a draft has them) is then None (and, on a read with `known_as_of` or `revision`,
     # `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).

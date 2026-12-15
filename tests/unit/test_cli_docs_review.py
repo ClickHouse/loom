@@ -185,6 +185,50 @@ def test_publish_sends_the_hash_it_read(
     assert out.endswith(f"published draft 3f2a9c1e of {URI} as revision 7\n")
 
 
+@pytest.mark.parametrize(
+    ("over", "review", "revision", "prompt", "done"),
+    [
+        (
+            {},
+            {"writes_revision": False, "live_revision": 6},
+            6,
+            f"Publish the links of draft 3f2a9c1e of {URI}, keeping revision 6? [y/N] ",
+            f"published the links of draft 3f2a9c1e of {URI}; revision 6 stays live",
+        ),
+        (
+            {"base_revision": 0, "replaces": ["old.md"]},
+            {"live_revision": 0},
+            3,
+            f"Publish draft 3f2a9c1e, creating {URI}? [y/N] ",
+            f"published draft 3f2a9c1e of {URI} as revision 3",
+        ),
+    ],
+)
+def test_publish_names_no_revision_it_does_not_write(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    over: dict[str, Any],
+    review: dict[str, Any],
+    revision: int,
+    prompt: str,
+    done: str,
+) -> None:
+    """Fails when the person confirms a revision that never exists: a draft whose links
+    alone publishing applies keeps the live revision, and a new document's draft lands
+    past any document deleted at its address, so its prompt names no revision."""
+    shown = terminal(monkeypatch, "y")
+    draft = _draft(review=_review() | review, **over)
+    answer = {"outcome": "published", "revision": revision, "draft": draft}
+    wired(
+        ScriptedServer(knowledge_get=[_get() | {"draft": draft}], knowledge_draft_decide=[answer])
+    )
+    code, out, _ = docs(capsys, "publish", DRAFT, "--uri", ADDRESS)
+    assert code == 0
+    assert shown == [prompt]
+    assert out.endswith(done + "\n")
+
+
 def test_the_stat_counts_markdown_lines_that_look_like_diff_headers(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -255,7 +299,7 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
     """Fails when a draft at an address no document holds reads as an edit of revision 0:
     its listing line, the diff's header and the review lines must say it creates the
     document and name what publishing marks replaced, and one the reader cannot replace,
-    which refuses the publish."""
+    named as the draft names it, which refuses the publish."""
     new = "runbooks/deploy-v2.md"
     held = _draft(source_uri=new, base_revision=0, replaces=[URI, "knowledge:ops/old.md"])
     review = _review() | {
@@ -267,7 +311,7 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
         "replaces": [
             {"readable": True, "namespace": "team", "source_uri": URI, "title": "Deploy"},
             {"readable": True, "namespace": "ops", "source_uri": "old.md", "title": ""},
-            {"readable": False},
+            {"readable": False, "namespace": "hr", "source_uri": "pay.md", "title": ""},
         ],
     }
     read = {"found": False, "draft": held | {"content": "# Deploy v2\n", "review": review}}
@@ -284,7 +328,7 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
     assert f"Publishing creates {new}\n" in out
     assert (
         f"Publishing marks replaced:\n  {URI}\n  knowledge:ops/old.md\n"
-        "  a document you cannot replace: publishing is refused\n"
+        "  knowledge:hr/pay.md: you cannot replace it, so publishing is refused\n"
     ) in out
     assert "--- no published document\n+++ draft 3f2a9c1e (ci-bot (agent))\n" in out
 
@@ -333,7 +377,7 @@ def test_the_diff_names_the_sources_publishing_records(
         "  a.md at revision 2\n"
         "  knowledge:ops/b.md at revision 1, since revised to 3\n"
         "  c.md at revision 4, since deleted\n"
-        "  a source you cannot read: publishing is refused\n"
+        "  a source you cannot read or record: publishing is refused\n"
     ) in out
 
 

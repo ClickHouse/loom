@@ -6632,6 +6632,7 @@ export interface DraftReviewOut {
   replaces?: ReplacedByOut[];
   derived_from?: DerivedFromOut[];
   outdates?: OpenDraftOut[];
+  writes_revision?: boolean;
   synced_from?: string;
   live_revision?: number;
   published_author?: string;

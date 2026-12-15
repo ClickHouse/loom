@@ -452,9 +452,8 @@ class KnowledgeClient:
         `drafts`, or from `list`) returns that draft with its text to a writer of the
         namespace or its author; an id that names no draft you may read answers
         `draft: None`. A draft of a deleted or a new document comes in an answer with
-        `found: False`.
-        A read with `known_as_of` or `revision` serves no draft. Raises `NotAppliedError`
-        when the server that answered knows neither field."""
+        `found: False`. A read with `known_as_of` or `revision` serves no draft. Raises
+        `NotAppliedError` when the server that answered knows neither field."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded

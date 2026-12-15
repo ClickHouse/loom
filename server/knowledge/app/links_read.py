@@ -307,31 +307,38 @@ def derived_from_out(sources: Sequence[ServedSource]) -> list[DerivedFromOut]:
     return [source_out(s) for s in ordered]
 
 
-async def named_sources(
-    org: str, namespace: str, sent: Sequence[DerivedFromIn]
-) -> list[DerivedFromOut]:
-    """The sources an agent's write of a page in `namespace` names (`derived_from`, which
-    an agent never names by `@me`) on the wire, as the reader may know of them: each at
-    the revision named and in the state its new link would take now (`rules.new_state`;
-    gone when nothing is at its address). One read of their heads, then the readable
-    ones' titles."""
+async def named_sources(org: str, page: Key, sent: Sequence[DerivedFromIn]) -> list[DerivedFromOut]:
+    """The sources an agent's write of `page` names (`derived_from`, which an agent never
+    names by `@me`) on the wire, as the reader may know of them: each at the revision
+    named and in the state its new link would take now (`rules.new_state`; gone when
+    nothing is at its address). A source the reader's write of the page could not record
+    (`link_targets.usable_source`: deleted or named past its head, and no live edge of the
+    page holds it at that revision) is unreadable, as that write refuses it. One read of
+    their heads and the page's edges, then the readable ones' titles."""
     if not sent:
         return []
-    named = [(link_targets.address(org, namespace, s.namespace, s.source_uri), s) for s in sent]
+    named = [(link_targets.address(org, page[0], s.namespace, s.source_uri), s) for s in sent]
     targets = sorted({at for at, _ in named})
-    readable, held = await asyncio.gather(
-        link_targets.readable(org, targets), link_targets.heads(org, targets)
+    readable, held, edges = await asyncio.gather(
+        link_targets.readable(org, targets),
+        link_targets.heads(org, targets),
+        document_links.of_documents(org, [page]),
     )
+    carried = {((e["target_namespace"], e["target_uri"]), int(e["target_revision"])) for e in edges}
     shown = await titles(org, sorted(readable)) if readable else {}
     out: list[ServedSource] = []
     for at, s in named:
         head = held.get(at)
         state = rules.new_state(head, s.revision) if head is not None else "gone"
-        if head is None or at not in readable:
+        if (
+            head is None
+            or at not in readable
+            or not link_targets.usable_source(head, s.revision, carried=(at, s.revision) in carried)
+        ):
             out.append(ServedSource(False, state, *_UNSHOWN))
             continue
         now = head.revision if state != "live" else 0
-        display = rules.display(*at, namespace)
+        display = rules.display(*at, page[0])
         out.append(ServedSource(True, state, *at, display, shown.get(at, ""), s.revision, now))
     return derived_from_out(out)
 

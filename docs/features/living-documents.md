@@ -1426,15 +1426,16 @@ their diff; each side's author with its kind, the revision the draft builds on a
 age; and what publishing does, from `knowledge.get` with `draft_id`, whose `draft.review`
 a writer of the namespace reads:
 
-| `draft.review` field                                                         | Shown as                                                                                                                                            |
-| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `replaces`                                                                   | **Publishing marks replaced**: each document by its title, or `A document you can't replace: publishing is refused`                                 |
-| `derived_from`                                                               | **Publishing records it built from**: each source at the revision named and what changed since, or `A source you can't read: publishing is refused` |
-| `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                                                                            |
-| `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish                                                           |
-| `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`; none when publishing writes no revision                                                      |
-| `synced_from`                                                                | the source whose next sync overwrites a published edit: fix it upstream                                                                             |
-| `live_revision`, `published_author`, `published_author_kind`, `published_at` | the published side's revision and who published it                                                                                                  |
+| `draft.review` field                                                         | Shown as                                                                                                                                                      |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `replaces`                                                                   | **Publishing marks replaced**: each document by its title, or `<address>: you can't replace it, so publishing is refused`                                     |
+| `derived_from`                                                               | **Publishing records it built from**: each source at the revision named and what changed since, or `A source you can't read or record: publishing is refused` |
+| `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                                                                                      |
+| `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish                                                                     |
+| `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`; none when publishing writes no revision                                                                |
+| `writes_revision`                                                            | false for a draft of the live text that carries links: publishing applies its links and keeps the live revision                                               |
+| `synced_from`                                                                | the source whose next sync overwrites a published edit: fix it upstream                                                                                       |
+| `live_revision`, `published_author`, `published_author_kind`, `published_at` | the published side's revision and who published it                                                                                                            |
 
 Every character that displays as nothing (zero-width, bidirectional and tag characters,
 variation selectors and fillers) in the draft, its diff and its change note is shown as

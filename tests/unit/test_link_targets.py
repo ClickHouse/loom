@@ -517,7 +517,7 @@ async def test_a_drafts_review_lists_only_what_publishing_newly_replaces(world: 
     """`newly_replaced` names each document the field or the frontmatter names once, and
     leaves out one the page replaces already, a deleted one its parse would not link and
     one in a namespace the reader cannot write: a typo fix of a page that replaces others
-    marks nothing replaced. It counts the field's entries the write could not link, which
+    marks nothing replaced. It names the field's entries the write could not link, which
     refuse it, and none of the frontmatter's."""
     world.writes["team"] = True
     world.heads[("team", "kb/old.md")] = DocumentHead(45, "h2", "-", 2)
@@ -535,8 +535,8 @@ async def test_a_drafts_review_lists_only_what_publishing_newly_replaces(world: 
         (NS, "kb/a.md", False),
         (NS, "kb/gone.md", False),
     ]
-    assert refused == 1
+    assert refused == [(HIDDEN, "kb/a.md")]
     gone = await link_targets.newly_replaced(ORG, doc, ["knowledge:team/kb/gone.md"])
-    assert gone[1] == 1
+    assert gone[1] == [("team", "kb/gone.md")]
     typo_fix = _declared(("supersedes", "knowledge:team/kb/old.md"))
-    assert await link_targets.newly_replaced(ORG, typo_fix, []) == ([], 0)
+    assert await link_targets.newly_replaced(ORG, typo_fix, []) == ([], [])

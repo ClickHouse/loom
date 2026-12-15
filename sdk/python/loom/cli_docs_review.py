@@ -248,10 +248,16 @@ async def run_publish(args: argparse.Namespace, agent: Agent) -> int:
     plus, minus = read.stat()
     say_text(args, "cli.review.stat", plus=_plural(plus, "line"), minus=_plural(minus, "line"))
     read.header(args)
-    revision = int((read.review or {}).get("live_revision") or 0) + 1
-    prompt = CLI_TEXT["cli.review.publish_prompt"].format(
-        id=read.short_id, uri=read.source_uri, revision=revision
-    )
+    review = read.review or {}
+    live = int(review.get("live_revision") or 0)
+    links_only = review.get("writes_revision") is False
+    if creates(read.draft):
+        prompt_key, revision = "cli.review.publish_prompt_new", 0
+    elif links_only:
+        prompt_key, revision = "cli.review.publish_prompt_links", live
+    else:
+        prompt_key, revision = "cli.review.publish_prompt", live + 1
+    prompt = CLI_TEXT[prompt_key].format(id=read.short_id, uri=read.source_uri, revision=revision)
     if not cli_docs.confirm_on_terminal(prompt):
         say_text(args, "cli.declined")
         return EXIT_NEGATIVE
@@ -259,7 +265,7 @@ async def run_publish(args: argparse.Namespace, agent: Agent) -> int:
     _done(
         args,
         answer,
-        "cli.review.published",
+        "cli.review.published_links" if links_only else "cli.review.published",
         shown=read.answer,
         id=read.short_id,
         uri=read.source_uri,
@@ -391,10 +397,8 @@ class _DraftRead:
         if replaced := review.get("replaces") or []:
             say_text(args, "cli.review.replaces")
             for r in replaced:
-                if not r.get("readable"):
-                    say_text(args, "cli.review.replaced_refused")
-                    continue
-                say_text(args, "cli.review.replaced", name=self._name(r))
+                key = "cli.review.replaced" if r.get("readable") else "cli.review.replaced_refused"
+                say_text(args, key, name=self._name(r))
         if sources := review.get("derived_from") or []:
             say_text(args, "cli.review.sources")
             for s in sources:

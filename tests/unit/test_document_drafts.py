@@ -6,6 +6,7 @@ and writes (`DraftBatch`)."""
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -17,6 +18,7 @@ from server.knowledge.domain.drafts import DraftRow, Live
 from server.knowledge.domain.write_outcome import draft_guard
 
 AGENT, PERSON = "process:ci-bot", "human:dana"
+STAMP = {"actor": AGENT, "session_id": "s1"}
 AT = datetime(2026, 3, 4, 5, 6, 7)
 DRAFTS_ON = dr.ReviewRules(document_review="agent_drafts")
 
@@ -160,31 +162,32 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sent", "live", "drops", "holds"),
+    ("sent", "live", "declares", "holds"),
     [
-        (None, Live(True, 3), False, True),
-        (["old.md"], Live(True, 3), False, True),
+        (None, Live(True, 3), True, True),
+        (["old.md"], Live(True, 3), True, True),
         (["old.md"], Live(False, 0), False, True),
-        ([], Live(True, 3), False, False),
-        ([], Live(True, 3), True, True),
-        (["old.md"], Live(True, 0), True, False),
+        ([], Live(True, 3), True, False),
+        ([], Live(True, 3), False, True),
+        ([], Live(False, 0), False, True),
+        (["old.md"], Live(True, 0), False, False),
     ],
 )
 def test_a_draft_holds_the_replaces_its_row_can_tell_apart(
-    sent: list[str] | None, live: Live, drops: bool, holds: bool
+    sent: list[str] | None, live: Live, declares: bool, holds: bool
 ) -> None:
     """A stored list cannot tell `[]` (end the field's links) from none sent: it is held
-    only where it drops the draft's and ends none. An entry on a draft of a document no
-    write numbered would read as a new address's."""
-    assert drafts.holds_replaces(sent, live, drops=drops) is holds
+    only where the document's field declares no link to end. An entry on a draft of a
+    document no write numbered would read as a new address's."""
+    assert drafts.holds_replaces(sent, live, declares=declares) is holds
 
 
 async def test_an_empty_replaces_drops_a_drafts_only_where_the_field_declares_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`[]` from a write that builds on a draft is held when the document's `replaces`
-    field declares no live link, which only then is read; a write that builds on no draft,
-    or a document whose field links others, refuses it. Fails when an agent cannot drop
+    """`[]` is held when nothing is live at the address or the document's `replaces` field
+    declares no live link, which only then is read, whether or not the write builds on a
+    draft; a document whose field links others refuses it. Fails when an agent cannot drop
     what its draft replaces, or when `[]` would silently keep the field's links."""
     from unittest.mock import AsyncMock
 
@@ -194,13 +197,13 @@ async def test_an_empty_replaces_drops_a_drafts_only_where_the_field_declares_no
     declares = AsyncMock(return_value=False)
     monkeypatch.setattr(link_targets, "declares_replaces", declares)
     head = _head("a.md")
-    assert await app.holds_replaces("o", [], head, builds_on_draft=True)
+    assert await app.holds_replaces("o", [], head)
     declares.assert_awaited_once_with("o", ("ns", "a.md"))
-    assert not await app.holds_replaces("o", [], head, builds_on_draft=False)
-    assert await app.holds_replaces("o", ["x.md"], head, builds_on_draft=True)
+    assert await app.holds_replaces("o", ["x.md"], head)
+    assert await app.holds_replaces("o", [], None)
     assert declares.await_count == 1
     declares.return_value = True
-    assert not await app.holds_replaces("o", [], head, builds_on_draft=True)
+    assert not await app.holds_replaces("o", [], head)
 
 
 def test_a_draft_stores_what_it_replaces_and_its_publish_sends_it_again() -> None:
@@ -321,6 +324,7 @@ def test_a_new_document_replacing_a_live_one_is_judged_a_draft_under_agent_draft
         ({"replaces": ["old.md"]}, None, "draft"),
         ({"replaces": ["old.md"]}, 4, "draft"),
         ({"original_bytes_b64": "aGk="}, None, "review_required"),
+        ({"replaces": []}, None, "draft"),
         ({"replaces": []}, 4, "review_required"),
         ({"replaces": ["old.md"]}, 0, "review_required"),
     ],
@@ -332,19 +336,22 @@ async def test_a_write_held_as_a_draft_keeps_its_links(
     answer: str,
 ) -> None:
     """A draft row stores the `derived_from` and `replaces` a write sends. An agent's
-    write judged a draft that sends an original, `replaces: []` (which a stored list
-    cannot tell from none sent) or a `replaces` over a document no write numbered (which
-    would read as a new address's) is refused 403 `review_required` rather than held
-    without it."""
+    write judged a draft that sends an original, `replaces: []` over a document whose
+    field links others (which a stored list cannot tell from none sent) or a `replaces`
+    over a document no write numbered (which would read as a new address's) is refused
+    403 `review_required` rather than held without it."""
+    from unittest.mock import AsyncMock
+
     from server.core.errors import AuthInsufficientError
     from server.knowledge.api.models_knowledge import KnowledgeAddInput
-    from server.knowledge.app import document_rules, writes
+    from server.knowledge.app import document_rules, link_targets, writes
     from server.knowledge.app.link_targets import LinkPlan
 
     async def judged(*_a: Any, **_k: Any) -> dr.Verdict:
         return dr.Verdict("draft")
 
     monkeypatch.setattr(document_rules, "judge", judged)
+    monkeypatch.setattr(link_targets, "declares_replaces", AsyncMock(return_value=True))
     body = KnowledgeAddInput(org="acme", namespace="docs", source_uri="a.md", content="x", **sent)
     links = LinkPlan(replaces=()) if "replaces" in sent or "derived_from" in sent else None
     head = None
@@ -365,7 +372,7 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     `supersedes`) names a live one is held at its new address with base revision 0, an
     edit that sends `derived_from` keeps it on its draft, an unchanged entry that would
     rebuild its links is held with the live text, and an entry that sends `replaces: []`
-    is refused 403 `review_required` alone. Nothing is embedded or published."""
+    over a document whose field links others is refused 403 `review_required` alone. Nothing is embedded or published."""
     from unittest.mock import AsyncMock
 
     from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
@@ -398,6 +405,7 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
         return {("ns", "fm.md"): [ResolvedTarget(0, "ns", "old2.md", 3, live, "old2.md")]}
 
     monkeypatch.setattr(link_targets, "_usable_targets", usable)
+    monkeypatch.setattr(link_targets, "declares_replaces", AsyncMock(return_value=True))
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
     monkeypatch.setattr(document_rules, "rules_for_many", read)
@@ -763,7 +771,7 @@ async def test_a_write_that_builds_on_a_draft_keeps_the_links_it_leaves_out(
         entry("o.md", "c" * 64),
         entry("x.md", "d" * 64),
     ]
-    kept = await writes._draft_links("o", "ns", AGENT, bodies)
+    kept = await writes._draft_links("o", "ns", STAMP, bodies)
     assert set(kept) == {"e.md", "n.md"}
     assert kept["e.md"]["replaces"] == ["x.md"]
     assert [s.model_dump() for s in kept["e.md"]["derived_from"]] == [
@@ -779,9 +787,51 @@ async def test_a_write_that_builds_on_a_draft_keeps_the_links_it_leaves_out(
         replaces=["y.md"],
         expected_draft_sha256="a" * 64,
     )
-    built = await writes._building_on_draft(body, AGENT)
+    built = await writes._building_on_draft(body, STAMP)
     assert isinstance(built, KnowledgeUpsertInput)
     assert built.replaces == ["y.md"] and built.derived_from is not None
+
+
+async def test_a_retry_of_a_write_that_took_its_drafts_links_is_the_same_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that left out `derived_from` took its draft's and stored the next version,
+    whose hash is new. Its retry still names the first hash: it takes the links again
+    from the draft `drafts.builds_on` picks, its session's, so it proposes what that draft
+    holds and stores nothing, as a text-only retry does, rather than answering a
+    conflict."""
+    from unittest.mock import AsyncMock
+
+    from server.core.hashing import sha256_document_text
+    from server.knowledge.api.models_knowledge import KnowledgeAddInput
+    from server.knowledge.app import drafts as app
+    from server.knowledge.app import writes
+    from server.knowledge.store import document_drafts as store
+
+    sources = '[{"namespace": null, "revision": 2, "source_uri": "src.md"}]'
+    content = "# A\n\nSecond.\n"
+    second = _row(
+        content=content,
+        content_sha256=sha256_document_text(f"A\n{content}"),
+        derived_from=sources,
+        version=2,
+    )
+    monkeypatch.setattr(store, "of_documents", AsyncMock(return_value=[second]))
+    retry = KnowledgeAddInput(
+        org="o",
+        namespace="ns",
+        source_uri="a.md",
+        title="A",
+        content=content,
+        expected_draft_sha256="a" * 64,
+    )
+    built = await writes._building_on_draft(retry, STAMP)
+    assert [s.model_dump() for s in built.derived_from or []] == json.loads(sources)
+    batch = app.DraftBatch("o", "ns", ["a.md"], stamp=STAMP, at=AT)
+    head = _head("a.md").model_copy(update={"revision": 3})
+    stored = await batch.store("a.md", head, writes.proposal_of(built))
+    assert isinstance(stored, app.DraftStored)
+    assert stored.outcome == "draft" and stored.draft == second
 
 
 def test_a_new_documents_draft_note_says_nothing_is_live_there() -> None:

@@ -118,7 +118,7 @@ describe("DraftReview", () => {
 
   // Fails if a draft of a new document does not say so, or what publishing it creates and
   // marks replaced is not listed, with a document the reader cannot replace, which refuses
-  // the publish, named by no name.
+  // the publish, named as the draft names it.
   it("says what a new document's draft creates and replaces", async () => {
     vi.mocked(draftsApi.getDraft).mockResolvedValue({
       ...read(
@@ -133,7 +133,7 @@ describe("DraftReview", () => {
             published_at: null,
             replaces: [
               { readable: true, namespace: "team", source_uri: URI, title: "Old runbook" },
-              { readable: false },
+              { readable: false, namespace: "hr", source_uri: "pay.md" },
             ],
           }),
         }),
@@ -148,7 +148,7 @@ describe("DraftReview", () => {
     expect(screen.getByText("Publishing creates docs/runbook-v2.md")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Publishing marks replaced" })).toBeInTheDocument();
     expect(screen.getByText("Old runbook")).toBeInTheDocument();
-    expect(screen.getByText("A document you can't replace: publishing is refused")).toBeInTheDocument();
+    expect(screen.getByText("hr/pay.md: you can't replace it, so publishing is refused")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -188,7 +188,7 @@ describe("DraftReview", () => {
     expect(await screen.findByRole("heading", { name: "Publishing records it built from" })).toBeInTheDocument();
     expect(screen.getByText("Spec · revision 2 · Current")).toBeInTheDocument();
     expect(screen.getByText("ops/plan.md · revision 1 · Revised to 3")).toBeInTheDocument();
-    expect(screen.getByText("A source you can't read: publishing is refused")).toBeInTheDocument();
+    expect(screen.getByText("A source you can't read or record: publishing is refused")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 

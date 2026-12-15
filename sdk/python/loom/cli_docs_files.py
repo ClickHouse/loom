@@ -320,10 +320,8 @@ async def _cat_turns(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             include_turns=True,
             turns_cursor=cursor,
         )
-        if doc is None:
-            return _no_such_document(args.address)
-        if not doc.get("found"):
-            return _replaced(args, doc, namespace=agent.namespace)
+        if doc is None or not doc.get("found"):
+            return _not_found(args, doc, namespace=agent.namespace)
         found = doc.get("discussion")
         if not found:
             warn("cli.files.not_discussion", address=args.address)

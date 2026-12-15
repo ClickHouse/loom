@@ -161,7 +161,8 @@ class DraftOut(BaseModel):
     # base_revision.
     published_revision: int = 0
     # The documents the draft's write named to replace, as written; at a new address
-    # (`base_revision` 0) also those its text's frontmatter replaces.
+    # (`base_revision` 0) also those its text's frontmatter replaces. Served as its author
+    # sent them, as its text is: an entry says nothing of a document at that address.
     replaces: list[str] = Field(default_factory=list)
     # The size of the draft's text in bytes.
     bytes: int = 0
@@ -200,7 +201,8 @@ class PlaceOut(BaseModel):
 class ReplacedByOut(BaseModel):
     """The document that replaces this one, as you may know of it."""
 
-    # Whether you can read it; false leaves out its namespace, address and title.
+    # Whether you can read it; false leaves out its namespace, address and title, but an
+    # entry of a draft review's `replaces` names the entry as its author sent it.
     readable: bool
     namespace: str = ""
     source_uri: str = ""
@@ -503,14 +505,17 @@ class DraftReviewOut(BaseModel):
     after_draft_marks: list[MarkRef] = Field(default_factory=list)
     # The documents publishing newly marks replaced: those the draft's `replaces` and its
     # text's frontmatter name that the document does not replace already. An unreadable
-    # one is an entry of `replaces` you cannot replace, which refuses your publish (422
-    # `replaces_unknown`).
+    # one is an entry of `replaces` you cannot replace, named as the draft's `replaces`
+    # names it, which refuses your publish (422 `replaces_unknown`).
     replaces: list[ReplacedByOut] = Field(default_factory=list)
     # The sources publishing records the text as built from (the draft's `derived_from`),
     # each at the revision it names, in the state its link would take now.
     derived_from: list[DerivedFromOut] = Field(default_factory=list)
     # The other open drafts of the document publishing this one outdates.
     outdates: list[OpenDraftOut] = Field(default_factory=list)
+    # Whether publishing writes a revision: false for a draft of the live text whose
+    # links alone publishing applies, keeping the live revision.
+    writes_revision: bool = True
     # The source the document syncs from, whose next sync replaces a published edit; ""
     # when none.
     synced_from: str = ""

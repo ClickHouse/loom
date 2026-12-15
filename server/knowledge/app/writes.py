@@ -858,19 +858,10 @@ async def _verdict(
         text=body.content,
     )
     if verdict.decision == "draft" and (
-        body.original_bytes_b64 or not await _holds_replaces(body.org, body, head)
+        body.original_bytes_b64 or not await drafts.holds_replaces(body.org, body.replaces, head)
     ):
         raise document_rules.review_required(review_route, body.namespace)
     return verdict.decision
-
-
-async def _holds_replaces(
-    org: str, body: KnowledgeAddInput | _KnowledgeBulkEntry, head: DocumentRow | None
-) -> bool:
-    """Whether a draft over `head` can hold the `replaces` `body` sends
-    (`drafts.holds_replaces`)."""
-    on_draft = body.expected_draft_sha256 is not None
-    return await drafts.holds_replaces(org, body.replaces, head, builds_on_draft=on_draft)
 
 
 def _prepared_draft(
@@ -936,7 +927,7 @@ def proposal_of(body: KnowledgeAddInput | _KnowledgeBulkEntry) -> drafts.Proposa
 async def _draft_links(
     org: str,
     namespace: str,
-    actor: str,
+    stamp: Mapping[str, str],
     bodies: Sequence[KnowledgeAddInput | _KnowledgeBulkEntry],
 ) -> dict[str, dict[str, Any]]:
     """By source_uri, the link fields each of `bodies` that builds on its author's open
@@ -949,7 +940,7 @@ async def _draft_links(
         for b in bodies
         if b.expected_draft_sha256 and (b.replaces is None or b.derived_from is None)
     }
-    sent = await drafts.sent_links(org, namespace, actor, named) if named else {}
+    sent = await drafts.sent_links(org, namespace, named, stamp=stamp) if named else {}
     return {b.source_uri: _left_out(b, sent[b.source_uri]) for b in bodies if b.source_uri in sent}
 
 
@@ -965,10 +956,10 @@ def _left_out(
     return out
 
 
-async def _building_on_draft[B: KnowledgeAddInput](body: B, actor: str) -> B:
+async def _building_on_draft[B: KnowledgeAddInput](body: B, stamp: Mapping[str, str]) -> B:
     """`body` with the link fields it leaves out taken from the draft it builds on
     (`_draft_links`)."""
-    kept = await _draft_links(body.org, body.namespace, actor, [body])
+    kept = await _draft_links(body.org, body.namespace, stamp, [body])
     return body.model_copy(update=kept.get(body.source_uri, {}))
 
 
@@ -1389,7 +1380,7 @@ async def handle_knowledge_upsert(
         input = input.model_copy(
             update={"metadata": {**input.metadata, "source_worker_subject": author}}
         )
-    input = await _building_on_draft(input, stamp["actor"])
+    input = await _building_on_draft(input, stamp)
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
@@ -1461,7 +1452,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     address is retired, as an upsert retires it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
-    input = await _building_on_draft(input, stamp["actor"])
+    input = await _building_on_draft(input, stamp)
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
@@ -2524,7 +2515,7 @@ async def _judged(
             no = own  # the entry's own document answers first, as for a single write
         else:
             drafted = verdict.decision == "draft" and no is None
-            if drafted and not await _holds_replaces(org, e, head):
+            if drafted and not await drafts.holds_replaces(org, e.replaces, head):
                 no = document_rules.review_required(route, ns)
             elif drafted:
                 held.add(uri)
@@ -2835,7 +2826,7 @@ async def handle_knowledge_bulk_add(
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
     org, ns = input.org, input.namespace
-    drafted = await _draft_links(org, ns, stamp["actor"], input.entries)
+    drafted = await _draft_links(org, ns, stamp, input.entries)
     folded = [
         e.model_copy(update={"metadata": folded_metadata(e), **drafted.get(e.source_uri, {})})
         for e in input.entries

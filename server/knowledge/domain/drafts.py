@@ -235,16 +235,15 @@ def wrote_revision(row: DraftRow) -> bool:
     return row.published_revision > row.base_revision
 
 
-def holds_replaces(sent: Sequence[str] | None, live: Live, *, drops: bool) -> bool:
+def holds_replaces(sent: Sequence[str] | None, live: Live, *, declares: bool) -> bool:
     """Whether a draft over `live` can hold the `replaces` a write sent: `[]` only where
-    it drops those of the draft the write builds on and ends no link the document's field
-    declares (`drops`), since a stored list cannot tell it from none sent; and no entry
-    over a document no write numbered, which would read as a new address's
-    (`effective_state`)."""
+    it ends no link the document's field declares (`declares`), since a stored list cannot
+    tell it from none sent, which keeps them; and no entry over a document no write
+    numbered, which would read as a new address's (`effective_state`)."""
     if sent is None:
         return True
     if not sent:
-        return drops
+        return not declares
     return not (live.exists and live.revision == 0)
 
 

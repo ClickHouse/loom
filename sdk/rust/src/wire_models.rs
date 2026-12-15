@@ -4738,6 +4738,8 @@ pub struct DraftReviewOut {
     pub derived_from: Option<Vec<DerivedFromOut>>,
     #[serde(default)]
     pub outdates: Option<Vec<OpenDraftOut>>,
+    #[serde(default = "default_draft_review_out_writes_revision")]
+    pub writes_revision: bool,
     #[serde(default = "default_draft_review_out_synced_from")]
     pub synced_from: String,
     #[serde(default = "default_draft_review_out_live_revision")]
@@ -94046,6 +94048,9 @@ fn default_open_draft_out_base_revision() -> Integer {
 }
 fn default_open_draft_out_bytes_delta() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_review_out_writes_revision() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_draft_review_out_synced_from() -> String {
     serde_json::from_str("\"\"").expect("schema default")

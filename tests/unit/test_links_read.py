@@ -293,3 +293,50 @@ async def test_derived_into_reads_past_the_dependants_it_does_not_list(
     deleted = set(pages[:140])
     listed, more = (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC]
     assert [(d.namespace, d.source_uri) for d in listed] == pages[140:] and more is False
+
+
+async def test_a_drafts_review_refuses_a_source_its_publish_could_not_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft's review serves each source it names as its publish judges it: a deleted
+    source, or one named past its head, is recorded only where a live edge of the page
+    already holds it at that revision, and is otherwise served unreadable, as one the
+    publish refuses, so no review lists a source whose publish answers 422."""
+    from server.knowledge.api.models_anchors import DerivedFromIn
+
+    kept, deleted, ahead, live = ((NS, f"kb/{n}.md") for n in ("kept", "deleted", "ahead", "live"))
+    held = {
+        kept: TargetHead(4, "h4", "-", True),
+        deleted: TargetHead(5, "h5", "-", True),
+        ahead: TargetHead(2, "h2", "-", False),
+        live: TargetHead(3, "h3", "-", False),
+    }
+
+    async def readable(_org: str, targets: Any) -> set[tuple[str, str]]:
+        return set(targets)
+
+    async def heads(_org: str, targets: Any) -> dict[tuple[str, str], TargetHead]:
+        return {t: held[t] for t in targets}
+
+    async def of_documents(_org: str, docs: list[tuple[str, str]], **_k: Any) -> list[LinkRow]:
+        assert docs == [PAGE]
+        return [_edge("e1", kept, target_revision=2)]
+
+    async def titles(_org: str, targets: Any) -> dict[tuple[str, str], str]:
+        return {}
+
+    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "heads", heads)
+    monkeypatch.setattr(document_links, "of_documents", of_documents)
+    monkeypatch.setattr(links_read, "titles", titles)
+    sent = [
+        DerivedFromIn(source_uri=uri, revision=r)
+        for (_, uri), r in ((kept, 2), (deleted, 5), (ahead, 3), (live, 3))
+    ]
+    served = await links_read.named_sources(ORG, PAGE, sent)
+    assert [(s.readable, s.state, s.source_uri) for s in served] == [
+        (True, "deleted", kept[1]),
+        (True, "live", live[1]),
+        (False, "deleted", ""),
+        (False, "revised", ""),
+    ]

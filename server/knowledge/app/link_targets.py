@@ -224,6 +224,13 @@ def _replaced_addresses(page: Address, e: LinkEntry, entry: int | None) -> list[
     return out
 
 
+def usable_source(head: TargetHead, revision: int, *, carried: bool) -> bool:
+    """Whether a page may name `revision` of the source `head` heads: at its live revision
+    or below; a deleted one, or a revision past the head, only where a live edge of the
+    page already names it at that revision (`carried`: the page keeps it)."""
+    return carried or (not head.deleted and revision <= head.revision)
+
+
 def usable_target(
     declaring: Address, target: Address, head: TargetHead | None, *, linked: bool
 ) -> bool:
@@ -303,8 +310,8 @@ def _checked_sources(
         head = reads.heads.get(address)
         if head is None or address not in reads.served:
             raise _refused("derived_from", i, entry)
-        live = not head.deleted and s.revision <= head.revision
-        if not live and (address, s.revision) not in reads.carried.get(declaring, set()):
+        carried = (address, s.revision) in reads.carried.get(declaring, set())
+        if not usable_source(head, s.revision, carried=carried):
             raise _refused("derived_from", i, entry)
         key = rules.target_key(org, *address)
         out.append(ResolvedSource(i, address[0], address[1], key, s.revision, head))
@@ -526,11 +533,11 @@ async def declares_replaces(org: str, doc: Address) -> bool:
 
 async def newly_replaced(
     org: str, doc: Declared, field: Sequence[str]
-) -> tuple[list[ResolvedTarget], int]:
+) -> tuple[list[ResolvedTarget], list[Address]]:
     """The documents a write of `doc` that sends `replaces` `field` would newly mark
     replaced: each one the field or the frontmatter names that its links would hold
     (`_usable_targets`), once, unless a live replaces edge of the document names it
-    already; and how many entries of the field they would not hold, each of which
+    already; and the addresses of the field's entries they would not hold, each of which
     refuses the write (`resolve`)."""
     sent = _bounded(Declared(doc.key, doc.tags, [("replaces", raw) for raw in field]), [])
     entries: dict[Address, _Entry] = {}
@@ -539,7 +546,7 @@ async def newly_replaced(
     found = await _usable_targets(org, {doc.key: list(entries.values())})
     usable = found.get(doc.key, [])
     held = {(t.namespace, t.source_uri) for t in usable}
-    return [t for t in usable if not t.linked], sum(at not in held for _, _, at in sent)
+    return [t for t in usable if not t.linked], [at for _, _, at in sent if at not in held]
 
 
 async def judged(
