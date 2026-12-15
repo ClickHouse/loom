@@ -589,3 +589,88 @@ async def test_an_orgs_deletion_walks_its_jobs_in_batches(dsn: str) -> None:
                 break
     assert not set(tables) & set(await org_scope.pg_counts("gone"))
     assert await _users("stays", kept) == ["u0"]
+
+
+async def test_a_spread_claim_gives_each_org_an_equal_share_in_one_statement(dsn: str) -> None:
+    for org in ("a", "b", "c"):
+        for _ in range(4):
+            await jobs.enqueue(org, KIND, {})
+    last, taken = await jobs.claim_spread(KIND, limit=6, lease_s=60)
+    assert last == "c" and sorted(j.org for j in taken) == ["a", "a", "b", "b", "c", "c"]
+    for job in taken:
+        row = await _row(job.org, job.id)
+        assert (row["state"], row["attempts"], row["token"]) == ("running", 1, job.token)
+        assert job.token == 1 and job.attempts == 1
+    # Past the last org none follows: the claim starts again from the first.
+    last, again = await jobs.claim_spread(KIND, limit=6, lease_s=60, after="c")
+    assert last == "c" and len(again) == 6 and not {j.id for j in again} & {j.id for j in taken}
+    assert await jobs.claim_spread(KIND, limit=6, lease_s=60, after="c") == (None, [])
+    # An org alone takes the whole limit.
+    for _ in range(5):
+        await jobs.enqueue("solo", KIND, {})
+    last, alone = await jobs.claim_spread(KIND, limit=4, lease_s=60)
+    assert last == "solo" and len(alone) == 4
+
+
+async def test_a_spread_claim_takes_no_more_than_its_limit(dsn: str) -> None:
+    """Shares that do not divide the limit add up to it: the first orgs walked take one
+    more."""
+    for org in ("a", "b", "c"):
+        for _ in range(3):
+            await jobs.enqueue(org, KIND, {})
+    last, taken = await jobs.claim_spread(KIND, limit=4, lease_s=60)
+    assert last == "c" and sorted(j.org for j in taken) == ["a", "a", "b", "c"]
+    last, taken = await jobs.claim_spread(KIND, limit=2, lease_s=60, after="a")
+    assert last == "c" and sorted(j.org for j in taken) == ["b", "c"]
+
+
+async def test_a_spread_claim_starts_past_its_cursor_and_leaves_out_refused_and_deleted_orgs(
+    dsn: str,
+) -> None:
+    for org in ("a", "b", "c", "d"):
+        await jobs.enqueue(org, KIND, {})
+    await pg.execute("INSERT INTO loom.orgs (org, state, change_seq) VALUES ('d', 'deleted', 1)")
+    last, taken = await jobs.claim_spread(KIND, limit=1, lease_s=60, after="a")
+    assert last == "b" and [j.org for j in taken] == ["b"]
+    last, taken = await jobs.claim_spread(KIND, limit=5, lease_s=60, after="b", refused=["c"])
+    # Past b only c and d hold a job, refused and deleted: the walk wraps to a.
+    assert last == "a" and [j.org for j in taken] == ["a"]
+
+
+async def test_a_spread_claim_skips_a_held_job_and_a_job_with_a_serial_key(dsn: str) -> None:
+    held = await jobs.enqueue("a", KIND, {})
+    free = await jobs.enqueue("a", KIND, {})
+    await jobs.enqueue("a", KIND, {}, serial_key="s")
+    async with pg.transaction() as other:
+        await other.execute("SELECT 1 FROM loom.jobs WHERE org = 'a' AND id = $1 FOR UPDATE", held)
+        last, taken = await jobs.claim_spread(KIND, limit=5, lease_s=60)
+    assert last == "a" and [j.id for j in taken] == [free]
+    # The walk still names the org whose every due job another claimer holds.
+    async with pg.transaction() as other:
+        await other.execute("SELECT 1 FROM loom.jobs WHERE org = 'a' AND id = $1 FOR UPDATE", held)
+        assert await jobs.claim_spread(KIND, limit=5, lease_s=60) == ("a", [])
+
+
+async def test_a_batch_ends_every_job_it_holds_and_leaves_a_fenced_one(dsn: str) -> None:
+    for _ in range(3):
+        await jobs.enqueue("o", KIND, {})
+    _, batch = await jobs.claim_spread(KIND, limit=3, lease_s=60)
+    fenced = batch[0]
+    assert await jobs.cancel("o", fenced.id)  # a namespace fence raised its token
+    assert await jobs.complete_many(batch) == 2
+    assert (await _row("o", fenced.id))["state"] == "cancelled"
+    assert {(await _row("o", j.id))["state"] for j in batch[1:]} == {"done"}
+
+    for _ in range(2):
+        await jobs.enqueue("o", KIND, {})
+    _, batch = await jobs.claim_spread(KIND, limit=2, lease_s=60)
+    assert await jobs.cancel("o", batch[1].id)
+    assert await jobs.fail_many(batch, "refused", [3600.0, 0.0]) == 1
+    row = await _row("o", batch[0].id)
+    assert (row["state"], row["last_error"]) == ("ready", "refused")
+    assert await pg.fetchval(
+        "SELECT lease_until > now() + interval '50 minutes' FROM loom.jobs WHERE id = $1",
+        batch[0].id,
+    )
+    assert (await _row("o", batch[1].id))["state"] == "cancelled"
+    assert await jobs.complete_many([]) == 0 and await jobs.fail_many([], "x", []) == 0
