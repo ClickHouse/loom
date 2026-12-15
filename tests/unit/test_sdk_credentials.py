@@ -1350,7 +1350,7 @@ def test_a_session_refused_to_another_host_names_its_server_address_alone(server
     with pytest.raises(AuthInvalid) as refused:
         auth._token(httpx.Request("GET", "https://other.example/v1/ping"))
     assert str(refused.value) == f"refusing to send {_SHOWN}'s session to other.example"
-    assert server.sent == []
+    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _ADDRESS
 
 
 def test_a_refresh_past_its_deadline_names_the_server_address_alone(server, monkeypatch) -> None:
