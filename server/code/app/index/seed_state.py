@@ -191,7 +191,8 @@ async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **d
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         have = cur.body if cur else {}
         have_phase = str(have.get("phase") or "")
-        merged = _merged(have) if have_phase == phase else dict(detail)
+        same_head = str(have.get("head") or "") == str(detail.get("head") or "")
+        merged = _merged(have) if have_phase == phase and same_head else dict(detail)
         if have_phase == phase:
             if all(have.get(k) == v for k, v in merged.items()):
                 return cs.keep(True)

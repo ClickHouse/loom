@@ -394,6 +394,41 @@ async def test_advance_keeps_the_newer_tries_of_a_superseding_writer(
     assert _body(seed_control)["tries"] == {"a": 2}
 
 
+async def test_advance_does_not_carry_old_head_tries_or_retired_after_a_head_move(
+    seed_control: Any,
+) -> None:
+    """A build moved to a new head heals its files afresh: the old head's spent tries,
+    retired paths and unindexable blobs do not merge into the new head's document."""
+    p = "src/x.py"
+    seed_control.seed(
+        ORG,
+        "code-feat",
+        phase="heal",
+        base="code-main",
+        copy_mark=100,
+        head="a" * 40,
+        tries={p: 2},
+        unindexable={p: "old-blob"},
+        retired=[p],
+    )
+    await seed_state.advance(
+        ORG,
+        "code-feat",
+        seed_state.HEAL,
+        expect=(seed_state.HEAL,),
+        head="b" * 40,
+        copy_mark=100,
+        tries={},
+        unindexable={p: "new-blob"},
+        retired=[],
+    )
+    body = _body(seed_control)
+    assert body["head"] == "b" * 40
+    assert body.get("tries", {}) == {}
+    assert p not in body.get("retired", [])
+    assert body.get("unindexable") == {p: "new-blob"}, "the old blob does not mask the new one"
+
+
 async def test_complete_replayed_on_the_done_document_it_wrote_writes_nothing(
     seed_control: Any,
 ) -> None:

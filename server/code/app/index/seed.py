@@ -717,23 +717,29 @@ async def _heal_batch(
     budget = max(1, int(settings.code_bootstrap_files_per_pass))
     embedder = get_embedder()
     await reconcile.owe_dependents(repo, cfg, owed, stale[:budget])
-    healed = await reconcile.heal(
-        repo, cfg, head, stale[:budget], embedder=embedder, stop_after=stop_after
-    )
-    healed_ok = [s.path for s in healed.file_stats if not getattr(s, "error", "")]
-    if healed_ok:
+    if stale[:budget]:
         # A changed file re-embeds the served model only; the copy's rows in every other
         # model's chunk table are still live with the old content. Retire those other
-        # tables' rows by the copy's mark; the served table is the reconcile's to own
-        # (unchanged content-addressed chunks keep their ids and rows at the copied
-        # version). No mark means the document moved on (cleared/settled): stop as moved
-        # rather than retiring without a ceiling.
+        # tables' rows by the copy's mark before `reconcile.heal` writes the file row, so
+        # a heal that dies after it (a lost entry lease) leaves the path stale for the
+        # next pass rather than fresh with the other models' old rows live. The served
+        # table and its prefix twins are the reconcile's to own (unchanged
+        # content-addressed chunks keep their ids and rows at the copied version), and
+        # the retire is idempotent. No mark means the document moved on
+        # (cleared/settled): stop as moved rather than retiring without a ceiling.
         mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
         if mark <= 0:
             raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
         await repo.seed_retire_chunks(
-            cfg.org, cfg.namespace, healed_ok, max_version=mark, include_served=False
+            cfg.org,
+            cfg.namespace,
+            stale[:budget],
+            max_version=mark,
+            include_served=False,
         )
+    healed = await reconcile.heal(
+        repo, cfg, head, stale[:budget], embedder=embedder, stop_after=stop_after
+    )
     left = budget - healed.attempted
     await reconcile.owe_dependents(repo, cfg, owed, list(missing)[: max(0, left)])
     backfilled, refused = await reconcile.backfill_missing(

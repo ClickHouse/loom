@@ -171,7 +171,7 @@ class _HealRepo(_Repo):
         self.attempted: list[str] = []
         self.chunk_retires: list[list[str]] = []
 
-    async def seed_retire_chunks(self, org: str, ns: str, paths: list[str]) -> int:
+    async def seed_retire_chunks(self, org: str, ns: str, paths: list[str], **kw: Any) -> int:
         self.chunk_retires.append(list(paths))
         return 0
 
@@ -578,6 +578,7 @@ async def test_the_heal_batch_returns_no_value_its_caller_never_reads(
     monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
 
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
     tried, refused = await seed._heal_batch(
         _HealRepo(["src/a.py"]), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None
     )
@@ -1729,14 +1730,33 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     reconcile = importlib.import_module("server.code.app.index.reconcile")
     ingest = importlib.import_module("server.code.app.index.ingest")
     embedder = importlib.import_module("server.embedding.embedder")
+    from server.code.store.index.seed_copy import served_chunk_tables
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
     events: list[Any] = []
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps(
+            {
+                "second": {"table": "loom.code_chunks_second", "dim": 4},
+                "prefix:2:text-embedding-3-large": {
+                    "table": "loom.code_chunks_prefix",
+                    "dim": 2,
+                },
+            }
+        ),
+    )
+    code_tables.reset()
 
     class _Repo:
         def __init__(self) -> None:
             self.rows = {
-                ("code_chunks", "src/a.py", 50, "unchanged"): False,
-                ("code_chunks", "src/a.py", 200, "changed"): False,
-                ("code_chunks_prefix", "src/a.py", 50, "unchanged"): False,
+                ("loom.code_chunks", "src/a.py", 50, "unchanged"): False,
+                ("loom.code_chunks", "src/a.py", 200, "changed"): False,
+                ("loom.code_chunks_prefix", "src/a.py", 50, "unchanged"): False,
+                ("loom.code_chunks_second", "src/a.py", 50, "unchanged"): False,
             }
 
         async def seed_retire_chunks(
@@ -1749,9 +1769,10 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
             include_served: bool = True,
         ) -> int:
             events.append(("retire", list(paths), max_version, include_served))
+            kept = served_chunk_tables() if include_served is False else set()
             for k, _tombstoned in list(self.rows.items()):
                 table, path, v, _chunk = k
-                if include_served is False and table == "code_chunks":
+                if table in kept:
                     continue
                 if path in paths and (max_version is None or v <= max_version):
                     self.rows[k] = True
@@ -1762,7 +1783,7 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **kw: Any) -> Any:
         events.append(("heal", list(paths)))
         for p in paths:
-            repo.rows[("code_chunks", p, 200, "changed")] = False
+            repo.rows[("loom.code_chunks", p, 200, "changed")] = False
         stats = [type("S", (), {"path": p, "error": ""})() for p in paths]
         return reconcile.HealResult(attempted=len(paths), file_stats=stats)
 
@@ -1779,17 +1800,139 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     monkeypatch.setattr(reconcile, "owe_dependents", owe)
     monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
     monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
-    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    monkeypatch.setattr(
+        embedder,
+        "get_embedder",
+        lambda: type("E", (), {"model_name": "text-embedding-3-large"})(),
+    )
     _hold(seed.HEAL, base="code-main", copy_mark=100)
-    await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
-    assert events[0][0] == "heal" and events[1] == ("retire", ["src/a.py"], 100, False)
-    assert repo.rows[("code_chunks", "src/a.py", 200, "changed")] is False, "fresh served stays"
-    assert repo.rows[("code_chunks", "src/a.py", 50, "unchanged")] is False, (
+    try:
+        await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+    finally:
+        code_tables.reset()
+    assert events == [("retire", ["src/a.py"], 100, False), ("heal", ["src/a.py"])]
+    assert repo.rows[("loom.code_chunks", "src/a.py", 200, "changed")] is False
+    assert repo.rows[("loom.code_chunks", "src/a.py", 50, "unchanged")] is False, (
         "the unchanged reused served chunk stays"
     )
-    assert repo.rows[("code_chunks_prefix", "src/a.py", 50, "unchanged")] is True, (
-        "the stale copy is gone"
+    assert repo.rows[("loom.code_chunks_prefix", "src/a.py", 50, "unchanged")] is False, (
+        "the unchanged twin row survives"
     )
+    assert repo.rows[("loom.code_chunks_second", "src/a.py", 50, "unchanged")] is True, (
+        "the other model's copied row is gone"
+    )
+
+
+async def test_the_retire_that_leaves_the_served_model_out_also_leaves_its_prefix_twins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`include_served=False` retires other models only: the served table and its
+    configured prefix twins (mirrors of the served-label rows) stay for the reconcile."""
+    import importlib
+
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.seed_copy import chunk_tables
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    embedder = importlib.import_module("server.embedding.embedder")
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        json.dumps(
+            {
+                "second": {"table": "loom.code_chunks_second", "dim": 4},
+                "prefix:2:text-embedding-3-large": {
+                    "table": "loom.code_chunks_prefix",
+                    "dim": 2,
+                },
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        embedder,
+        "get_embedder",
+        lambda: type("E", (), {"model_name": "text-embedding-3-large"})(),
+    )
+    code_tables.reset()
+    ran: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            return {"n": 1}
+
+        async def execute(self, sql: str, params: dict[str, Any]) -> None:
+            ran.append((sql, params))
+
+    try:
+        await CodeRepo(_Ch()).seed_retire_chunks(
+            _ORG, "code-feat", ["src/a.py"], max_version=7, include_served=False
+        )
+    finally:
+        code_tables.reset()
+    assert chunk_tables() == [
+        "loom.code_chunks",
+        "loom.code_chunks_second",
+        "loom.code_chunks_prefix",
+    ]
+    assert [sql.split()[2] for sql, _ in ran] == ["loom.code_chunks_second"]
+
+
+async def test_other_model_rows_are_retired_before_the_heal_can_move_the_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other-model retirement runs before `reconcile.heal` writes the file row, so a
+    crash in the heal (a lost entry lease) cannot leave the copied other-model rows live
+    with the path reading fresh; the retry repeats both idempotently."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    embedder = importlib.import_module("server.embedding.embedder")
+    events: list[tuple[str, list[str]]] = []
+    rows = {("loom.code_chunks_second", "src/a.py", 50): False}
+    failing = True
+
+    class _Repo:
+        async def seed_retire_chunks(self, org: str, ns: str, paths: list[str], **kw: Any) -> int:
+            events.append(("retire", list(paths)))
+            for k in rows:
+                if k[1] in paths:
+                    rows[k] = True
+            return 1
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **kw: Any) -> Any:
+        events.append(("heal", list(paths)))
+        if failing:
+            raise RuntimeError("entry lease lost")
+        stats = [type("S", (), {"path": p, "error": ""})() for p in paths]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def owe(*a: Any, **k: Any) -> None:
+        return None
+
+    async def resolved(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    with pytest.raises(RuntimeError, match="entry lease lost"):
+        await seed._heal_batch(
+            repo := _Repo(), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None
+        )
+    assert events == [("retire", ["src/a.py"]), ("heal", ["src/a.py"])]
+    assert rows[("loom.code_chunks_second", "src/a.py", 50)] is True
+
+    failing = False
+    await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+    assert events == [
+        ("retire", ["src/a.py"]),
+        ("heal", ["src/a.py"]),
+        ("retire", ["src/a.py"]),
+        ("heal", ["src/a.py"]),
+    ]
 
 
 async def test_the_retire_can_be_bounded_to_the_copy_mark(
@@ -1927,7 +2070,7 @@ async def test_a_moved_head_rewinds_the_stored_phase_before_healing(
 
     for stored in (seed.EDGES, seed.DEPENDENTS, seed.FINISH):
         calls["stale"] = 0
-        _hold(stored, base="code-main", head="a" * 40)
+        _hold(stored, base="code-main", copy_mark=100, head="a" * 40)
         repo = _Repo()
         result = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
         assert result is not None, (stored, _doc())
