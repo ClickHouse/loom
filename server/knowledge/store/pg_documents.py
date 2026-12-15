@@ -884,40 +884,52 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
     It holds the namespace's document lock alone, as it may delete the source's key
     (`DROP_KEYS`): no commit is then between making the key and committing the rows
     sealed under it. An erasure holds that lock across its ClickHouse reads, and a
-    take-back cut off leaves its copy half removed, so the wait is on a long session,
-    which has no statement timeout."""
-    async with pg.dedicated(session_class="long") as conn:
-        committing = False
-        try:
-            async with conn.transaction():
-                await conn.execute(
-                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
-                )
-                live = await conn.fetchval(
-                    "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
-                    "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
-                    org,
-                    namespace,
-                    source_uri,
-                    version,
-                )
-                left = await conn.fetch(
-                    "DELETE FROM loom.knowledge_deliveries d WHERE org = $1 AND namespace = $2 "
-                    f"AND source_uri = $3 AND version = $4 RETURNING {pg.LEASE_LEFT_S} AS left_s",
-                    org,
-                    namespace,
-                    source_uri,
-                    version,
-                )
-                if live is not None or left:
-                    await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
-                if live:
-                    await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
-                write_deadline.check("a Postgres commit")
-                committing = True
-        except Exception as e:
-            pg.raise_if_unavailable_on(conn, e, committing=committing)
-            raise
+    take-back cut off leaves its copy half removed, so it waits on a short session with
+    no statement timeout, until the request's write deadline (504 past it, where the
+    commit is refused anyway). Not on a long one: an erasure in this process, often the
+    one the caller takes its commit back for, holds that place for its whole run. The
+    caller has committed to the take-back, so a request waits for the short place as
+    background work does."""
+    with pg.background_waits():
+        async with pg.dedicated() as conn:
+            committing = False
+            try:
+                async with conn.transaction():
+                    try:
+                        await conn.execute(
+                            f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})",
+                            org,
+                            namespace,
+                            timeout=write_deadline.left_s(),
+                        )
+                    except TimeoutError:
+                        raise write_deadline.refusal("a Postgres commit") from None
+                    live = await conn.fetchval(
+                        "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
+                        "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
+                        org,
+                        namespace,
+                        source_uri,
+                        version,
+                    )
+                    left = await conn.fetch(
+                        "DELETE FROM loom.knowledge_deliveries d WHERE org = $1 "
+                        "AND namespace = $2 AND source_uri = $3 AND version = $4 "
+                        f"RETURNING {pg.LEASE_LEFT_S} AS left_s",
+                        org,
+                        namespace,
+                        source_uri,
+                        version,
+                    )
+                    if live is not None or left:
+                        await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
+                    if live:
+                        await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
+                    write_deadline.check("a Postgres commit")
+                    committing = True
+            except Exception as e:
+                pg.raise_if_unavailable_on(conn, e, committing=committing)
+                raise
     return [float(r["left_s"]) for r in left]
 
 

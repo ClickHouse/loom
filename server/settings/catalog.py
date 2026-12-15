@@ -6506,7 +6506,8 @@ class StorageSettings(BaseModel):
     pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
     # Postgres sessions a process opens outside the pool for request-bounded work (a
     # document source write's lock, on a session kept idle up to 5 minutes; a regression
-    # suite write; the capacity read) and a CLI command's work at once; more wait.
+    # suite write; a knowledge take-back's wait for its namespace's lock; the capacity
+    # read) and a CLI command's work at once; more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
     # Postgres sessions a process opens outside the pool for work with no statement
     # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy

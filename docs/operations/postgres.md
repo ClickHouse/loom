@@ -92,24 +92,26 @@ opened on first use. A request that finds every connection in use waits
 `LOOM_PG_ACQUIRE_WAIT_MS` and answers 503 `OVERLOADED` with a `Retry-After`. One for an
 org with no row waits up to a second for the cell state read and three of its own waits,
 then answers 503 `BACKEND_UNAVAILABLE`, which `loom.pg.overloaded_total` does not count
-([the org registry](../architecture/cells.md#the-org-registry)). Background work, and an
-erasure that holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a
-connection is bounded apart, by the statement timeout, and a connect that fails answers
-503 `POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which
-one request can hold at once.
+([the org registry](../architecture/cells.md#the-org-registry)). Background work, an erasure
+that holds its long session and a knowledge take-back, a write its request has committed to,
+wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a connection is bounded apart, by the
+statement timeout, and a connect that fails answers 503 `POSTGRES_UNAVAILABLE`, never
+`OVERLOADED`. Boot refuses a pool of fewer than 2, which one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                                                                                                                                                                                                                                                                            |
-| ----- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions                                                                                |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock, a knowledge commit's take-back (a move's or a restore's undo), which waits for its namespace's document lock |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                                                                             |
+| Class | Cap                                   | Sessions                                                                                                                                                                                                                                                                                                                                                           |
+| ----- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a knowledge commit's take-back (a move's or a restore's undo), which waits for its namespace's document lock; a CLI command's sessions |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock                                                                                                                                              |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                                                                                                            |
 
-Work with no statement timeout takes the long class, except in a CLI process: nothing
-else in it competes for its short places, so the reads and copies of a `loom authority
-migrate` pre-copy take short ones. The pass holds its lock on a long place, so they
-still open under a short cap of 1.
+Work with no statement timeout takes the long class, with two exceptions. A knowledge
+take-back waits for its namespace's document lock on a short place, until its request's
+write deadline: an erasure in the process, often the one the take-back is for, holds the
+long place for its whole run. And in a CLI process nothing else competes for the short
+places, so the reads and copies of a `loom authority migrate` pre-copy take short ones. The
+pass holds its lock on a long place, so they still open under a short cap of 1.
 
 A regression suite write holds its short place for its namespace lock's wait (2 s at
 most) and its Postgres reads and insert. A publish that changes a suite's requirement

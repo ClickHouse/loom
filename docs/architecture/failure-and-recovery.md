@@ -58,9 +58,10 @@ under the Postgres authority alike:
 Past the deadline the write fails with 504 `REQUEST_DEADLINE` and a transaction is rolled
 back; a write that started in time lands within the insert bound. A statement that deletes
 or updates adds no row an erasure would miss, so outside a transaction it runs in either
-mode, and a call answered 504 still gives up its idempotency claim. Nothing else is cut: the
-handler and its reads, a stream's included, run on. The check reads a clock and sends no
-statement.
+mode, and a call answered 504 still gives up its idempotency claim. A knowledge take-back's
+wait for its namespace's document lock ends at the deadline too, as its commit would be
+refused past it (`pg_documents.drop_version`). Nothing else is cut: the handler and its
+reads, a stream's included, run on. The check reads a clock and sends no statement.
 
 An erasure a call runs, in its handler or in a task it spawned, stops its steps a minute
 before the deadline, as a recovery pass stops at its own deadline, and does not start them

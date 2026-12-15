@@ -17,11 +17,13 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import content_keys, idempotency, pg
+from server.core import content_keys, idempotency, pg, write_deadline
+from server.core.errors import RequestDeadlineError
 from server.core.seal import SEALED, name_key_id
 from server.erasure.store import mutations, pg_ledger, steps_pg
 from server.knowledge.domain import sealed_documents
 from server.knowledge.store import pg_documents, source_documents
+from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration.test_pg_content_keys import _pages_holding
 from tests.integration.test_pg_content_keys import admin as admin  # the fixture
@@ -276,37 +278,117 @@ async def test_a_dropped_last_row_takes_its_sources_key(conn: Any) -> None:
     assert ("n", name_key_id("kb://b")) in await _keys(conn)
 
 
-async def test_a_take_back_waits_out_an_erasure_past_the_statement_timeout(
+@pytest.fixture
+async def loom_sessions(
     conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A writer taking its commit back waits for the namespace's document lock while an
-    erasure holds it across its ClickHouse reads, past the statement timeout and the client
-    timeout of a pooled connection, and then takes the source's key with its last row."""
-    import asyncpg
-
-    from server.settings import settings
-
-    await _seal(conn)
-    # Loom's own pool and sessions on this database, the erasure's hold past their bounds.
+) -> AsyncIterator[None]:
+    """Loom's own pool and sessions on this database, with a 500 ms statement timeout and
+    the chart's one long place."""
     monkeypatch.setattr(pg, "transaction", _TRANSACTION)
     monkeypatch.setattr(pg, "dedicated", _DEDICATED)
     monkeypatch.setattr(pg, "_expected", None)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", dsn)
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 500)
+    monkeypatch.setattr(settings, "pg_dedicated_long_max_sessions", 1)
+    try:
+        yield
+    finally:
+        await pg.close_pool()
+
+
+def _take_back_in_a_request() -> asyncio.Task[list[float]]:
+    """`drop_version` of kb://a's version 3 in a task of its own, as a request runs it:
+    its waits for a session end at `pg_acquire_wait_ms`, and its commit at the write
+    deadline."""
+
+    async def take_back() -> list[float]:
+        pg.answer_request()
+        write_deadline.start()
+        return await pg_documents.drop_version("o", "n", "kb://a", 3)
+
+    return asyncio.create_task(take_back())
+
+
+async def test_a_take_back_waits_out_an_erasure_in_its_process_past_the_statement_timeout(
+    conn: Any, dsn: str, loom_sessions: None
+) -> None:
+    """A writer taking its commit back while an erasure in the same process holds the long
+    place for its run (`saga_session`) and the namespace's document lock across its
+    ClickHouse reads waits for the lock, past the statement timeout and the client timeout
+    of a pooled connection, and then takes the source's key with its last row."""
+    import asyncpg
+
+    await _seal(conn)
+    locked, finish = asyncio.Event(), asyncio.Event()
+
+    async def erasure() -> None:
+        step = await asyncpg.connect(dsn)
+        try:
+            async with pg.reserve_long(), step.transaction():
+                await step.execute(
+                    f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
+                )
+                locked.set()
+                await finish.wait()
+        finally:
+            await step.close()
+
+    erasing = asyncio.create_task(erasure())
+    try:
+        await asyncio.wait_for(locked.wait(), 5)
+        take_back = _take_back_in_a_request()
+        await asyncio.sleep(2)
+        assert not take_back.done()
+    finally:
+        finish.set()
+        await erasing
+    await asyncio.wait_for(take_back, 5)
+    assert ("n", name_key_id("kb://a")) not in await _keys(conn)
+
+
+async def test_a_take_back_stops_waiting_for_the_lock_at_its_write_deadline(
+    conn: Any, dsn: str, loom_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the write deadline the commit is refused anyway: the wait for the namespace's
+    document lock ends there with 504 REQUEST_DEADLINE, and the head and its key stay."""
+    import asyncpg
+
+    await _seal(conn)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", 1.0)
     erasure = await asyncpg.connect(dsn)
     try:
         async with erasure.transaction():
             await erasure.execute(
                 f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
             )
-            take_back = asyncio.create_task(pg_documents.drop_version("o", "n", "kb://a", 3))
-            await asyncio.sleep(2)
-            assert not take_back.done()
-        await asyncio.wait_for(take_back, 5)
+            with pytest.raises(RequestDeadlineError):
+                await asyncio.wait_for(_take_back_in_a_request(), 5)
     finally:
         await erasure.close()
-        await pg.close_pool()
+    assert "kb://a" in await pg_documents.heads("o", "n", ["kb://a"])
+    assert ("n", name_key_id("kb://a")) in await _keys(conn)
+
+
+async def test_a_take_back_in_a_request_waits_for_a_short_place_as_background_work(
+    conn: Any, loom_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A take-back is a write its request has committed to: it waits for a short place up
+    to the statement timeout, not the request's `pg_acquire_wait_ms`."""
+    await _seal(conn)
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 50)
+    opened = asyncio.Event()
+
+    async def suite_write() -> None:
+        async with pg.dedicated():
+            opened.set()
+            await asyncio.sleep(0.25)
+
+    writing = asyncio.create_task(suite_write())
+    await asyncio.wait_for(opened.wait(), 5)
+    await asyncio.wait_for(_take_back_in_a_request(), 5)
+    await writing
     assert ("n", name_key_id("kb://a")) not in await _keys(conn)
 
 
