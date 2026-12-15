@@ -1619,7 +1619,7 @@ requirement below; the first wave's pull request is reviewed on them all:
 
 The nonce key `cell-probe` the `loom cell` commands write ([cells](cells.md)) proves the
 ClickHouse service is the cell's own and live, so it stays in KeeperMap with the other keys
-[leases](#leases) names, and a ClickHouse-only deployment keeps every key there.
+[leases](#leases) lists there, and a ClickHouse-only deployment keeps every key there.
 `_migration_lock` stays a KeeperMap table, checked at boot (`require_keeper` in
 `server/boot.py`) and by `loom doctor`, and `run_pass` in `server/workers/keeper_sweep.py`
 sweeps its dead keys in both modes and, in Postgres mode, the dead `loom.leases` rows too.
