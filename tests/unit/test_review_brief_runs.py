@@ -1,9 +1,10 @@
 """code.review_brief lists the runs linked to its PR that the caller reads, with their
 summaries, requirement coverage, checks and decisions, on merged and open briefs alike.
 The rationale cites their decisions as `run_rows`, deduplicated against its path rows and
-among themselves, and its verdict does not read them. The runs are read beside the
-rationale and the reading order; a narrowed token, an unreadable run and a failed read
-add nothing."""
+among themselves, and neither its verdict nor a token budget reads them; the reading
+order's steps carry path rows only. The runs are read beside the rationale and the reading
+order; a narrowed token, an unreadable run, an unread repository registry and a failed
+read add nothing."""
 
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ from typing import Any
 import pytest
 
 import server.code.app.review_brief as h
+import server.code.app.review_brief_reading as reading
 from server.code.api.models_review import CodeReviewBriefInput
 from server.code.app import run_links
 from server.code.app.index import review_brief as rb
+from server.code.domain.index import repos
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -52,6 +55,13 @@ class _Repo:
 
     async def review_brief(self, org: str, ns: str, **kw: Any) -> dict[str, Any]:
         return {"payload": json.dumps(self.payload)}
+
+    # the reading order's call graph: no definition read, so the steps go in file order
+    async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def call_edges_among(self, *a: Any, **kw: Any) -> list[dict[str, str]]:
+        return []
 
 
 def _path_row(key: str) -> dict[str, Any]:
@@ -90,8 +100,14 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
     monkeypatch.setattr(h, "set_code_span_attributes", lambda **kw: None)
     monkeypatch.setattr(h, "CodeRepo", lambda: state["repo"])
-    monkeypatch.setattr(h, "namespace_repo_tag", lambda o, n: f"repo:{REPO_ID}")
+    monkeypatch.setattr(run_links, "namespace_repo_tag", lambda o, n: f"repo:{REPO_ID}")
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: NS)
+
+    async def _no_conventions(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {"rules": []}
+
+    monkeypatch.setattr(h, "call_code_op", _no_conventions)
+    monkeypatch.setattr(reading, "_CONVENTIONS_RUNNING", {})
 
     async def _paths(org: str, trunk: str, paths: Any, **kw: Any) -> Any:
         return code_plane_reads.DecisionRows(state["path_rows"], [])
@@ -210,6 +226,57 @@ async def test_run_rows_cite_each_runs_decisions_once_and_leave_the_verdict_alon
 
 
 @pytest.mark.asyncio
+async def test_a_token_budget_neither_counts_nor_cuts_the_run_rows(wired: dict[str, Any]) -> None:
+    full, _ = await _brief()
+    budget = full.tokens_used - 1
+    linked, _ = await _brief(token_budget=budget)
+    assert any(sec.get("truncated") for sec in linked.sections.values())
+    assert linked.sections["rationale"]["run_rows"] == full.sections["rationale"]["run_rows"]
+    assert len(linked.sections["rationale"]["run_rows"]) == 3
+    wired["links"] = []
+    alone, _ = await _brief(token_budget=budget)
+    assert linked.tokens_used == alone.tokens_used <= budget
+
+
+@pytest.mark.asyncio
+async def test_a_decision_the_budget_trims_from_rows_is_cited_as_a_run_row(
+    wired: dict[str, Any],
+) -> None:
+    wired["path_rows"] = [_path_row("deploy/order")]
+    wired["links"] = [_link(7, NS, "r1")]
+    wired["reads"].heads = [_head(NS, "r1")]
+    served, _ = await _brief()
+    cited = served.sections["rationale"]
+    assert [r["memory_key"] for r in cited["rows"]] == ["deploy/order"]
+    assert [r["memory_key"] for r in cited["run_rows"]] == ["deploy/flag"]
+    trimmed, _ = await _brief(token_budget=1)
+    cited = trimmed.sections["rationale"]
+    assert cited["rows"] == [] and cited["truncated"]
+    assert [(r["namespace"], r["memory_key"]) for r in cited["run_rows"]] == [
+        (NS, "deploy/order"),
+        (NS, "deploy/flag"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reading_steps_carry_path_rows_and_the_runs_decisions_stay_in_run_rows(
+    wired: dict[str, Any],
+) -> None:
+    payload = _payload()
+    symbol = {"qualified_name": "a", "path": "src/a.py", "start_line": 1, "tier": "treesitter"}
+    payload["sections"]["symbols"] = rb.section(rb.SERVED, verdict="touched", rows=[symbol])
+    wired["repo"] = _Repo(payload)
+    wired["path_rows"][0]["found_on"] = ["src/a.py"]
+    out, _ = await _brief(order="reading")
+    steps = out.sections["symbols"]["steps"]
+    assert [s["path"] for s in steps] == ["src/a.py"]
+    assert [(d["memory_key"], d["via"]) for s in steps for d in s["decisions"]] == [
+        ("design/a", "path")
+    ]
+    assert [r["via"] for r in out.sections["rationale"]["run_rows"]] == ["run"] * 3
+
+
+@pytest.mark.asyncio
 async def test_run_rows_stop_at_the_rationale_row_cap(
     wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -253,6 +320,18 @@ async def test_a_failed_link_read_serves_the_brief_without_runs(wired: dict[str,
     assert out.source == "precomputed" and body["runs"] == []
     assert out.sections["rationale"]["run_rows"] == []
     assert any("runs_unread" in note for note in degradations.current())
+    assert out.complete is False
+
+
+@pytest.mark.asyncio
+async def test_an_unread_repository_registry_is_a_failed_read(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    out, body = await _brief()
+    assert body["runs"] == [] and wired["link_reads"] == []
+    assert "code.review_brief: runs_unread" in " ".join(degradations.current())
     assert out.complete is False
 
 

@@ -1,7 +1,8 @@
 """code.history rows list the runs linked to their PR that the caller reads: one link read
 and one run read for the page, in the summary form, on path, symbol and number lookups. A
 narrowed token reads no link and gets none; an unreadable run leaves no trace on the row;
-a failed read serves the rows without runs and says so."""
+a failed read, an unread repository registry included, serves the rows without runs and
+says so."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import server.code.app.history as number_history
 import server.code.app.symbol.history as hs
 from server.code.api.models_history import CodeHistoryInput
 from server.code.app import run_links
+from server.code.domain.index import repos
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.observability import degradations
 from tests.unit.principals import acting_as, principal
@@ -73,7 +75,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(hs, "require_code_intel", lambda: None)
     monkeypatch.setattr(hs, "resolve_code_identity", lambda o, n: (ORG, NS))
     monkeypatch.setattr(hs, "schedule_code_trace", lambda **kw: None)
-    monkeypatch.setattr(hs, "namespace_repo_tag", lambda o, n: f"repo:{REPO_ID}")
+    monkeypatch.setattr(run_links, "namespace_repo_tag", lambda o, n: f"repo:{REPO_ID}")
     degradations.begin()
     return monkeypatch
 
@@ -147,8 +149,19 @@ async def test_a_failed_link_read_serves_the_rows_without_runs(wired: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_an_unread_repository_registry_is_a_failed_read(wired: pytest.MonkeyPatch) -> None:
+    # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
+    wired.setattr(repos, "_registry_loaded", False)
+    links = _links(wired, _link(20, "team", "r1"))
+    rows = await _history(path=PATH)
+    numbered = await _history(numbers=[20])
+    assert all(r["runs"] == [] for r in [*rows, *numbered]) and links.calls == []
+    assert "code.history: runs_unread" in " ".join(degradations.current())
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_with_no_repository_reads_no_link(wired: pytest.MonkeyPatch) -> None:
-    wired.setattr(hs, "namespace_repo_tag", lambda o, n: "")
+    wired.setattr(run_links, "namespace_repo_tag", lambda o, n: "")
     links = _links(wired, _link(20, "team", "r1"))
     rows = await _history(path=PATH)
     assert all(r["runs"] == [] for r in rows) and links.calls == []

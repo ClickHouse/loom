@@ -10803,7 +10803,7 @@ class CodeReviewBriefOutput(TypedDict, total=False):
 
 
 class LinkedRun(TypedDict, total=False):
-    "A run linked to a pull request or a direct push, as a code answer lists it. Keys"
+    "A run linked to a pull request or a direct push, as a code answer lists it."
 
     run_id: Required[str]
     namespace: Required[str]
@@ -10828,7 +10828,7 @@ class RunSummary(TypedDict, total=False):
 
 
 class LinkedRequirement(TypedDict, total=False):
-    "A requirement of a linked run and whether it is covered. Keys that are null are"
+    "A requirement of a linked run and whether it is covered."
 
     id: Required[str]
     covered: Required[bool]

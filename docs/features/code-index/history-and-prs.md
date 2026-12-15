@@ -979,11 +979,12 @@ left out of the list and of every count.
 - The brief's `rationale` section adds `run_rows`: those decisions as
   `{memory_key, namespace, kind, line, via: "run", run_id}`, `line` as
   `<scenario> -> <outcome>` (at most 300 characters), in the order of `runs` and each
-  run's newest first. A key the section's `rows` cite in the trunk code namespace, or an
-  earlier run row in the same namespace, is left out, and the list stops at
-  `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS`. A decision a run recorded names no file, so
-  `rows`, which are read by the PR's files, never hold it: `run_rows` is how it reaches
-  the brief. The section's `verdict`, and the brief's, read `rows` alone: no run row is
+  run's newest first. A key the section's served `rows` cite in the trunk code namespace,
+  or an earlier run row in the same namespace, is left out, and the list stops at
+  `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS`: a decision a `token_budget` trimmed from
+  `rows` is cited here when one of the runs recorded it. A decision a run recorded names
+  no file, so `rows`, which are read by the PR's files, never hold it: `run_rows` is how
+  it reaches the brief. The section's `verdict`, and the brief's, read `rows` alone: no run row is
   checked against the diff. A tier or `sections` without `rationale` serves no
   `run_rows`, and the reading order's steps carry path rows only.
 - Neither `runs` nor `run_rows` counts in `tokens_used`, and a `token_budget` cuts
@@ -994,9 +995,10 @@ left out of the list and of every count.
 A token narrowed below the namespace (`own_user`, `own_session`) gets `runs: []` on every
 history row and brief, and no `run_rows`, with no read of the links: a run's goal and
 decisions are not filtered by user. A namespace with no repository configured lists none
-either. A failed read serves the rows and the brief without runs and names `runs_unread`
-in `degraded`; a failed read of the checks or the decisions leaves that part out of each
-run and names `code_runs: checks_unread` or `code_runs: decisions_unread`.
+either. A failed read, and a read before the server has loaded the repository registry,
+serves the rows and the brief without runs and names `runs_unread` in `degraded`; a
+failed read of the checks or the decisions leaves that part out of each run and names
+`code_runs: checks_unread` or `code_runs: decisions_unread`.
 
 ### Scoring the regression record against confirmed bugs
 

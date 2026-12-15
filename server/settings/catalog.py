@@ -2380,7 +2380,8 @@ class CodeSettings(BaseModel):
     # Changed paths the `rationale` section reads, source paths first; paths past it make
     # `rationale` say `unknown` (`paths_not_read`).
     code_review_brief_rationale_paths: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
-    # Decision and constraint rows the `rationale` section serves.
+    # Decision and constraint rows the `rationale` section serves in `rows`. It caps the
+    # linked runs' decisions in `run_rows` separately, so a section can cite twice as many.
     code_review_brief_rationale_rows: Annotated[int, LIVE] = Field(default=8, ge=1, le=50)
     # The `rationale` section's own token budget; 0 means unlimited.
     code_review_brief_rationale_tokens: Annotated[int, LIVE] = Field(default=0, ge=0)

@@ -17,13 +17,10 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.repo_scope import namespace_repo_tag
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.resolve import _resolve_symbols
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError
-from server.identity.app.request_scope import request_narrowed
-from server.observability import degradations
 
 # Linked runs a PR row lists at most.
 RUNS_PER_PR = 5
@@ -49,24 +46,17 @@ async def _history_reviews(
         )
 
 
-async def _linked_runs(org: str, ns: str, rows: list[dict[str, Any]]) -> dict[int, list[Any]]:
+async def _linked_runs(
+    org: str, ns: str, rows: list[dict[str, Any]]
+) -> dict[int, list[dict[str, Any]]]:
     """The runs linked to each row's PR that the caller reads, by PR number, in the summary
-    form: one link read and one run read for the page, no checks or decisions. None for a
-    narrowed token, whose scope run goals are not filtered by, or a namespace with no
-    repository; a failed read leaves every row without runs (`runs_unread`)."""
-    if not rows or request_narrowed():
-        return {}
+    form: one link read and one run read for the page, no checks or decisions. Empty for a
+    narrowed token, a namespace with no repository and a failed read
+    (`run_links.linked_runs_in`)."""
     prs = [int(r["pr_number"]) for r in rows]
-    repo_id = namespace_repo_tag(org, ns).removeprefix("repo:")
-    with code_span("history.runs", seeds=len(prs)) as sp:
-        try:
-            views = await run_links.linked_runs(
-                org, repo_id, prs=prs, per_pr=RUNS_PER_PR, most=RUNS_PER_PR * len(prs)
-            )
-        except Exception as e:  # noqa: BLE001 — the history serves without its runs
-            degradations.partial("code.history", "runs_unread", e)
-            return {}
-        span_attrs(sp, results=sum(len(v) for v in views.by_pr.values()))
+    views = await run_links.linked_runs_in(
+        org, ns, prs, op="code.history", per_pr=RUNS_PER_PR, most=RUNS_PER_PR * len(prs)
+    )
     return views.by_pr
 
 

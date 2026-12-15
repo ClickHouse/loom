@@ -549,15 +549,20 @@ that list linked runs, which `views_for_links` in `server/tasks/app/linked_runs.
 into `LinkedRun` entries: a run in a namespace the caller reads is listed whole, any other is
 left out and counted in `hidden`.
 
-`code.history` (`_linked_runs` in `server/code/app/symbol/history.py`) reads the runs of
-a page's pull requests through `run_links.linked_runs` once, at most five a pull request,
-with no checks or decisions, beside the page's review read. `code.review_brief`
-(`_linked_runs` in `server/code/app/review_brief.py`) reads the briefed pull request's
+`code.history` and `code.review_brief` read linked runs through one helper,
+`linked_runs_in` in `server/code/app/run_links.py`. It checks `request_narrowed()` before
+any link read: a run's goal and decisions are not filtered by user, so a narrowed token
+reads no link and lists no run. It then requires the repository registry to have been
+read, takes the namespace's repository id and calls `linked_runs`; a failure, an unread
+registry included, is noted `<op>: runs_unread` and the answer serves without runs.
+`code.history` (`server/code/app/symbol/history.py`) reads the runs of a page's pull
+requests once, at most five a pull request, with no checks or decisions: beside the
+review read for a path or symbol lookup, and after the number reads for `numbers`.
+`code.review_brief` (`server/code/app/review_brief.py`) reads the briefed pull request's
 runs with their summaries, checks and ten newest decisions, at most ten runs, beside the
-rationale read and the reading order's reads; `_run_rows` turns their decisions into the
-rationale section's `run_rows`, which its verdict does not read. Both check
-`request_narrowed()` before the link read: a run's goal and decisions are not filtered
-by user, so a narrowed token reads no link and lists no run.
+rationale read and the reading order's reads. Once the token budget has served the
+sections, `_run_rows` turns those decisions into the rationale section's `run_rows`,
+which its verdict does not read.
 
 ### Runs of a pull request
 
@@ -915,12 +920,11 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
   `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
 - `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
-  `linked_runs`, `record_trailers`, `mirror_trailers`, `resolve_pending`.
+  `linked_runs`, `linked_runs_in` (the runs a code answer lists), `record_trailers`,
+  `mirror_trailers`, `resolve_pending`.
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`.
-- `server/code/app/symbol/history.py` — `_linked_runs`, the runs on history rows;
-  `server/code/app/review_brief.py` — `_linked_runs`, `_run_rows`, a brief's runs and
-  the rationale's `run_rows`.
+- `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
 - `server/tasks/app/run_progress.py` — `record_links`, `record_close_links`.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.

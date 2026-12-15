@@ -233,9 +233,10 @@ class CodeReviewBriefOutput(BaseModel):
     # `decisions_paths_left:<n>`, `not_ordered:<n>`, `step_refs_cut:<n>`, `steps_cut:<n>`);
     # its `tokens` and `tokens_used` count the steps, which a positive `token_budget`
     # covers. `rationale` adds `run_rows`: the decisions of `runs`, newest first within a
-    # run, as [CodeDecisionRef] with `via: run`, leaving out a key its `rows` or an earlier
-    # run row cite, at most `code_review_brief_rationale_rows`; its verdict does not read
-    # them, and neither its `tokens` nor a `token_budget` counts them.
+    # run, as [CodeDecisionRef] with `via: run`, leaving out a (namespace, key) its served
+    # `rows` (the trunk code namespace) or an earlier run row cite, at most
+    # `code_review_brief_rationale_rows`; its verdict does not read them, and neither its
+    # `tokens` nor a `token_budget` counts them.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
