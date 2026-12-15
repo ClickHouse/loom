@@ -796,12 +796,14 @@ async def _marking_pass(
     svc: str,
     rows: set[str],
     changed: list[str] | None = None,
+    dirs: AsyncMock | None = None,
 ) -> tuple[AsyncMock, list[str]]:
     """One pass over `lib`, `svc` and `svc/sub` that changed `changed` (default
     `_CHANGED`), the tier holding compiler rows for `rows` and its marks in `state`; `svc`
     builds (`ok`), has no Go change in its window (`unchanged`), fails (`broken`), cannot
     fetch a dependency (`unavailable`) or is a retry from `a` whose run is held (`held`).
-    The repository, and the state keys and marks in the order written."""
+    `dirs` lists the modules (default: those three). The repository, and the state keys
+    and marks in the order written."""
     logs = {
         "ok": "done svc\n",
         "unchanged": "skip svc (no Go change in window)\n",
@@ -836,6 +838,14 @@ async def _marking_pass(
             if k.startswith(prefix) and v and (not value or v == value)
         }
 
+    async def revision_marks(org, ns, tier):
+        prefix = f"scip_stale:{tier}:"
+        return {
+            k.removeprefix(prefix): v.removeprefix("revision:")
+            for k, v in state.items()
+            if k.startswith(prefix) and v.startswith("revision:")
+        }
+
     async def set_states(org, ns, values):
         state.update(values)
         repo.writes.extend(values)
@@ -844,7 +854,7 @@ async def _marking_pass(
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "refusal_held", held)
-    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
+    monkeypatch.setattr(w, "_module_dirs", dirs or AsyncMock(return_value=_MODULES))
     window = _CHANGED if changed is None else changed
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=window))
     monkeypatch.setattr(w, "_tracked_files", tracked)
@@ -853,6 +863,7 @@ async def _marking_pass(
     repo.scip_covered_paths.side_effect = covered
     repo.live_scip_paths.side_effect = live
     repo.scip_stale_marks.side_effect = marks
+    repo.scip_revision_marks.side_effect = revision_marks
     repo.set_states.side_effect = set_states
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -860,6 +871,7 @@ async def _marking_pass(
     return repo, repo.writes
 
 
+_MODULES = ["lib", "svc", "svc/sub"]
 _CHANGED = ["lib/a.go", "svc/old.go", "svc/new.go", "svc/go.sum", "svc/sub/x.go", "src/a.cpp"]
 # the files the checkout tracks at the target
 _TRACKED = ["lib/a.go", "svc/README.md", "svc/kept.go", "svc/new.go", "svc/old.go", "svc/sub/x.go"]
@@ -923,6 +935,92 @@ async def test_a_mark_in_force_stands_when_its_module_does_not_build(
         "scip_stale:go:svc/old.go": "1" * 40,
         "scip_stale:go:svc/new.go": f"unbuilt:{'b' * 40}",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_build_s_mark_for_a_row_it_did_not_compile_gives_way_when_its_module_does_not_build(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """`svc/old.go` holds the mark of build `b` for a row it did not compile, and the window
+    reverts the file to `b`'s bytes and changes `svc/go.mod`, whose build fails. The move
+    ends that mark, as the row holds the build's bytes again (`end_tied_marks`, run by
+    `mark_uncovered`), while `svc`'s rows still miss the `go.mod` change: the unbuilt mark
+    takes its place, and stands until a build of `svc` covers the file."""
+    from server.code.app.index import scip_delta
+
+    base = "b" * 40
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": base,
+        "scip_stale:go:svc/old.go": f"revision:{base}",
+    }
+
+    async def reverted(repo, org, ns, tier, commit, *, until, held_to=None):
+        state.update({k: "" for k, v in state.items() if v.startswith("revision:")})
+
+    monkeypatch.setattr(scip_delta, "mark_uncovered", reverted)
+    changed = [p for p in _CHANGED if p != "svc/old.go"] + ["svc/go.mod"]
+    rows = {"svc/old.go", "svc/kept.go"}
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", rows, changed)
+    assert _marks(state) == {f"scip_stale:go:{p}": f"unbuilt:{base}" for p in sorted(rows)}
+    assert state["scip_commit_go"] == "c" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tied", [True, False], ids=["row tied", "row untied"])
+async def test_a_retry_that_builds_its_module_marks_a_file_whose_row_the_target_lacks(
+    monkeypatch, tmp_path: Path, tied: bool
+) -> None:
+    """`svc` runs again from `a` and builds without applying `svc/old.go`. Its unbuilt mark
+    may stand where a build's mark for a row it did not compile was: it ends when the file's
+    row holds the bytes the target compiled (`uncovered_of`), and becomes the target's mark
+    for that row otherwise."""
+    from server.code.app.index import scip_delta
+
+    target = "c" * 40
+    state = {
+        "git_head": target,
+        "scip_commit_go": target,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}",
+    }
+    asked: list[tuple[str, list[str]]] = []
+
+    async def uncovered(repo, org, ns, commit, paths, *, held_to=None):
+        asked.append((commit, sorted(paths)))
+        return set() if tied else set(paths)
+
+    monkeypatch.setattr(scip_delta, "uncovered_of", uncovered)
+    await _marking_pass(monkeypatch, tmp_path, state, "ok", {"svc/old.go"})
+    assert asked == [(target, ["svc/old.go"])]
+    assert state["scip_stale:go:svc/old.go"] == ("" if tied else f"revision:{target}")
+
+
+@pytest.mark.asyncio
+async def test_a_module_listing_git_fails_raises(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="git ls-files exit"):
+        await w._module_dirs(tmp_path)  # no repository: git exits 128
+
+
+@pytest.mark.asyncio
+async def test_a_listing_that_fails_after_a_module_did_not_build_keeps_the_watermark(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The listing `_mark_unbuilt` reads fails after `svc` did not build: no module would
+    hold a changed file, so the pass would mark none of `svc`'s and move past them."""
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
+    listing = w._module_dirs
+    gone = tmp_path / "gone"  # no repository: git exits 128
+    gone.mkdir()
+
+    async def module_dirs(checkout: Path) -> list[str]:
+        return _MODULES if dirs.await_count == 1 else await listing(gone)
+
+    dirs = AsyncMock(side_effect=module_dirs)
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go"}, dirs=dirs)
+    assert dirs.await_count == 2
+    assert state["scip_commit_go"] == "b" * 40
+    assert not _marks(state)
 
 
 @pytest.mark.asyncio

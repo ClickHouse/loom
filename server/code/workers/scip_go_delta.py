@@ -93,7 +93,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
 from server.code.domain.index.compiler_tiers import SUFFIXES, owns_path
-from server.code.domain.index.state import SCIP_STALE_PREFIX
+from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
@@ -215,6 +215,9 @@ def _module_of(path: str, dirs: list[str]) -> str | None:
 
 
 async def _module_dirs(checkout: Path) -> list[str]:
+    """The directories of the `go.mod` files the checkout tracks, '' for the root. A git
+    failure raises: an empty answer would place no file in a module, so a module that did
+    not build would mark none of its files (`_mark_unbuilt`)."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -230,6 +233,8 @@ async def _module_dirs(checkout: Path) -> list[str]:
         env=auth_env(),
     )
     out, _err = await communicate_or_kill(proc, timeout_s=settings.code_git_timeout_s)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git ls-files exit {proc.returncode}")
     return sorted({posixpath.dirname(p) for p in nul_fields(out.decode("utf-8", "replace"))})
 
 
@@ -778,7 +783,7 @@ async def _build(
                     stats.model_dump(),
                 )
             applied += len(paths)
-            await _end_unbuilt(repo, cfg, checkout, base, selected - not_built)
+            await _end_unbuilt(repo, cfg, checkout, base, target, selected - not_built)
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
@@ -797,8 +802,11 @@ async def _mark_unbuilt(
     watermark moves to `target` past those changes while the rows still describe the
     module's last build. A delta of the module that applies a file empties its mark
     (`apply_delta`), and so does a later run from `base` that builds the module
-    (`_end_unbuilt`). A file with no rows has no edge to read as current, and a mark in
-    force stands: a skipped document's mark ends only when its file is applied."""
+    (`_end_unbuilt`). A file with no rows has no edge to read as current. A mark in force
+    stands, a skipped document's, which ends only when its file is applied, or an unbuilt
+    one from another base, but not a build's for a row it did not compile
+    (`REVISION_MARK`): the move ends that mark once the row holds the build's bytes again
+    (`end_tied_marks`), while the module's rows still miss a change no build compiled."""
     dirs = await _module_dirs(checkout)
     if base:
         changed = set(await _changed_paths(checkout, base, target))
@@ -813,7 +821,9 @@ async def _mark_unbuilt(
         # a skipped document's mark this read missed would be overwritten with an unbuilt
         # one, which the module's next build ends before any delta applies the file
         with own_write_reads():
-            to_mark -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
+            standing = await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
+            standing -= (await repo.scip_revision_marks(cfg.org, cfg.namespace, PRODUCER)).keys()
+        to_mark -= standing
     if to_mark:
         marks = dict.fromkeys(
             (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in sorted(to_mark)), _UNBUILT + base
@@ -822,13 +832,17 @@ async def _mark_unbuilt(
 
 
 async def _end_unbuilt(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, built: set[str]
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str, built: set[str]
 ) -> None:
     """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built`, which a
-    run from that base has just built. Each marked file this run did not apply holds what
-    it held at `base`, which the module's rows describe: a window that reverts a change
-    to a module that would not build names none of its files, and one that changes the
-    module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`)."""
+    run from that base has just built at `target`. Each marked file this run did not apply
+    holds what it held at `base`, which the module's rows describe: a window that reverts a
+    change to a module that would not build names none of its files, and one that changes
+    the module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`).
+    One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
+    a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced."""
+    from server.code.app.index import scip_delta
+
     if not built:
         return
     # The run's apply may have just marked a file it skipped over one of these: a read
@@ -838,8 +852,12 @@ async def _end_unbuilt(
             cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base
         )
     if marked and (ended := module_files(marked, await _module_dirs(checkout), built)):
-        keys = (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in ended)
-        await repo.set_states(cfg.org, cfg.namespace, dict.fromkeys(keys, ""))
+        untied = await scip_delta.uncovered_of(repo, cfg.org, cfg.namespace, target, ended)
+        marks = {
+            f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}": REVISION_MARK + target if p in untied else ""
+            for p in ended
+        }
+        await repo.set_states(cfg.org, cfg.namespace, marks)
 
 
 def _bin_dirs() -> list[str]:
