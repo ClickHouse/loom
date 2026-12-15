@@ -160,7 +160,7 @@ still gets file-level impact.
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands                                                                                  | —                                      |
 | C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges                                                                                          | —                                      |
 | Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin, Java and Scala files), inherits                                                                                        | —                                      |
-| Scala (`.scala`, `.sc`)                                                                | yes                   | calls (including constructions), inherits                                                                                                                | `semanticdb-scalac` (worker or upload) |
+| Scala (`.scala`, `.sc`)                                                                | yes                   | calls (including constructions), `import` includes (Scala, Java and Kotlin files), inherits                                                              | `semanticdb-scalac` (worker or upload) |
 | Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges                                                                                   | —                                      |
 | PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)                                                                              | —                                      |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                                                                                                       | —                                      |
@@ -280,11 +280,19 @@ the file's source roots, in a directory named like one of those packages (anothe
 subproject's `core/src/main/scala/com/acme/model`), binds to nothing, since that type
 may be the one in force. A file with code both inside and outside packaging blocks
 leaves every type name it neither declares nor imports by name without an edge. A type
-name imported by name has no edge, and a wildcard is known to be a repository package
-only when its directory declares one of the file's type names, so a repository object's
-wildcard (`import com.acme.syntax._`) also leaves those names without an edge. A file
-holding syntax the parser does not read binds a type name only to a type it declares, and
-`code.index_errors` does not list it.
+name imported by name binds to the file its import names, and a wildcard is known to be a
+repository package when its directory declares one of the file's type names or its object
+file or `package.scala` resolves. A file holding syntax the parser does not read binds a
+type name only to a type it declares, and `code.index_errors` does not list it. A Scala
+`import` resolves as a Kotlin one does, under the importing file's source root, the Java and
+Kotlin roots beside it and, from a test source set, the main roots, so Scala code that
+imports a Java or Kotlin class has an include edge to its file. An imported name resolves to
+the file named after it, and a lower-case one with no such file
+(`import com.acme.billing.toPence`) to its package's `package.scala`. A wildcard
+(`import com.acme.billing._`) resolves to the file of the object it opens or to the
+package's `package.scala`. An import of a class declared in a file named otherwise or in
+another sbt subproject resolves to no file, so the type name it imports binds nothing, and
+no import resolves in a script outside every source root, such as `scripts/report.sc`.
 
 A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
 `App\Models\Order` is `App/Models/Order.php`, `app/Models/Order.php`, `Models/Order.php`,
@@ -463,7 +471,8 @@ which is harmless. After a build that reads Java HTTP client calls, run
 the repository under `calls_not_extracted`, unless the step above ran after every replica
 ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, re-read
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
-Scala files only: their calls and bases that name Scala definitions bind only then.
+Scala files only: their calls and bases that name Scala definitions bind only then. After a
+build that resolves Scala imports, run `--languages scala` again.
 
 ## How an agent uses it
 
