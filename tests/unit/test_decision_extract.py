@@ -5068,17 +5068,24 @@ async def test_an_unchanged_row_whose_edge_says_the_same_writes_none(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_rewrite_over_an_edge_that_moved_is_listed_unwritten(monkeypatch) -> None:
+async def test_a_rewrite_over_an_edge_that_moved_is_listed_as_left(monkeypatch, capsys) -> None:
     """Fails when a rewrite that found the stored edge moved since the run read it (the
-    lineage worker's backfill, or another run) drops the run's quotes without a trace."""
+    lineage worker's backfill, or another run) drops the run's quotes without a trace, or
+    is printed as a missing edge the lineage worker writes: it never rewrites a row's own
+    edge."""
     c = _candidate()
     world = _World(monkeypatch, [c])
     world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
     world.edges_moved = {_key(c)}
     report = await _run()
     assert [r.action for r in report.records] == ["revised"]
-    assert report.edges_unwritten == [f"{_key(c)}: {de._EDGE_MOVED}"]
+    assert report.edges_moved == [_key(c)] and report.edges_unwritten == []
     assert not report.refused and not report.write_stopped and report.error == ""
+    assert cli.exit_code(report) == 0
+    cli.print_report(report)
+    out = capsys.readouterr().out
+    assert f"lineage edge left as stored {_key(c)}: it changed since the run read it" in out
+    assert "lineage worker" not in out
 
 
 @pytest.mark.asyncio
@@ -5334,7 +5341,7 @@ async def test_a_failed_edge_write_is_no_refusal(monkeypatch) -> None:
     report = await _run()
     assert [r.action for r in report.records] == ["written"] and report.refused == []
     assert report.edges_unwritten == [f"{_key(c)}: failed: TimeoutError"]
-    assert not _counts_as_try(report)
+    assert report.edges_moved == [] and not _counts_as_try(report)
 
 
 @pytest.mark.asyncio

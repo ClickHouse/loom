@@ -80,10 +80,12 @@ hundred long addresses never exceed a field.
   erasure stamped is never rewritten; an edge at another address is never touched. When it
   deletes its own row it drops the row's `live` edge, unless an erasure stamped it
   (`drop_edges` keeps the stamp). A failed edge step lists its keys in the run's
-  `edges_unwritten`, as edges that may not be written, and so does a rewrite that found
-  the stored edge changed since the run read it (an erasure stamp, or another writer's
-  rewrite); neither is a refusal, so the sync does not mine the document again for it: the
-  row stays written, and the next run or the lineage worker writes a missing edge.
+  `edges_unwritten`, as edges that may not be written: the row stays written, and the next
+  run or the lineage worker writes a missing edge. A rewrite that found the stored edge
+  changed since the run read it (an erasure stamp, or another writer's rewrite) lists its
+  key in `edges_moved`: the edge stays as stored, since nothing rewrites a stamped edge and
+  the lineage worker never rewrites a row's own edge, so only another run on the document
+  updates it. Neither is a refusal, so the sync does not mine the document again for it.
 - **The lineage worker** (`decision_cascade`, below) writes the edge of each standing
   extractor row that has none of its own.
 

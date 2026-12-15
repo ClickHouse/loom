@@ -104,7 +104,8 @@ async def extract(org: str, namespace: str, uri: str) -> ExtractReport:
     await projected(org, namespace)
     with pipeline_actor(SYNC_WORKER_ACTOR):
         report = await extract_document(org, namespace, uri, dry_run=False)
-    assert report.error == "" and not report.refused and not report.edges_unwritten, report
+    assert report.error == "" and not report.refused, report
+    assert not report.edges_unwritten and not report.edges_moved, report
     return report
 
 

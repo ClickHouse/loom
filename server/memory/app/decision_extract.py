@@ -126,8 +126,6 @@ EXTRACTED_CONFIDENCE = 0.5
 # The edge states of a row the run reads as its own on this document: a deleted edge names
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
-# Why an edge rewrite did not land, in `edges_unwritten`.
-_EDGE_MOVED = "its stored edge changed since the run read it"
 
 
 # What a candidate did to the namespace.
@@ -223,11 +221,14 @@ class ExtractReport:
     races: list[str] = field(default_factory=list)
     # "<key>: <error>" for each row written, revised or found unchanged whose lineage
     # edge may not be written: the edge step failed, possibly after writing some of its
-    # edges, or "<key>: <_EDGE_MOVED>" when the stored edge its rewrite was to replace
-    # moved since its read (an erasure stamp, or another writer's rewrite). The row
-    # stands, and a later run or the lineage worker writes a missing edge, so this is no
-    # refusal: the document is settled.
+    # edges. The row stands, and a later run or the lineage worker writes a missing
+    # edge, so this is no refusal: the document is settled.
     edges_unwritten: list[str] = field(default_factory=list)
+    # Keys whose stored lineage edge changed since the run read it (an erasure stamp, or
+    # another writer's rewrite), so the run's rewrite did not land and the edge stays as
+    # stored. Nothing rewrites a stamped edge, and the lineage worker never rewrites a
+    # row's own edge: only another run on the document updates it. No refusal either.
+    edges_moved: list[str] = field(default_factory=list)
     # The hold (`customer.HOLDS`) that stopped the run's model calls, its reads or its
     # writes: the org's calls are switched off or refused for now. A run held while
     # reading wrote nothing; one held while writing kept what it wrote. Neither retired.
@@ -598,9 +599,10 @@ async def _record_edges(
     """The lineage edge of each row the run wrote, revised or found unchanged, where the
     edge read before the writes is missing or `edge_wanted` replaces it: one batch,
     asked of `may_write` only when there is an edge to write. A rewrite that found the
-    stored edge moved since its read lists its key in `edges_unwritten`, and a failure
-    every key of the batch, since it may come after part of the batch landed: the rows
-    stand, and a later run or the lineage worker writes a missing edge."""
+    stored edge moved since its read lists its key in `edges_moved`, and a failure lists
+    every key of the batch in `edges_unwritten`, since it may come after part of the
+    batch landed: the rows stand, and a later run or the lineage worker writes a missing
+    edge."""
     cands = {svc.decision_key(c.category, c.scenario): c for c, _section, _texts in state.kept}
     keys = [
         r.memory_key
@@ -616,7 +618,7 @@ async def _record_edges(
             missed = await decision_lineage.record_mined(
                 org, [(row, replace(fresh, doc_user_id=owner)) for row, fresh in mined]
             )
-            report.edges_unwritten += [f"{e.key[4]}: {_EDGE_MOVED}" for e in missed]
+            report.edges_moved += [e.key[4] for e in missed]
     except Exception as e:  # noqa: BLE001 — the decisions are written; a later run or the lineage worker adds their edges
         log.warning("decisions extract: edges of %s not written: %s", source_uri, e)
         report.edges_unwritten += [f"{key}: {_refusal(e)}" for key in keys]

@@ -146,8 +146,8 @@ def exit_code(report: ExtractReport) -> int:
     to another repository, or in a dry run without their lineage edge yet, no window read),
     2 when a write, or a read it needed (a window or its support check the model could not
     answer readably included), was refused or failed (in a dry run too), else 0. A row
-    deleted or rewritten since the run read it, or one whose lineage edge was not written,
-    is reported, not counted: a later run settles it."""
+    deleted or rewritten since the run read it, or one whose lineage edge was not written
+    or changed since the run read it, is reported, not counted."""
     if report.error:
         return 1
     return 2 if report.refused or any(d.refused for d in report.dropped) else 0
@@ -203,6 +203,11 @@ def print_report(report: ExtractReport) -> None:
         print(
             f"- lineage edge may not be written {line}; "
             "a later run or the lineage worker writes a missing one"
+        )
+    for key in report.edges_moved:
+        print(
+            f"- lineage edge left as stored {key}: it changed since the run read it; "
+            "another run on the document updates it, unless an erasure marked it"
         )
     in_records = {r.memory_key for r in report.records}
     for key in report.flagged:
