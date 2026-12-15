@@ -4733,7 +4733,17 @@ pub struct DraftReviewOut {
     #[serde(default)]
     pub after_draft_marks: Option<Vec<KnowledgeGetOutputMarkRef>>,
     #[serde(default)]
+    pub replaces: Option<Vec<ReplacedByOut>>,
+    #[serde(default)]
+    pub derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default)]
+    pub ends_replaces: Option<Vec<ReplacesOut>>,
+    #[serde(default)]
+    pub ends_derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default)]
     pub outdates: Option<Vec<OpenDraftOut>>,
+    #[serde(default = "default_draft_review_out_writes_revision")]
+    pub writes_revision: bool,
     #[serde(default = "default_draft_review_out_synced_from")]
     pub synced_from: String,
     #[serde(default = "default_draft_review_out_live_revision")]
@@ -4771,6 +4781,8 @@ pub struct DraftOut {
     pub decided_at: Option<String>,
     #[serde(default = "default_draft_out_published_revision")]
     pub published_revision: Integer,
+    #[serde(default = "default_draft_out_replaces")]
+    pub replaces: Vec<String>,
     #[serde(default = "default_draft_out_bytes")]
     pub bytes: Integer,
     pub created_at: String,
@@ -80898,6 +80910,14 @@ pub struct VisibleTo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct QuestionRef {
+    pub question_id: String,
+    pub inbox: String,
+    pub namespace: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ActiveRun {
     pub run_id: String,
     pub namespace: String,
@@ -80917,6 +80937,8 @@ pub struct ActiveRun {
     pub presence_only: bool,
     #[serde(default = "default_active_run_intents")]
     pub intents: Option<IntentSummary>,
+    #[serde(default = "default_active_run_open_questions")]
+    pub open_questions: Integer,
     #[serde(default = "default_active_run_user_id")]
     pub user_id: Option<String>,
     #[serde(default = "default_active_run_session_id")]
@@ -80941,6 +80963,8 @@ pub struct ActiveRun {
     pub pr_numbers: Option<Vec<Integer>>,
     #[serde(default = "default_active_run_visible_to")]
     pub visible_to: Option<Vec<VisibleTo>>,
+    #[serde(default = "default_active_run_oldest_question")]
+    pub oldest_question: Option<QuestionRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94023,6 +94047,9 @@ fn default_draft_out_decided_at() -> Option<String> {
 fn default_draft_out_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_draft_out_replaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_draft_out_bytes() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -94037,6 +94064,9 @@ fn default_open_draft_out_base_revision() -> Integer {
 }
 fn default_open_draft_out_bytes_delta() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_review_out_writes_revision() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_draft_review_out_synced_from() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -106258,6 +106288,9 @@ fn default_intent_summary_overlaps() -> Vec<Overlap> {
 fn default_active_run_intents() -> Option<IntentSummary> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_active_run_open_questions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_active_run_user_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106295,6 +106328,9 @@ fn default_visible_to_name() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_active_run_visible_to() -> Option<Vec<VisibleTo>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_active_run_oldest_question() -> Option<QuestionRef> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_run_active_output_runs() -> Vec<ActiveRun> {

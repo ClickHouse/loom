@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import logging
 import math
 import re
 import time
@@ -1316,6 +1317,30 @@ async def test_boot_refuses_by_the_configured_durability(monkeypatch: pytest.Mon
         await pg_profile.check_durability()
     monkeypatch.setattr(settings, "pg_durability", "local")
     assert (await pg_profile.check_durability()).warnings
+
+
+@pytest.mark.parametrize("granted", [True, False])
+@pytest.mark.asyncio
+async def test_boot_warns_when_the_role_cannot_read_another_roles_transactions(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, granted: bool
+) -> None:
+    """Without `pg_read_all_stats` Postgres hides another role's `xact_start`, so the
+    snapshot gauge would read a held snapshot as none: boot says so and goes on."""
+    from server.core import pg_profile
+
+    asked: list[str] = []
+
+    async def _fetchval(sql: str, *args: object) -> bool:
+        asked.append(sql)
+        return granted
+
+    monkeypatch.setattr(pg_profile.pg, "fetchval", _fetchval)
+    with caplog.at_level(logging.WARNING, logger=pg_profile.log.name):
+        assert await pg_profile.check_stats_grant() is granted
+    assert "'pg_read_all_stats'" in asked[0]
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert bool(warned) is not granted
+    assert all("GRANT pg_read_all_stats" in w for w in warned)
 
 
 def test_a_lease_ends_its_margin_early(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -167,7 +167,7 @@ class KnowledgeAddInput(BaseModel):
     # draft) and shown to reviewers.
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # Under Agent drafts: the content_sha256 of your open draft of this document, which
-    # this write then replaces.
+    # this write then replaces. Omitting `derived_from` or `replaces` keeps the draft's.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
@@ -846,8 +846,8 @@ class _KnowledgeEntryRefusal(BaseModel):
     # required regression suite holds, `LOCKED` for new text on a repository's document
     # or an agent's write that a protected document refuses, `AUTH_INSUFFICIENT`
     # (`review_required`) for an agent's entry Agent drafts would hold that sends
-    # `derived_from` or `replaces`, `DRAFT_LIMIT` past the drafts limits, `OVERLOADED`
-    # when the review settings changed meanwhile.
+    # `replaces: []` or names one over a document no write numbered, `DRAFT_LIMIT` past
+    # the drafts limits, `OVERLOADED` when the review settings changed meanwhile.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
@@ -1251,8 +1251,9 @@ class KnowledgeGetOutput(BaseModel):
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
-    # False when no document matched; every other field except `source_uri` and
-    # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
+    # False when no document matched; every other field except `source_uri`,
+    # `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held
+    # as a draft has them) is then None (and, on a read with `known_as_of` or `revision`,
     # `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).

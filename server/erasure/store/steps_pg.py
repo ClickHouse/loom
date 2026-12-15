@@ -796,6 +796,30 @@ async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
     return await _erase_cell_jobs(org, None, user_id)
 
 
+async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' regression suites in Postgres (`_PG_SUITES`), deleted in one
+    transaction under their suite locks, so no suite write and no page of the boot's copy
+    commits beside it."""
+    # A name Postgres cannot store holds no row there.
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
+    if pg.unstorable(org) or not names:
+        return 0
+    total = 0
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await pg.lock_suites(conn, org, names, exclusive=True)
+        for table in _PG_SUITES:
+            status = await conn.execute(
+                f"DELETE FROM {table} WHERE org = $1 AND namespace = ANY($2::text[])", org, names
+            )
+            total += int(status.split()[-1])
+        await _mark_step(conn, org)
+    return total
+
+
 def _pg_names_user(key: str, param: str) -> str:
     """A document row (`row`) whose `key` (`kind:subject`) names the user under one of
     their spellings (`param`, lower-cased)."""
@@ -925,7 +949,7 @@ PG_CENSUS: dict[str, str] = {
     # `instance_transfers.drop` deletes it, found and counted through
     # `loom.instance_transfer_orgs` as a ledger transfer is.
     "pg:loom.jobs": "pg_cell_jobs.delete",
-    **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
+    **{f"pg:{table}": "pg_suites.delete" for table in _PG_SUITES},
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
@@ -1183,3 +1207,60 @@ async def pg_residue(
             or 0
         )
     return out
+
+
+# Each PG_CENSUS table a write lands in, with the column that dates the write; the jobs
+# count by their enqueue (`jobs.NAMESPACE_ENQUEUED_AFTER`). Every other table the steps
+# delete is written with one of these, or holds nothing a writer would miss (a redaction, an
+# unconfirmed marker). Approvals keep no write time (the failover runbook in
+# docs/operations/backup-and-recovery.md).
+_WRITE_TIMES = {
+    "loom.memory_revisions": "committed_at",
+    "loom.knowledge_heads": "committed_at",
+    "loom.knowledge_jobs": "created_at",
+    "loom.knowledge_datasets": "to_timestamp(version / 1e9)",  # the writer's time_ns
+    "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
+    "loom.mcp_worker_accounts": "updated_at",
+    "loom.mcp_worker_source_readers": "updated_at",
+    "loom.suite_revisions": "written_at",
+    "loom.suite_result_sets": "recorded_at",
+    "loom.suite_drafts": "drafted_at",
+}
+
+
+async def pg_written_after(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    after: datetime,
+    steps: set[str],
+) -> int:
+    """The rows of a user (`user_id`) or of namespaces (`namespace`) written after `after`
+    that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
+    again would delete that was written then."""
+    arg: Any
+    if scope_type == "namespace":
+        names = [scope_value] if isinstance(scope_value, str) else scope_value
+        pred, arg = "namespace = ANY($2::text[])", [n for n in names if not pg.unstorable(n)]
+        held = bool(arg)
+    else:
+        pred, arg = "user_id = $2", scope_value
+        held = not pg.unstorable(scope_value)
+    census = pg_census(scope_type)
+    counted = [
+        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
+        for table, at in _WRITE_TIMES.items()
+        if census.get(f"pg:{table}") in steps
+    ]
+    if "pg_cell_jobs.delete" in steps:
+        enqueued = (
+            jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
+        )
+        counted.append(f"({enqueued})")
+    if pg.unstorable(org) or not held or not counted:
+        return 0  # no row holds what Postgres cannot store
+    counts = " + ".join(counted)
+    # Its own connection, with no statement timeout: it reads every row of the scope, as the
+    # steps it stands in for would.
+    async with pg.dedicated(session_class="long") as conn:
+        return int(await conn.fetchval(f"SELECT {counts}", org, arg, after) or 0)

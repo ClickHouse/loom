@@ -142,6 +142,33 @@ class Waits:
     blocked_since: datetime | None = None  # the run's task blocked on a person, since
 
 
+def waits_of(questions: Iterable[Mapping[str, Any]], blocked_since: datetime | None) -> Waits:
+    """What a run waits on, the same for every reader of the run: every open question it
+    asked, in whichever namespace it waits (one row a namespace: `n`, `oldest`), and the
+    time its task was blocked on a person, if it is."""
+    asked = list(questions)
+    return Waits(
+        open_questions=sum(int(q["n"]) for q in asked),
+        oldest_question_at=min((to_naive_utc(q["oldest"]) for q in asked), default=None),
+        blocked_since=to_naive_utc(blocked_since),
+    )
+
+
+def oldest_question(
+    questions: Iterable[Mapping[str, Any]], readable: Collection[str]
+) -> dict[str, str] | None:
+    """The run's oldest open question that waits in a namespace of `readable`, ties broken
+    by id, as `{question_id, inbox, namespace}`; None when every one waits in another
+    namespace. One row a namespace: `oldest` and `oldest_q`, the id and inbox of that
+    namespace's oldest."""
+    seen = [q for q in questions if q["namespace"] in readable]
+    if not seen:
+        return None
+    first = min(seen, key=lambda q: (to_naive_utc(q["oldest"]), str(q["oldest_q"][0])))
+    question_id, inbox = first["oldest_q"]
+    return {"question_id": str(question_id), "inbox": str(inbox), "namespace": first["namespace"]}
+
+
 def state_of(
     f: StateFacts,
     checks: Sequence[CheckSummary],

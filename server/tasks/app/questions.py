@@ -144,7 +144,7 @@ ASK_FIELDS: Final = (
 CATEGORY: Final = "question"
 
 # The open questions of one namespace the worklist counts; past it the total is a floor.
-# Not a setting: it bounds one read.
+# not a setting: it bounds one read.
 COUNT_CAP: Final = 1000
 
 # The questions run.get lists for one run, newest first.
@@ -850,10 +850,7 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
         task = fresh
         _refuse_closed(task)
         text_in = clean(input.text, 1000).strip()
-        try:
-            choice, label = resolve_choice(brief, input.choice.strip(), text_in)
-        except ValueError as e:
-            raise ValidationError(str(e), field="choice") from None
+        choice, label = resolve_choice(brief, input.choice.strip(), text_in)
         text = text_in if choice == "other" else ""
         text_unused = bool(text_in) and choice != "other"
         note = clean(input.note, 2000).strip()
