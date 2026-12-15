@@ -44,6 +44,11 @@ def _versioned(r: Any) -> Versioned:
     return Versioned(str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), dict(r["body"]))
 
 
+def _reject_tombstone_body(body: dict[str, Any]) -> None:
+    if is_tombstone(body):
+        raise ValueError("the reserved tombstone body cannot be written as a feature body")
+
+
 class PgControlState:
     """The Postgres backend of the control-state contract."""
 
@@ -76,6 +81,7 @@ class PgControlState:
         return live
 
     async def create(self, key: str, body: dict[str, Any]) -> bool:
+        _reject_tombstone_body(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
         row = await pg.fetchrow(INSERT, key, by, gen, body)
@@ -102,6 +108,7 @@ class PgControlState:
         return now is not None and now.gen == gen
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+        _reject_tombstone_body(body)
         return (
             await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), body, TOMBSTONE_BODY)
             is not None

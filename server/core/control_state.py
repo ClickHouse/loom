@@ -63,8 +63,8 @@ from server.core.errors import OverloadedError
 TABLE = "loom.control_state"
 
 # The reserved body a delete writes: `delete_if` posts it at `rev + 1` with the same `gen`,
-# keeping the row (and the Keeper znode) so a physical key is never recreated. No feature body
-# may carry this flag.
+# keeping the row (and the Keeper znode) so a physical key is never recreated. A feature body
+# equal to it is refused (`ValueError`).
 TOMBSTONE_BODY: dict[str, Any] = {"__tombstone__": True}
 TOMBSTONE_JSON = json.dumps(TOMBSTONE_BODY, sort_keys=True)
 
@@ -114,9 +114,24 @@ def lost_race(e: BaseException) -> bool:
     return "Bad version" in str(e) or "No node" in str(e)
 
 
-def is_tombstone(body: dict[str, Any]) -> bool:
-    """Whether `body` is the reserved tombstone written by `delete_if`."""
-    return body == TOMBSTONE_BODY
+def is_tombstone(body: Any) -> bool:
+    """Whether `body` is the reserved tombstone written by `delete_if`.
+
+    The check is exact on the JSON value: only the single boolean `true` flag matches, so a
+    body such as `{"__tombstone__": 1}` is an ordinary feature body and agrees with both
+    backends' exact JSON comparison.
+    """
+    return (
+        isinstance(body, dict)
+        and len(body) == 1
+        and type(body.get("__tombstone__")) is bool
+        and body.get("__tombstone__") is True
+    )
+
+
+def _reject_tombstone_body(body: dict[str, Any]) -> None:
+    if is_tombstone(body):
+        raise ValueError("the reserved tombstone body cannot be written as a feature body")
 
 
 @dataclass(frozen=True)
@@ -202,6 +217,15 @@ def _client(ch: Any) -> Any:
     return get_client()
 
 
+async def _raw_read(state: Keyed, key: str) -> Versioned | None:
+    """A backend's tombstone-visible read when it has one, for the revive revision."""
+    raw = getattr(state, "_read_raw", None)
+    if raw is None:
+        return None
+    found: Versioned | None = await raw(key)
+    return found
+
+
 class KeeperControlState:
     """The statements over `loom.control_state` as a KeeperMap table, through one client."""
 
@@ -252,6 +276,7 @@ class KeeperControlState:
         it) and answers True; a live key someone else created answers False. A tombstoned key
         is revived by a compare-and-set from the tombstone's revision and generation with a
         new `gen`, so its revision never restarts and the row is never recreated."""
+        _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": json.dumps(body, sort_keys=True)}
@@ -296,6 +321,7 @@ class KeeperControlState:
         Where it has moved past `rev + 1` the write may have landed and been replaced since: the
         caller reads again and decides again from what is there, so `decide` must be idempotent
         given the key as read."""
+        _reject_tombstone_body(body)
         by = _nonce()
         params = {
             "key": key,
@@ -387,19 +413,30 @@ async def mutate[T](
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
         change = await decide(cur)
-        if change.body is None or (cur is not None and change.body == cur.body):
+        body = change.body
+        if body is not None:
+            _reject_tombstone_body(body)
+        if body is None or (
+            cur is not None
+            and json.dumps(body, sort_keys=True) == json.dumps(cur.body, sort_keys=True)
+        ):
             return Done(change.result, cur.rev if cur is not None else 0)
+        target_rev = 1
+        if cur is None:
+            before = await _raw_read(state, key)
+            if before is not None and is_tombstone(before.body):
+                target_rev = before.rev + 1
         if before_write is not None:
             before_write()
         if cur is None:
-            landed = await state.create(key, change.body)
+            landed = await state.create(key, body)
             if landed:
                 now = await state.read(key)
-                rev = now.rev if now is not None else 1
+                rev = max(now.rev, target_rev) if now is not None else target_rev
             else:
                 rev = 1
         else:
-            landed, rev = await state.cas(key, cur.rev, cur.gen, change.body), cur.rev + 1
+            landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
         if landed:
             return Done(change.result, rev)
         await asyncio.sleep(random.uniform(0.0, PAUSE_S * min(attempt + 1, 10)))
@@ -439,7 +476,8 @@ async def sweep_dead(
     continues on the leader's next prune rather than stalling a heartbeat. The sweep keeps a
     cursor (prefix index, last key examined) across calls: a page of live documents does not
     restart the next pass at the first key, and an exhausted prefix moves the sweep to the
-    next registered prefix, wrapping around."""
+    next registered prefix, wrapping around. A document whose predicate or delete raises is
+    skipped and the cursor moves past it."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
@@ -472,8 +510,11 @@ async def sweep_dead(
                 return deleted
             seen += 1
             last = doc.key
-            if await is_dead(doc) and await state.delete_if(doc.key, doc.rev, doc.gen):
-                deleted += 1
+            try:
+                if await is_dead(doc) and await state.delete_if(doc.key, doc.rev, doc.gen):
+                    deleted += 1
+            except Exception:  # noqa: BLE001 — one bad document must not starve later keys
+                continue
         if len(docs) < remaining:
             _sweep_cursor = ((i + 1) % len(prefixes), None)
         else:
