@@ -45,8 +45,12 @@ Commands fall into three kinds:
     address that holds a `user:password@` part, a query or a fragment is printed as
     `--server-url '<server-url>'`. `loom install` refuses each of the two placeholders
     (exit 2) before it writes anything: write the token and the address in their place.
-    `loom init`, which takes no `--token`, refuses the address placeholder (exit 2) before
-    it signs anything up.
+    `loom init`, which takes no `--token`, refuses the address placeholder, and the token
+    placeholder as its `--token-path`, which is how its parser reads `--token` (exit 2),
+    before it signs anything up. Both commands also judge the address they read from
+    `LOOM_BASE_URL` or the config file's `url`, and name it as `--server-url`. A value is
+    judged as the command uses it: without the white space around it and, for the address,
+    without its trailing slashes.
   - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
     `workers status` and the `knowledge source`, `knowledge vector-search`,
     `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
@@ -85,10 +89,18 @@ Commands fall into three kinds:
     it, follows them. A command one of these prints for you to run next carries the
     `--server-url`, `--profile` and `--org` you gave; a `loom call` or `loom proposals` line
     carries them as `--server`, `--profile` and, where the call names no org in a field,
-    `--org`, and a `loom login` line `--server` and `--profile` only. A `loom call`,
-    `loom proposals` or `loom login` line also names, as `--server`, the server the run
-    reached when that command, given none, would resolve another: these read no
-    `~/.loom/config.json` and no `.env` file, and `loom login` no stored session. Such a
+    `--org`, and a `loom login` line `--server` and `--profile` only. For a run given
+    neither `--server-url` nor `--profile`, a `loom call` or `loom proposals` line is left
+    without a server only when the run read neither `LOOM_BASE_URL` nor `LOOM_PROFILE` and
+    reached the server the `default` profile signed in to or, with no session stored,
+    `http://localhost:7777`; a `loom login` line, only when the run read no `LOOM_BASE_URL`
+    and reached `http://localhost:7777`, since `loom login` reads no stored session. The
+    line of any other such run names, as `--server`, the server the run reached: these
+    commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
+    run in need not hold a variable the run was given. A run that reached the session of
+    the profile it read from `LOOM_PROFILE` names that profile instead, as `--profile`, on
+    a `loom call` or `loom proposals` line, and a `loom login` line names the profile the
+    run read from `LOOM_PROFILE` beside the server. Such a
     command never carries `--token`: it resolves its token as any run does. Every line
     that names the server shows the address without any `user:password@`, query or
     fragment, and as `<server-url>` when it cannot be shown without one. An undo line

@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import argparse
 import ast
+import http.client
 import json
 import os
 import re
 import shlex
 import socket
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from loom import _address, cli_output, credentials
 from loom import cli as sdk_cli
@@ -32,7 +35,6 @@ from server.cli import (
     login,
     okf,
 )
-from tests.unit import cli_commands
 from tests.unit import test_sdk_cli_declaration as sdk_pin
 from tests.unit import test_sdk_hardening as address_pin
 from tests.unit.cli_commands import session_of
@@ -286,6 +288,9 @@ _SERVER_LEFT = (
     "--server-url is the placeholder <server-url>: write the server's address in its place"
 )
 _TOKEN_LEFT = "--token is the placeholder <token>: write your Loom token in its place"
+_TOKEN_PATH_LEFT = (
+    "--token-path is the placeholder <token>: write the file the token is saved to in its place"
+)
 _LIST = ["knowledge", "source", "list", "--namespace", "docs", "--org", "acme"]
 _PLACEHOLDER = ["--server-url", "<server-url>", "--token", "t"]
 _INIT = ["init", "--agent", "bot", "--no-files"]
@@ -325,6 +330,23 @@ _LEFT = {
         [*_LIST, "--server-url", "<server-url>", "--token", "<token>"],
         f"{_SERVER_LEFT}; {_TOKEN_LEFT}",
     ),
+    # A value is judged as the command uses it: a token without the white space around
+    # it, an address without that and without its trailing slashes.
+    "the token, padded": (
+        [*_LIST, "--server-url", "https://loom.example", "--token", " <token> "],
+        _TOKEN_LEFT,
+    ),
+    "the address, a slash after it": (
+        [*_LIST, "--server-url", "<server-url>/", "--token", "t"],
+        _SERVER_LEFT,
+    ),
+    "init, a slash after the address": ([*_INIT, "--server-url", "<server-url>/"], _SERVER_LEFT),
+    # argparse reads the `--token` of `loom init` as its `--token-path`.
+    "init, --token": (["init", "--agent", "bot", "--token", "<token>"], _TOKEN_PATH_LEFT),
+    "init, --token-path": (
+        ["init", "--agent", "bot", "--token-path", "<token>"],
+        _TOKEN_PATH_LEFT,
+    ),
 }
 
 
@@ -334,8 +356,8 @@ def test_a_command_given_the_placeholder_sends_no_request(
 ) -> None:
     """Fails when a command of this package run with the placeholder a printed command
     holds in place of its address or its token reads a stored session, opens a
-    connection, sends the word as a bearer, or ends other than with exit 2 and the one
-    line that names the option to write."""
+    connection, sends the word as a bearer, writes a file, or ends other than with exit
+    2 and the one line that names the option to write."""
     sign_in(home, default=("https://session.example", "T1"))
 
     def no_session() -> Any:
@@ -347,6 +369,7 @@ def test_a_command_given_the_placeholder_sends_no_request(
     out = capsys.readouterr()
     assert out.err == f"ERROR: {left}. Nothing was written.\n" and out.out == ""
     assert list((home / ".loom").iterdir()) == [home / ".loom" / "credentials"]
+    assert sorted(path.name for path in home.iterdir()) == [".loom", "results.json"]
 
 
 @pytest.mark.parametrize("source", ["LOOM_BASE_URL", "config"])
@@ -386,49 +409,146 @@ def test_a_run_that_resolves_no_server_is_not_refused(
 
 _FLAG, _ENV = "https://flag.example", "https://env.example"
 _SESSION, _CONFIG = "https://session.example", "https://config.example"
+_DEFAULT = _client.DEFAULT_BASE_URL
 _AGENT = {"LOOM_CLIENT_ID": "ci", "LOOM_WORKLOAD_TOKEN": "proof"}
 _PERSON = {"default": (_SESSION, "T1")}
+_WORK = {"work": (_SESSION, "W1")}
+_READ = ("LOOM_BASE_URL", "LOOM_PROFILE")
 # Where a run finds its server: the options it is given, the environment, the `.env`
 # file of the working directory, the config file's `url`, whether `~/.loom/token` holds
-# a token, the stored sessions, and the server `connect` resolves.
+# a token, the stored sessions, whether the SDK is installed, and the server `connect`
+# resolves. Then what a printed command says of it: the words a `loom call` carries
+# after `--org`, and the words of a `loom login`.
 _STATES: dict[str, dict[str, Any]] = {
-    "flag": {"argv": ["--server-url", f"{_FLAG}/"], "reached": _FLAG},
-    "LOOM_BASE_URL": {"env": {"LOOM_BASE_URL": _ENV}, "sessions": _PERSON, "reached": _ENV},
-    "LOOM_BASE_URL in .env": {"dotenv": {"LOOM_BASE_URL": _ENV}, "reached": _ENV},
+    "flag": {
+        "argv": ["--server-url", f"{_FLAG}/"],
+        "reached": _FLAG,
+        "call": ["--server", f"{_FLAG}/"],
+        "login": ["--server", f"{_FLAG}/"],
+    },
+    "LOOM_BASE_URL": {
+        "env": {"LOOM_BASE_URL": _ENV},
+        "sessions": _PERSON,
+        "reached": _ENV,
+        "call": ["--server", _ENV],
+        "login": ["--server", _ENV],
+    },
+    "LOOM_BASE_URL in .env": {
+        "dotenv": {"LOOM_BASE_URL": _ENV},
+        "reached": _ENV,
+        "call": ["--server", _ENV],
+        "login": ["--server", _ENV],
+    },
+    # `connect` reads past a variable that holds white space alone; a command of the SDK
+    # takes it.
+    "a blank LOOM_BASE_URL": {
+        "env": {"LOOM_BASE_URL": "  "},
+        "sessions": _PERSON,
+        "config": _CONFIG,
+        "reached": _SESSION,
+        "call": ["--server", _SESSION],
+        "login": ["--server", _SESSION],
+    },
     "LOOM_PROFILE in .env": {
         "dotenv": {"LOOM_PROFILE": "work"},
-        "sessions": {"work": (_SESSION, "W1")},
+        "sessions": _WORK,
         "reached": _SESSION,
+        "call": ["--profile", "work"],
+        "login": ["--server", _SESSION, "--profile", "work"],
     },
-    "session": {"sessions": _PERSON, "config": _CONFIG, "reached": _SESSION},
+    "session": {
+        "sessions": _PERSON,
+        "config": _CONFIG,
+        "reached": _SESSION,
+        "call": [],
+        "login": ["--server", _SESSION],
+    },
     "LOOM_PROFILE": {
         "env": {"LOOM_PROFILE": "work"},
-        "sessions": {"work": (_SESSION, "W1")},
+        "sessions": _WORK,
         "reached": _SESSION,
+        "call": ["--profile", "work"],
+        "login": ["--server", _SESSION, "--profile", "work"],
+    },
+    "LOOM_PROFILE, no session of it": {
+        "env": {"LOOM_PROFILE": "work"},
+        "sessions": _PERSON,
+        "config": _CONFIG,
+        "reached": _CONFIG,
+        "call": ["--server", _CONFIG],
+        "login": ["--server", _CONFIG, "--profile", "work"],
+    },
+    "LOOM_BASE_URL and LOOM_PROFILE": {
+        "env": {"LOOM_BASE_URL": f"{_ENV}/", "LOOM_PROFILE": "work"},
+        "sessions": {"work": (_ENV, "W1")},
+        "reached": _ENV,
+        "call": ["--profile", "work"],
+        "login": ["--server", _ENV, "--profile", "work"],
     },
     "--profile": {
         "argv": ["--profile", "work"],
-        "sessions": {"work": (_SESSION, "W1")},
+        "sessions": _WORK,
         "reached": _SESSION,
+        "call": ["--profile", "work"],
+        "login": ["--server", _SESSION, "--profile", "work"],
     },
-    "config": {"config": _CONFIG, "reached": _CONFIG},
-    "config and a token file": {"config": _CONFIG, "token": True, "reached": _CONFIG},
-    "nothing": {"reached": _client.DEFAULT_BASE_URL},
+    "config": {
+        "config": _CONFIG,
+        "reached": _CONFIG,
+        "call": ["--server", _CONFIG],
+        "login": ["--server", _CONFIG],
+    },
+    "config and a token file": {
+        "config": _CONFIG,
+        "token": True,
+        "reached": _CONFIG,
+        "call": ["--server", _CONFIG],
+        "login": ["--server", _CONFIG],
+    },
+    "config, a session of another profile": {
+        "config": _CONFIG,
+        "sessions": _WORK,
+        "reached": _CONFIG,
+        "call": ["--server", _CONFIG],
+        "login": ["--server", _CONFIG],
+    },
+    "config, no SDK": {
+        "config": _CONFIG,
+        "sessions": _PERSON,
+        "sdk": False,
+        "reached": _CONFIG,
+        "call": ["--server", _CONFIG],
+        "login": ["--server", _CONFIG],
+    },
+    "nothing": {"reached": _DEFAULT, "call": [], "login": []},
     "agent, config, a person's session": {
         "env": _AGENT,
         "config": _CONFIG,
         "sessions": _PERSON,
         "reached": _CONFIG,
+        "call": ["--server", _CONFIG],
+        "login": ["--server", _CONFIG],
     },
     "agent, a person's session": {
         "env": _AGENT,
         "sessions": _PERSON,
-        "reached": _client.DEFAULT_BASE_URL,
+        "reached": _DEFAULT,
+        "call": ["--server", _DEFAULT],
+        "login": [],
     },
     "agent, LOOM_BASE_URL": {
         "env": {**_AGENT, "LOOM_BASE_URL": _ENV},
         "sessions": _PERSON,
         "reached": _ENV,
+        "call": ["--server", _ENV],
+        "login": ["--server", _ENV],
+    },
+    "agent, LOOM_PROFILE": {
+        "env": {**_AGENT, "LOOM_PROFILE": "work"},
+        "sessions": _WORK,
+        "reached": _DEFAULT,
+        "call": ["--server", _DEFAULT],
+        "login": [],
     },
 }
 
@@ -460,7 +580,7 @@ def _from_main(
 def _run(state: dict[str, Any], home: Path, monkeypatch: pytest.MonkeyPatch) -> argparse.Namespace:
     """The arguments of a `loom knowledge source list` run in `state`, once `connect`
     resolved its server. A state with a `.env` file enters through `app.main`, which
-    loads it."""
+    loads it; a state without the SDK cannot import it."""
     for name, value in state.get("env", {}).items():
         monkeypatch.setenv(name, value)
     if state.get("config"):
@@ -469,6 +589,8 @@ def _run(state: dict[str, Any], home: Path, monkeypatch: pytest.MonkeyPatch) -> 
         (home / ".loom" / "token").write_text("file.tok\n")
     if state.get("sessions"):
         sign_in(home, **state["sessions"])
+    if not state.get("sdk", True):
+        monkeypatch.setattr(_client, "_sessions", lambda: None)
     argv = [*_LIST, *state.get("argv", [])]
     if "dotenv" in state:
         args = _from_main(argv, state["dotenv"], home, monkeypatch)
@@ -479,11 +601,17 @@ def _run(state: dict[str, Any], home: Path, monkeypatch: pytest.MonkeyPatch) -> 
     return args
 
 
-def _back_in_the_shell(state: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """The environment a printed command is run in: the shell's, which holds none of
-    the keys the run read from the `.env` file."""
+def _shells(state: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Each environment a printed command can be run in: the shell of its run, which
+    holds none of the keys the run read from the `.env` file, then a shell that holds
+    neither `LOOM_BASE_URL` nor `LOOM_PROFILE`, as after a run that was given them for
+    the one command."""
     for name in state.get("dotenv", {}):
         monkeypatch.delenv(name)
+    yield "the shell of the run"
+    for name in _READ:
+        monkeypatch.delenv(name, raising=False)
+    yield "a shell without the two variables"
 
 
 def _sdk_lines(args: argparse.Namespace, capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -500,76 +628,113 @@ def _sdk_lines(args: argparse.Namespace, capsys: pytest.CaptureFixture[str]) -> 
     return [record, listing.group(1), off.split("or with ")[1].split(" and an admin token")[0]]
 
 
-def _sdk_reaches(line: str) -> str | None:
-    """The server a run of the printed SDK command `line` calls in this shell."""
-    again = cli_commands.parsed(line)
-    if again.profile and not again.server:
-        return credentials.signed_in_server(again.profile)
-    return sdk_cli._server(again)
+# The token an agent's workload token is exchanged for.
+_EXCHANGED = "M1"
+
+
+@pytest.fixture
+def sdk_wire(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The requests a command of the SDK sends, each answered 200 with no connection
+    opened: (the server, the `Authorization` header) of each, an agent's exchange of its
+    workload token included."""
+    sent: list[tuple[str, str]] = []
+
+    def origin(url: httpx.URL) -> str:
+        return f"{url.scheme}://{url.netloc.decode()}"
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((origin(request.url), request.headers.get("Authorization", "")))
+        return httpx.Response(200, json={"ok": True})
+
+    real = httpx.AsyncClient
+
+    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
+        kw["transport"] = httpx.MockTransport(answer)
+        kw.pop("http2", None)
+        return real(*args, **kw)
+
+    def exchange(url: str, **kw: Any) -> httpx.Response:
+        sent.append((origin(httpx.URL(url)), ""))
+        answered = {"access_token": _EXCHANGED, "expires_in": 3600}
+        return httpx.Response(200, json=answered, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+    monkeypatch.setattr("loom.machine.httpx.post", exchange)
+    return sent
 
 
 @pytest.mark.parametrize("state", _STATES)
 def test_a_printed_sdk_command_reaches_the_server_its_run_reached(
-    state: str, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    state: str,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sdk_wire: list[tuple[str, str]],
 ) -> None:
-    """Fails when a `loom call` or `loom proposals` line, run as printed in the shell
-    of its run, calls another server than that run did: one the run read from the
-    config file or from the `.env` file, neither of which a command of the SDK reads,
-    or for an agent the server of a person's stored session."""
+    """Fails when a `loom call` or `loom proposals` line, run by the SDK's own command
+    as printed, in the shell of its run or in one that holds neither `LOOM_BASE_URL` nor
+    `LOOM_PROFILE`, sends a request to another server than that run reached, or signs it
+    with another token than that run resolved: its session's, the token file's, none, or
+    for an agent the one its workload token is exchanged for at that server."""
     args = _run(_STATES[state], home, monkeypatch)
+    token, source = _client.connect(args)
+    token = _EXCHANGED if source == _client.AGENT_SOURCE else token
     lines = _sdk_lines(args, capsys)
-    _back_in_the_shell(_STATES[state], monkeypatch)
     assert len(lines) == 3
-    for line in lines:
-        assert _sdk_reaches(line) == args.server_url, line
-        assert "--token" not in line
+    for shell in _shells(_STATES[state], monkeypatch):
+        for line in lines:
+            sdk_wire.clear()
+            words = shlex.split(line)
+            assert sdk_cli.main(words[words.index("loom") + 1 :]) == 0, (shell, line)
+            assert {server for server, _ in sdk_wire} == {args.server_url}, (shell, line)
+            assert sdk_wire[-1][1] == (f"Bearer {token}" if token else ""), (shell, line)
+            assert "--token" not in line
 
 
 @pytest.mark.parametrize("state", _STATES)
 def test_a_printed_loom_login_signs_in_at_the_server_its_run_reached(
     state: str, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the `loom login` of a sign-in hint, run as printed, signs in at
-    another server than the run reached: `loom login` given no `--server` reads
-    `LOOM_BASE_URL` and the default, never a stored session, the config file or the
-    `.env` file. Fails too when the hint carries `--org`, or drops the `--profile` the
-    run was given."""
+    """Fails when the `loom login` of a sign-in hint, run as printed in the shell of
+    its run or in one that holds neither `LOOM_BASE_URL` nor `LOOM_PROFILE`, signs in at
+    another server than the run reached, or stores the session under another profile
+    than the run reads one of. Fails too when the hint carries `--org`."""
     args = _run(_STATES[state], home, monkeypatch)
+    env = {**_STATES[state].get("env", {}), **_STATES[state].get("dotenv", {})}
+    reads = args.profile or env.get("LOOM_PROFILE") or "default"
     hint = _client.not_signed_in(args)
-    _back_in_the_shell(_STATES[state], monkeypatch)
-    org, server, profile = session_of(hint.split("`")[1])
-    at = server or os.environ.get("LOOM_BASE_URL") or credentials.DEFAULT_SERVER
-    assert at.rstrip("/") == args.server_url, hint
-    assert (org, profile) == (None, args.profile)
+    for shell in _shells(_STATES[state], monkeypatch):
+        org, server, profile = session_of(hint.split("`")[1])
+        at = server or os.environ.get("LOOM_BASE_URL") or credentials.DEFAULT_SERVER
+        assert at.rstrip("/") == args.server_url, (shell, hint)
+        assert org is None
+        # An agent reads no stored session, and is told no `loom login`.
+        if "LOOM_CLIENT_ID" not in env:
+            assert (profile or credentials.default_profile()) == reads, (shell, hint)
 
 
-@pytest.mark.parametrize(
-    ("state", "words"),
-    [
-        ("flag", ["--org", "acme", "--server", f"{_FLAG}/"]),
-        ("LOOM_BASE_URL", ["--org", "acme"]),
-        ("session", ["--org", "acme"]),
-        ("LOOM_PROFILE", ["--org", "acme"]),
-        ("--profile", ["--org", "acme", "--profile", "work"]),
-        ("nothing", ["--org", "acme"]),
-        ("agent, LOOM_BASE_URL", ["--org", "acme"]),
-    ],
-)
-def test_a_run_whose_server_the_sdk_resolves_prints_no_server(
-    state: str, words: list[str], home: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("state", _STATES)
+def test_the_words_a_printed_sdk_command_carries_in_each_state(
+    state: str, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a printed `loom call` names a server for a run whose server a command
-    of the SDK resolves by itself, prints the flag's address other than as given, names
-    a server beside `--profile`, or names one for arguments `connect` never resolved."""
+    """Fails when a printed `loom call` or `loom login` carries other words than its
+    row: the flag's address as given; `--server` for a run that read `LOOM_BASE_URL`,
+    the config file or, as an agent, any server but the one the default profile signed
+    in to; `--profile` for a run that reached the session of its `LOOM_PROFILE`; and no
+    server for a run that reached the default profile's session, or the default address
+    with no session stored. Fails too for arguments `connect` never resolved."""
     args = _run(_STATES[state], home, monkeypatch)
-    assert _client.sdk_words(args) == words
-    assert _client.sdk_words(args, _client.SDK_SERVER_OPTIONS) == words[2:]
+    call, login = _STATES[state]["call"], _STATES[state]["login"]
+    assert _client.sdk_words(args) == ["--org", "acme", *call]
+    assert _client.sdk_words(args, _client.SDK_SERVER_OPTIONS) == call
+    assert _client.login_words(args) == login
     assert (
         knowledge_source._record_results(args)
         .split("with: ")[1]
         .startswith(
             shlex.join(
-                ["loom", "call", "knowledge.suites.submit_results", "--namespace", "docs", *words]
+                ["loom", "call", "knowledge.suites.submit_results", "--namespace", "docs"]
+                + ["--org", "acme", *call]
             )
         )
     )
@@ -604,6 +769,41 @@ def test_a_reached_address_is_printed_without_a_credential(
         assert not any(mark in line for mark in ("robot", "s3cret", "key=word", "@team"))
 
 
+@pytest.mark.parametrize("entry", [{"access_token": "T1"}, "T1"], ids=["no server", "no object"])
+def test_a_stored_session_that_names_no_server_is_no_session_to_a_printed_command(
+    entry: Any, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a printed `loom call` or `loom proposals` line is built from a
+    credentials file whose entry names no server and the run ends in the error of
+    reading it. An agent's run reads no stored session, so its line names the server
+    it reached."""
+    for name, value in {**_AGENT, "LOOM_API_KEY": "t"}.items():
+        monkeypatch.setenv(name, value)
+    (home / ".loom" / "credentials").write_text(json.dumps({"profiles": {"default": entry}}))
+    args = server_parser().parse_args(_LIST)
+    assert _client.connect(args) == ("t", "LOOM_API_KEY")
+    assert _client.sdk_words(args) == ["--org", "acme", "--server", _DEFAULT]
+    assert all(f" --server {_DEFAULT}" in line for line in _sdk_lines(args, capsys))
+
+
+def test_an_import_with_no_proposal_reads_no_stored_session(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the summary of an import builds the words of the `loom proposals`
+    line, which reads the stored sessions, for a run that stored no proposal and prints
+    no such line."""
+    args = _run(_STATES["nothing"], home, monkeypatch)
+
+    def no_session() -> Any:
+        raise AssertionError("the summary read a stored session")
+
+    monkeypatch.setattr(_client, "_sessions", no_session)
+    args.dry_run, args.no_links, args.prune = True, True, False
+    okf._print_import_summary(Counter(), args, 0, 0, 0, prune_skipped=False, waiting=[])
+    out = capsys.readouterr().out
+    assert out.startswith("dry run: ") and "loom proposals" not in out
+
+
 def test_the_default_server_is_the_sdks() -> None:
     """Fails when this package and the SDK name another default server: a printed
     command would name, or leave out, a server by the wrong comparison."""
@@ -611,6 +811,56 @@ def test_the_default_server_is_the_sdks() -> None:
 
 
 # ---- a server address in a line -----------------------------------------------------
+
+_CREDENTIAL = "https://robot:s3cret@loom.example"
+# Commands that send their first request through each sender of this package, less the
+# address: `_client.post_json`, `_client.get_json` and `_ingest_http.post_turn`.
+_UNANSWERED = {
+    "init": ["init", "--agent", "bot", "--no-files", "--server-url"],
+    "demo": ["demo", "--base-url"],
+    "ingest-transcript": (
+        ["ingest-transcript", "--file", "chat.md", "--namespace", "docs", "--token", "t"]
+        + ["--server-url"]
+    ),
+    "knowledge source list": [*_LIST, "--token", "t", "--server-url"],
+    "workers status": ["workers", "status", "--token", "t", "--server-url"],
+}
+
+
+@pytest.mark.parametrize("port", ["", ":8443"], ids=["no request", "no such name"])
+@pytest.mark.parametrize("command", _UNANSWERED)
+def test_a_command_that_gets_no_answer_prints_no_part_of_a_credential(
+    command: str,
+    port: str,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a command given a server address that holds a `user:password@` prints
+    part of it beside the address it shows, or ends in an exception that holds it.
+
+    The request goes through the real transport, in the two ways the standard library
+    gives no answer for such an address: it builds no request and opens no connection
+    (the fixture fails the case if one is opened), or it asks for the address of a name
+    that has none."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    if port:
+
+        def no_such_name(*args: Any, **kwargs: Any) -> Any:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+        monkeypatch.setattr(socket, "create_connection", no_such_name)
+    code = _exit_code([*_UNANSWERED[command], f"{_CREDENTIAL}{port}"])
+    out = capsys.readouterr()
+    assert isinstance(code, int) and code != 0
+    assert not any(mark in out.out + out.err for mark in ("robot", "s3cret")), out.err
+    if command in ("init", "demo"):
+        # The line names the server, and says why it gives no reason.
+        assert f"reach https://loom.example{port}" in out.err
+        assert _client.REASON_NOT_SHOWN in out.err
+    elif not port:
+        assert http.client.InvalidURL.__name__ in out.err
+
 
 # The names this package reads a server address under.
 _ADDRESS_NAMES = frozenset({"server_url", "base_url", "base"})

@@ -24,6 +24,7 @@ from typing import Any
 
 from server.cli._client import (
     DEFAULT_BASE_URL,
+    REASON_NOT_SHOWN,
     TOKEN_FILE,
     agent_mode,
     default_base_url,
@@ -45,14 +46,16 @@ def _post_json(url: str, body: dict[str, Any], timeout: float = 15.0) -> tuple[i
 
 def explain_failure(status: int, body: dict[str, Any], base_url: str) -> str:
     """One line a person can act on, per status: say what happened and how to
-    get in. The server is named as `server_shown` shows it."""
+    get in. The server is named as `server_shown` shows it, and a transport's reason
+    for no answer is given only beside an address shown as given."""
     shown = server_shown(base_url)
     raw = body.get("detail") if isinstance(body, dict) else None
     detail = raw if isinstance(raw, dict) else {}
     code = str(detail.get("code") or "")
     msg = str(detail.get("message") or body.get("message") or (raw if isinstance(raw, str) else ""))
     if status == 0:
-        return f"could not reach {shown}: {msg}. Is the server up? (`loom up`, or --server-url)"
+        reason = msg if shown == base_url else REASON_NOT_SHOWN
+        return f"could not reach {shown}: {reason}. Is the server up? (`loom up`, or --server-url)"
     if status == 404 and code in {"SELF_SIGNUP_DISABLED", "SELF_SIGNUP_SSO"}:
         return (
             f"{shown} does not accept agent sign-ups ({code}): {msg}. Ask the operator "
@@ -93,12 +96,13 @@ def connect_lines(out: dict[str, Any], *, base_url: str, token_path: str, config
     """What a sign-up prints: where its files went, how the agent connects and how a
     person claims the namespace. The `export` line and the two commands of another
     program hand the address on to be stored, so they hold it whole, or the placeholder
-    for one that cannot be shown whole; the claim page is the one the server answered,
-    else the server's address as `server_shown` shows it."""
+    for one that cannot be shown whole, as one word quoted for a shell; the claim page
+    is the one the server answered, else the server's address as `server_shown` shows
+    it."""
     ns, org = out["namespace"], out["org"]
     agent = ns[len("agent-") :] or ns
     stored = server_stored(base_url)
-    mcp_url = f"{stored}/mcp?toolset={CODING_TOOLSET}"
+    mcp_url = shlex.quote(f"{stored}/mcp?toolset={CODING_TOOLSET}")
     claim_url = out.get("claim_url") or f"{server_shown(base_url)}/"
     lines = [
         f"✓ signed up: {org}/{ns} (subject {out['subject']})",
@@ -109,9 +113,10 @@ def connect_lines(out: dict[str, Any], *, base_url: str, token_path: str, config
         f"    export LOOM_BASE_URL={shlex.quote(stored)}",
         "    # Python:  pip install clickhouse-loom (from a clone: pip install ./sdk/python)  →  "
         f"Datapack(org={org!r}, namespace={ns!r}).agent({agent!r})",
-        f'    # Claude Code:  claude mcp add --transport http loom "{mcp_url}" '
+        # The header word stays in double quotes: the shell expands the variable in it.
+        f"    # Claude Code:  claude mcp add --transport http loom {mcp_url} "
         '-H "Authorization: Bearer $LOOM_API_KEY" -s user',
-        f'    # Codex:        codex mcp add loom --url "{mcp_url}" '
+        f"    # Codex:        codex mcp add loom --url {mcp_url} "
         "--bearer-token-env-var LOOM_API_KEY",
         "",
         "  Hand the namespace to a person (the code works once; keep it out of logs):",

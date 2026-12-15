@@ -113,9 +113,8 @@ def test_the_command_prints_each_connect_address_and_starts_nothing(
 def test_a_connect_address_holds_no_credential_of_the_server_address(
     posted: Any, capsys: pytest.CaptureFixture[str], server: str, address: str
 ) -> None:
-    """Fails when the address a person opens is joined to the server address as given:
-    its `user:password@` or query reaches the terminal and whatever reads the output.
-    The request still goes to the address as given."""
+    """Fails when a connect address holds the `user:password@` or the query of the
+    server address. The request still goes to the address as given."""
     posted.answer = {"status": "ok", "profiles": [_profile("a1")]}
     assert _run(["--server-url", server]) == 0
     assert posted[0]["base"] == server

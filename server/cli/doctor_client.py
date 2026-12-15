@@ -41,6 +41,7 @@ from server.cli._client import (
     AGENT_SOURCE,
     CONFIG_SOURCE,
     DEFAULT_BASE_URL,
+    REASON_NOT_SHOWN,
     TOKEN_PLACEHOLDER,
     agent_mode,
     jwt_claims,
@@ -166,8 +167,7 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
     if status == 0:
         detail = body.get("detail") if isinstance(body, dict) else ""
         if shown != base_url:
-            # A transport's reason quotes the address it was given.
-            detail = "the address holds a credential, a query or a fragment, which is not shown"
+            detail = REASON_NOT_SHOWN
         return (
             (
                 name,

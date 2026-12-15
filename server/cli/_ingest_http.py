@@ -6,6 +6,7 @@ posts stored session text, which a deployment with mirrored sources must keep re
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import time
@@ -29,6 +30,11 @@ _READERS_PAGE: Final = 500
 _THREAD_PAGE: Final = 1000
 # not a setting: 10 million turns at 1,000 a page; a cursor that never ends stops here
 _MAX_THREAD_PAGES: Final = 10_000
+
+
+# What a call says of an address the standard library builds no request from. The
+# exception's text quotes part of the address, so its class alone is named.
+_NO_REQUEST: Final = f"no request can be sent to this address ({http.client.InvalidURL.__name__})"
 
 
 def _error_body(e: urllib.error.HTTPError) -> bytes:
@@ -102,6 +108,8 @@ def post_op(
         raw = _error_body(e)
         line = error_line(e.code, str(e.reason), raw)
         return OpReply(e.code, {}, line, 6, _retry_after(e.headers), _detail_reason(raw))
+    except http.client.InvalidURL:
+        return OpReply(0, {}, _NO_REQUEST, 7)
     except urllib.error.URLError as e:  # before OSError: it is one
         return OpReply(0, {}, f"network error: {e.reason}", 7)
     except OSError as e:  # a read timeout, a dropped connection
@@ -181,6 +189,9 @@ def post_turn(
     except urllib.error.HTTPError as e:
         print(f"ERROR: {where} failed: {http_error_line(e)}", file=sys.stderr)
         return 6, {}
+    except http.client.InvalidURL:
+        print(f"ERROR: {where}: {_NO_REQUEST}", file=sys.stderr)
+        return 7, {}
     except urllib.error.URLError as e:
         print(f"ERROR: {where} network error: {e}", file=sys.stderr)
         return 7, {}

@@ -36,6 +36,7 @@ from urllib.parse import urlencode
 
 from server.cli._client import (
     DEFAULT_BASE_URL,
+    REASON_NOT_SHOWN,
     default_base_url,
     get_json,
     jwt_claims,
@@ -79,7 +80,9 @@ def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> 
     detail = str(detail)[:300]
     if status == 0:
         shown = server_shown(base_url)
-        return f"{op}: cannot reach {shown} ({detail}) — is the stack up? `loom up` boots it."
+        # A transport's reason is given only beside an address shown as given.
+        reason = detail if shown == base_url else REASON_NOT_SHOWN
+        return f"{op}: cannot reach {shown} ({reason}) — is the stack up? `loom up` boots it."
     if status == 401:
         return (
             f"{op}: HTTP 401 — this server wants a token. Set LOOM_API_KEY or save one to "
