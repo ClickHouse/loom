@@ -1647,6 +1647,56 @@ def test_a_package_subpath_too_long_to_stat_reads_the_config_types_versions_maps
     )
 
 
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda text: b"\xef\xbb\xbf" + text.encode(),
+        lambda text: b"\xff\xfe" + text.encode("utf-16-le"),
+        # an odd last byte, which TypeScript drops
+        lambda text: b"\xfe\xff" + text.encode("utf-16-be") + b"\n",
+        # a byte that is no UTF-8, which TypeScript reads as U+FFFD
+        lambda text: text.encode().replace(b"cafe", b"caf\xe9"),
+        lambda text: b"// shared\n" + text.encode().removesuffix(b"}") + b",}",
+    ],
+    ids=["utf8-bom", "utf16le-bom", "utf16be-bom-odd-length", "not-utf8", "comment-trailing-comma"],
+)
+@pytest.mark.parametrize("file", ["tsconfig.json", "package.json"])
+def test_a_config_or_manifest_is_read_as_typescript_reads_a_file(
+    tmp_path: Path, file: str, encode: Any
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads a tsconfig and a `package.json` as its
+    `sys.readFile` does, a UTF-16 byte order mark selecting that encoding, a UTF-8 one
+    dropped and a byte that is no UTF-8 read as U+FFFD, and parses either with comments
+    and trailing commas. A window that edits only `aliases.json`, which the tsconfig
+    extends by path or through the `tsconfig` field of its directory's `package.json`,
+    is a config change."""
+    extends = "./aliases.json" if file == "tsconfig.json" else "."
+    texts = {
+        "tsconfig.json": {"extends": extends, "files": ["index.ts"], "description": "cafe"},
+        "package.json": {"name": "app", "tsconfig": "./aliases.json", "description": "cafe"},
+    }
+    for name, data in texts.items():
+        _write(tmp_path, name, json.dumps(data))
+    (tmp_path / file).write_bytes(encode(json.dumps(texts[file])))
+    _write(tmp_path, "aliases.json", json.dumps({"compilerOptions": {"paths": {"@/*": ["*"]}}}))
+    _write(tmp_path, "index.ts", "export {};\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert "aliases.json" in _MOD.extended_configs(tmp_path)
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"aliases.json\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+    unreadable = b"caf\xe9" in (tmp_path / file).read_bytes()
+    assert _MOD.load_tsconfig(tmp_path / file)["description"] == (
+        "caf\ufffd" if unreadable else "cafe"
+    )
+
+
 def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
     """1 answers "no config changed", so a check that cannot answer says otherwise."""
     changed = tmp_path / "changed.txt"

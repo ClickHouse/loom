@@ -119,8 +119,24 @@ def strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
+def _read_text(path: Path) -> str:
+    """The text of the file at `path` as TypeScript's `sys.readFile` reads a config or a
+    `package.json`: a UTF-16 byte order mark, big- or little-endian, selects that
+    encoding, a UTF-8 one is dropped, and the rest is UTF-8, a byte that is none read as
+    U+FFFD, as Node decodes it."""
+    data = path.read_bytes()
+    if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        codec = "utf-16-be" if data[:2] == b"\xfe\xff" else "utf-16-le"
+        # Node drops an odd last byte and keeps an unpaired surrogate, as a JavaScript
+        # string does.
+        return data[2 : len(data) & ~1].decode(codec, "surrogatepass")
+    return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", "replace")
+
+
 def load_tsconfig(path: Path) -> dict:
-    text = path.read_text(encoding="utf-8")
+    """The JSON object in the file at `path`, read as TypeScript reads it (`_read_text`),
+    with comments and trailing commas."""
+    text = _read_text(path)
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -501,13 +517,12 @@ def _package_name(spec: str) -> tuple[str, str]:
 
 
 def _manifest(package: Path) -> dict[str, Any]:
-    """The `package.json` in `package`, {} when it is missing, unreadable or not an
-    object."""
+    """The `package.json` in `package`, read as TypeScript reads a config
+    (`load_tsconfig`), {} when it is missing, unreadable or not an object."""
     try:
-        data = json.loads((package / "package.json").read_text(encoding="utf-8"))
+        return load_tsconfig(package / "package.json")
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> list[Path]:
