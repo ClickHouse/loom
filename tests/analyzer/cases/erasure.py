@@ -5,6 +5,7 @@ Substrate registry), the exports, the request ledger reads."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import importlib
 import inspect
@@ -148,6 +149,45 @@ async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _by_session(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     await _run_steps(ch, c, module, "_by_session", "n", "s")
+
+
+async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The lineage edge steps: a scrub round's key read, stamp and delete (the stub
+    answers a key every round, so the scrub stops at its round bound), and the namespace
+    delete; with `repair`, re-verify's count and the forms bounded to a census."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_lineage
+
+    value: Any = ["n", "n2"] if c["scope"] == "namespace_list" else "n"
+    before = datetime(2026, 1, 2, 3, 4, 5) if c["repair"] else None
+    with erasure_mutations.saga_scope("erasure-corpus"):
+        if before is not None:
+            census_scope = "user" if c["scope"] == "user_id" else "namespace"
+            scope = "alice" if c["scope"] == "user_id" else value
+            await steps_lineage.count_before(ORG, census_scope, scope, verified_at=before, ch=ch)
+        with contextlib.suppress(RuntimeError):
+            if c["scope"] == "user_id":
+                await steps_lineage.scrub_user_edges(ORG, "alice", before=before, ch=ch)
+            else:
+                await steps_lineage.scrub_cross_edges(ORG, value, before=before, ch=ch)
+        if c["scope"] != "user_id":
+            await steps_lineage.delete_edges_by_namespace(ORG, value, before=before, ch=ch)
+
+
+_LINEAGE_KEY = {
+    "namespace": "n",
+    "agent": "loom-decisions",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "k",
+    "doc_namespace": "n2",
+    "source_uri": "a.md",
+    "top": 1,
+}
+
+
+def _lineage_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [_LINEAGE_KEY] if "AS top FROM loom.decision_sources" in sql else _ROWS(sql, params)
 
 
 async def _session_census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -323,6 +363,13 @@ def cases() -> list[Case]:
     ]
     return [
         *steps,
+        Case(
+            "erasure.steps_lineage",
+            "server.erasure.store.steps_lineage",
+            _lineage_steps,
+            {"scope": ("namespace", "namespace_list", "user_id"), "repair": (False, True)},
+            rows=_lineage_rows,
+        ),
         Case(
             "erasure.session_census_and_ledger",
             CENSUS_MODULE,

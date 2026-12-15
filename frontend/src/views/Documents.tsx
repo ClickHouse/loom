@@ -136,6 +136,17 @@ import { calloutId, JumpList, jumpToCallout, MarkedText } from "../components/do
 import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
+import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import {
+  canPlace,
+  holdErrorCopy,
+  holdLink,
+  openHoldAction,
+  openHoldItems,
+  useHoldFacts,
+  usePlacement,
+} from "../lib/legalHolds";
+import type { LegalHold } from "../api/legalHolds";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
 import { mergeChecks, type TrustPart, trustWord } from "../lib/trust";
@@ -168,6 +179,9 @@ const ProtectDialog = lazy(() =>
 );
 // The item dialog opens on a click: its chunk loads on the first open, as in the memory
 // drawer and on the Review queue's Stewardship tab.
+const PlaceLegalHoldDialog = lazy(() =>
+  import("../flows/PlaceLegalHoldDialog").then((m) => ({ default: m.PlaceLegalHoldDialog })),
+);
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
@@ -634,6 +648,8 @@ export function Documents() {
   // The document whose steward is shown: every reader of the row opens it, and the dialog
   // says the role a change needs.
   const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
+  // The document a namespace admin places a legal hold on from its menu.
+  const [holding, setHolding] = useState<KnowledgeEntry | null>(null);
 
   // `nextCursor` is the server's continuation, null once the namespace is fully loaded.
   // `scopeRef` stamps each first-page load so a "Load more" that resolves after the scope
@@ -1080,6 +1096,11 @@ export function Documents() {
       }
       toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri));
     } catch (e) {
+      const held = holdErrorCopy(e, "delete");
+      if (held) {
+        toast(held.text, "error", { action: openHoldAction(held, place.namespace) });
+        return;
+      }
       if (!isPublicationPending(e)) {
         toastError("Delete failed", e);
         return;
@@ -1575,6 +1596,21 @@ export function Documents() {
           answered = true;
           gone.push(...keys);
         } catch (e) {
+          // A legal hold refused the whole call: the rows it holds can be deselected and the
+          // rest deleted.
+          const held = holdErrorCopy(e, "delete", uris.length);
+          if (held) {
+            const rest = inPlace.filter((x) => !held.held.includes(x.source_uri));
+            const action =
+              rest.length > 0 && rest.length < inPlace.length
+                ? {
+                    label: `Deselect ${inPlace.length - rest.length === 1 ? "it" : "them"} and delete ${rest.length}`,
+                    run: () => void deleteTheRest(ns, inPlace, rest),
+                  }
+                : undefined;
+            toast(held.text, "error", { action });
+            continue;
+          }
           // Deleted, with only lists and search behind: the selection goes, so none is sent again.
           const lead = groups.size > 1 ? `Bulk delete failed in ${placeLabel(ns)}` : "Bulk delete failed";
           if (committedAnyway(lead, e)) gone.push(...keys);
@@ -1621,6 +1657,31 @@ export function Documents() {
     }
   };
   const selectedRows = () => [...selectedByPlace().values()].flat();
+  // After a legal hold refused a bulk delete: its held rows leave the selection, and the
+  // rest of that place's rows are deleted.
+  const deleteTheRest = async (ns: string, inPlace: KnowledgeEntry[], rest: KnowledgeEntry[]) => {
+    selection.drop(inPlace.filter((x) => !rest.includes(x)).map((x) => rowKeyOf(x, across)));
+    const keys = rest.map((x) => rowKeyOf(x, across));
+    setBulkBusy(true);
+    try {
+      const r = await bulkDeleteKnowledge(
+        { org: identity.org, namespace: ns },
+        rest.map((x) => x.source_uri),
+      );
+      toast(`Deleted ${r.total_tombstoned} document${r.total_tombstoned === 1 ? "" : "s"}`, "ok");
+      selection.drop(keys);
+      reloadAfterWrite();
+    } catch (e) {
+      const held = holdErrorCopy(e, "delete", rest.length);
+      if (held) toast(held.text, "error");
+      else if (committedAnyway("Bulk delete failed", e)) {
+        selection.drop(keys);
+        reloadAfterWrite();
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  };
   // The selected rows, by the place each is in, in the list's order.
   const selectedByPlace = () => {
     const out = new Map<string, KnowledgeEntry[]>();
@@ -1756,6 +1817,17 @@ export function Documents() {
     </Select>
   );
   const toggleRow = selection.toggle;
+  // The facts behind the held rows' badges: one read of the holds of their namespaces.
+  const holdFacts = useHoldFacts(
+    identity.org,
+    (rows ?? []).filter((r) => r.on_hold).map((r) => r.namespace || identity.namespace),
+  );
+  // Whether this place's admin may place a legal hold from a document's menu.
+  const { placement, ask: askPlacement } = usePlacement(
+    { org: identity.org, namespace: identity.namespace },
+    sourcesAdmin,
+  );
+  const placesHolds = sourcesAdmin && canPlace(placement);
   const rowActions = useMemo<DocRowActions>(
     () => ({
       open: (r) => void handlers.current.onOpen(r),
@@ -1772,8 +1844,19 @@ export function Documents() {
       openDocument: openPassage,
       dragStart: (r, key, e) => handlers.current.startDrag(r, key, e),
       dragEnd: endDrag,
+      holdNamespace: (r) => r.namespace || identity.namespace,
+      openHold: (r, id) =>
+        useStore
+          .getState()
+          .navigate("admin:legal_holds", holdLink({ hold_id: id, namespace: r.namespace || identity.namespace })),
+      holdFacts,
+      menuOpened: askPlacement,
+      // A hold is placed in this place: a row of another place has no item.
+      placeHold: placesHolds
+        ? (r) => (!r.namespace || r.namespace === identity.namespace ? () => setHolding(r) : null)
+        : () => null,
     }),
-    [toggleRow, goTo, endDrag, openPassage],
+    [toggleRow, goTo, endDrag, openPassage, identity.namespace, holdFacts, askPlacement, placesHolds],
   );
   // Each place's line on a row, once per place, so a memoised row keeps its props.
   const whereOf = useMemo(() => {
@@ -2502,6 +2585,25 @@ export function Documents() {
           />
         </Suspense>
       )}
+      {holding && (
+        <Suspense fallback={null}>
+          <PlaceLegalHoldDialog
+            {...placeOf(holding)}
+            from={{ kind: "document", value: holding.source_uri, title: holding.title || holding.source_uri }}
+            onClose={() => setHolding(null)}
+            onPlaced={(placed) => {
+              setHolding(null);
+              toast(`${holding.title || holding.source_uri} is on legal hold ${placed.hold_id}`, "ok", {
+                action: {
+                  label: "Open the hold",
+                  run: () => useStore.getState().navigate("admin:legal_holds", holdLink(placed)),
+                },
+              });
+              reloadAfterWrite();
+            }}
+          />
+        </Suspense>
+      )}
       {stewardOf && (
         <Suspense fallback={null}>
           <StewardshipDialog
@@ -2717,6 +2819,10 @@ export function Documents() {
               </>
             )}
             <TagList tags={previewEntry?.tags || []} max={4} />
+            {/* Answered to a namespace admin alone: a link to the hold, with a tab stop. */}
+            {previewEntry?.on_hold && previewEntry.hold_ids?.length ? (
+              <LegalHoldBadge holdIds={previewEntry.hold_ids} namespace={previewNs} facts={holdFacts} />
+            ) : null}
             {!pastPanel && (
               <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
             )}
@@ -3097,6 +3203,16 @@ interface DocRowActions {
   /** A drag of the row (by its key) onto the tree starts, or ends. */
   dragStart: (r: KnowledgeEntry, key: string, e: DragEvent) => void;
   dragEnd: () => void;
+  /** The namespace that holds the row's document, whose legal holds preserve it. */
+  holdNamespace: (r: KnowledgeEntry) => string;
+  /** Open one of the legal holds that preserve the row's document. */
+  openHold: (r: KnowledgeEntry, holdId: string) => void;
+  /** The page's read of the held rows' holds, by `<namespace>/<hold id>`. */
+  holdFacts: ReadonlyMap<string, LegalHold>;
+  /** A row's menu opens: its **Place legal hold…** waits for the placement read here. */
+  menuOpened: () => void;
+  /** What **Place legal hold…** opens for the row; null when it has no such item. */
+  placeHold: (r: KnowledgeEntry) => (() => void) | null;
 }
 
 /** Where a row's document lives, on a list of several places: the place's name and the
@@ -3214,6 +3330,8 @@ const DocRow = memo(function DocRow({
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null ? actions.toggle : undefined;
   const drags = draggable && writeReason === null;
+  const holds = r.on_hold ? orderedHolds(r.hold_ids ?? []) : [];
+  const placeHold = actions.placeHold(r);
   const menu: RowMenuItem[] = [
     { label: "Preview", icon: "eye", onSelect: () => actions.open(r) },
     { label: downloadLabel(r), icon: "download", onSelect: () => actions.download(r) },
@@ -3228,6 +3346,8 @@ const DocRow = memo(function DocRow({
       onSelect: () => move(r, "add-to-collection"),
     },
     { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
+    ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
+    ...openHoldItems(holds, (id) => actions.openHold(r, id)),
     {
       label: "Copy URI",
       icon: "copy",
@@ -3261,7 +3381,7 @@ const DocRow = memo(function DocRow({
       draggable={drags || undefined}
       onDragStart={drags ? (e) => actions.dragStart(r, rowKey, e) : undefined}
       onDragEnd={drags ? actions.dragEnd : undefined}
-      trailing={<RowMenu name={name} items={menu} />}
+      trailing={<RowMenu name={name} items={menu} onOpen={actions.menuOpened} />}
       leading={
         toggle && (
           <Checkbox
@@ -3352,6 +3472,11 @@ const DocRow = memo(function DocRow({
         onOpen={actions.openDocument}
         className="list-row-control mt-1 block w-fit"
       />
+      {holds.length > 0 && (
+        <span className="mt-1 flex">
+          <LegalHoldBadge holdIds={holds} namespace={actions.holdNamespace(r)} facts={actions.holdFacts} inRow />
+        </span>
+      )}
       {/* Where it lives, a link to that place, on a list of several places. */}
       {where && (
         <span className="mt-1 flex min-w-0 items-center gap-1 text-xs text-text-muted">

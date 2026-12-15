@@ -24,7 +24,8 @@ from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.ch_writes import async_insert_settings
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.store.graph_relink import ROW_KEY, past_sql
+from server.memory.store.graph_relink import past_sql
+from server.memory.store.sql import ROW_KEY
 
 # A memory id before every other: the first page of a link table reads from it.
 FIRST_ID: Final = "00000000-0000-0000-0000-000000000000"

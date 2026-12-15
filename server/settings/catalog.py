@@ -6454,9 +6454,11 @@ class StorageSettings(BaseModel):
     retention_memory_embeddings_days: int = 0
     # Days `loom.conversations` rows are kept; 0 = forever.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows are kept; 0 = forever.
+    # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
+    # use: a table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
+    # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
     retention_documents_days: int = 0
     # Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's
     # retention_days does not reach it); 0 = forever, else at least 31. Its readers count
@@ -7206,9 +7208,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Four ClickHouse reads, two writes and the sampling. A remote embedder's probe
-    # calls are provider waits, which the budget does not judge; the local embedder runs
-    # in process, so under it raise `latency_budget_overrides` for code.calibrate.
+    # At the default probe count, five ClickHouse reads, two writes and the sampling. A
+    # remote embedder's probe calls are provider waits, which the budget does not judge;
+    # the local embedder runs in process, so under it raise `latency_budget_overrides`
+    # for code.calibrate.
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,
@@ -7514,6 +7517,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # tables' cleanup), its original copied inside ClickHouse or read and stored again. 50
     # documents took 3.7-3.9 s on a development ClickHouse.
     "knowledge.move": 8000,
+    # Each answers a hold's coverage: a few reads of the namespace's documents.
+    "knowledge.legal_hold.place": 3000,
+    "knowledge.legal_hold.update": 3000,
+    "knowledge.legal_hold.release": 3000,
+    "knowledge.legal_hold.list": 1500,
+    "knowledge.legal_hold.get": 2000,
     # The reads and writes in server/knowledge/app/restore.py: the document's rows by (org,
     # namespace, source_uri) (the chunk and supersession reads range over the namespace's key
     # prefix), the erasure ledger twice (every namespace list of the org's last 90 days is

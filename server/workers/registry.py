@@ -745,6 +745,9 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Backfills the lineage edge of each standing mined decision that has none; a
+    # namespace whose write mark has not moved costs no statement.
+    _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -1051,7 +1054,11 @@ def _first_sentence(text: str | None) -> str:
     head = sentence[: limit - 1]
     if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
         head = head.rsplit(" ", 1)[0]
-    return head.rstrip(",;:—-/ ") + "…"
+    drop = ",;:—-/ "
+    if head.count("`") % 2 and not sentence.count("`") % 2:
+        # The cut falls inside a code span: end before it and the bracket around it.
+        head, drop = head[: head.rfind("`")], drop + "(["
+    return head.rstrip(drop) + "…"
 
 
 @dataclass(frozen=True)
@@ -1147,6 +1154,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "decision_cascade": _picks(
+        (
+            "server.memory.store.decision_sources.edge_namespaces",
+            "server.memory.store.decision_sources.extractor_namespaces",
+        ),
+        "server.memory.app.decision_cascade.sweep_namespace",
+    ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),

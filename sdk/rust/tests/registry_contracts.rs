@@ -4787,6 +4787,16 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.get:hidden_passages"
     );
+    assert_eq!(
+        encoded["on_hold"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:on_hold"
+    );
+    assert_eq!(
+        encoded["hold_ids"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:hold_ids"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -5605,6 +5615,21 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:notice"
     );
+    assert_eq!(
+        encoded["on_hold"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:on_hold"
+    );
+    assert_eq!(
+        encoded["hold_ids"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:hold_ids"
+    );
+    assert_eq!(
+        encoded["documents_on_hold"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:documents_on_hold"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -5952,6 +5977,85 @@ fn knowledge_source_worker_assign_preview() {
         encoded["source_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign_preview:source_id"
+    );
+}
+#[test]
+fn knowledge_legal_hold_place() {
+    let value: clickhouse_loom::KnowledgeLegalHoldPlaceInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"reason\":\"sample\",\"targets\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLegalHoldPlaceOutput = serde_json::from_str("{\"hold\":{\"hold_id\":\"sample\",\"namespace\":\"sample\",\"state\":\"active\",\"reason\":\"sample\",\"targets\":[],\"placed_by\":\"sample\",\"placed_at\":\"sample\",\"coverage\":[],\"documents\":1},\"placed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_legal_hold_update() {
+    let value: clickhouse_loom::KnowledgeLegalHoldUpdateInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"hold_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLegalHoldUpdateOutput = serde_json::from_str("{\"hold\":{\"hold_id\":\"sample\",\"namespace\":\"sample\",\"state\":\"active\",\"reason\":\"sample\",\"targets\":[],\"placed_by\":\"sample\",\"placed_at\":\"sample\",\"coverage\":[],\"documents\":1},\"would_run\":{},\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_legal_hold_release() {
+    let value: clickhouse_loom::KnowledgeLegalHoldReleaseInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"hold_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLegalHoldReleaseOutput = serde_json::from_str("{\"released\":false,\"would_run\":{},\"hold\":{\"hold_id\":\"sample\",\"namespace\":\"sample\",\"state\":\"active\",\"reason\":\"sample\",\"targets\":[],\"placed_by\":\"sample\",\"placed_at\":\"sample\",\"coverage\":[],\"documents\":1}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_legal_hold_list() {
+    let value: clickhouse_loom::KnowledgeLegalHoldListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLegalHoldListOutput =
+        serde_json::from_str("{\"holds\":[],\"placement\":\"open\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.legal_hold.list:next_cursor"
+    );
+    assert_eq!(
+        encoded["partial"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.legal_hold.list:partial"
+    );
+}
+#[test]
+fn knowledge_legal_hold_get() {
+    let value: clickhouse_loom::KnowledgeLegalHoldGetInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"hold_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLegalHoldGetOutput = serde_json::from_str("{\"hold\":{\"hold_id\":\"sample\",\"namespace\":\"sample\",\"state\":\"active\",\"reason\":\"sample\",\"targets\":[],\"placed_by\":\"sample\",\"placed_at\":\"sample\",\"coverage\":[],\"documents\":1}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.legal_hold.get:documents"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.legal_hold.get:next_cursor"
     );
 }
 #[test]

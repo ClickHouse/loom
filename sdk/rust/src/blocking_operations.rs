@@ -2239,6 +2239,91 @@ impl crate::blocking::Client {
     > {
         self.call("knowledge.source.worker_assign_preview", &request, options)
     }
+    /// Call `knowledge.legal_hold.place`.
+    pub fn knowledge_legal_hold_place(
+        &self,
+        request: crate::KnowledgeLegalHoldPlaceInput,
+    ) -> Result<crate::KnowledgeLegalHoldPlaceOutput, crate::Error> {
+        self.knowledge_legal_hold_place_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.place` with per-request options and metadata.
+    pub fn knowledge_legal_hold_place_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldPlaceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldPlaceOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.place", &request, options)
+    }
+    /// Call `knowledge.legal_hold.update`.
+    pub fn knowledge_legal_hold_update(
+        &self,
+        request: crate::KnowledgeLegalHoldUpdateInput,
+    ) -> Result<crate::KnowledgeLegalHoldUpdateOutput, crate::Error> {
+        self.knowledge_legal_hold_update_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.update` with per-request options and metadata.
+    pub fn knowledge_legal_hold_update_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldUpdateOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.update", &request, options)
+    }
+    /// Call `knowledge.legal_hold.release`.
+    pub fn knowledge_legal_hold_release(
+        &self,
+        request: crate::KnowledgeLegalHoldReleaseInput,
+    ) -> Result<crate::KnowledgeLegalHoldReleaseOutput, crate::Error> {
+        self.knowledge_legal_hold_release_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.release` with per-request options and metadata.
+    pub fn knowledge_legal_hold_release_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldReleaseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldReleaseOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.release", &request, options)
+    }
+    /// Call `knowledge.legal_hold.list`.
+    pub fn knowledge_legal_hold_list(
+        &self,
+        request: crate::KnowledgeLegalHoldListInput,
+    ) -> Result<crate::KnowledgeLegalHoldListOutput, crate::Error> {
+        self.knowledge_legal_hold_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.list` with per-request options and metadata.
+    pub fn knowledge_legal_hold_list_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldListOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.list", &request, options)
+    }
+    /// Call `knowledge.legal_hold.get`.
+    pub fn knowledge_legal_hold_get(
+        &self,
+        request: crate::KnowledgeLegalHoldGetInput,
+    ) -> Result<crate::KnowledgeLegalHoldGetOutput, crate::Error> {
+        self.knowledge_legal_hold_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.get` with per-request options and metadata.
+    pub fn knowledge_legal_hold_get_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldGetOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.get", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,

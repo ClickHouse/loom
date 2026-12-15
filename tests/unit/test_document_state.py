@@ -137,3 +137,52 @@ async def test_the_addresses_are_read_in_lists_and_a_failed_list_fails_the_read(
     empty = _Store(monkeypatch)
     assert await document_state.head_states(ORG, NS, []) == {}
     assert empty.asked == []
+
+
+async def test_head_facts_answer_every_owners_head_and_mark_a_deleted_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one user's head or a deleted one is dropped, when the metadata is not
+    read from its stored text, or when an address with no row answers."""
+    from datetime import UTC, datetime
+
+    asked: list[list[str]] = []
+    gone = datetime(2026, 2, 1, tzinfo=UTC)
+    rows = {
+        "kb/live.md": {
+            "source_uri": "kb/live.md",
+            "version": 20,
+            "superseded_at": None,
+            "user_id": "-",
+            "doc_id": "d1",
+            "revision": 3,
+            "metadata": '{"ingested_format": "transcript"}',
+            "tags": ["source:drive"],
+        },
+        "kb/personal.md": {
+            "source_uri": "kb/personal.md",
+            "version": 30,
+            "superseded_at": gone.isoformat(),
+            "user_id": "u-7",
+            "doc_id": "d2",
+            "revision": 1,
+            "metadata": "not json",
+            "tags": [],
+        },
+    }
+
+    async def head_facts(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        assert (org, namespace) == (ORG, NS) and sequential_reads_var.get() is True
+        asked.append(list(uris))
+        return {u: rows[u] for u in uris if u in rows}
+
+    monkeypatch.setattr(documents_repo, "head_facts", head_facts)
+    found = await document_state.head_facts(ORG, NS, [*rows, "kb/absent.md", "kb/live.md"])
+    assert asked == [["kb/absent.md", "kb/live.md", "kb/personal.md"]]
+    assert set(found) == {"kb/live.md", "kb/personal.md"}
+    live, personal = found["kb/live.md"], found["kb/personal.md"]
+    assert (live.deleted, live.user_id, live.revision) == (False, "-", 3)
+    assert live.metadata == {"ingested_format": "transcript"} and live.tags == ("source:drive",)
+    assert (personal.deleted, personal.superseded_at, personal.user_id) == (True, gone, "u-7")
+    assert personal.metadata == {}
+    assert await document_state.head_facts(ORG, NS, []) == {}

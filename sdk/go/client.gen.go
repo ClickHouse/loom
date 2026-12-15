@@ -1664,6 +1664,9 @@ type GuidanceLifecycle = wire.GuidanceLifecycle
 // GuideRevision is a model used by Loom operations.
 type GuideRevision = wire.GuideRevision
 
+// HeldDocument is a model used by Loom operations.
+type HeldDocument = wire.HeldDocument
+
 // HeldFor is a model used by Loom operations.
 type HeldFor = wire.HeldFor
 
@@ -1696,6 +1699,15 @@ type HiddenRef = wire.HiddenRef
 
 // HiddenTextTotals is a model used by Loom operations.
 type HiddenTextTotals = wire.HiddenTextTotals
+
+// Hold is a model used by Loom operations.
+type Hold = wire.Hold
+
+// HoldTargetInput is a model used by Loom operations.
+type HoldTargetInput = wire.HoldTargetInput
+
+// HoldTargetOut is a model used by Loom operations.
+type HoldTargetOut = wire.HoldTargetOut
 
 // HookDocumentRow is a model used by Loom operations.
 type HookDocumentRow = wire.HookDocumentRow
@@ -2092,6 +2104,36 @@ type KnowledgeInspectInput = wire.KnowledgeInspectInput
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
 type KnowledgeInspectOutput = wire.KnowledgeInspectOutput
+
+// KnowledgeLegalHoldGetInput is the request to knowledge.legal_hold.get.
+type KnowledgeLegalHoldGetInput = wire.KnowledgeLegalHoldGetInput
+
+// KnowledgeLegalHoldGetOutput is the response from knowledge.legal_hold.get.
+type KnowledgeLegalHoldGetOutput = wire.KnowledgeLegalHoldGetOutput
+
+// KnowledgeLegalHoldListInput is the request to knowledge.legal_hold.list.
+type KnowledgeLegalHoldListInput = wire.KnowledgeLegalHoldListInput
+
+// KnowledgeLegalHoldListOutput is the response from knowledge.legal_hold.list.
+type KnowledgeLegalHoldListOutput = wire.KnowledgeLegalHoldListOutput
+
+// KnowledgeLegalHoldPlaceInput is the request to knowledge.legal_hold.place.
+type KnowledgeLegalHoldPlaceInput = wire.KnowledgeLegalHoldPlaceInput
+
+// KnowledgeLegalHoldPlaceOutput is the response from knowledge.legal_hold.place.
+type KnowledgeLegalHoldPlaceOutput = wire.KnowledgeLegalHoldPlaceOutput
+
+// KnowledgeLegalHoldReleaseInput is the request to knowledge.legal_hold.release.
+type KnowledgeLegalHoldReleaseInput = wire.KnowledgeLegalHoldReleaseInput
+
+// KnowledgeLegalHoldReleaseOutput is the response from knowledge.legal_hold.release.
+type KnowledgeLegalHoldReleaseOutput = wire.KnowledgeLegalHoldReleaseOutput
+
+// KnowledgeLegalHoldUpdateInput is the request to knowledge.legal_hold.update.
+type KnowledgeLegalHoldUpdateInput = wire.KnowledgeLegalHoldUpdateInput
+
+// KnowledgeLegalHoldUpdateOutput is the response from knowledge.legal_hold.update.
+type KnowledgeLegalHoldUpdateOutput = wire.KnowledgeLegalHoldUpdateOutput
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry = wire.KnowledgeListEntry
@@ -4670,6 +4712,9 @@ type StewardshipReviewOutput = wire.StewardshipReviewOutput
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow = wire.StewardshipReviewRow
 
+// StillHeld is a model used by Loom operations.
+type StillHeld = wire.StillHeld
+
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode = wire.StoredFindingCode
 
@@ -4705,6 +4750,9 @@ type SyncedFrom = wire.SyncedFrom
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
+
+// TargetCoverage is a model used by Loom operations.
+type TargetCoverage = wire.TargetCoverage
 
 // TaskAcceptInput is the request to task.accept.
 type TaskAcceptInput = wire.TaskAcceptInput
@@ -5287,6 +5335,12 @@ type WorklistKind = wire.WorklistKind
 
 // WorklistNotListed is a model used by Loom operations.
 type WorklistNotListed = wire.WorklistNotListed
+
+// WouldRun is a model used by Loom operations.
+type WouldRun = wire.WouldRun
+
+// WouldRunErasure is a model used by Loom operations.
+type WouldRunErasure = wire.WouldRunErasure
 
 // Client calls Loom operations as one org, namespace and agent.
 // Construct it with New. It is safe for concurrent use.
@@ -8143,6 +8197,72 @@ func (s KnowledgeService) Inspect(ctx context.Context, opts ...Option[KnowledgeI
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeInspectOutput](s.client, ctx, "knowledge.inspect", in)
+}
+
+// LegalHoldGet calls knowledge.legal_hold.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldGet(ctx context.Context, holdID string, opts ...Option[KnowledgeLegalHoldGetInput]) (*KnowledgeLegalHoldGetOutput, error) {
+	in := applyOptions(opts)
+	in.HoldID = holdID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldGetOutput](s.client, ctx, "knowledge.legal_hold.get", in)
+}
+
+// LegalHoldList calls knowledge.legal_hold.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldList(ctx context.Context, opts ...Option[KnowledgeLegalHoldListInput]) (*KnowledgeLegalHoldListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldListOutput](s.client, ctx, "knowledge.legal_hold.list", in)
+}
+
+// LegalHoldPlace calls knowledge.legal_hold.place.
+func (s KnowledgeService) LegalHoldPlace(ctx context.Context, in KnowledgeLegalHoldPlaceInput) (*KnowledgeLegalHoldPlaceOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldPlaceOutput](s.client, ctx, "knowledge.legal_hold.place", in)
+}
+
+// LegalHoldRelease calls knowledge.legal_hold.release.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldRelease(ctx context.Context, holdID string, opts ...Option[KnowledgeLegalHoldReleaseInput]) (*KnowledgeLegalHoldReleaseOutput, error) {
+	in := applyOptions(opts)
+	in.HoldID = holdID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldReleaseOutput](s.client, ctx, "knowledge.legal_hold.release", in)
+}
+
+// LegalHoldUpdate calls knowledge.legal_hold.update.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldUpdate(ctx context.Context, holdID string, opts ...Option[KnowledgeLegalHoldUpdateInput]) (*KnowledgeLegalHoldUpdateOutput, error) {
+	in := applyOptions(opts)
+	in.HoldID = holdID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldUpdateOutput](s.client, ctx, "knowledge.legal_hold.update", in)
 }
 
 // List calls knowledge.list.
@@ -12722,6 +12842,11 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true},
 	"knowledge.inspect":                      {idempotent: true, readOnly: true},
+	"knowledge.legal_hold.get":               {idempotent: true, readOnly: false},
+	"knowledge.legal_hold.list":              {idempotent: true, readOnly: false},
+	"knowledge.legal_hold.place":             {idempotent: false, readOnly: false},
+	"knowledge.legal_hold.release":           {idempotent: false, readOnly: false},
+	"knowledge.legal_hold.update":            {idempotent: false, readOnly: false},
 	"knowledge.list":                         {idempotent: true, readOnly: true},
 	"knowledge.move":                         {idempotent: true, readOnly: false},
 	"knowledge.outline":                      {idempotent: true, readOnly: true},
