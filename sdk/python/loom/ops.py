@@ -17915,8 +17915,15 @@ class KnowledgeLegalHoldGetInput(TypedDict, total=False):
     namespace: Required[str]
     hold_id: Required[str]
     documents: NotRequired[bool]
+    waiting_only: NotRequired[bool]
+    if_removed: NotRequired[list["HoldTargetInput"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+
+
+class HoldTargetInput(TypedDict, total=False):
+    kind: Required[Literal["source", "document"]]
+    value: Required[str]
 
 
 class KnowledgeLegalHoldGetBody(TypedDict, total=False):
@@ -17926,6 +17933,8 @@ class KnowledgeLegalHoldGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     hold_id: Required[str]
     documents: NotRequired[bool]
+    waiting_only: NotRequired[bool]
+    if_removed: NotRequired[list["HoldTargetInput"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
 
@@ -17950,6 +17959,7 @@ class Hold(TypedDict, total=False):
     released_at: NotRequired[Optional[str]]
     coverage: Required[list["TargetCoverage"]]
     documents: Required[int]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
 
 
 class HoldTargetOut(TypedDict, total=False):
@@ -17970,6 +17980,7 @@ class HeldDocument(TypedDict, total=False):
     item_time: NotRequired[Optional[str]]
     target: Required[str]
     deferred_cause: NotRequired[Optional[str]]
+    also_held_by: NotRequired[list[str]]
 
 
 class KnowledgeLegalHoldListInput(TypedDict, total=False):
@@ -18009,11 +18020,6 @@ class KnowledgeLegalHoldPlaceInput(TypedDict, total=False):
     reason: Required[str]
     targets: Required[list["HoldTargetInput"]]
     dry_run: NotRequired[bool]
-
-
-class HoldTargetInput(TypedDict, total=False):
-    kind: Required[Literal["source", "document"]]
-    value: Required[str]
 
 
 class KnowledgeLegalHoldPlaceBody(TypedDict, total=False):
@@ -19533,6 +19539,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -19673,6 +19680,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
+    deferred_deletions: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -19849,6 +19857,7 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
     documents_pending: NotRequired[int]
+    documents_on_hold: NotRequired[int]
     copies: NotRequired[str]
 
 

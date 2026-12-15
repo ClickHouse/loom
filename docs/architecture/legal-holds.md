@@ -4,8 +4,9 @@ A legal hold keeps a namespace's documents from being deleted or moved while a m
 open. A namespace admin names what a hold preserves (a source's documents, or single
 documents by address), and every path that deletes or moves a document asks the
 namespace's active holds first. This page covers the table, what a hold covers, the
-three layers that refuse, why a hold refuses a table TTL, who sees a hold, why placement
-waits for every server, and what an erasure does to a hold. The caller's side is in
+three layers that refuse, what a hold defers and how a release runs it, why a hold
+refuses a table TTL, who sees a hold, why placement waits for every server, and what an
+erasure does to a hold. The caller's side is in
 [retention and erasure](../features/memory/retention-and-erasure.md#legal-holds).
 
 This release reads, changes and releases holds. It does not place them:
@@ -71,7 +72,9 @@ tag fails with `error_code` `legal_hold`, worded for any reader of the job's sta
    Postgres memory authority this runs before the head commits.
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
    a removed source's retirement, a repository's document retirement and the undo of an
-   interrupted restore catch the refusal, log it and leave the document as it is. A
+   interrupted restore catch the refusal, log it and leave the document as it is. The
+   background deletions among them also record what waits
+   ([What a hold defers](#what-a-hold-defers)). A
    restore whose undo is refused that way answers the failure that interrupted it
    (`PUBLICATION_PENDING` says the restore is committed), never that the restore was taken
    back. A move whose delete of the source is refused takes that document's copy back,
@@ -85,6 +88,85 @@ When the holds of a namespace can't be read, every document of it is held. The o
 document's claims, which keeps the other documents it moved (`detail.moved`); the funnel
 refuses the tombstone the same way; the internal callers keep the document. A namespace
 with more than 200 active holds, which the server never writes, also reads as unreadable.
+
+## What a hold defers
+
+A background deletion that meets a held document leaves it live and writes a `deferred`
+record in `loom.document_removals`: the address, the cause, the source, the hold numbers
+that covered it and, for a deletion that needs one, its change id. The record's id is
+`hold:<cause>`, so a second deferral of one address for one cause is the same record.
+The Legal holds page, `loom holds show` and `would_run` count these records by cause.
+
+| Path                                                                   | Cause                                                         | After the release                                                                     |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| A complete listing's retirement of a document gone from the store      | `store_retired`                                               | Retired, unless the store lists it again first (the record is cancelled then).        |
+| The old address of a renamed document                                  | `store_retired`                                               | Retired.                                                                              |
+| `knowledge.source.remove` with `delete_documents`                      | `source_retired`                                              | Retired while the source stays removed; cancelled when a source of that name is back. |
+| An assigned source's copies retired by the retirement queue            | `source_retired` or `copy_expired`, change `retirement_queue` | Cancelled: the queue retries the copy and deletes it once the hold is gone.           |
+| A source worker's report that a copy is gone, denied or absent         | `store_retired`                                               | Retired.                                                                              |
+| The privacy purge of a removed document, and its repair of a live head | the removal's privacy cause                                   | Deleted for good once an evaluator for the cause is registered; until then it waits.  |
+
+A sync turn reads the holds once and checks each document before it asks the store
+whether the document is gone, and a document already recorded is not asked about again,
+so a long hold costs no store lookup per document per listing. An address the listing
+names again at its own address cancels its `store_retired` record. A removed source's
+pending delete is cleared once only held documents are left. When the holds can't be
+read, the turn retires nothing; a refused tombstone (a hold placed since the check) is
+recorded with the numbers a fresh read gives, or with none when that read fails, and the
+release leg evaluates it.
+
+An exclusion writes no record: the exclusion list stays, and the next claim of the item
+retires the copy once no hold covers it.
+
+### Older versions and originals
+
+Three purges delete rows that no tombstone guards, so each reads the active holds of the
+namespaces it is about to purge (`namespaces_with_active_holds`, one keyed read) and runs
+today's statement where none is active:
+
+- The retired-version purge leaves every retired version of a held address: its
+  statement gains `NOT IN` the held documents in a namespace with an active hold.
+- The old-tombstone purge keeps the parses, anchors and open marks of a held deleted
+  document. `loom.document_mark_events` still leaves by its partition TTL, which a hold
+  can't stop; it holds no document text.
+- The original-blob GC skips a namespace with an active hold. Once older rows merge away,
+  nothing says which document an older original belonged to, so the whole namespace
+  waits; this costs storage only.
+
+When the holds can't be read, the org's namespaces of that batch purge nothing and the
+pass notes a failure; the next pass reads them again.
+
+## The release leg
+
+Worker `knowledge_source_governance` runs what a release let go. Every 15 minutes, and
+every 30 seconds while work is left (`knowledge_source_governance_behind_interval_seconds`),
+it walks the namespaces that hold deferred records and runs, per namespace, up to 1,000
+records that no active hold covers any more:
+
+1. Each `(source, cause)` group goes to the evaluator registered for the source's kind and
+   cause, which answers remove, cancel or keep. A cause with no evaluator is kept, never
+   deleted.
+2. A restorable remove retires only what the sync worker wrote: a head that carries the
+   source's tag, was written by the sync and is older than the deferral. A head a person
+   rewrote, a deleted head, or one the sync wrote again after the deferral is cancelled. The retirement is a
+   bulk delete with a `knowledge.delete` audit row, and the documents stay restorable for
+   89 days.
+3. A privacy remove tombstones the live head through the privacy removal, which purges
+   every version; a deleted head is marked removed for the purge.
+4. A hold placed between the read and the delete keeps the record deferred. Unreadable
+   holds run nothing in that namespace.
+
+A pass reads up to 50 namespaces: those whose records or holds changed since the last
+round first, in digest order and resumed where the last pass stopped, with at least 10
+slots for the others, so a namespace that did not change is still reached. The cursor
+holds no per-namespace state and stays under 100 characters. The leg also deletes the older versions of released holds
+an erasure scrubbed, which keep the matter and its subjects until then.
+
+`would_run` reads the same records. `deferred_deletions` counts, by cause, the records the
+change lets go whose cause has an evaluator; `still_held` counts, per other active hold,
+those it keeps; `decisions_*` count the decisions mined only from the first 1,000 of them.
+`preview_sha256` covers each group's count and a digest of its addresses, so a record
+added or swapped after the preview makes the confirm stale.
 
 ## Why a hold refuses a table TTL
 
@@ -161,8 +243,8 @@ The namespace erasure's step `legal_holds.release_erased` runs after
   subjects scrubbed, and its older versions are deleted. Its number stays, so it is never
   reused.
 - An active hold outlives the erasure by design: it is marked `erased_at` and kept. When it
-  is released, the release writes it scrubbed. Its older versions, with the matter and the
-  subjects, stay until a merge of the table folds them: this release deletes none of them.
+  is released, the release writes it scrubbed, and the release leg deletes its older
+  versions, with the matter and the subjects, on its next pass.
 
 Org deletion (`org.delete`) is outside hold scope: it removes held documents and every
 hold with the org's other rows. Preserve what a matter needs (`erasure.export`, the
@@ -177,6 +259,10 @@ store's own copies) before an org is deleted.
 - `server/knowledge/app/legal_holds.py`: `held_set`, `held_documents`, `assert_not_held`,
   `assert_tags_kept`, `table_ttl_reason`, the five handlers and the admin-only fields.
 - `server/knowledge/store/documents.py`: `_refuse_held`, the funnel's backstop.
+- `server/knowledge/app/hold_release.py`: the release leg, its evaluators and its cursor;
+  `server/knowledge/workers/source_governance.py`: the worker that runs it.
+- `server/knowledge/app/document_removals.py`: the deferred records and the catches in
+  `privacy_remove` and `tombstone_again`.
 - `server/identity/app/namespace.py`: `_refuse_table_ttl_under_holds`.
 - `server/erasure/app/saga_steps.py`: `_step_release_erased`;
   `server/erasure/store/steps_ledgers.py`: `scrub_released_holds_by_namespace`.
@@ -186,6 +272,8 @@ store's own copies) before an org is deleted.
 - No document a hold covers is tombstoned: every tombstone goes through the funnel, which
   reads the holds.
 - An unreadable hold list holds every document of its namespace.
+- A background deletion a hold stops is recorded on the hold, and after the release runs
+  only if its cause's evaluator says so; with no evaluator it waits.
 - A hold is placed only while no table TTL reaches documents or chunks, and a namespace's
   retention is not turned on or changed while one of its holds is active. The deployment's
   `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` are the operator's to

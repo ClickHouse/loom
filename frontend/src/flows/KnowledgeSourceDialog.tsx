@@ -984,6 +984,7 @@ export function RetireSourceDialog({
   enabled,
   access,
   worker = null,
+  documentsOnHold = 0,
   onRetired,
 }: DialogProps & {
   name: string;
@@ -991,6 +992,9 @@ export function RetireSourceDialog({
   access: KnowledgeSource["access"];
   /** The kind of a worker source: its copies always go with it, whatever the request asks. */
   worker?: WorkerKind | null;
+  /** Its documents a legal hold preserves, as the list answers a namespace admin; 0 for
+   *  anyone else. */
+  documentsOnHold?: number;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -1018,12 +1022,10 @@ export function RetireSourceDialog({
       // other source, keeps the sentence its kind and access give. An assigned source's
       // answer counts the copies still live, which says more than `retiring`.
       const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
-      toast(
-        said
-          ? `Retired ${name}. ${said}`
-          : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned"),
-        "ok",
-      );
+      const retired = said
+        ? `Retired ${name}. ${said}`
+        : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned");
+      toast(withKept(retired, out.documents_on_hold ?? 0), "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -1074,7 +1076,20 @@ export function RetireSourceDialog({
         onChange={setTyped}
         autoFocus
       />
+      {retireDocuments && documentsOnHold > 0 && (
+        <Alert
+          state="warning"
+          text={`${documentsOnHold.toLocaleString()} ${documentsOnHold === 1 ? "document is" : "documents are"} on legal hold; ${documentsOnHold === 1 ? "it stays" : "they stay"} until the hold is released.`}
+        />
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
+}
+
+/** A retirement's message, then the documents a legal hold keeps, which its answer counts. */
+function withKept(said: string, held: number): string {
+  if (held <= 0) return said;
+  const kept = `${held.toLocaleString()} ${held === 1 ? "document" : "documents"} preserved by a namespace admin ${held === 1 ? "stays" : "stay"}.`;
+  return `${said}${said.endsWith(".") ? "" : "."} ${kept}`;
 }

@@ -12,7 +12,10 @@ a write still in flight; the delete repeats the age check, so an original stored
 again between the read and the delete keeps its new row.
 
 It walks one namespace at a time, each read bounded by the namespace and a
-batch, so no statement scans every tenant's documents at once.
+batch, so no statement scans every tenant's documents at once. A namespace with an
+active legal hold is skipped whole, as is every namespace of an org whose holds
+cannot be read: once an older row is merged away nothing tells whose an older
+original was, so a held document's could not be spared alone.
 
 With a bucket configured (`document_s3_bucket`) the objects of the rows it
 deletes go with them; a row naming an object it cannot reach (another bucket,
@@ -38,6 +41,8 @@ from dataclasses import dataclass
 
 from server.core import object_store as objects
 from server.core.background import gather_or_cancel
+from server.knowledge.app import legal_holds
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import blobs
 from server.settings import settings
 from server.workers import pass_context
@@ -160,6 +165,23 @@ async def _forget(page: blobs.Unnamed, bucket: str, min_age_s: int) -> None:
     )
 
 
+async def _held(page: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The namespaces of a page with an active legal hold, which keep every original: an
+    older row's original cannot be told from an unnamed one once the row is merged away.
+    One keyed read an org; every namespace of an org whose holds cannot be read."""
+    by_org: dict[str, list[str]] = {}
+    for org, ns in page:
+        by_org.setdefault(org, []).append(ns)
+    out: set[tuple[str, str]] = set()
+    for org, names in by_org.items():
+        try:
+            out |= {(org, ns) for ns in await legal_holds.namespaces_with_active_holds(org, names)}
+        except HoldsUnreadable as e:
+            pass_context.note_failure(e, "legal holds")
+            out |= {(org, ns) for ns in names}
+    return out
+
+
 async def run_pass() -> BlobGcResult:
     min_age = int(settings.document_blob_min_age_seconds)
     deleted = 0
@@ -171,7 +193,10 @@ async def run_pass() -> BlobGcResult:
         after = ("", "")
         while True:
             page = await blobs.namespaces(after, _NAMESPACES)
+            held = await _held(page)
             for org, ns in page:
+                if (org, ns) in held:
+                    continue
                 n = await sweep_namespace(org, ns, min_age)
                 deleted += n
                 touched += 1 if n else 0

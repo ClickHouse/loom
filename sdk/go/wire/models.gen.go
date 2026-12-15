@@ -7305,6 +7305,7 @@ type HeldDocument struct {
 	ItemTime      Optional[string] `json:"item_time,omitempty"`
 	Target        string           `json:"target"`
 	DeferredCause Optional[string] `json:"deferred_cause,omitempty"`
+	AlsoHeldBy    *[]string        `json:"also_held_by,omitempty"`
 }
 
 // HeldFor is a model used by Loom operations.
@@ -7419,19 +7420,20 @@ type HiddenTextTotals struct {
 
 // Hold is a model used by Loom operations.
 type Hold struct {
-	HoldID     string           `json:"hold_id"`
-	Namespace  string           `json:"namespace"`
-	State      string           `json:"state"`
-	Reason     string           `json:"reason"`
-	Targets    []HoldTargetOut  `json:"targets"`
-	PlacedBy   string           `json:"placed_by"`
-	PlacedAt   *string          `json:"placed_at"`
-	UpdatedBy  *string          `json:"updated_by,omitempty"`
-	UpdatedAt  Optional[string] `json:"updated_at,omitempty"`
-	ReleasedBy *string          `json:"released_by,omitempty"`
-	ReleasedAt Optional[string] `json:"released_at,omitempty"`
-	Coverage   []TargetCoverage `json:"coverage"`
-	Documents  int64            `json:"documents"`
+	HoldID            string                     `json:"hold_id"`
+	Namespace         string                     `json:"namespace"`
+	State             string                     `json:"state"`
+	Reason            string                     `json:"reason"`
+	Targets           []HoldTargetOut            `json:"targets"`
+	PlacedBy          string                     `json:"placed_by"`
+	PlacedAt          *string                    `json:"placed_at"`
+	UpdatedBy         *string                    `json:"updated_by,omitempty"`
+	UpdatedAt         Optional[string]           `json:"updated_at,omitempty"`
+	ReleasedBy        *string                    `json:"released_by,omitempty"`
+	ReleasedAt        Optional[string]           `json:"released_at,omitempty"`
+	Coverage          []TargetCoverage           `json:"coverage"`
+	Documents         int64                      `json:"documents"`
+	DeferredDeletions Optional[map[string]int64] `json:"deferred_deletions,omitempty"`
 }
 
 // HoldTargetInput is a model used by Loom operations.
@@ -8945,12 +8947,14 @@ type KnowledgeInspectOutput struct {
 
 // KnowledgeLegalHoldGetInput is the request to knowledge.legal_hold.get.
 type KnowledgeLegalHoldGetInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	HoldID    string           `json:"hold_id"`
-	Documents *bool            `json:"documents,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
-	Cursor    Optional[string] `json:"cursor,omitempty"`
+	Org         string             `json:"org"`
+	Namespace   string             `json:"namespace"`
+	HoldID      string             `json:"hold_id"`
+	Documents   *bool              `json:"documents,omitempty"`
+	WaitingOnly *bool              `json:"waiting_only,omitempty"`
+	IfRemoved   *[]HoldTargetInput `json:"if_removed,omitempty"`
+	Limit       *int64             `json:"limit,omitempty"`
+	Cursor      Optional[string]   `json:"cursor,omitempty"`
 }
 
 // KnowledgeLegalHoldGetOutput is the response from knowledge.legal_hold.get.
@@ -9744,36 +9748,37 @@ type KnowledgeSourceDocument struct {
 
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry struct {
-	Name            string                              `json:"name"`
-	Kind            string                              `json:"kind"`
-	CredentialMode  *string                             `json:"credential_mode,omitempty"`
-	OwnedByCaller   *bool                               `json:"owned_by_caller,omitempty"`
-	Paused          *bool                               `json:"paused,omitempty"`
-	Access          *string                             `json:"access,omitempty"`
-	CrawlOptions    *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
-	OwnerSubject    *string                             `json:"owner_subject,omitempty"`
-	Items           *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include         *[]string                           `json:"include,omitempty"`
-	Config          *map[string]json.RawMessage         `json:"config,omitempty"`
-	CreatedBy       *string                             `json:"created_by,omitempty"`
-	CreatedAt       *string                             `json:"created_at,omitempty"`
-	Sync            *KnowledgeSourceSync                `json:"sync,omitempty"`
-	AccessRule      Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
-	WorkerSubject   *string                             `json:"worker_subject,omitempty"`
-	Reader          *string                             `json:"reader,omitempty"`
-	ManagedBy       *string                             `json:"managed_by,omitempty"`
-	MaxDocuments    *int64                              `json:"max_documents,omitempty"`
-	URIPrefix       *string                             `json:"uri_prefix,omitempty"`
-	MineDecisions   *bool                               `json:"mine_decisions,omitempty"`
-	Repo            *string                             `json:"repo,omitempty"`
-	Worker          Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
-	Excluded        *int64                              `json:"excluded,omitempty"`
-	Channels        *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
-	BackfillDays    Optional[int64]                     `json:"backfill_days,omitempty"`
-	Notice          *string                             `json:"notice,omitempty"`
-	OnHold          Optional[bool]                      `json:"on_hold,omitempty"`
-	HoldIds         Optional[[]string]                  `json:"hold_ids,omitempty"`
-	DocumentsOnHold Optional[int64]                     `json:"documents_on_hold,omitempty"`
+	Name              string                              `json:"name"`
+	Kind              string                              `json:"kind"`
+	CredentialMode    *string                             `json:"credential_mode,omitempty"`
+	OwnedByCaller     *bool                               `json:"owned_by_caller,omitempty"`
+	Paused            *bool                               `json:"paused,omitempty"`
+	Access            *string                             `json:"access,omitempty"`
+	CrawlOptions      *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
+	OwnerSubject      *string                             `json:"owner_subject,omitempty"`
+	Items             *[]map[string]json.RawMessage       `json:"items,omitempty"`
+	Include           *[]string                           `json:"include,omitempty"`
+	Config            *map[string]json.RawMessage         `json:"config,omitempty"`
+	CreatedBy         *string                             `json:"created_by,omitempty"`
+	CreatedAt         *string                             `json:"created_at,omitempty"`
+	Sync              *KnowledgeSourceSync                `json:"sync,omitempty"`
+	AccessRule        Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
+	WorkerSubject     *string                             `json:"worker_subject,omitempty"`
+	Reader            *string                             `json:"reader,omitempty"`
+	ManagedBy         *string                             `json:"managed_by,omitempty"`
+	MaxDocuments      *int64                              `json:"max_documents,omitempty"`
+	URIPrefix         *string                             `json:"uri_prefix,omitempty"`
+	MineDecisions     *bool                               `json:"mine_decisions,omitempty"`
+	Repo              *string                             `json:"repo,omitempty"`
+	Worker            Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
+	Excluded          *int64                              `json:"excluded,omitempty"`
+	Channels          *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
+	BackfillDays      Optional[int64]                     `json:"backfill_days,omitempty"`
+	Notice            *string                             `json:"notice,omitempty"`
+	OnHold            Optional[bool]                      `json:"on_hold,omitempty"`
+	HoldIds           Optional[[]string]                  `json:"hold_ids,omitempty"`
+	DocumentsOnHold   Optional[int64]                     `json:"documents_on_hold,omitempty"`
+	DeferredDeletions Optional[map[string]int64]          `json:"deferred_deletions,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -9849,6 +9854,7 @@ type KnowledgeSourceInspectOutput struct {
 	OnHold             Optional[bool]                      `json:"on_hold,omitempty"`
 	HoldIds            Optional[[]string]                  `json:"hold_ids,omitempty"`
 	DocumentsOnHold    Optional[int64]                     `json:"documents_on_hold,omitempty"`
+	DeferredDeletions  Optional[map[string]int64]          `json:"deferred_deletions,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -9971,6 +9977,7 @@ type KnowledgeSourceRemoveOutput struct {
 	Degraded         *[]string          `json:"degraded,omitempty"`
 	Name             string             `json:"name"`
 	DocumentsPending *int64             `json:"documents_pending,omitempty"`
+	DocumentsOnHold  *int64             `json:"documents_on_hold,omitempty"`
 	Copies           *string            `json:"copies,omitempty"`
 }
 

@@ -7512,11 +7512,18 @@ export interface KnowledgeInspectOutput {
   skipped?: string[];
 }
 
+export interface HoldTargetInput {
+  kind: "source" | "document";
+  value: string;
+}
+
 export interface KnowledgeLegalHoldGetInput {
   org: string;
   namespace: string;
   hold_id: string;
   documents?: boolean;
+  waiting_only?: boolean;
+  if_removed?: HoldTargetInput[];
   limit?: number;
   cursor?: string | null;
 }
@@ -7535,6 +7542,7 @@ export interface Hold {
   released_at?: string | null;
   coverage: TargetCoverage[];
   documents: number;
+  deferred_deletions?: Record<string, number> | null;
 }
 
 export interface HoldTargetOut {
@@ -7555,6 +7563,7 @@ export interface HeldDocument {
   item_time?: string | null;
   target: string;
   deferred_cause?: string | null;
+  also_held_by?: string[];
 }
 
 export interface KnowledgeLegalHoldGetOutput {
@@ -7577,11 +7586,6 @@ export interface KnowledgeLegalHoldListOutput {
   next_cursor?: string | null;
   partial?: boolean;
   placement: "open" | "not_in_release" | "rolling_out";
-}
-
-export interface HoldTargetInput {
-  kind: "source" | "document";
-  value: string;
 }
 
 export interface KnowledgeLegalHoldPlaceInput {
@@ -8788,6 +8792,7 @@ export interface KnowledgeSourceInspectOutput {
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
+  deferred_deletions?: Record<string, number> | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -8828,6 +8833,7 @@ export interface KnowledgeSourceEntry {
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
+  deferred_deletions?: Record<string, number> | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -8979,6 +8985,7 @@ export interface KnowledgeSourceRemoveInput {
 export interface KnowledgeSourceRemoveOutput {
   name: string;
   documents_pending?: number;
+  documents_on_hold?: number;
   /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
   copies?: string;
 }

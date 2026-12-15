@@ -1885,6 +1885,11 @@ async def handle_knowledge_source_remove(
                 pending = await store.count_documents(
                     src.org, src.namespace, domain.source_tag(src.name)
                 )
+            on_hold = (
+                await legal_holds.held_count_of_source(src.org, src.namespace, src.name)
+                if input.delete_documents
+                else 0
+            )
         # The delete request rides on the inactive registry row, which no sync-state
         # write touches. It is recorded even with no documents counted now: a sync
         # turn running meanwhile may still write one, and the worker clears the
@@ -1909,7 +1914,9 @@ async def handle_knowledge_source_remove(
 
         note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
-    return KnowledgeSourceRemoveOutput(name=src.name, documents_pending=pending, copies=copies)
+    return KnowledgeSourceRemoveOutput(
+        name=src.name, documents_pending=pending, documents_on_hold=on_hold, copies=copies
+    )
 
 
 async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
