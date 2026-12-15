@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
@@ -432,7 +433,9 @@ def test_the_ingest_pass_holds_an_entry_whose_file_rows_fence_is_held(
     monkeypatch.setattr("server.workers.cost_event.emit_worker_cost_event_for", lambda **k: None)
     result = ps.CodeIngestResult()
     cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/x", label="a")
-    stream = ps.CommitStream(cfg, object(), "h", "w", ["c1", "c2"], result)
+    # the commit's marker is set before its first round (`commit_slice`)
+    repo = SimpleNamespace(set_state=AsyncMock())
+    stream = ps.CommitStream(cfg, repo, "h", "w", ["c1", "c2"], result)
     stream._ctx = {}
     assert asyncio.run(stream.step(clock=None)) is False
     assert not result.errors and stream.remaining == 0  # the watermark stays at "w"
