@@ -1933,6 +1933,34 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, dataset_id, doc_version)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.decision_reviews
+CREATE TABLE IF NOT EXISTS loom.decision_reviews
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `at` DateTime64(3, 'UTC'),
+    `review_id` String,
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `action` LowCardinality(String),
+    `via` LowCardinality(String),
+    `actor` String,
+    `participant` UInt8 DEFAULT 0,
+    `sha256_before` String DEFAULT '',
+    `sha256_after` String DEFAULT '',
+    `fields` Array(LowCardinality(String)) DEFAULT [],
+    `reason` String DEFAULT '',
+    `note` String DEFAULT '',
+    `withdraws` String DEFAULT '',
+    INDEX idx_at_minmax at TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, memory_id, at)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.decision_sources
 CREATE TABLE IF NOT EXISTS loom.decision_sources
 (

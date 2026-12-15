@@ -83,6 +83,7 @@ are on `agent.account` and `agent.deployment`.
 | Memories: apply everywhere        | `loom memory apply-everywhere <key or phrase> --namespace <ns>`, `--undo <key>`; `memory.apply_everywhere` ([scoped memories](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person))                              | `agent.client.memory.apply_everywhere(...)`                                                                                                              |
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                                                                                                                   | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                                           |
 | Library: a meeting's turns        | `knowledge.get include_turns:=true`, then `turns_cursor=<next_turns_cursor>` until it is null; `loom docs cat --turns <address>` ([a recording source](../features/knowledge.md#a-recording-source))                                             | `agent.knowledge.get(uri, include_turns=True)`                                                                                                           |
+| A decision's confirmation         | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                              | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                               |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                                        | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                                                                                                                      | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                                              |
 | Extraction rules of a namespace   | `loom call extraction_policy.get scope=namespace --namespace <ns>` ([who reads them](../features/memory/extraction.md#operator-extraction-policy))                                                                                               | `agent.client.extraction_policy.get(...)`                                                                                                                |
@@ -131,6 +132,9 @@ are on `agent.account` and `agent.deployment`.
 | Skills: pull to a folder, compare | `loom skill pull <namespace>/<name> --to <dir>`, `loom skill status <dir>` ([skills](../features/skills.md#pull-a-skill-to-a-folder))                                                                                                            | `loom.skills.write_skill(...)`, `.read_lock(...)`, `.served_state(...)`                                                                                  |
 | Skills: fetches of a revision     | `loom skill usage <namespace>[/<name>]`, `--by-subject` for an administrator ([skills](../features/skills.md#see-which-revisions-were-fetched))                                                                                                  | `agent.client.skill.usage(...)`                                                                                                                          |
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                                                                                                                          | `agent.code.*`                                                                                                                                           |
+| Repositories: Catch up            | `loom catch-up server/tasks/ --repo <owner/name>` lists what merged there since your last catch-up; `--remember` marks it as caught up; `code.catch_up` ([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area))   | `agent.code.catch_up(prefix=...)`, with `remember=True` to mark it                                                                                       |
+| Repositories: a PR's review brief | `loom call code.review_brief pr_number:=<n> order=reading --namespace <code-ns>`, with `open:=true` for an open pull request ([reading order](../features/code-index/history-and-prs.md#reading-order))                                          | `agent.code.review_brief(pr_number, order="reading")`, with `open=True` for an open pull request                                                         |
+| Repositories: Why on a step       | `loom why <path>:<start>-<end> --repo <owner/name>`; `code.why` ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists))                                                                                               | `agent.code.why(path, start_line, end_line)`                                                                                                             |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                                                                                                            | `agent.erasure.*`                                                                                                                                        |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                                                                                                            | `agent.tasks.*`                                                                                                                                          |
 | Tasks: questions                  | `task.counts` (`question_namespaces`), `task.list` (`for_me`), `question.answer`, `task.cancel` ([answering](../features/tasks-and-decisions.md#answering))                                                                                      | `agent.questions.answer(...)`                                                                                                                            |
@@ -710,6 +714,33 @@ operation's answer, and so do the two calls the command makes:
 loom call namespace.worklist namespace=<ns> kinds:='[]'                      # the totals by kind
 loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # one kind's rows
 ```
+
+## Check a decision's confirmation
+
+`loom review show` prints a decision mined from a meeting, a chat or a document with the
+quote it was mined from, the words to check against the recording, who confirmed it and
+its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
+`memory_id`, `namespace` and `content_sha256`, the hash a later review names.
+
+```console
+$ loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
+Decided Drop the Redis session cache.
+From a meeting transcript · confirmed by ana@acme.com (participant)
+Quote, Ben · 12:34 into the recording · 2026-11-03 14:12 UTC:
+  so let's drop the Redis session cache and keep the in-process one at 18 MB
+Check the number 18 at 12:34 into the recording
+content_sha256 c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84
+Saved d.json.
+```
+
+`--history` adds the decision's review records, oldest first: who confirmed, corrected,
+marked it wrong or withdrew, and when; for a correction, the changed fields and the text
+before and after it, or `(text no longer kept)`. A reject's reason and a reviewer's note
+print for writers of the namespace only. When the server could not read the review
+records, the confirmation reads `reviews could not be read` and the history `The review
+history could not be read.`, never `unconfirmed` or an empty list. `--json` prints the
+server's answer
+([review records](../features/memory/history-and-provenance.md#a-decisions-review-records)).
 
 ## Remind a team of reviews that are due
 

@@ -1,4 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { Alert } from "../components/ui/Alert";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -26,6 +37,7 @@ import {
 } from "../api";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
+import { prNumberOf } from "../lib/codeWords";
 import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { oneOf } from "../lib/oneOf";
 import * as words from "../lib/runsWords";
@@ -72,6 +84,11 @@ import { TabTrigger } from "../components/ui/TabTrigger";
 import { canWrite, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
+
+// A PR's review brief loads on the first PR opened, so the Runs page does not carry it.
+const ReviewBriefDrawer = lazy(() =>
+  import("./code/ReviewBriefDrawer").then((m) => ({ default: m.ReviewBriefDrawer })),
+);
 
 // The ten fields a run row reads of the twenty a run carries; the replay reads the rest
 // (the request, the expected outcome, the response, the confidence) from run.get.
@@ -1316,6 +1333,26 @@ export function Runs() {
     setViewParam("run", runId);
     setViewParam("run_namespace", namespace === identity.namespace ? null : namespace);
   };
+  // A PR opened from a run (its detail or its board row) rides the address with its repository
+  // (`?pr=`, `?pr_repo=`), so a reload reopens its review brief. The drawer resolves the
+  // repository to its code namespace.
+  const pr = prNumberOf(useUrlParam("pr") ?? "");
+  const prRepo = useUrlParam("pr_repo") ?? "";
+  const briefOpen = pr > 0 && prRepo !== "";
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  // Mounted from the first PR opened on, so closing it runs its close as any dialog's.
+  const [briefMounted, setBriefMounted] = useState(briefOpen);
+  if (briefOpen && !briefMounted) setBriefMounted(true);
+  const openPr = (repo: string, n: number) => {
+    setViewParam("pr", String(n));
+    setViewParam("pr_repo", repo);
+    redraw();
+  };
+  const closePr = () => {
+    setViewParam("pr", null);
+    setViewParam("pr_repo", null);
+    redraw();
+  };
   // A tab choice is no navigation: it writes `?runs_tab=` in the entry. Active is the page's
   // default, written only where the address names what only the list shows.
   const selectTab = (v: string) => {
@@ -1445,11 +1482,16 @@ export function Runs() {
         </Tabs.TriggersList>
         <Tabs.Content value="active" className={TOOLBAR_ROOM}>
           {tab === "active" && (
-            <ActiveBoard onOpenRun={openActive} onShowHistory={() => selectTab("history")} dialogOpen={open !== null} />
+            <ActiveBoard
+              onOpenRun={openActive}
+              onShowHistory={() => selectTab("history")}
+              dialogOpen={open !== null || briefOpen}
+              onOpenPr={openPr}
+            />
           )}
         </Tabs.Content>
         <Tabs.Content value="history" className={TOOLBAR_ROOM}>
-          {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null} />}
+          {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} />}
         </Tabs.Content>
       </Tabs>
 
@@ -1546,6 +1588,7 @@ export function Runs() {
               detail={detail}
               namespace={runScope.namespace}
               status={replayed?.status ?? open.status}
+              onOpenPr={openPr}
             />
           )}
           {open && (
@@ -1693,6 +1736,20 @@ export function Runs() {
           )}
         </div>
       </Modal>
+      {briefMounted && (
+        <Suspense fallback={null}>
+          <ReviewBriefDrawer
+            open={briefOpen}
+            onOpenChange={(v) => {
+              if (!v) closePr();
+            }}
+            target={{ repo: prRepo }}
+            prNumber={pr}
+            // Raised over the run detail when it opened from there.
+            layer={open !== null ? "confirm" : "dialog"}
+          />
+        </Suspense>
+      )}
     </PageContainer>
   );
 }

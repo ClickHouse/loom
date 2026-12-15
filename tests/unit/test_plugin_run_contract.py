@@ -14,6 +14,7 @@ import pytest
 from pydantic import BaseModel
 
 from server.code.domain.index.remote import repo_id_of, repo_tag
+from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.api.models_session_brief import SessionBriefSaveInput
 from server.tasks.api.models_run import (
     Overlap,
@@ -23,6 +24,7 @@ from server.tasks.api.models_run import (
     RunIntentOutput,
     RunProgressInput,
 )
+from server.tasks.api.models_task import TaskCountsOutput
 from tests.unit.test_run_intent_transports import _health
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
@@ -33,6 +35,7 @@ _MODELS: dict[str, type[BaseModel]] = {
     "run.complete": RunCompleteInput,
     "run.intent": RunIntentInput,
     "session.brief_save": SessionBriefSaveInput,
+    "decision.record": DecisionRecordInput,
 }
 
 
@@ -43,7 +46,7 @@ def _wire() -> dict[str, Any]:
 
 def _model(key: str) -> type[BaseModel]:
     # `run.progress.stop` is a `run.progress` body; `run.begin` and `session.brief_save`
-    # are their own ops.
+    # are their own ops, and `decision.record.in_session` is a `decision.record` body.
     return _MODELS[key.rsplit(".", 1)[0] if key.count(".") > 1 else key]
 
 
@@ -164,3 +167,25 @@ def test_a_run_intent_body_names_the_repository_as_the_begin_does() -> None:
         )
         # The branch is the run's last report's, never the call's.
         assert intent.branch == ""
+
+
+def test_an_asked_decision_names_its_run_and_leaves_the_person_to_the_server() -> None:
+    # The server makes an in-session decision the run's person's only from the run the
+    # body names; the body names no person, so a captured answer cannot claim one. It
+    # names no session either: a team decision keeps one live row under its key.
+    begin = _wire()["requests"]["run.begin"]
+    body = _wire()["requests"]["decision.record.in_session"]
+    decision = DecisionRecordInput.model_validate(body)
+    assert (decision.run_id, decision.session_id) == (begin["run_id"], "-")
+    assert decision.answered_via == "in_session"
+    assert decision.decision_maker == ""
+    assert "user_id" not in body and "addressed_to" not in body
+
+
+def test_the_plugin_reads_the_question_counts_the_server_gives() -> None:
+    # The session start counts a question inbox's blocked rows marked for the caller.
+    counts = TaskCountsOutput.model_validate(_wire()["responses"]["task.counts"]).counts
+    assert {(row.status, row.for_me) for row in counts if row.inbox.startswith("questions-")} == {
+        ("blocked", True),
+        ("blocked", False),
+    }

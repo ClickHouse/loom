@@ -37,7 +37,12 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
-from server.memory.api.models_trust import DecisionTrustOptional, QuoteOut, without_unset_trust
+from server.memory.api.models_trust import (
+    DecisionTrustOptional,
+    QuoteOut,
+    ReviewEntry,
+    without_unset_trust,
+)
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
@@ -106,6 +111,10 @@ class MemoryGetInput(_Identity):
     # served. Off by default: the exact row. A duplicate whose
     # canonical is gone, tombstoned or not live is served as itself.
     follow: bool = False
+    # True also answers the decision's review records, oldest first, with a correction's
+    # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
+    # every read carries `confirmation`, and the history is for a person reading it.
+    include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Not on the wire. An in-process read-modify-write (procedure.evolve,
     # record_run, revise) sets this so the point lookup reads with sequential
     # consistency and never sees a previous version as current.
@@ -283,6 +292,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # A decision's review records, oldest first, with `include_reviews`; left out otherwise
+    # and for a row that is no decision.
+    reviews: list[ReviewEntry] | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -1225,6 +1237,10 @@ class MemoryGetByIdInput(BaseModel):
     stated_dates_only: bool = False
     # True answers a 'high' row without its value or hash, and audits no sensitive read.
     omit_high_value: bool = False
+    # True also answers the decision's review records, oldest first, with a correction's
+    # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
+    # every read carries `confirmation`, and the history is for a person reading it.
+    include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
@@ -1319,6 +1335,9 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # A decision's review records, oldest first, with `include_reviews`; left out otherwise
+    # and for a row that is no decision.
+    reviews: list[ReviewEntry] | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):
@@ -1761,7 +1780,9 @@ class MemoryVerifyOutput(BaseModel):
     # The row's key; '' when not found.
     memory_key: str = ""
     namespace: str = ""
-    # The attester now on the row; '' after a revoke.
+    # The attester now on the row; '' after a revoke. For a decision, the earliest person
+    # other than its writer whose confirmation stands at this content (else the writer);
+    # `verified_at` is the newest such confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None

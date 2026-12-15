@@ -37,8 +37,8 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 4,600 chars (about 1,170 tokens), of which the section on other
-  // runs is about 850 chars. Keep the short form short.
+  // is about 4,900 chars and 84 lines (about 1,230 tokens), of which the section
+  // on other runs is about 1,130 chars. Keep the short form short.
   assert.ok(skill.length <= 5200, `SKILL.md is ${skill.length} chars`);
   assert.ok(skill.split("\n").length <= 88, "SKILL.md is over 88 lines");
   for (const tool of [

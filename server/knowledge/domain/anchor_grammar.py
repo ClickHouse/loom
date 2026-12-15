@@ -45,6 +45,7 @@ from server.knowledge.domain.frontmatter import TOO_LARGE, Frontmatter
 from server.knowledge.domain.hidden_text import blank_ranges
 from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, keyed
+from server.memory.domain import pr_block
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
 # Raised by one each time what a parse yields changes, so stored records re-parse.
@@ -426,8 +427,8 @@ class _Declarations:
             if INLINE_AUTO_OFF.match(line):
                 continue  # read by `auto_off_sections`
             covers = INLINE_COVERS.match(line)
-            if covers is None and _instruction_marker(line):
-                continue
+            if covers is None and (_instruction_marker(line) or pr_block.is_marker_line(line)):
+                continue  # a marker Loom writes, which declares no anchor
             entries = _tokens(covers["anchors"]) if covers is not None else []
             if not entries:
                 where = self.sections.address(section_key)

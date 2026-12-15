@@ -1,8 +1,8 @@
-"""memory.get and memory.get_by_id price a mined decision's trust read as the `decision`
-shape (`audited_decision` on an audited read), noted in the request's own context: a
-shape noted inside a task the handler gathers would be lost to the transport. A recorded
-decision, which reads nothing for its trust fields, and a read whose `fields` want none
-of them keep the plain shape."""
+"""memory.get and memory.get_by_id price a decision's trust read as the `decision` shape
+(`audited_decision` on an audited read), noted in the request's own context: a shape
+noted inside a task the handler gathers would be lost to the transport. A recorded
+decision reads its review records alone, no edge; `include_reviews` is priced as
+`decision_reviews`; a read whose `fields` want no trust field keeps the plain shape."""
 
 from __future__ import annotations
 
@@ -159,14 +159,26 @@ async def test_a_mined_decision_read_is_priced_as_its_decision_shape(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", [_get, _get_by_id], ids=["get", "get_by_id"])
-@pytest.mark.parametrize(("sensitivity", "shape"), [("normal", ""), ("high", "audited")])
-async def test_a_recorded_decision_reads_nothing_and_keeps_its_shape(
+@pytest.mark.parametrize(
+    ("sensitivity", "shape"), [("normal", "decision"), ("high", "audited_decision")]
+)
+async def test_a_recorded_decision_reads_its_reviews_and_no_edge(
     head: dict[str, Any], read: Any, sensitivity: str, shape: str
 ) -> None:
     head.update(agent="claude-code", sensitivity=sensitivity)
     noted, out = await read(head)
-    assert (noted, out.origin) == (shape, "recorded")
+    assert (noted, out.origin, out.confirmation.state) == (shape, "recorded", "unconfirmed")
     assert head["_edge_calls"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sensitivity", ["normal", "high"])
+async def test_a_read_with_its_reviews_is_priced_as_decision_reviews(
+    head: dict[str, Any], sensitivity: str
+) -> None:
+    head["sensitivity"] = sensitivity
+    noted, out = await _get(head, include_reviews=True)
+    assert (noted, out.reviews) == ("decision_reviews", [])
 
 
 @pytest.mark.asyncio

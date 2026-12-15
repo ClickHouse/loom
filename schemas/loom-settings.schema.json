@@ -8548,6 +8548,24 @@
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
         },
+        "usage_cost_ch_insert_us": {
+          "default": 2927.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "ClickHouse server CPU, µs, charged to an org per insert, beside `usage_cost_ch_read_statement_us`."
+        },
+        "usage_cost_ch_read_mib_us": {
+          "default": 462.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "ClickHouse server CPU, µs, charged to an org per MiB its read statements read, beside `usage_cost_ch_read_statement_us`."
+        },
+        "usage_cost_ch_read_statement_us": {
+          "default": 1252.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "ClickHouse server CPU, µs, that no query_log or part_log row records, charged to an org per read statement when `usage.month` splits the cell's ClickHouse compute (Postgres authority). Fitted on one test deployment with `usage_cost_ch_read_mib_us` and `usage_cost_ch_insert_us`: fit all three again on the deployment that bills from them (docs/operations/billing.md)."
+        },
         "usage_fold_behind_interval_seconds": {
           "default": 10,
           "minimum": 1,

@@ -6191,6 +6191,50 @@ full stop covers it.
      and `tests/integration/test_pg_authority.py` a send held inside its insert while the
      refusal step drains; the mixed-version gate does not check this rule.
 
+318. **Decision review records** (`loom.decision_reviews`, migration
+     `251_decision_reviews.sql`): `memory.verify` and `stewardship.review` of a decision
+     write records, and the `decision_cascade` worker's review leg runs, only once every
+     replica runs this migration (`fleet_at(ch, DECISION_REVIEW_MIGRATION)`, cached true
+     for 60 seconds). Until then N writes the attestation alone, as N-1 does. Every N
+     read folds an attestation no record explains as a record of the attestation's actor
+     (on a decision with no record, or when the attestation is newer than every record
+     and its actor has none standing), so N-1's confirmations read `confirmed` at once;
+     the backfill, the next review and the leg store that record under one id. N reads
+     `confirmation` on every read of a decision; N-1 serves no `confirmation` and no
+     `reviews`, and ignores `include_reviews`. N's extractor reads the records of its
+     own rows and holds the review guards; N-1's has none, and no record N writes
+     rejects or corrects a row, so the extractors agree. **Rollback** leaves the records
+     in place and unread. The attestation N-1's last confirmation of a decision leaves is
+     folded by N's reads once N serves again, as above. An earlier confirmation that a
+     later N-1 attestation overwrote, a revoke, or a `correction_requested` or
+     `needs_evidence` review that N-1 makes on a decision that has records is not
+     recorded: once N serves alone the records decide again, so `confirmation` and
+     `verified_by` disagree on that decision until its next review or leg repair
+     rewrites `verified_by` from the records. Repeat each such review then; N-1's audit
+     rows for `memory.verify` and `stewardship.review` since the rollback name them. A
+     namespace or user erasure N-1 runs leaves the records of its scope: run
+     `loom erasure-re-verify --completed-since <rollback start> --resume` once N serves
+     alone. A decision purge N-1 runs leaves the purged decision's records (reviewer
+     names, reasons, notes; no decision text): delete them with the statement in
+     [upgrades](../operations/upgrades.md#rollback). The mixed-version gate does not
+     check this rule.
+
+319. **Drafts from code** (route `internal:code_draft`, no migration): N reads a base-0
+     draft by `loom-code-docs` (`drafts.CODE_DRAFT_AGENT`) with no live document as
+     open (`drafts.creates`, and `_effective_open` and `expired` in
+     `server/knowledge/store/document_drafts.py`); N-1 reads it as outdated, so it
+     neither counts nor lists it and refuses its publish. No such draft exists until
+     the op that drafts documents from code answers, and that op waits until every
+     replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
+     (`server/knowledge/app/code_drafts.py`), the first migration merged after this
+     reader, so every replica it counts reads such a draft as open. In this build
+     nothing calls the route. N serves `DraftOut.creates`, `DraftOut.drafted_from` and
+     `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
+     N-1's answer lists no new document's drafts and reads one as building on revision
+     0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
+     `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
+     The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
