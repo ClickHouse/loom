@@ -117,7 +117,8 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     ran = _names(replay._replayed(scope_type, "postgres"))
     # The replay answers' cache has a Postgres copy the restore brought back.
     assert ran == _names(steps) & replay.PG_STEPS
-    assert PG_ONLY_STEPS & _names(steps) <= ran and "idempotency.delete" in ran
+    # Every Postgres-only step but the suites', which have no user axis.
+    assert PG_ONLY_STEPS - {"pg_suites.delete"} <= ran and "idempotency.delete" in ran
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran

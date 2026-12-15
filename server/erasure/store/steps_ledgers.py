@@ -1024,9 +1024,9 @@ async def delete_knowledge_suites_by_namespace(
     row and one more when dismissed. Under the Postgres authority these are the rows a
     ClickHouse-only deployment left; `pg_suites.delete` deletes Postgres's."""
     total = 0
-    for table in PG_TABLES:
+    for ch_table in PG_TABLES:
         total += await delete_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+            ch_table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
         )
     return total
 

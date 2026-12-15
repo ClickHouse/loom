@@ -801,13 +801,11 @@ async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]
     transaction under their suite locks, so no suite write and no page of the boot's copy
     commits beside it."""
     # A name Postgres cannot store holds no row there.
-    names = sorted(
-        {
-            n
-            for n in ([namespace] if isinstance(namespace, str) else namespace)
-            if not pg.unstorable(n)
-        }
-    )
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
     if pg.unstorable(org) or not names:
         return 0
     total = 0
