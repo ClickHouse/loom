@@ -342,10 +342,17 @@ spelling, one branch for both:
   definition) falls back to the chain map's first definer — the split-package
   ambiguity;
 - a reference to a function is a `calls` edge from the nearest preceding
-  callable by line and column (neither JVM producer emits enclosing ranges),
-  and no edge when any other definition lies between them (a field
-  initializer); targets the pass index defines nowhere (the JDK, a
-  dependency) emit no edge.
+  callable by line and column (neither JVM producer emits enclosing ranges)
+  only inside that callable's body as the source bounds it: the body ends at
+  a `;` or `}` after the definition on its line, and at the first later
+  non-blank line indented no deeper than the definition's line (a closing
+  `}`, the next statement of a class or object body, a `static {` block). No
+  edge when any other definition lies between them (a field initializer),
+  when the callable shares its position with another definition (an implicit
+  constructor at its class's name), without the source, or for a reference
+  outside every span of a document that carries enclosing ranges. Every
+  doubt loses the edge rather than guessing one; targets the pass index
+  defines nowhere (the JDK, a dependency) emit no edge.
 
 ```bash
 # scip-java: the release jar on PATH as a launcher, or SCIP_JAVA=<command>

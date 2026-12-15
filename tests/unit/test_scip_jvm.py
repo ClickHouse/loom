@@ -166,6 +166,37 @@ def _index(*documents) -> bytes:
     return index.SerializeToString()
 
 
+# The Java module the `app` and `greeter` occurrences were read from: the source a
+# JVM call edge's fallback bounds the caller's body by.
+_JAVA_MOD = str(Path(__file__).resolve().parents[1] / "fixtures/scip_jvm/reactor/java-mod")
+
+
+def _source(root: Path, rel: str, text: str) -> str:
+    """`text` written as `rel` under `root`, the source root a conversion reads."""
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text(text)
+    return str(root)
+
+
+def _at(text: str, token: str, nth: int = 0) -> list[int]:
+    """The SCIP range ([line, start, end], 0-based) of the `nth` `token` in `text`."""
+    start = -1
+    for _ in range(nth + 1):
+        start = text.index(token, start + 1)
+    line = text.count("\n", 0, start)
+    col = start - (text.rfind("\n", 0, start) + 1)
+    return [line, col, col + len(token)]
+
+
+def _edges(rel: str, occurrences, root: str | None) -> list[dict]:
+    """The call edges one JVM document converts to, its source read under `root`."""
+    doc = _document(rel, occurrences)
+    run = c._prepare(
+        _index(doc), pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
+    return c._convert_document(doc, run)["edges"]
+
+
 app = [
     _occ(_JAVA + "example/", 0, 8, 15, 0),
     _occ(_JAVA + "example/App#", 4, 13, 16, 1),
@@ -193,7 +224,7 @@ def test_a_maven_index_prepares_as_jvm_and_converts():
         _document("src/main/java/example/Greeter.java", greeter, _GREETER_TABLE),
     )
     run = c._prepare(
-        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+        data, pb, source_root=_JAVA_MOD, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
     assert run.is_jvm
     # the map is keyed by descriptor chain — either producer's spelling of a
@@ -294,7 +325,7 @@ def test_a_prefixed_index_scopes_qualified_names_under_the_module_dir():
     run = c._prepare(
         data,
         pb,
-        source_root=None,
+        source_root=_JAVA_MOD,
         exclude_generated=False,
         path_prefix="java-mod",
         skips=c._Skips(),
@@ -327,16 +358,18 @@ def test_a_coordinate_or_version_change_keeps_the_symbol_id():
         c._JVM_DEFS = None
 
 
-def test_a_scala_reference_resolves_a_java_definition_across_spellings():
+def test_a_scala_reference_resolves_a_java_definition_across_spellings(tmp_path: Path):
     """The two JVM producers spell one symbol differently — scip-java
     `semanticdb maven <coordinate> example/Greeter#greet().`, the Scala
     converter `scip maven <coordinate> example/Greeter#greet().` — and a
     Scala reference to a Java definition carries the converter's spelling
     while the definition carries scip-java's. The map resolves by descriptor
     chain, so the edge lands either way."""
+    src = "package example\n\nclass User(g: Greeter) {\n  def greet(): String =\n    g.greet()\n}\n"
+    root = _source(tmp_path, "src/main/scala/example/User.scala", src)
     scala = [
-        _occ(_SCALA + "example/User#greet().", 3, 6, 11, 1),
-        _occ(_SCALA + "example/Greeter#greet().", 5, 8, 13, 0),
+        _occ(_SCALA + "example/User#greet().", *_at(src, "greet"), 1),
+        _occ(_SCALA + "example/Greeter#greet().", *_at(src, "greet", 1), 0),
     ]
     java = [
         _occ(_JAVA + "example/Greeter#greet().", 4, 18, 23, 1),
@@ -346,7 +379,7 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings():
         _document("src/main/java/example/Greeter.java", java),
     )
     run = c._prepare(
-        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+        data, pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
     assert run.is_jvm
     out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
@@ -356,7 +389,7 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings():
     assert edge["to_signature"] == "example/Greeter#greet()."
 
 
-def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
+def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: Path):
     """Two modules may define the same package/type/member chain (a split
     package, a duplicated name): each definition's row carries its OWN
     document's scope — the exact map resolves the full symbol string — while
@@ -371,9 +404,19 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
     # a caller in module two and its reference to the same chain, spelled
     # with module two's coordinate: the exact map resolves both to module
     # two — the edge lands on module two's own row
+    driver = "package example;\n\nclass Driver {\n    void run() {\n        App.main();\n    }\n}\n"
+    root = _source(tmp_path, "two/src/main/java/example/Driver.java", driver)
     m2_driver = [
-        _occ("semanticdb maven maven/com.example/two 0.1.0 example/Driver#run().", 3, 6, 9, 1),
-        _occ("semanticdb maven maven/com.example/two 0.1.0 example/App#main().", 5, 2, 7, 0),
+        _occ(
+            "semanticdb maven maven/com.example/two 0.1.0 example/Driver#run().",
+            *_at(driver, "run"),
+            1,
+        ),
+        _occ(
+            "semanticdb maven maven/com.example/two 0.1.0 example/App#main().",
+            *_at(driver, "main"),
+            0,
+        ),
     ]
     data = _index(
         _document("one/src/main/java/example/App.java", m1),
@@ -381,7 +424,7 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
         _document("two/src/main/java/example/Driver.java", m2_driver),
     )
     run = c._prepare(
-        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+        data, pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
     assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
     out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
@@ -456,76 +499,190 @@ def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
     assert out["edges"] == []  # no enclosing callable for the initializer call
 
 
-def test_same_line_methods_attribute_calls_by_column():
-    """`class A { void a() { target(); } void z() {} void target() {} }` puts
+def test_same_line_methods_attribute_calls_by_column(tmp_path: Path):
+    """`class A { void first() { target(); } void zed() {} void target() {} }` puts
     every definition on one line. The fallback must attribute the call to
-    `a` (the callable whose body contains it) — by column, not by picking the
+    `first` (the callable whose body contains it) — by column, not by picking the
     last callable on the line."""
+    rel = "src/main/java/example/A.java"
+    src = "package example;\n\nclass A { void first() { target(); } void zed() {} void target() {} }\n"
     occs = [
-        _occ(_JAVA + "example/A#a().", 3, 20, 21, 1),  # void a()
-        _occ(_JAVA + "example/A#target().", 3, 25, 31, 0),  # target() call inside a()
-        _occ(_JAVA + "example/A#z().", 3, 40, 41, 1),  # void z()
-        _occ(_JAVA + "example/A#target().", 3, 55, 61, 1),  # void target()
+        _occ(_JAVA + "example/A#first().", *_at(src, "first"), 1),
+        _occ(_JAVA + "example/A#target().", *_at(src, "target"), 0),  # the call inside first()
+        _occ(_JAVA + "example/A#zed().", *_at(src, "zed"), 1),
+        _occ(_JAVA + "example/A#target().", *_at(src, "target", 1), 1),
     ]
-    doc = _document("src/main/java/example/A.java", occs)
-    data = _index(doc)
-    run = c._prepare(
-        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
-    )
-    out = c._convert_document(doc, run)
-    (edge,) = out["edges"]
-    assert edge["from_qualified_name"].endswith("::A.a")
+    (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
+    assert edge["from_qualified_name"].endswith("::A.first")
     assert edge["to_qualified_name"].endswith("::A.target")
 
 
-def test_a_field_after_a_method_on_its_line_is_a_barrier_by_column():
+def test_a_field_after_a_method_on_its_line_is_a_barrier_by_column(tmp_path: Path):
     """`class P { int size() { return count(); } private final java.util.List<X> xs =
     build(); }` on one line: `count()` is inside `size`, `build()` is in the field's
     initializer. The field defined between `size` and `build()` declines that edge,
     though it sits on `size`'s line."""
-    occs = [
-        _occ(_JAVA + "example/P#", 3, 6, 7, 1),
-        _occ(_JAVA + "example/P#size().", 3, 14, 18, 1),
-        _occ(_JAVA + "example/P#count().", 3, 30, 35, 0),
-        _occ(_JAVA + "example/P#xs.", 3, 73, 75, 1),
-        _occ(_JAVA + "example/P#build().", 3, 78, 83, 0),
-        _occ(_JAVA + "example/P#count().", 5, 6, 11, 1),
-        _occ(_JAVA + "example/P#build().", 6, 6, 11, 1),
-    ]
-    doc = _document("src/main/java/example/P.java", occs)
-    run = c._prepare(
-        _index(doc), pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    rel = "src/main/java/example/P.java"
+    src = (
+        "package example;\n\n"
+        "class P { int size() { return count(); } private final java.util.List<X> xs = build(); }\n"
+        "  int count() { return 0; }\n"
+        "  java.util.List<X> build() { return null; }\n"
     )
-    (edge,) = c._convert_document(doc, run)["edges"]
+    occs = [
+        _occ(_JAVA + "example/P#", *_at(src, "P"), 1),
+        _occ(_JAVA + "example/P#size().", *_at(src, "size"), 1),
+        _occ(_JAVA + "example/P#count().", *_at(src, "count"), 0),
+        _occ(_JAVA + "example/P#xs.", *_at(src, "xs"), 1),
+        _occ(_JAVA + "example/P#build().", *_at(src, "build"), 0),
+        _occ(_JAVA + "example/P#count().", *_at(src, "count", 1), 1),
+        _occ(_JAVA + "example/P#build().", *_at(src, "build", 1), 1),
+    ]
+    (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
     assert edge["from_qualified_name"].endswith("::P.size")
     assert edge["to_qualified_name"].endswith("::P.count")
 
 
-def test_call_attribution_does_not_depend_on_the_producers_occurrence_order():
+def test_call_attribution_does_not_depend_on_the_producers_occurrence_order(tmp_path: Path):
     """The SemanticDB format promises no occurrence order, and the Scala converter
-    keeps the payload's. A call inside `b` binds to `b`, and a call in a field
+    keeps the payload's. A call inside `beta` binds to `beta`, and a call in a field
     initializer after it binds to nothing, however the occurrences are ordered."""
+    rel = "src/main/scala/example/A.scala"
+    src = (
+        "class A {\n"
+        "  def alpha(): Unit = ()\n"
+        "\n"
+        "  def beta(): Unit = {\n"
+        "    target()\n"
+        "  }\n"
+        "\n"
+        "  val prefix = target()\n"
+        "\n"
+        "  def target(): Int = 1\n"
+        "}\n"
+    )
+    root = _source(tmp_path, rel, src)
     occs = [
-        _occ(_SCALA + "example/A#a().", 1, 6, 7, 1),  # def a
-        _occ(_SCALA + "example/A#b().", 5, 6, 7, 1),  # def b
-        _occ(_SCALA + "example/A#target().", 6, 4, 10, 0),  # target() inside b
-        _occ(_SCALA + "example/A#prefix.", 9, 6, 12, 1),  # val prefix = target()
-        _occ(_SCALA + "example/A#target().", 9, 15, 21, 0),
-        _occ(_SCALA + "example/A#target().", 12, 6, 12, 1),  # def target
+        _occ(_SCALA + "example/A#alpha().", *_at(src, "alpha"), 1),
+        _occ(_SCALA + "example/A#beta().", *_at(src, "beta"), 1),
+        _occ(_SCALA + "example/A#target().", *_at(src, "target"), 0),  # inside beta
+        _occ(_SCALA + "example/A#prefix.", *_at(src, "prefix"), 1),
+        _occ(_SCALA + "example/A#target().", *_at(src, "target", 1), 0),  # the initializer
+        _occ(_SCALA + "example/A#target().", *_at(src, "target", 2), 1),
     ]
     for order in (occs, occs[::-1], [occs[i] for i in (4, 0, 5, 2, 3, 1)]):
-        doc = _document("src/main/scala/example/A.scala", order)
-        run = c._prepare(
-            _index(doc),
-            pb,
-            source_root=None,
-            exclude_generated=False,
-            path_prefix="",
-            skips=c._Skips(),
-        )
-        (edge,) = c._convert_document(doc, run)["edges"]
-        assert edge["from_qualified_name"].endswith("::A.b")
-        assert edge["to_qualified_name"].endswith("::A.target") and edge["line"] == 7  # 1-based
+        (edge,) = _edges(rel, order, root)
+        assert edge["from_qualified_name"].endswith("::A.beta")
+        assert edge["to_qualified_name"].endswith("::A.target")
+        assert edge["line"] == _at(src, "target")[0] + 1  # 1-based
+
+
+# A statement after a callable that is not in its body: the fallback binds no edge.
+_OUTSIDE_A_BODY = {
+    "scala-object-body": (
+        "src/main/scala/example/Main.scala",
+        _SCALA,
+        "object Main {\n  def helper(): Int = 1\n  run()\n  def run(): Unit = ()\n}\n",
+    ),
+    "java-static-block": (
+        "src/main/java/example/Main.java",
+        _JAVA,
+        "class Main {\n    void helper() {\n    }\n    static {\n        run();\n    }\n"
+        "    static void run() {}\n}\n",
+    ),
+    "java-instance-initializer": (
+        "src/main/java/example/Main.java",
+        _JAVA,
+        "class Main {\n    void helper() {}\n    {\n        run();\n    }\n    void run() {}\n}\n",
+    ),
+    "scala-one-line": (
+        "src/main/scala/example/Main.scala",
+        _SCALA,
+        "object Main { def helper(): Int = 1; run(); def run(): Unit = () }\n",
+    ),
+    "java-one-line": (
+        "src/main/java/example/Main.java",
+        _JAVA,
+        "class Main { void helper() {} static { run(); } static void run() {} }\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_OUTSIDE_A_BODY))
+def test_a_statement_after_a_callable_s_body_emits_no_call_edge(tmp_path: Path, case: str):
+    """`object Main { def helper(): Int = 1; run(); … }` laid out one statement a
+    line, a Java `static { run(); }` or instance initializer after a method, and
+    either on one line: the call is in the class or object body, not in `helper`.
+    The source ends `helper`'s body at the next line indented no deeper than its
+    definition, or at a `;` or `}` after it on its line, so the call binds nothing."""
+    rel, scheme, src = _OUTSIDE_A_BODY[case]
+    occs = [
+        _occ(scheme + "example/Main#helper().", *_at(src, "helper"), 1),
+        _occ(scheme + "example/Main#run().", *_at(src, "run"), 0),
+        _occ(scheme + "example/Main#run().", *_at(src, "run", 1), 1),
+    ]
+    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
+
+
+_INSIDE_A_BODY = "class Main {\n    void helper() {\n        run();\n    }\n    void run() {}\n}\n"
+
+
+def test_without_the_source_a_jvm_reference_binds_no_call_edge(tmp_path: Path):
+    """The source bounds a JVM callable's body: with none to read (`--source-root ''`,
+    or a file the root does not hold) the fallback cannot tell a statement in the body
+    from one after it, and binds nothing. The same document with its source keeps
+    the edge."""
+    rel = "src/main/java/example/Main.java"
+    src = _INSIDE_A_BODY
+    occs = [
+        _occ(_JAVA + "example/Main#helper().", *_at(src, "helper"), 1),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
+    ]
+    assert _edges(rel, occs, "") == []
+    assert _edges(rel, occs, str(tmp_path)) == []  # the root holds no such file
+    (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
+    assert edge["from_qualified_name"].endswith("::Main.helper")
+
+
+def test_a_document_with_body_spans_binds_no_jvm_reference_outside_them(tmp_path: Path):
+    """A JVM producer that writes enclosing ranges bounds every body it knows: a
+    reference outside every span binds nothing, even where the source would place
+    it in the preceding callable."""
+    rel = "src/main/java/example/Main.java"
+    src = (
+        "class Main {\n    void helper() {\n        run();\n    }\n"
+        "    void other() {\n        run();\n    }\n    void run() {}\n}\n"
+    )
+    helper = _occ(_JAVA + "example/Main#helper().", *_at(src, "helper"), 1)
+    helper.enclosing_range.extend([1, 4, 3, 5])  # `void helper() { … }`
+    occs = [
+        helper,
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
+        _occ(_JAVA + "example/Main#other().", *_at(src, "other"), 1),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 0),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run", 2), 1),
+    ]
+    (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
+    assert edge["from_qualified_name"].endswith("::Main.helper")
+    assert edge["line"] == 3
+
+
+def test_a_constructor_defined_at_its_class_s_name_binds_no_call_edge(tmp_path: Path):
+    """scip-java defines a class's implicit constructor at the class's name: it has
+    no body in the source, so a `static { init(); }` block before any method binds
+    to no constructor."""
+    rel = "src/main/java/example/Boot.java"
+    src = (
+        "public class Boot {\n    static {\n        init();\n    }\n    static void init() {}\n}\n"
+    )
+    occs = [
+        _occ(_JAVA + "example/Boot#", *_at(src, "Boot"), 1),
+        _occ(_JAVA + "example/Boot#`<init>`().", *_at(src, "Boot"), 1),
+        _occ(_JAVA + "example/Boot#init().", *_at(src, "init"), 0),
+        _occ(_JAVA + "example/Boot#init().", *_at(src, "init", 1), 1),
+    ]
+    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
 
 
 def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s():

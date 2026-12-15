@@ -1519,6 +1519,31 @@ def _factory_ends(doc, lines: list[str] | None, wanted: bool) -> list:
     return sorted(out)
 
 
+# What ends a JVM callable's body on its definition's line: a statement or a block.
+_BODY_END_RE = re.compile(r"[;}]")
+
+
+def _jvm_in_body(lines: list[str] | None, d_line: int, d_col: int, line: int, col: int) -> bool:
+    """Is the reference at (`line`, `col`) inside the body of the callable defined at
+    (`d_line`, `d_col`), 1-based lines? A JVM index carries no body spans, so the
+    source bounds the body: on the definition's line it ends at the first `;` or `}`
+    after the definition, and below it at the first non-blank line whose indentation
+    does not extend the definition line's (a closing `}`, the next statement of a class
+    or object body, a `static {` block). In code laid out by its nesting the bound ends
+    a body early, which loses an edge, and never late. Without the source, no
+    reference is inside."""
+    if lines is None or not 0 < d_line <= line <= len(lines):
+        return False
+    head = lines[d_line - 1]
+    if _BODY_END_RE.search(head, d_col, col if line == d_line else len(head)):
+        return False
+    indent = head[: len(head) - len(head.lstrip())]
+    return all(
+        not text.strip() or (text.startswith(indent) and text[len(indent)].isspace())
+        for text in lines[d_line:line]
+    )
+
+
 def _convert_document(doc, run: _Run) -> dict | None:
     """One document's file entry: its definitions, and the edges from them;
     None for a document the delta leaves out."""
@@ -1642,6 +1667,26 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
 
+    def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
+        """The JVM fallback binds a reference only inside the preceding callable's
+        body; a missing edge is the price of every doubt. A document whose callables
+        carry spans bounds every body, and the reference is outside each. A
+        definition of ANY kind between the callable and the reference (a field with
+        an initializer, a nested type), found by bisecting the sorted (line, column)
+        positions whatever order the producer wrote them in, means it is not inside.
+        A callable defined where another definition is (a constructor at its
+        class's name) has no body of its own in the source. Otherwise the source
+        bounds the body (`_jvm_in_body`)."""
+        if fn_spans:
+            return False
+        lo = bisect.bisect_left(all_defs, (d_line, d_col))
+        hi = bisect.bisect_right(all_defs, (d_line, d_col))  # the next definition
+        return (
+            hi - lo == 1
+            and not (hi < len(all_defs) and all_defs[hi] < (line, col))
+            and _jvm_in_body(lines, d_line, d_col, line, col)
+        )
+
     def _enclosing(line: int, col: int) -> tuple[str, str] | None:
         encl = None
         for s_start, s_end, dq, dsig in fn_spans:
@@ -1653,19 +1698,12 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # the nearest-preceding fallback is scip-clang's regime
             # (no enclosing_range); scip-typescript has spans, and an
             # import line between two functions must bind to neither.
-            # For JVM a callable's body span is not in the index either,
-            # but an intervening definition of ANY kind (a field with an
-            # initializer, a nested type) means the reference is not inside
-            # the preceding callable — decline the edge rather than guess.
-            # Both lookups bisect the sorted (line, column) positions, so a
-            # definition between the callable and the reference on one line
-            # is a barrier too, whatever order the producer wrote its
-            # occurrences in.
+            # A JVM index has no body spans either: `_jvm_fallback` bounds
+            # the body before the edge binds.
             i = bisect.bisect_right(fn_starts, (line, col))
             if i:
                 d_line, d_col, dq, dsig = fn_defs[i - 1]
-                j = bisect.bisect_right(all_defs, (d_line, d_col))  # the next definition
-                if not (run.is_jvm and j < len(all_defs) and all_defs[j] < (line, col)):
+                if not run.is_jvm or _jvm_fallback(d_line, d_col, line, col):
                     encl = (dq, dsig)
         return encl
 
