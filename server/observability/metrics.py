@@ -1408,8 +1408,8 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
 
 @public_only
 def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
-    """Count the runs of one `tier` that one run.active call answers, `states` by their
-    state."""
+    """Count the runs of one `tier` (`full`, `presence`) that one run.active call
+    answers, `states` by their state."""
     if _run_active_rows is None:
         return
     try:
@@ -1422,7 +1422,7 @@ def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
 @public_only
 def record_run_intent_overlap(*, kind: str, tier: str) -> None:
     """Count one overlap run.intent answered, by kind (`same_path`, `same_symbol`,
-    `radius`) and tier (`full`)."""
+    `radius`) and the other run's tier (`full`, `presence`, `hidden`)."""
     if _run_intent_overlaps is None:
         return
     try:

@@ -55,6 +55,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.backport_gaps",
             "code.bisect_candidates",
             "code.blame_range",
+            "code.branch.diff",
             "code.conventions",
             "code.coverage_claim",
             "code.edit_context",

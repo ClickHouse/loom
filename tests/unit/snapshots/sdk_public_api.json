@@ -336,6 +336,10 @@
               "body",
               "options"
             ],
+            "branch_diff": [
+              "body",
+              "options"
+            ],
             "calibrate": [
               "body",
               "options"
@@ -4443,7 +4447,9 @@
           "pr_number",
           "closed_within_seconds",
           "stuck_idle_seconds",
-          "limit"
+          "limit",
+          "my_repos",
+          "with_intents"
         ],
         "begin": [
           "goal",

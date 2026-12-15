@@ -60,6 +60,7 @@ OpName = Literal[
     "code.backport_gaps",
     "code.bisect_candidates",
     "code.blame_range",
+    "code.branch.diff",
     "code.calibrate",
     "code.callees",
     "code.callers",
@@ -587,6 +588,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.backport_gaps",
     "code.bisect_candidates",
     "code.blame_range",
+    "code.branch.diff",
     "code.calibrate",
     "code.callees",
     "code.callers",
@@ -1287,6 +1289,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         6000,
+        False,
+        True,
+    ),
+    "code.branch.diff": OpSpec(
+        "code.branch.diff",
+        "CodeBranchDiffInput",
+        "CodeBranchDiffBody",
+        "CodeBranchDiffOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
         False,
         True,
     ),
@@ -7568,7 +7582,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
-    "run.active": {"pr_number": ""},
+    "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {"include_turns": ""},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
@@ -8326,6 +8340,97 @@ class CodeBlameRangeOutput(TypedDict, total=False):
     tracker_namespace: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
     trace_run_id: NotRequired[str]
+
+
+class CodeBranchDiffInput(TypedDict, total=False):
+    "The files, then the definitions, that `namespace` has and `against` lacks or holds"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    against: Required[str]
+    path_prefix: NotRequired[str]
+    overlaps: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeBranchDiffBody(TypedDict, total=False):
+    "The files, then the definitions, that `namespace` has and `against` lacks or holds"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    against: Required[str]
+    path_prefix: NotRequired[str]
+    overlaps: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeBranchDiffOutput(TypedDict, total=False):
+    compares: NotRequired[str]
+    head: NotRequired[Optional["BranchDiffSide"]]
+    base: NotRequired[Optional["BranchDiffSide"]]
+    divergence: NotRequired[Optional["BranchDiffDivergence"]]
+    heads_stable: NotRequired[bool]
+    files_added: NotRequired[list[str]]
+    files_removed: NotRequired[list[str]]
+    files_changed: NotRequired[list[str]]
+    files_added_total: NotRequired[int]
+    files_removed_total: NotRequired[int]
+    files_changed_total: NotRequired[int]
+    definitions: NotRequired[list["BranchDiffDefinition"]]
+    definitions_total: NotRequired[int]
+    definitions_moved: NotRequired[int]
+    definitions_complete: NotRequired[bool]
+    truncated: NotRequired[bool]
+    overlaps: NotRequired[list["BranchDiffOverlap"]]
+    overlaps_skipped: NotRequired[list[dict[str, str]]]
+    as_of: NotRequired[dict[str, Any]]
+    against_as_of: NotRequired[dict[str, Any]]
+
+
+class BranchDiffSide(TypedDict, total=False):
+    namespace: Required[str]
+    git_branch: NotRequired[str]
+    git_head: Required[str]
+
+
+class BranchDiffDivergence(TypedDict, total=False):
+    "Where the two indexed heads stand in the repository's git mirror."
+
+    state: NotRequired[str]
+    merge_base: NotRequired[str]
+    ahead: NotRequired[int]
+    behind: NotRequired[int]
+    reason: NotRequired[str]
+
+
+class BranchDiffDefinition(TypedDict, total=False):
+    path: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    change: Required[str]
+    reasons: NotRequired[list[str]]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    signature: NotRequired[str]
+    base_start_line: NotRequired[int]
+    base_end_line: NotRequired[int]
+    base_signature: NotRequired[str]
+
+
+class BranchDiffOverlap(TypedDict, total=False):
+    "One other namespace of the repository that changes some of the same definitions."
+
+    namespace: Required[str]
+    git_branch: NotRequired[str]
+    git_head: Required[str]
+    definitions: NotRequired[list[dict[str, Any]]]
+    definitions_total: NotRequired[int]
 
 
 class CodeCalibrateInput(TypedDict, total=False):
@@ -30161,6 +30266,8 @@ class RunActiveInput(TypedDict, total=False):
     namespace: Required[str]
     namespaces: NotRequired[list[str]]
     repos: NotRequired[list[str]]
+    my_repos: NotRequired[bool]
+    with_intents: NotRequired[bool]
     states: NotRequired[
         list[
             Literal[
@@ -30189,6 +30296,8 @@ class RunActiveBody(TypedDict, total=False):
     namespace: NotRequired[str]
     namespaces: NotRequired[list[str]]
     repos: NotRequired[list[str]]
+    my_repos: NotRequired[bool]
+    with_intents: NotRequired[bool]
     states: NotRequired[
         list[
             Literal[
@@ -30216,6 +30325,8 @@ class RunActiveOutput(TypedDict, total=False):
     runs: NotRequired[list["ActiveRun"]]
     truncated: NotRequired[bool]
     namespaces_read: NotRequired[list[str]]
+    repos_read: NotRequired[list["RepoRead"]]
+    presence_scope: NotRequired[str]
     generated_at: NotRequired[str]
 
 
@@ -30240,6 +30351,8 @@ class ActiveRun(TypedDict, total=False):
     last_activity_at: Required[str]
     started_at: Required[str]
     checks: Required[list["CheckSummaryView"]]
+    presence_only: NotRequired[bool]
+    intents: NotRequired[Optional["IntentSummary"]]
     user_id: NotRequired[Optional[str]]
     session_id: NotRequired[Optional[str]]
     head_sha: NotRequired[Optional[str]]
@@ -30251,6 +30364,58 @@ class ActiveRun(TypedDict, total=False):
     own: NotRequired[Optional[bool]]
     cwd: NotRequired[Optional[str]]
     pr_numbers: NotRequired[Optional[list[int]]]
+    visible_to: NotRequired[Optional[list["VisibleTo"]]]
+
+
+class IntentSummary(TypedDict, total=False):
+    "What a run listed by `run.active` reports changing."
+
+    paths: NotRequired[int]
+    sample: NotRequired[list[str]]
+    overlaps: NotRequired[list["Overlap"]]
+
+
+class Overlap(TypedDict, total=False):
+    "Another active run working on the same code."
+
+    kind: Required[Literal["same_path", "same_symbol", "radius"]]
+    direction: NotRequired[Literal["", "calls", "called_by"]]
+    path: NotRequired[str]
+    symbol: NotRequired[str]
+    hidden: NotRequired[bool]
+    presence_only: NotRequired[bool]
+    run_id: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    agent: NotRequired[Optional[str]]
+    client: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    last_activity_at: NotRequired[Optional[str]]
+    their_paths: NotRequired[Optional[list[str]]]
+    summary: NotRequired[Optional[str]]
+    own: NotRequired[Optional[bool]]
+
+
+class VisibleTo(TypedDict, total=False):
+    kind: Required[Literal["you", "namespace_readers", "repo_maintainers", "repo_readers"]]
+    name: NotRequired[str]
+
+
+class RepoRead(TypedDict, total=False):
+    repo: Required[str]
+    repo_id: Required[str]
+    audience: NotRequired[Literal["maintainer", "reader", "none"]]
+    cause: NotRequired[
+        Literal[
+            "",
+            "scope_off",
+            "registry_unread",
+            "not_maintainer",
+            "no_access",
+            "task_filter",
+            "pr_filter",
+        ]
+    ]
 
 
 class RunBeginInput(TypedDict, total=False):
@@ -30580,6 +30745,8 @@ class RunGetOutput(TypedDict, total=False):
     intents_expired: NotRequired[bool]
     code: NotRequired["RunCode"]
     questions: NotRequired[list["QuestionSummary"]]
+    visible_to: NotRequired[Optional[list["VisibleTo"]]]
+    cwd: NotRequired[Optional[str]]
 
 
 class RunRow(TypedDict, total=False):
@@ -30809,27 +30976,6 @@ class RunIntentOutput(TypedDict, total=False):
         Literal["", "repo_not_indexed", "no_repository", "run_not_active", "off_record"]
     ]
     truncated: NotRequired[bool]
-
-
-class Overlap(TypedDict, total=False):
-    "Another active run working on the same code."
-
-    kind: Required[Literal["same_path", "same_symbol", "radius"]]
-    direction: NotRequired[Literal["", "calls", "called_by"]]
-    path: NotRequired[str]
-    symbol: NotRequired[str]
-    hidden: NotRequired[bool]
-    presence_only: NotRequired[bool]
-    run_id: NotRequired[Optional[str]]
-    namespace: NotRequired[Optional[str]]
-    agent: NotRequired[Optional[str]]
-    client: NotRequired[Optional[str]]
-    actor: NotRequired[Optional[str]]
-    branch: NotRequired[Optional[str]]
-    last_activity_at: NotRequired[Optional[str]]
-    their_paths: NotRequired[Optional[list[str]]]
-    summary: NotRequired[Optional[str]]
-    own: NotRequired[Optional[bool]]
 
 
 class TrunkChange(TypedDict, total=False):
