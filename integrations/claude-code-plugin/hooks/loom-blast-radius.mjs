@@ -53,6 +53,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { relativeForLookup, targetPath } from "../lib/file-context.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { readRunFlags } from "../lib/run-flags.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { radiusWarning } from "../lib/run-intent.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
@@ -77,6 +78,14 @@ async function main() {
   }
   const token = resolveToken();
   if (!token) {
+    scheduleExit(0);
+    return;
+  }
+  const serverUrl = resolveServerUrl();
+  // The intent part has nothing to do against a server that does not serve
+  // run.intent: one small file read, before any git call.
+  const intent = INTENT && readRunFlags(serverUrl).intent.served;
+  if (!ENABLED && !ADVISE && !intent) {
     scheduleExit(0);
     return;
   }
@@ -117,19 +126,18 @@ async function main() {
   // sent in its place; with no `+++` path in it (a mode-only change, a binary file,
   // a header dropped for a line end) the server has nothing to read.
   const diff =
-    ENABLED || INTENT
+    ENABLED || intent
       ? git(["diff", ...DIFF_ARGS, "--unified=0", "HEAD", "--", rel], root, { timeoutMs: 2000, raw: true })
       : "";
   const outline = diffHeaders(diff, 200_000);
   const changed = /^\+\+\+ /m.test(outline);
   const files = ADVISE ? adviceFiles(payload, { root, cwd }).files : [];
-  const serverUrl = resolveServerUrl();
   const [impact, advice, overlaps] = await Promise.all([
     ENABLED && changed
       ? postBounded("code.impact", impactBody(repo, outline, { depth: DEPTH, perHop: PER_HOP }), { token, serverUrl })
       : null,
     files.length ? adviceLines(payload, files, { root, repo, token }) : [],
-    INTENT && changed ? radiusWarning(payload, { file, rel, outline, root, token, serverUrl }) : "",
+    intent && changed ? radiusWarning(payload, { file, rel, outline, root, token, serverUrl }) : "",
   ]);
 
   let blast = "";

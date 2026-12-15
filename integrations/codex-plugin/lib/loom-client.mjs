@@ -931,13 +931,22 @@ export function repoHeader(scope, client = hookClient()) {
 // Codex edits files through `apply_patch`, whose input is the patch text; the
 // shell tool's name and command are read by lib/shell-command.mjs.
 
+/** The text of an apply_patch call: Codex sends it as `input`, some clients as `patch`. */
+export function patchText(toolInput) {
+  const ti = toolInput || {};
+  return typeof ti.input === "string" ? ti.input : typeof ti.patch === "string" ? ti.patch : "";
+}
+
 /** File paths named by an apply_patch envelope (`*** Update File: path`,
- *  `*** Add File:`, `*** Delete File:`), in order, bounded. */
-export function patchFiles(text) {
+ *  `*** Add File:`, `*** Delete File:`, and with `moves` a moved file's new
+ *  path, `*** Move to:`), in order, at most `max`. */
+export function patchFiles(text, { moves = false, max = 16 } = {}) {
   const out = [];
-  const re = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm;
+  const re = moves
+    ? /^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$/gm
+    : /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm;
   let m;
-  while ((m = re.exec(String(text || ""))) !== null && out.length < 16) out.push(m[1].trim());
+  while ((m = re.exec(String(text || ""))) !== null && out.length < max) out.push(m[1].trim());
   return out;
 }
 

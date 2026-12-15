@@ -39,10 +39,10 @@ import {
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
 import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
-import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, movedFiles, onRecordSince } from "./run-code.mjs";
+import { BRANCH_MAX, GIT_MS, codeFields, codeSignalOf, movedOperands, movedPaths, onRecordSince } from "./run-code.mjs";
 import { readRunFlags } from "./run-flags.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { editedFiles, endIntentState, intentDue, pendingIntent } from "./run-intent.mjs";
+import { EDIT_TOOLS, editedFiles, endIntentState, intentDue, pendingIntent } from "./run-intent.mjs";
 import { offView } from "./session-switches.mjs";
 import { commandText, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -62,7 +62,6 @@ export const SIGNAL_EVENTS = new Set([
 ]);
 
 const WAITS = new Set(["", "permission", "asked_in_session"]);
-const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 // Programs whose second word names what they do (`git commit`, `npm test`):
 // any other program's words after its name are arguments, which are never sent.
 const SUBCOMMAND_PROGRAMS = new Set([
@@ -193,7 +192,7 @@ export function jobSignal(payload) {
 export function signalOf(event, payload, { env = process.env, statusByEvent = false, tmp = os.tmpdir() } = {}) {
   const check = ranCheck(event, payload, { env, statusByEvent });
   const code = codeSignalOf(event, payload);
-  const intent = intentDue(payload, { moved: movedFiles(event, payload).length > 0, tmp });
+  const intent = intentDue(payload, { moved: movedOperands(event, payload).length > 0, tmp });
   return check || code || intent ? { check, code, intent } : null;
 }
 
@@ -397,7 +396,7 @@ export async function afterToolProgress(
     const code = { root, scope, startHead: run.start_head, since, ranges: !view.everOff };
     Object.assign(fields, codeFields(event, payload, code));
     if (readRunFlags(serverUrl, { now }).intent.served) {
-      const files = [...editedFiles(payload), ...movedFiles(event, payload)];
+      const files = [...editedFiles(payload), ...movedPaths(event, payload, root)];
       intent = files.length ? pendingIntent(payload, files, { root, scope, now }) : null;
     }
   }

@@ -2983,3 +2983,14 @@ test("Codex is told who sees its runs in the section's first line, with the vari
   });
   assert.doesNotMatch(off, /active Loom runs/);
 });
+
+test("a client whose wiring begins no run (Cline) is not told who sees its runs, and the notice stays to show", async (t) => {
+  const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "cline" }), /active Loom runs/);
+  assert.match(
+    await startSession(loom.url, dir, home, { client: "codex" }),
+    /Tell the user once: Maintainers of x\/y see your active Loom runs on it: /,
+  );
+});

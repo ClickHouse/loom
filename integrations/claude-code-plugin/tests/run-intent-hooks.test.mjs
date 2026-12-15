@@ -221,20 +221,61 @@ test("with the server's switch off nothing is asked before the edit, and the lau
   assert.equal(loom.intents().length, 1, `ops after: ${loom.calls.slice(count).map((c) => c.op)}`);
 });
 
-test("a git mv is recorded by the launcher's copy with both of its paths", async (t) => {
+/** A `git` call in the sandbox's checkout, as the agent's shell makes it. */
+const gitIn = (box, ...a) =>
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: box.cwd, stdio: "ignore" });
+
+const shell = (box, command) => ({
+  cwd: box.cwd,
+  tool_name: "Bash",
+  tool_input: { command },
+  tool_response: { stdout: "", stderr: "", interrupted: false },
+});
+
+test("a git mv is recorded by the launcher's copy with both of its paths, a directory's by its files", async (t) => {
   const box = sandbox(t);
   const loom = await fakeLoom(t, { "run.intent": intentReply() });
   writeRunFlags(loom.url, { run_intent_hook: true }, { tmp: box.tmp });
-  const move = {
-    cwd: box.cwd,
-    tool_name: "Bash",
-    tool_input: { command: "git mv src/billing/notes.py src/billing/memo.py" },
-    tool_response: { stdout: "", stderr: "", interrupted: false },
-  };
-  const r = await run("loom-record", "PostToolUse", env(box, loom.url, { LOOM_MODE: "code" }), move);
+  const hookEnv = env(box, loom.url, { LOOM_MODE: "code" });
+  gitIn(box, "mv", "src/billing/notes.py", "src/billing/memo.py");
+  const r = await run(
+    "loom-record",
+    "PostToolUse",
+    hookEnv,
+    shell(box, "git mv src/billing/notes.py src/billing/memo.py"),
+  );
   assert.equal(r.code, 0, r.stderr);
   assert.ok(await until(() => loom.intents().length === 1), `ops: ${loom.calls.map((c) => c.op)}`);
-  assert.deepEqual(loom.intents()[0].paths, ["src/billing/notes.py", "src/billing/memo.py"]);
+  assert.deepEqual(loom.intents()[0].paths.sort(), ["src/billing/memo.py", "src/billing/notes.py"]);
+  gitIn(box, "commit", "-qm", "mv");
+  gitIn(box, "mv", "src/billing", "src/payments");
+  await run("loom-record", "PostToolUse", hookEnv, shell(box, "git mv src/billing src/payments"));
+  assert.ok(await until(() => loom.intents().length === 2), `ops: ${loom.calls.map((c) => c.op)}`);
+  // src/billing/memo.py was recorded by the first move.
+  assert.deepEqual(loom.intents()[1].paths.sort(), [
+    "src/billing/report.py",
+    "src/payments/memo.py",
+    "src/payments/report.py",
+  ]);
+});
+
+test("with the radius and the test line off, the radius hook asks nothing of a server that does not serve run.intent", async (t) => {
+  const box = sandbox(t);
+  const loom = await fakeLoom(t);
+  fs.appendFileSync(path.join(box.cwd, "src", "billing", "report.py"), "\nX = 1\n");
+  const hookEnv = env(box, loom.url, { LOOM_MODE: "code", LOOM_BLAST_RADIUS: "off", LOOM_TEST_GATE: "off" });
+  const r = await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.deepEqual(
+    loom.calls.map((c) => c.op),
+    [],
+    "no repository lookup",
+  );
+  // Served: the same edit looks the repository up for its run.intent.
+  writeRunFlags(loom.url, { run_intent_hook: false }, { tmp: box.tmp });
+  await run("loom-blast-radius", "PostToolUse", hookEnv, editOf(box));
+  assert.ok(loom.calls.length > 0);
 });
 
 test("after an edit the radius hook tells each run that calls or is called by the changed code once", async (t) => {

@@ -26,7 +26,7 @@ import {
   unwarned,
   writeIntentState,
 } from "../lib/run-intent.mjs";
-import { movedFiles } from "../lib/run-code.mjs";
+import { movedOperands, movedPaths } from "../lib/run-code.mjs";
 import { readRunFlags, writeRunFlags } from "../lib/run-flags.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
@@ -202,18 +202,61 @@ test("editedFiles: every file an edit tool changes, an apply_patch's added, dele
   assert.deepEqual(inCheckout(["/w/a.py"], ""), []);
 });
 
-test("movedFiles: both sides of a git mv and what a git rm removed; no dry run, option, glob or failed call", () => {
+test("movedOperands: both sides of a git mv and what a git rm removed; no dry run, option, glob or failed call", () => {
   const sh = (command, extra = {}) => ({ tool_name: "Bash", tool_input: { command }, cwd: "/w", ...extra });
-  assert.deepEqual(movedFiles("PostToolUse", sh("git mv src/a.py src/b.py")), ["/w/src/a.py", "/w/src/b.py"]);
-  assert.deepEqual(movedFiles("PostToolUse", sh("git rm -r --cached old")), ["/w/old"]);
-  assert.deepEqual(movedFiles("PostToolUse", sh("cd api && git mv -f x.py y.py")), ["/w/api/x.py", "/w/api/y.py"]);
-  assert.deepEqual(movedFiles("PostToolUse", sh("git -C lib rm -- -odd.py")), ["/w/lib/-odd.py"]);
-  assert.deepEqual(movedFiles("PostToolUse", sh("git rm -n a.py")), []);
-  assert.deepEqual(movedFiles("PostToolUse", sh("git rm 'src/*.py'")), []);
-  assert.deepEqual(movedFiles("PostToolUse", sh("git rm $FILES")), []);
-  assert.deepEqual(movedFiles("PostToolUse", sh("git status")), []);
-  assert.deepEqual(movedFiles("PostToolUseFailure", sh("git mv a b")), []);
-  assert.deepEqual(movedFiles("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "/w/a" } }), []);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git mv src/a.py src/b.py")), ["/w/src/a.py", "/w/src/b.py"]);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git rm -r --cached old")), ["/w/old"]);
+  assert.deepEqual(movedOperands("PostToolUse", sh("cd api && git mv -f x.py y.py")), ["/w/api/x.py", "/w/api/y.py"]);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git -C lib rm -- -odd.py")), ["/w/lib/-odd.py"]);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git rm -n a.py")), []);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git rm 'src/*.py'")), []);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git rm $FILES")), []);
+  assert.deepEqual(movedOperands("PostToolUse", sh("git status")), []);
+  assert.deepEqual(movedOperands("PostToolUseFailure", sh("git mv a b")), []);
+  assert.deepEqual(movedOperands("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "/w/a" } }), []);
+});
+
+test("movedPaths: a moved or removed directory reads as the files git staged under it", (t) => {
+  const dir = checkout(t);
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "ignore" });
+  fs.mkdirSync(path.join(dir, "src", "old"));
+  for (const f of ["a.py", "b.py"]) fs.writeFileSync(path.join(dir, "src", "old", f), "x = 1\n");
+  git("add", ".");
+  git("commit", "-qm", "d");
+  const moved = (command) =>
+    movedPaths("PostToolUse", { tool_name: "Bash", tool_input: { command }, cwd: dir }, dir)
+      .map((f) => path.relative(dir, f))
+      .sort();
+  git("mv", "src/old", "src/new");
+  assert.deepEqual(moved("git mv src/old src/new"), ["src/new/a.py", "src/new/b.py", "src/old/a.py", "src/old/b.py"]);
+  git("commit", "-qm", "mv");
+  git("mv", "src/billing.py", "src/invoice.py");
+  assert.deepEqual(moved("git mv src/billing.py src/invoice.py"), ["src/billing.py", "src/invoice.py"]);
+  git("commit", "-qm", "mv");
+  git("rm", "-rq", "src/new");
+  assert.deepEqual(moved("git rm -r src/new"), ["src/new/a.py", "src/new/b.py"]);
+  git("commit", "-qm", "rm");
+  // Committed by the same command: nothing is staged, so each operand stands
+  // as named, less one that is a directory now.
+  fs.mkdirSync(path.join(dir, "lib"));
+  git("mv", "src/invoice.py", "lib/invoice.py");
+  git("commit", "-qm", "mv");
+  assert.deepEqual(moved("git mv src/invoice.py lib/invoice.py && git commit -m mv"), [
+    "lib/invoice.py",
+    "src/invoice.py",
+  ]);
+  fs.writeFileSync(path.join(dir, "src", "tax.py"), "x = 1\n");
+  git("add", ".");
+  git("commit", "-qm", "tax");
+  git("mv", "src", "lib/src");
+  git("commit", "-qm", "mv");
+  assert.deepEqual(moved("git mv src lib/src && git commit -m mv"), ["src"]);
+  // Outside a checkout: the operands as named.
+  assert.deepEqual(
+    movedPaths("PostToolUse", { tool_name: "Bash", tool_input: { command: "git rm a" }, cwd: "/w" }, ""),
+    ["/w/a"],
+  );
 });
 
 test("every warning reads as the fixture gives it, and a hidden one names nothing of the other run", () => {
@@ -390,6 +433,21 @@ test("firstEditIntent prints each new overlap once, and asks nothing for a file 
   });
 });
 
+test("firstEditIntent asks nothing in a checkout with no remote, and the file counts as handled", async (t) => {
+  const dir = checkout(t);
+  execFileSync("git", ["remote", "remove", "origin"], { cwd: dir });
+  const tmp = tmpDir(t);
+  const loom = await intentServer(t, ANSWER("no_repository"));
+  await withTmpdir(tmp, async () => {
+    prepared(tmp, loom.url, { run_intent_hook: true });
+    assert.equal(await firstEditIntent(edit(dir, "src/billing.py"), { token: "t", serverUrl: loom.url, tmp }), "");
+    assert.equal(loom.bodies.length, 0);
+    assert.ok(Object.hasOwn(readIntentState("s1", { tmp }).sent, path.join(dir, "src", "billing.py")));
+    // So the report step has nothing to send for it either.
+    assert.equal(intentDue(edit(dir, "src/billing.py"), { serverUrl: loom.url, tmp }), false);
+  });
+});
+
 test("firstEditIntent asks nothing while the server does not serve it, its switch is off or the run has not begun", async (t) => {
   const dir = checkout(t);
   const loom = await intentServer(t, ANSWER(""));
@@ -409,7 +467,7 @@ test("firstEditIntent asks nothing while the server does not serve it, its switc
   assert.equal(loom.bodies.length, 0);
 });
 
-test("firstEditIntent stops after two timeouts and after three 404s in a session", async (t) => {
+test("firstEditIntent stops after two timeouts with no answer between them, and after three 404s in a session", async (t) => {
   const dir = checkout(t);
   const tmp = tmpDir(t);
   const silent = await intentServer(t, () => null);
@@ -421,6 +479,12 @@ test("firstEditIntent stops after two timeouts and after three 404s in a session
     assert.equal(readIntentState("s1", { tmp }).slow, 1);
     // A file left unrecorded is the report step's.
     assert.deepEqual(readIntentState("s1", { tmp }).sent, {});
+    // An answer in between starts the count again.
+    const answering = await intentServer(t, ANSWER(""));
+    writeRunFlags(answering.url, { run_intent_hook: true }, { tmp });
+    fs.writeFileSync(path.join(dir, "src", "other.py"), "x = 1\n");
+    await firstEditIntent(edit(dir, "src/other.py"), { token: "t", serverUrl: answering.url, tmp });
+    assert.equal(readIntentState("s1", { tmp }).slow, 0);
     writeIntentState("s1", { ...readIntentState("s1", { tmp }), slow: 2 }, { tmp });
     assert.equal(await firstEditIntent(edit(dir, "src/billing.py"), { token: "t", serverUrl: silent.url, tmp }), "");
     assert.equal(silent.bodies.length, 1);
@@ -451,6 +515,10 @@ test("pendingIntent sends the files no call recorded, once, by their checkout pa
     assert.equal(pendingIntent(payload, files, { root: "/w", scope, tmp }), null);
     // Only files outside the checkout: nothing to send.
     assert.equal(pendingIntent(payload, ["/other/x.py"], { root: "/w", scope, tmp }), null);
+    // A checkout with no remote names no repository: nothing to send, and handled.
+    const bare = { ...scope, repo: null };
+    assert.equal(pendingIntent(payload, ["/w/src/d.py"], { root: "/w", scope: bare, tmp }), null);
+    assert.ok(Object.hasOwn(readIntentState("s1", { tmp }).sent, "/w/src/d.py"));
   });
 });
 

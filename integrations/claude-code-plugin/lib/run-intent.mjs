@@ -9,7 +9,11 @@
 // their callers (`radiusWarning`). After a tool call the run's report step
 // sends the files no earlier call recorded, and those a `git mv` or `git rm`
 // moved (`pendingIntent`): with the switch off, or after a first-edit call
-// that timed out, that is how the run records them.
+// that timed out, that is how the run records them. Such an edit in an
+// indexed checkout is sent twice, by loom-blast-radius and by the report
+// step, which both read the state before either writes it: the server merges
+// a repeated report into its row, so the cost is one request. A checkout with
+// no remote names no repository, so nothing is sent for it.
 //
 // Each overlap an answer names reaches the agent once per run, as one
 // sentence (`renderOverlaps`): naming the other run where the server shows
@@ -17,10 +21,11 @@
 // hook never refuses an edit, and says nothing on an error or a timeout.
 //
 // The session's state (`run-intent`): the files handled (recorded, or outside
-// the checkout), by their absolute path, so the launcher tells an unrecorded
-// edit on the host path with no git call; the overlaps warned; the first-edit
-// calls that timed out (two end them for the session) and the answers that
-// named no run (three end every call of the session).
+// a checkout with a repository), by their absolute path, so the launcher
+// tells an unrecorded edit on the host path with no git call; the overlaps
+// warned; the first-edit calls that timed out since the last answer (two end
+// them for the session) and the answers that named no run (three end every
+// call of the session).
 
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +34,8 @@ import {
   checkoutDir,
   extractFiles,
   gitToplevel,
+  patchFiles,
+  patchText,
   pathUnder,
   postBoundedResult,
   resolveScope,
@@ -53,12 +60,11 @@ const WARNED_MAX = 300;
 const SLOW_STOP = 2;
 const FAILS_STOP = 3;
 const STATE = "run-intent";
-const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
+// The tools that change files, past a client's prefix (normalizeToolName).
+export const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 // The answers that recorded the call's files; any other cause (a run closed,
 // off the record or with no repository) recorded none.
 const RECORDED = new Set(["", "repo_not_indexed"]);
-// An apply_patch's files, a moved file's new path included.
-const PATCH_FILE = /^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$/gm;
 const ACTOR_KIND = /^(?:human|agent|process):/;
 const HIDDEN_RUN = "Another active run on this repository";
 
@@ -70,8 +76,7 @@ export function editedFiles(payload, cwd = checkoutDir(payload)) {
   if (!EDIT_TOOLS.has(normalizeToolName(payload?.tool_name || ""))) return [];
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
   const named = new Set(extractFiles(input));
-  const patch = typeof input.input === "string" ? input.input : typeof input.patch === "string" ? input.patch : "";
-  for (const m of patch.matchAll(PATCH_FILE)) named.add(m[1].trim());
+  for (const p of patchFiles(patchText(input), { moves: true, max: INTENT_PATHS })) named.add(p);
   const files = [...named].filter(Boolean).map((p) => path.resolve(cwd, p));
   return [...new Set(files)].slice(0, INTENT_PATHS);
 }
@@ -171,10 +176,11 @@ export function unwarned(overlaps, state, now = Date.now()) {
  *  call recorded, "" for none. The answer is waited for at most
  *  FIRST_EDIT_CAP_MS. Nothing is asked while the server does not serve the
  *  call or has its pre-edit switch off, before the run's begin was answered,
- *  after two calls in the session timed out (the report step records the
- *  files then) or after three 404s. A file outside the checkout counts as
- *  handled; the others count once an answer recorded them, so an answer
- *  that recorded nothing leaves them to the report step. */
+ *  after two calls timed out with no answer between them (the report step
+ *  records the files then) or after three 404s. A file outside the checkout,
+ *  or in one with no repository, counts as handled with no call; the others
+ *  count once an answer recorded them, so an answer that recorded nothing
+ *  leaves them to the report step. */
 export async function firstEditIntent(
   payload,
   { token, serverUrl = resolveServerUrl(), cwd = checkoutDir(payload), now = Date.now(), tmp = os.tmpdir() } = {},
@@ -189,12 +195,12 @@ export async function firstEditIntent(
   if (!files.length) return "";
   const root = gitToplevel(cwd);
   const kept = inCheckout(files, root);
-  const outside = files.filter((abs) => !kept.some((f) => f.abs === abs));
-  if (!kept.length) {
-    updateIntentState(sid, (st) => mark(st.sent, outside, now), { tmp });
+  const scope = kept.length ? resolveScope(cwd, { top: root }) : null;
+  if (!scope?.repo) {
+    updateIntentState(sid, (st) => mark(st.sent, files, now), { tmp });
     return "";
   }
-  const scope = resolveScope(cwd, { top: root });
+  const outside = files.filter((abs) => !kept.some((f) => f.abs === abs));
   const body = intentBody(scope, sid, { paths: kept.map((f) => f.rel), subagent: subagentOf(payload.agent_id) });
   const res = await postBoundedResult("run.intent", body, { token, serverUrl, timeoutMs: FIRST_EDIT_CAP_MS });
   let fresh = [];
@@ -273,8 +279,9 @@ export function intentDue(payload, { moved = false, serverUrl, now = Date.now(),
 
 /** The run.intent a report step sends for `files` (absolute: an edit's, or
  *  what a shell call moved), or null: those no earlier call recorded that lie
- *  in the checkout at `root`. Every one of `files` counts as handled from
- *  here, since nothing reads the answer. */
+ *  in the checkout at `root`, when it has a repository (`scope.repo`). Every
+ *  one of `files` counts as handled from here, since nothing reads the
+ *  answer. */
 export function pendingIntent(payload, files, { root, scope, now = Date.now(), tmp = os.tmpdir() }) {
   const sid = payload.session_id;
   let body = null;
@@ -284,7 +291,7 @@ export function pendingIntent(payload, files, { root, scope, now = Date.now(), t
       const fresh = st.fails < FAILS_STOP ? files.filter((abs) => !Object.hasOwn(st.sent, abs)) : [];
       if (!fresh.length) return false;
       mark(st.sent, fresh, now);
-      const kept = inCheckout(fresh, root);
+      const kept = scope?.repo ? inCheckout(fresh, root) : [];
       if (kept.length) {
         body = intentBody(scope, sid, { paths: kept.map((f) => f.rel), subagent: subagentOf(payload.agent_id) });
       }

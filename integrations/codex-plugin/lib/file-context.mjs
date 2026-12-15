@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { git, patchFiles, pathUnder, repoHeader, repoIdentity, shuntCachePath } from "./loom-client.mjs";
+import { git, patchFiles, patchText, pathUnder, repoHeader, repoIdentity, shuntCachePath } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
@@ -26,12 +26,6 @@ import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionS
 export const FILE_CONTEXT_STATE = "file-context";
 
 export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
-
-/** The text of an apply_patch call: Codex sends it as `input`, some clients as `patch`. */
-export function patchText(toolInput) {
-  const ti = toolInput || {};
-  return typeof ti.input === "string" ? ti.input : typeof ti.patch === "string" ? ti.patch : "";
-}
 
 /** The paths a file-editing tool call names its target files by, each once,
  *  or [] when the call has none: Codex edits through one patch tool, which may

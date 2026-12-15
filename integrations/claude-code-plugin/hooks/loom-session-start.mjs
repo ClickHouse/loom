@@ -84,7 +84,7 @@ import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
-import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { beginsRuns, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
 import { codexRunLine } from "../lib/run-progress.mjs";
@@ -380,16 +380,18 @@ async function main() {
     }
   }
   // Who sees the presence of the person's runs on this repository, told once
-  // per audience before any run shares it; only for a repository in the code
-  // index, as this start's lookup or the cached entry says.
-  const presence = runLedgerEnabled()
-    ? presenceNotice({
-        health: healthBody,
-        repo: scope.repo,
-        indexed: codeIndex ? codeIndex.indexed === true : Boolean(root) && readCache(root)?.indexed === true,
-        plugin: ownsMcpEntry(),
-      })
-    : null;
+  // per audience before any run shares it; only where the client's wiring
+  // begins runs, and for a repository in the code index, as this start's
+  // lookup or the cached entry says.
+  const presence =
+    beginsRuns(client) && runLedgerEnabled()
+      ? presenceNotice({
+          health: healthBody,
+          repo: scope.repo,
+          indexed: codeIndex ? codeIndex.indexed === true : Boolean(root) && readCache(root)?.indexed === true,
+          plugin: ownsMcpEntry(),
+        })
+      : null;
   const attention = attentionFor(scope, serverUrl, scopeKey, {
     codeNotices: codeIndex?.notices || [],
     presence,

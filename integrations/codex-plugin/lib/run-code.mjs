@@ -18,7 +18,16 @@
 
 import path from "node:path";
 
-import { checkoutDir, checkoutRemote, git, gitToplevel, redactHead, repoIdentity } from "./loom-client.mjs";
+import {
+  checkoutDir,
+  checkoutRemote,
+  git,
+  gitToplevel,
+  isDirectory,
+  pathUnder,
+  redactHead,
+  repoIdentity,
+} from "./loom-client.mjs";
 import { callFailed } from "./run-checks.mjs";
 import { COMMIT_ID } from "./run-hook.mjs";
 import {
@@ -157,25 +166,55 @@ function* placedParts(payload) {
 const NOT_A_PATH = /[*?[\]$`{}~]/;
 const DRY_RUN = new Set(["-n", "--dry-run"]);
 
-/** The files a shell call that did not fail moved or removed with `git mv`
- *  or `git rm`, each by its absolute path (both sides of a move), as git
- *  reads them from the directory its call runs in; an option, a glob and an
- *  operand the shell expands are left out, and so is a dry run. Read from the
- *  payload alone: the launcher asks it on the host path. */
-export function movedFiles(event, payload) {
+/** The operands of the `git mv` and `git rm` calls of a shell call that did
+ *  not fail, each by its absolute path (both sides of a move), as git reads
+ *  them from the directory its call runs in; an option, a glob and an operand
+ *  the shell expands are left out, and so is a dry run. An operand may name a
+ *  directory (movedPaths reads its files). Read from the payload alone: the
+ *  launcher asks it on the host path. */
+export function movedOperands(event, payload) {
   if (!ranOk(event, payload)) return [];
-  const files = [];
+  const operands = [];
   for (const { part, dir } of placedParts(payload)) {
     const call = gitCall(part);
     if ((call?.sub !== "mv" && call?.sub !== "rm") || call.args.some((a) => DRY_RUN.has(a))) continue;
     const at = path.resolve(dir, call.dir);
-    let operands = false;
+    let afterDashes = false;
     for (const word of call.args) {
-      if (!operands && word === "--") operands = true;
-      else if ((operands || !word.startsWith("-")) && word && !NOT_A_PATH.test(word))
-        files.push(path.resolve(at, word));
+      if (!afterDashes && word === "--") afterDashes = true;
+      else if ((afterDashes || !word.startsWith("-")) && word && !NOT_A_PATH.test(word))
+        operands.push(path.resolve(at, word));
     }
   }
+  return [...new Set(operands)];
+}
+
+/** The files the shell call of `payload` moved or removed (movedOperands),
+ *  each by its absolute path, an operand that names a directory read as the
+ *  files git staged under it: run.intent matches files, so `git mv src/old
+ *  src/new` records each file on both sides. One git call in the checkout at
+ *  `root`, right after the call: the paths under the operands whose staged
+ *  state differs from HEAD. An operand git staged nothing under (the same
+ *  command committed, or the checkout has no commit yet) stands as it is,
+ *  unless it is a directory. */
+export function movedPaths(event, payload, root) {
+  const operands = movedOperands(event, payload);
+  // Repository-relative, "" for the checkout's top; null outside it.
+  const rels = root ? operands.map((abs) => pathUnder(root, abs)) : [];
+  const specs = rels.filter((rel) => rel !== null).map((rel) => rel || ".");
+  if (!specs.length) return operands;
+  const staged = git(
+    ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs],
+    root,
+    { timeoutMs: GIT_MS, raw: true },
+  )
+    .split("\0")
+    .filter(Boolean);
+  const holds = (rel) => staged.some((f) => !rel || f === rel || f.startsWith(`${rel}/`));
+  const files = staged.map((rel) => path.join(root, rel));
+  operands.forEach((abs, i) => {
+    if (!(rels[i] !== null && holds(rels[i])) && !isDirectory(abs)) files.push(abs);
+  });
   return [...new Set(files)];
 }
 
