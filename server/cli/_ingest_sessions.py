@@ -31,8 +31,8 @@ from server.cli._client import (
     option,
     printed_command,
     refused_for_agent,
+    sdk_words,
     server_shown,
-    session_words,
 )
 from server.cli._ingest_extract import Window, extracts, window_body, windows
 from server.cli._ingest_http import (
@@ -357,7 +357,7 @@ class ImportTarget:
     batch: str
     token: str = field(default="", repr=False)
     profile: str = ""  # the `--profile` the run was given
-    # The `--server` and `--profile` the run was given, as a printed `loom call` repeats them.
+    # The `--server` and `--profile` a printed `loom call` carries (`sdk_words`).
     session: tuple[str, ...] = ()
 
 
@@ -385,7 +385,7 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
         batch=batch,
         token=token,
         profile=str(_arg(args, "profile") or ""),
-        session=tuple(session_words(args, SDK_SERVER_OPTIONS)),
+        session=tuple(sdk_words(args, SDK_SERVER_OPTIONS)),
     )
 
 
@@ -553,7 +553,7 @@ def recording_off_line(
     session: Sequence[str] = (),
 ) -> str:
     """Recording is off: who turns it on, and how. The call names its org in a field, so
-    `session` is the `--server` and `--profile` the run was given."""
+    `session` is the `--server` and `--profile` of `sdk_words`."""
     head = f"Record conversations is off for {namespace}, so nothing is stored."
     fields = [f"org={org}", f"namespace={namespace}", "enabled=true"]
     call = printed_command(["loom", "call", "conversation.set_logging", *fields], session)

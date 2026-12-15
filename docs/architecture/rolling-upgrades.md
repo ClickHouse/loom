@@ -6283,7 +6283,17 @@ full stop covers it.
      stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
      read. The mixed-version gate does not check this rule.
 
-324. **A recheck time on a memory** (migration `252_memory_recheck.sql`: `recheck_at` and
+324. **An MCP `decision.record` carries the caller's claimed run** (no migration): N
+     stamps a `decision.record` that names no run with the run the `X-Loom-Run-Id`
+     header claims, when that run is an active run of the caller in the connection's
+     default namespace; N-1 stamps the MCP session's `mcp-` run. A decision recorded
+     through an N-1 replica belongs to the session's run, so the plugin run's
+     `run.get` leaves it out until it is recorded again through N. N's `coding`
+     listing carries `decision.record` and not `tracker.duplicate_check`, and N-1's
+     the other way round; both run either through `loom_op`. Nothing is stored that
+     N-1 does not read, and the mixed-version gate does not check this rule.
+
+325. **A recheck time on a memory** (migration `253_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -6359,7 +6369,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 324);
+  recheck columns (rule 325);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

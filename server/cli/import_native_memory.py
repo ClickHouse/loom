@@ -893,7 +893,7 @@ class _Report:
         files = _plural(len({p.entry.rel for p in self.planned}), "file", "files")
         print(f"Importing {_NAMES[t.client]} ({'applying' if self.apply else 'dry run'})")
         print(f"  from:    {_tilde(state.dir or '', home)} ({files})")
-        into = f"{t.namespace} on {t.base} as agent {t.agent}"
+        into = f"{t.namespace} on {server_shown(t.base)} as agent {t.agent}"
         print(f"  into:    {into}; project notes tagged {project_tag}")
         print(f"  readers: {self._readers_line(personal)}")
         if note := self._note():
