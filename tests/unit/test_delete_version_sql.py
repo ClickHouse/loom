@@ -2176,10 +2176,10 @@ async def test_a_worker_pass_runs_at_most_its_batch(
     assert [c["done"] for c in await _recorded_checks(ch)] == [1, 1]
 
 
-def _label(row: dict[str, Any], version: int, **protection: Any) -> dict[str, Any]:
-    """memory.apply's label of `row` (or a pin or lock of it, with `protection`): its value
-    carried forward at a later version."""
-    return {**row, "version": version, "tags": ["reviewed"], **protection}
+def _label(row: dict[str, Any], version: int, **change: Any) -> dict[str, Any]:
+    """memory.apply's label of `row`, and its demotion (or another change in place of it,
+    with `change`): its value carried forward at a later version."""
+    return {**row, "version": version, "tags": ["reviewed"], "confidence": 0.5, **change}
 
 
 async def _replacing(ch: KeptCH, head_row: dict[str, Any], *, sha: str = "") -> Any:
@@ -2230,32 +2230,42 @@ async def test_a_set_is_written_again_above_a_label_that_landed_after_its_fence_
     assert drawn < label["version"] < got.version == w.version
 
 
-@pytest.mark.parametrize(
-    "protection",
-    [{"pinned": 1}, {"lock_mode": "read_only", "lock_reason": "audited"}],
-    ids=["pin", "lock"],
+# Changes in place that keep the value: a pin, a lock, a touch's expiry, the entity
+# worker's entities. A set carries each forward from the row it read, or must not
+# overwrite it unseen.
+_IN_PLACE = pytest.mark.parametrize(
+    "change",
+    [
+        {"pinned": 1},
+        {"lock_mode": "read_only", "lock_reason": "audited"},
+        {"expires_at": datetime(2100, 1, 1)},
+        {"entities": ["alice"]},
+    ],
+    ids=["pin", "lock", "expiry", "entities"],
 )
+
+
+@_IN_PLACE
 @pytest.mark.asyncio
-async def test_a_set_under_a_pin_or_lock_of_the_row_it_replaces_is_sent_back(
-    ch: KeptCH, protection: dict[str, Any]
+async def test_a_set_under_a_change_in_place_of_the_row_it_replaces_is_sent_back(
+    ch: KeptCH, change: dict[str, Any]
 ) -> None:
-    # A pin or lock taken while the set embeds keeps the value under a new protection:
-    # lifting the set over it would drop the pin or the lock. Before the insert the set is
-    # refused with a retryable 503 that stores nothing, and the retry meets the pin or the
-    # lock; a set that already landed stays under it.
+    # Lifting the set over the change would drop it. Before the insert the set is refused
+    # with a retryable 503 that stores nothing, and the retry reads the change; a set that
+    # already landed stays under it.
     from server.memory.store.pg_memory import ContendedBeforeCommitError
 
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row)
     drawn = w.version
-    guarded = _label(head_row, drawn + 5_000_000, **protection)
-    await ch.insert("loom.memory", [guarded])
+    changed = _label(head_row, drawn + 5_000_000, **change)
+    await ch.insert("loom.memory", [changed])
     with pytest.raises(ContendedBeforeCommitError):
         await set_commit._lift_above_deletes(w, ch)
     await ch.insert("loom.memory", [w.memory_row])
     assert await set_commit._lift_after_insert(w, ch) == drawn
     got = await _read_back(ch)
-    assert got is not None and got.value == "Tuesdays" and got.version == guarded["version"]
+    assert got is not None and got.value == "Tuesdays" and got.version == changed["version"]
 
 
 @pytest.mark.asyncio
@@ -2322,3 +2332,30 @@ async def test_a_bulk_write_lands_above_a_label_of_the_row_it_replaces(
     # Lifted before its insert, the batch is written once.
     stored = await ch.query_all("SELECT count() AS n FROM loom.memory_versions")
     assert stored[0]["n"] == (4 if landed == "before_the_fence_read" else 6)
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_write_under_a_pin_of_a_row_it_replaces_stores_nothing(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One key's refusal refuses the batch before any of it is inserted.
+    from server.memory.api.models_bulk import _BulkSetResult
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.store.pg_memory import ContendedBeforeCommitError
+
+    head_row = _row("Tuesdays", _FIXED_HEAD)
+    await ch.insert("loom.memory", [head_row])
+    state = _BulkWriteState()
+    state.existing_rows = {_KEY: await _read_back(ch)}
+    drawn = _FIXED_HEAD + 5_000_000
+    other = {**_row("Fridays", drawn), "memory_key": "release_day"}
+    state.memory_rows += [_row("Thursdays", drawn), other]
+    state.results += [
+        _BulkSetResult(memory_key=r["memory_key"], version=drawn) for r in state.memory_rows
+    ]
+    await ch.insert("loom.memory", [_label(head_row, drawn + 5_000_000, pinned=1)])
+    with pytest.raises(ContendedBeforeCommitError):
+        await bulk_set._bulk_insert(ch, state)
+    stored = await ch.query_all("SELECT count() AS n FROM loom.memory_versions")
+    assert stored[0]["n"] == 2

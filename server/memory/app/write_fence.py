@@ -21,12 +21,14 @@ A copy of the row the write replaces is passed over the same way, before the ins
 after it. memory.apply's label and demotion and the other writes that carry a row's value
 forward draw their version when they run and check the head they copy, which a write
 still embedding has not replaced yet: the copy would land above the write and serve the
-value the write replaced. A committed version that keeps the content_sha256 and the
-protection (pin, lock, status, redaction) of the live row the write read counts as a
+value the write replaced. A committed version that differs from the live row the write
+read only in the columns the write replaces from its own input whatever it read
+(`reads.COPY_FREE_COLUMNS`: the tags and confidence a label or demotion changes) counts as a
 delete's tombstone here, for a write whose newest row changes that value, conditional or
-not. One that keeps the value under another protection (a pin or a lock taken while the
-write was in flight) refuses the write before its insert with a retryable 503, which
-stores nothing, so the retry meets that protection, as under Postgres. A later write
+not. One that keeps the value but changed anything else the write would carry forward or
+must not overwrite unseen (a pin, a lock, an expiry, a status, entities) refuses the write
+before its insert with a retryable 503, which stores nothing, so the retry reads it, as
+under Postgres; one that lands after the insert leaves the write under it. A later write
 restating the value read cannot be told from a copy. A version with another value is a
 concurrent write: the later-drawn one wins.
 
@@ -49,7 +51,7 @@ from fastapi import HTTPException
 
 from server.core.hashing import hash_text
 from server.memory.api.models_bulk import MAX_BULK_ENTRIES
-from server.memory.store.pg_memory import ContendedBeforeCommitError, protection
+from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -69,9 +71,7 @@ def _key(row: dict[str, Any]) -> Key:
     return (row["agent"], row["user_id"], row["session_id"], row["memory_key"])
 
 
-def _sha(row: Any) -> str:
-    sha = row.get("content_sha256") if isinstance(row, dict) else row.content_sha256
-    return hash_text(sha)
+Above = list[tuple[int, bool, int, tuple[str, int] | None]]
 
 
 def _replaced(rows: list[dict[str, Any]], read: Mapping[str, Any] | None) -> Any:
@@ -79,37 +79,55 @@ def _replaced(rows: list[dict[str, Any]], read: Mapping[str, Any] | None) -> Any
     them changes its value, else None: a copy of a value the write ends on takes nothing
     from it. A row read without a hash is not compared."""
     row = (read or {}).get(str(rows[0]["memory_key"]))
-    if protection(row) is None or len(_sha(row)) != 64:
+    if row is None or row.tombstoned_at is not None:
         return None
+    sha = hash_text(row.content_sha256)
     newest = max(rows, key=lambda r: int(r["version"]))
-    return None if newest.get("content_sha256") == _sha(row) else row
+    return row if len(sha) == 64 and newest.get("content_sha256") != sha else None
 
 
-def _kind(deleted: bool, live: Mapping[str, Any] | None, replaced: Any) -> str:
+def _kind(deleted: bool, live: tuple[str, int] | None, replaced: Any, versions: Above) -> str:
     """A committed version above a write: 'delete' for a delete's tombstone, 'copy' for a
-    live version keeping the value and protection of the row the write replaces
-    (`_replaced`), 'guarded' for one keeping that value under another protection, and
-    'other' for any other."""
+    live version that differs from the row the write replaces (`_replaced`) only in
+    COPY_FREE_COLUMNS, 'guarded' for one that keeps its value but changed more (or whose
+    read version is not in `versions`), and 'other' for any other."""
     if deleted:
         return "delete"
-    if replaced is None or live is None or live["content_sha256"] != _sha(replaced):
+    if replaced is None or live is None or live[0] != hash_text(replaced.content_sha256):
         return "other"
-    return "copy" if protection(live) == protection(replaced) else "guarded"
+    read = [kept for v, _d, _t, kept in versions if v == int(replaced.version) and kept]
+    return "copy" if read and read[0][1] == live[1] else "guarded"
 
 
 async def _committed_above(
-    org: str, namespace: str, memory_rows: list[dict[str, Any]], ch: Any
-) -> dict[Key, list[tuple[int, bool, int, dict[str, Any] | None]]] | None:
-    """`versions_above` for the rows, or None (and a noted degradation) when it fails: the
-    fence must not fail the write it guards."""
+    org: str,
+    namespace: str,
+    memory_rows: list[dict[str, Any]],
+    replaced: dict[Key, Any],
+    ch: Any,
+) -> dict[Key, Above] | None:
+    """`versions_above` for the rows and the versions of the rows they replace, or None
+    (and a noted degradation) when it fails: the fence must not fail the write it
+    guards."""
     import server.memory.store as memory_repo
 
+    read = [(*key, int(row.version)) for key, row in replaced.items() if row is not None]
     try:
-        return await memory_repo.versions_above(org, namespace, memory_rows, ch=ch)
+        return await memory_repo.versions_above(org, namespace, memory_rows, read=read, ch=ch)
     except Exception as e:  # noqa: BLE001 — the fence must not fail the write it guards
         degradations.partial("write_fence", "versions_kept", e)
         log.warning("write fence: committed versions unread, rows keep their versions: %s", e)
         return None
+
+
+def _by_key(
+    memory_rows: list[dict[str, Any]], read: Mapping[str, Any] | None
+) -> tuple[dict[Key, list[dict[str, Any]]], dict[Key, Any]]:
+    """The rows of each key, and the live row each key's rows replace (`_replaced`)."""
+    by_key: dict[Key, list[dict[str, Any]]] = {}
+    for row in memory_rows:
+        by_key.setdefault(_key(row), []).append(row)
+    return by_key, {key: _replaced(rows, read) for key, rows in by_key.items()}
 
 
 def _lift(
@@ -150,30 +168,30 @@ async def lift_above_deletes(
 ) -> dict[tuple[str, int], int]:
     """Before the insert: new versions for the rows of each key whose committed versions
     above them are all delete tombstones or copies of the live row they replace (`read`,
-    by memory key), just above the newest, in the rows' own order; their embedding rows
-    follow. (memory_key, old version) → new, for each row moved. A `conditional` write
-    (its precondition read the row the delete removed) is refused instead (409), and a
-    write under a version keeping the replaced value under another protection is refused
-    with a retryable 503 (ContendedBeforeCommitError)."""
-    committed = await _committed_above(org, namespace, memory_rows, ch)
+    by memory key; `_kind`), just above the newest, in the rows' own order; their
+    embedding rows follow. (memory_key, old version) → new, for each row moved. A
+    `conditional` write (its precondition read the row the delete removed) is refused
+    instead (409), and a write under a version that keeps the replaced value but changed
+    more than a copy may is refused with a retryable 503 (ContendedBeforeCommitError)."""
+    by_key, replaced = _by_key(memory_rows, read)
+    committed = await _committed_above(org, namespace, memory_rows, replaced, ch)
     lifted: dict[tuple[str, int], int] = {}
     if not committed:
         return lifted
-    by_key: dict[Key, list[dict[str, Any]]] = {}
-    for row in memory_rows:
-        by_key.setdefault(_key(row), []).append(row)
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
-        replaced = _replaced(rows, read)
+        versions = committed.get(key, [])
         above = [
-            (v, _kind(d, lv, replaced)) for v, d, _t, lv in committed.get(key, []) if v > lowest
+            (v, _kind(d, live, replaced[key], versions))
+            for v, d, _t, live in versions
+            if v > lowest
         ]
         kinds = {kind for _v, kind in above}
         if not kinds or "other" in kinds:
             continue
         if "guarded" in kinds:
             raise ContendedBeforeCommitError(
-                f"{key[3]!r} changed its pin, lock, status or redaction during this write"
+                f"{key[3]!r} was changed in place during this write; send it again"
             )
         if conditional and "delete" in kinds:
             raise HTTPException(
@@ -198,26 +216,25 @@ async def lift_after_insert(
 ) -> dict[tuple[str, int], int]:
     """After the insert: the rows of each key that sit only under memory.delete_version
     tombstones, each aimed at a version older than the rows, and copies of the live row
-    they replace (`read`, by memory key; `_kind`), are written again just above the newest (their
-    embedding rows too), and the rows given carry the new versions. (memory_key, old
-    version) → new, for each row written again."""
+    they replace (`read`, by memory key; `_kind`), are written again just above the
+    newest (their embedding rows too), and the rows given carry the new versions.
+    (memory_key, old version) → new, for each row written again."""
     import server.memory.store as memory_repo
 
-    committed = await _committed_above(org, namespace, memory_rows, ch)
+    by_key, replaced = _by_key(memory_rows, read)
+    committed = await _committed_above(org, namespace, memory_rows, replaced, ch)
     lifted: dict[tuple[str, int], int] = {}
     if not committed:
         return lifted
-    by_key: dict[Key, list[dict[str, Any]]] = {}
-    for row in memory_rows:
-        by_key.setdefault(_key(row), []).append(row)
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
         # The batch's own rows are in by now: the key's other versions decide.
         own = {int(r["version"]) for r in rows}
-        replaced = _replaced(rows, read)
-        above = [a for a in committed.get(key, []) if a[0] > lowest and a[0] not in own]
+        versions = committed.get(key, [])
+        above = [a for a in versions if a[0] > lowest and a[0] not in own]
         if above and all(
-            (d and 0 < t < lowest) or _kind(d, live, replaced) == "copy" for _v, d, t, live in above
+            (d and 0 < t < lowest) or _kind(d, live, replaced[key], versions) == "copy"
+            for _v, d, t, live in above
         ):
             _lift(rows, embedding_rows, above[0][0], lifted)
     if not lifted:

@@ -362,7 +362,9 @@ class AdmissionContendedError(LoomServerError):
 
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
-    commit, at its rounds or its verdict deadline, or a revision (`memory.update`,
+    commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`
+    whose ClickHouse write fence found the row it replaces changed in place
+    (`write_fence.lift_above_deletes`), or a revision (`memory.update`,
     `memory.update_by_id`) refused because the head it read, or under Postgres a policy
     its guard ran at, changed before its write. An op that wrote nothing before it can
     mark the error retryable."""

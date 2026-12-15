@@ -1901,20 +1901,28 @@ async def _locate_then_preview(
     return out
 
 
+# The columns a copy of a row may change and a write of a new value still replaces from
+# its own input, whatever the row it read held: memory.apply's label and demotion and the
+# observer's tags change only these.
+COPY_FREE_COLUMNS = ("version", "updated_at", "tags", "confidence")
+
+
 async def versions_above(
     org: str,
     namespace: str,
     rows: list[dict[str, Any]],
     *,
+    read: Sequence[tuple[str, str, str, str, int]] = (),
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, dict[str, Any] | None]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, tuple[str, int] | None]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
-    above the lowest version among `rows`, newest first, with whether it is a delete's
-    tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
-    version it removed (0 otherwise), and for a live version its content_sha256 and the
-    columns `pg_memory.protection` reads (None for any tombstone). From
-    loom.memory_versions, which keeps every version (a merge of loom.memory keeps only
-    the newest). Read with sequential consistency, since the answer feeds the write."""
+    above the lowest version among `rows`, and each version `read` names (the rows a
+    write read), newest first: its version, whether it is a delete's tombstone (a
+    blacklist sweep's is not one), for memory.delete_version's tombstone the version it
+    removed (0 otherwise), and for a live version its content_sha256 and a hash of every
+    column but COPY_FREE_COLUMNS (None for any tombstone). From loom.memory_versions,
+    which keeps every version (a merge of loom.memory keeps only the newest). Read with
+    sequential consistency, since the answer feeds the write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -1924,20 +1932,20 @@ async def versions_above(
         "ns": namespace,
         "keys": keys,
         "v": min(int(r["version"]) for r in rows),
+        "read": list(read),
         "sweep": SWEEP_REASON_PREFIX,
         "dv": DELETE_VERSION_TRACE,
     }
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((
-                   version, deleted, target, live, toString(content_sha256), pinned,
-                   lock_mode, lock_until, toString(status), redacted_at
-               ))) AS versions
+               arrayReverseSort(groupArray((version, deleted, target, live, sha, kept)))
+                   AS versions
         FROM (
-            SELECT agent, user_id, session_id, memory_key, version, content_sha256, pinned,
-                   lock_mode, lock_until, status, redacted_at,
+            SELECT agent, user_id, session_id, memory_key, version,
                    tombstoned_at IS NULL AS live,
+                   toString(content_sha256) AS sha,
+                   cityHash64(tuple(* EXCEPT ({", ".join(COPY_FREE_COLUMNS)}))) AS kept,
                    tombstoned_at IS NOT NULL
                        AND NOT startsWith(expire_reason, {{sweep:String}}) AS deleted,
                    if(
@@ -1949,7 +1957,11 @@ async def versions_above(
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (agent, user_id, session_id, memory_key)
                   IN {{keys:Array(Tuple(String, String, String, String))}}
-              AND version > {{v:UInt64}}
+              AND (
+                  version > {{v:UInt64}}
+                  OR (agent, user_id, session_id, memory_key, version)
+                      IN {{read:Array(Tuple(String, String, String, String, UInt64))}}
+              )
         )
         GROUP BY agent, user_id, session_id, memory_key
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
@@ -1958,23 +1970,10 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t), _live_columns(*rest) if live else None)
-            for v, d, t, live, *rest in f["versions"]
+            (int(v), bool(d), int(t), (hash_text(sha), int(kept)) if live else None)
+            for v, d, t, live, sha, kept in f["versions"]
         ]
         for f in found
-    }
-
-
-def _live_columns(
-    sha: Any, pinned: Any, lock_mode: Any, lock_until: Any, status: Any, redacted_at: Any
-) -> dict[str, Any]:
-    return {
-        "content_sha256": hash_text(sha),
-        "pinned": pinned,
-        "lock_mode": lock_mode,
-        "lock_until": lock_until,
-        "status": status,
-        "redacted_at": redacted_at,
     }
 
 
