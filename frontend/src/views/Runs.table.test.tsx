@@ -76,7 +76,7 @@ async function focusFor(el: HTMLElement) {
 
 describe("Runs table", () => {
   beforeEach(() => {
-    window.history.replaceState(null, "", "/runs?tab=history");
+    window.history.replaceState(null, "", "/runs?runs_tab=history");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },

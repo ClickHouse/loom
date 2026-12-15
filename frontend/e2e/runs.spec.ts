@@ -13,7 +13,7 @@ async function open(page: Page, path: string) {
 }
 
 test("grouped runs label every column and draw the header over the first session only", async ({ page }) => {
-  await open(page, "/runs?tab=history");
+  await open(page, "/runs?runs_tab=history");
   await page.getByRole("checkbox", { name: "Group by session" }).click();
   const tables = page.locator("main table");
   await expect(tables.nth(1)).toBeVisible();
@@ -30,7 +30,7 @@ test("grouped runs label every column and draw the header over the first session
 test("a run's replay opens and has no WCAG A/AA violations", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await open(page, "/runs?tab=history");
+  await open(page, "/runs?runs_tab=history");
   await page.locator("main table tbody button").first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -60,7 +60,7 @@ test("Runs on a request lists what it served; removing the chip returns focus to
 // The open run is written into the entry being left, so Back from a document the run read
 // lands on the run, and a reload of that address opens it again.
 test("Back from a document opened from a run restores the run, and so does a reload", async ({ page }) => {
-  await open(page, "/runs?tab=history");
+  await open(page, "/runs?runs_tab=history");
   await page.locator("main table tbody button").first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -72,7 +72,7 @@ test("Back from a document opened from a run restores the run, and so does a rel
     [...url.searchParams]
       .map(([k, v]) => `${k}=${v}`)
       .sort()
-      .join("&") === `namespace=${NAMESPACE}&run=${run}&tab=history`;
+      .join("&") === `namespace=${NAMESPACE}&run=${run}&runs_tab=history`;
   await expect(page).toHaveURL(address);
 
   // By its whole name: the row's "Report a problem…" button is named with the address too.
@@ -93,7 +93,7 @@ test("Back from a document opened from a run restores the run, and so does a rel
 
 test("on a phone the status and agent filters sit under the 48 px toolbar, nothing clipped", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
-  await open(page, "/runs?tab=history");
+  await open(page, "/runs?runs_tab=history");
   const toolbar = page.getByRole("search", { name: "Search and filters" });
   expect((await toolbar.boundingBox())?.height).toBe(48);
   const statuses = page.getByLabel("Filter runs by status");
@@ -114,7 +114,7 @@ test("on a phone the status and agent filters sit under the 48 px toolbar, nothi
 });
 
 test("the runs intro keeps its info icon on the sentence's first line", async ({ page }) => {
-  await open(page, "/runs?tab=history");
+  await open(page, "/runs?runs_tab=history");
   const intro = page.getByText(/^One row per agent execution/);
   const icon = page.getByRole("button", { name: "About runs" });
   const [text, info] = [await intro.boundingBox(), await icon.boundingBox()];
@@ -130,7 +130,7 @@ test.describe("1400 px", () => {
 
   test("a column header sorts the runs on the server, from the keyboard, and says how", async ({ page }) => {
     await installApi(page, { runRows: 120 });
-    await page.goto("/runs?tab=history");
+    await page.goto("/runs?runs_tab=history");
     const table = page.getByRole("table", { name: "Runs", exact: true });
     await expect(table.locator("tbody tr")).toHaveCount(50);
     const took = table.getByRole("columnheader", { name: "Took" });
@@ -157,7 +157,7 @@ test.describe("1400 px", () => {
 
   test("the search reaches the server and the toolbar counts the matches", async ({ page }) => {
     await installApi(page, { runRows: 120 });
-    await page.goto("/runs?tab=history");
+    await page.goto("/runs?runs_tab=history");
     const table = page.getByRole("table", { name: "Runs", exact: true });
     await expect(table.locator("tbody tr")).toHaveCount(50);
     const asked = runList(page, (b) => b.q === "RUN-001");
@@ -170,7 +170,7 @@ test.describe("1400 px", () => {
   });
 
   test("grouped by session, each session is a heading", async ({ page }) => {
-    await open(page, "/runs?tab=history");
+    await open(page, "/runs?runs_tab=history");
     await page.getByRole("checkbox", { name: "Group by session" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "s-0" })).toBeVisible();
     expect(await violations(page)).toEqual([]);
@@ -181,7 +181,7 @@ test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 
   test("runs are two-line list rows, not stacked table cards", async ({ page }) => {
-    await open(page, "/runs?tab=history");
+    await open(page, "/runs?runs_tab=history");
     await expect(page.locator("main table")).toHaveCount(0);
     const rows = page.getByRole("list", { name: "Runs" }).getByRole("listitem");
     await expect(rows).toHaveCount(6);
@@ -211,7 +211,7 @@ test.describe("375 px", () => {
   });
 
   test("grouped by session on a phone, the headings hold their rows", async ({ page }) => {
-    await open(page, "/runs?tab=history");
+    await open(page, "/runs?runs_tab=history");
     // A phone has no toggle row: the grouping is in the View menu, beside the filters.
     await page.getByRole("button", { name: "View" }).click();
     await expect(page.getByRole("menu", { name: "View" })).toBeVisible();
@@ -233,7 +233,7 @@ test.describe("a phone with a touch pointer", () => {
     test(`at ${width} px the first run starts within the chrome budget`, async ({ page }) => {
       await page.setViewportSize({ width, height: 812 });
       await installApi(page, { runRows: 60 });
-      await page.goto("/runs?tab=history");
+      await page.goto("/runs?runs_tab=history");
       const first = page.locator(LOADED_ROW).first();
       await expect(first).toBeVisible();
       expect(await first.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThanOrEqual(360);

@@ -7,7 +7,7 @@ import {
   questionTask,
   type CoordinationScenario,
 } from "./coordination";
-import { installApi, NAMESPACE } from "./fixtures";
+import { installApi, mineAs, NAMESPACE } from "./fixtures";
 
 // The Runs page opens on the board of active runs: the viewer's own first by repository,
 // other people's folded under them, the runs closed in the last hour at the end. A row's
@@ -33,6 +33,14 @@ async function board(page: Page, scenario: CoordinationScenario = {}) {
   });
   await page.goto("/runs");
   await expect(page.getByRole("button", { name: "Rename Invoice.total to amount" })).toBeVisible();
+  return calls;
+}
+
+/** The board over `runs` for the account `install` signs in, before it draws anything. */
+async function boardOf(page: Page, runs: Record<string, unknown>[], install: Parameters<typeof installApi>[1] = {}) {
+  await installApi(page, install);
+  const calls = await installCoordination(page, { activeRuns: runs });
+  await page.goto("/runs");
   return calls;
 }
 
@@ -200,8 +208,66 @@ test("Space picks rows for Compare, which lays their files side by side", async 
 test("History lists the namespace's runs and writes its tab into the address", async ({ page }) => {
   await board(page);
   await page.getByRole("tab", { name: "History" }).click();
-  expect(new URL(page.url()).searchParams.get("tab")).toBe("history");
+  expect(new URL(page.url()).searchParams.get("runs_tab")).toBe("history");
   await page.getByRole("tab", { name: "Active" }).click();
-  expect(new URL(page.url()).searchParams.get("tab")).toBeNull();
+  expect(new URL(page.url()).searchParams.get("runs_tab")).toBeNull();
   await expect(page.getByRole("button", { name: "Rename Invoice.total to amount" })).toBeVisible();
+});
+
+// A user with no role reads no namespace where agents work, so nothing asks run.active:
+// neither the page nor the rail's badge.
+test("a user with no membership has no namespace to show, and nothing reads run.active", async ({ page }) => {
+  const calls = await boardOf(page, activeRunSeeds(Date.now()), { viewer: true, mine: [] });
+  await expect(page.getByRole("heading", { name: "No memory namespace to read" })).toBeVisible();
+  expect(calls["run.active"] ?? []).toEqual([]);
+});
+
+test("a user whose role is not granted yet is told to ask for one, and nothing reads run.active", async ({ page }) => {
+  const asked = mineAs("viewer").map((r) => ({ ...r, status: "pending" }));
+  const calls = await boardOf(page, activeRunSeeds(Date.now()), { viewer: true, mine: asked });
+  await expect(page.getByText("No namespace you read holds runs")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect an agent" })).toHaveAttribute("aria-disabled", "true");
+  expect(calls["run.active"] ?? []).toEqual([]);
+});
+
+test("a viewer with no run is offered Connect an agent only as a writer's", async ({ page }) => {
+  await boardOf(page, [], { viewer: true, mine: mineAs("viewer") });
+  await expect(page.getByText("No active runs")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect an agent" })).toHaveAttribute("aria-disabled", "true");
+});
+
+test("a viewer with no run of their own finds other people's open, and is told so", async ({ page }) => {
+  const theirs = activeRunSeeds(Date.now()).filter((r) => r.run_id === "cx-board-3");
+  await boardOf(page, theirs);
+  await expect(page.getByText("You have no active runs. 1 run by others below")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Other people on acme/api (1)" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(page.getByRole("button", { name: "Split the tax helper" })).toBeVisible();
+});
+
+// With runs on two repositories and none picked, a PR number has nowhere to be looked up: the
+// field says so and stays in the tab order, so the keyboard and a screen reader reach why.
+test("the PR field asks for a repository first and stays focusable", async ({ page }) => {
+  await board(page);
+  const field = page.getByRole("textbox", { name: "Pull request" });
+  await expect(field).toHaveAttribute("aria-disabled", "true");
+  await expect(field).toHaveAccessibleDescription("Pick a repository first");
+  await page.getByRole("button", { name: "Repository" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("812");
+  await expect(field).toHaveValue("");
+});
+
+test("a fifth run is refused for Compare, and the board says why", async ({ page }) => {
+  await board(page);
+  const list = page.locator("#runs-board");
+  await list.getByRole("button", { name: "Other people on acme/api (2)" }).click();
+  await list.getByRole("button", { name: "Completed (1)" }).click();
+  for (const id of ["cc-board-1", "cc-board-4", "cc-board-2", "cx-board-3"])
+    await page.getByRole("checkbox", { name: `Compare run ${id}` }).click();
+  await expect(page.getByRole("status").filter({ hasText: "You can compare up to 4 runs" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Compare run cc-board-6" })).toBeDisabled();
 });

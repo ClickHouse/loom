@@ -15,7 +15,7 @@ import {
   PR_NEEDS_NEWER,
   SELECT_TO_COMPARE,
 } from "./ActiveBoard";
-import { COMPARE_HIDDEN, COMPARE_TASK } from "./BoardRow";
+import { COMPARE_HIDDEN, COMPARE_TASK, READING_TASK } from "./BoardRow";
 
 // The Active board lists every run of the namespaces the viewer reads with one run.active
 // read: the viewer's own first by repository, other people's folded under them, the runs
@@ -388,6 +388,28 @@ describe("the Active board", () => {
     expect(onShowHistory).toHaveBeenCalledTimes(1);
   });
 
+  // Fails when one poll that reached a replica a release behind stops the board's polling for
+  // good while its rows stay on screen.
+  it("keeps polling over its rows after one poll finds no run.active", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(activeRuns)
+      .mockResolvedValueOnce(answer([run()]))
+      .mockRejectedValueOnce(new ApiError({ status: 404, code: "", message: "" }))
+      .mockResolvedValue(answer([run({ goal: "rename the invoice amount" })]));
+    show();
+    await screen.findByRole("button", { name: "rename the invoice total" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(activeRuns).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: "rename the invoice total" })).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(await screen.findByRole("button", { name: "rename the invoice amount" })).toBeInTheDocument();
+    expect(activeRuns).toHaveBeenCalledTimes(3);
+  });
+
   it("offers Retry on a failed read", async () => {
     vi.mocked(activeRuns).mockRejectedValueOnce(new ApiError({ status: 500, code: "", message: "boom" }));
     vi.mocked(activeRuns).mockResolvedValue(answer([run()]));
@@ -449,6 +471,19 @@ describe("the Active board", () => {
     show();
     await screen.findByRole("button", { name: "rename the invoice total" });
     expect(screen.queryByText(maintainersSee("acme/api"))).toBeNull();
+  });
+
+  // Fails when the sentence shows only beside rows: a repository the viewer only reads, with no
+  // run in view, would read as nobody else working there.
+  it("says maintainers see runs outside the viewer's namespaces beside an empty or filtered board", async () => {
+    const repos_read = [{ repo: "acme/api", repo_id: "0123456789", audience: "reader" as const, cause: "" }];
+    vi.mocked(activeRuns).mockResolvedValue(answer([], { repos_read }));
+    show();
+    expect(await screen.findByText("No active runs")).toBeInTheDocument();
+    expect(screen.getByText(maintainersSee("acme/api"))).toBeInTheDocument();
+    await pick("Repository", "0123456789");
+    expect(await screen.findByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+    expect(screen.getByText(maintainersSee("acme/api"))).toBeInTheDocument();
   });
 
   // Fails when the open questions invite the viewer to answer another person's, or open none.
@@ -560,6 +595,33 @@ describe("the Active board", () => {
       limit: 50,
     });
     expect(within(dialog).getByText(/^A: t-6/)).toBeInTheDocument();
+  });
+
+  // Fails when a second click reads the task again and opens Compare twice, or an answer that
+  // lands after an org switch opens Compare over the new org's board.
+  it("reads a task's runs once at a time, and drops an answer for the org left", async () => {
+    let answerTask: (out: RunActiveResponse) => void = () => {};
+    const taskRuns = answer([1, 2].map((n) => run({ run_id: `t-${n}`, task_id: "T-1" })));
+    vi.mocked(activeRuns).mockImplementation((_org, req) =>
+      req.task_id
+        ? new Promise((resolve) => {
+            answerTask = resolve;
+          })
+        : Promise.resolve(answer([run({ task_id: "T-1" })])),
+    );
+    vi.mocked(getRun).mockImplementation(
+      async (_id, runId) => ({ found: true, run: { run_id: runId, status: "active" } }) as RunGetResponse,
+    );
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: COMPARE_TASK }));
+    const reading = screen.getByRole("button", { name: READING_TASK });
+    expect(reading).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(reading);
+    expect(asked().filter((r) => r.task_id)).toHaveLength(1);
+    act(() => useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" } }));
+    await act(async () => answerTask(taskRuns));
+    expect(screen.queryByRole("dialog", { name: "Compare runs" })).toBeNull();
+    expect(getRun).not.toHaveBeenCalled();
   });
 
   // Fails when Compare opens on the row's own run alone.

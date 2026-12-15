@@ -6,7 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { Runs } from "./Runs";
 
 // The Runs page opens on the Active tab, the board of active runs; History is the list of
-// the namespace picked. The address says which (`?tab=history`), a link to what only the
+// the namespace picked. The address says which (`?runs_tab=history`), a link to what only the
 // list shows opens History, and the run detail dialog opens over either tab.
 
 vi.mock("../api", async (importOriginal) => {
@@ -133,7 +133,7 @@ describe("the Runs page's tabs", () => {
   // Fails when a link to one agent's runs, the runs that read an item or a request lands on
   // the board, which shows none of them.
   it.each([
-    ["/runs?namespace=team&tab=history"],
+    ["/runs?namespace=team&runs_tab=history"],
     ["/runs?namespace=team&agent=reporter"],
     ["/runs?namespace=team&served_key=deploy%2Fwindow"],
     ["/runs?namespace=team&request=req-1"],
@@ -149,7 +149,7 @@ describe("the Runs page's tabs", () => {
   // Fails when History still filters by "Active": the board lists those runs, across the
   // namespaces the viewer reads.
   it("History's status filter has no Active", async () => {
-    show("/runs?namespace=team&tab=history");
+    show("/runs?namespace=team&runs_tab=history");
     await waitFor(() => expect(listRunsPage).toHaveBeenCalled());
     const statuses = screen.getByRole("group", { name: "Filter runs by status" });
     expect(
@@ -165,7 +165,7 @@ describe("the Runs page's tabs", () => {
     await screen.findByRole("button", { name: "rename the invoice total" });
     const entries = window.history.length;
     await userEvent.click(tab("History"));
-    expect(address()).toBe("/runs?namespace=team&tab=history");
+    expect(address()).toBe("/runs?namespace=team&runs_tab=history");
     await waitFor(() => expect(listRunsPage).toHaveBeenCalled());
     await userEvent.click(tab("Active"));
     expect(address()).toBe("/runs?namespace=team");
@@ -177,7 +177,7 @@ describe("the Runs page's tabs", () => {
     show("/runs?namespace=team&agent=reporter");
     await waitFor(() => expect(listRunsPage).toHaveBeenCalled());
     await userEvent.click(tab("Active"));
-    expect(address()).toBe("/runs?namespace=team&agent=reporter&tab=active");
+    expect(address()).toBe("/runs?namespace=team&agent=reporter&runs_tab=active");
     await screen.findByRole("button", { name: "rename the invoice total" });
   });
 
@@ -202,7 +202,7 @@ describe("the Runs page's tabs", () => {
     show("/runs?namespace=team");
     await screen.findByRole("button", { name: "rename the invoice total" });
     act(() => {
-      window.history.replaceState(null, "", "/runs?namespace=team&tab=history");
+      window.history.replaceState(null, "", "/runs?namespace=team&runs_tab=history");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await waitFor(() => expect(tab("History")).toHaveAttribute("aria-selected", "true"));
@@ -219,11 +219,15 @@ describe("the Runs page's tabs", () => {
     await waitFor(() => expect(listRunsPage).toHaveBeenCalled());
   });
 
-  // Fails when another page's tab, carried by a navigation, stays in the address.
-  it("drops a tab another page named", async () => {
-    show("/runs?namespace=team&tab=conflicts");
+  // Fails when the Runs tab rides `tab`, which a skill's page owns too: a navigation keeps the
+  // keys its destination owns, so a skill's History tab would open the list.
+  it("opens the board on a navigation from a skill's History tab", async () => {
+    window.history.replaceState(null, "", "/skills?namespace=team&skill=builtin%2Fdeploy&tab=history");
+    act(() => useStore.getState().navigate("runs"));
+    expect(address()).toBe("/runs?namespace=team");
+    render(<Runs />);
     await screen.findByRole("button", { name: "rename the invoice total" });
     expect(tab("Active")).toHaveAttribute("aria-selected", "true");
-    expect(address()).toBe("/runs?namespace=team");
+    expect(listRunsPage).not.toHaveBeenCalled();
   });
 });

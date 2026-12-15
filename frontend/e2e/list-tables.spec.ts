@@ -160,7 +160,7 @@ async function sideways(page: Page): Promise<number> {
 }
 
 const TABLES: [string, string][] = [
-  ["/runs?tab=history", "Runs"],
+  ["/runs?runs_tab=history", "Runs"],
   ["/admin/users", "Users"],
   ["/admin/activity", "Audit events"],
   ["/admin/review_queue", "Conflicts"],
@@ -215,7 +215,7 @@ test.describe("1280 px with the assistant docked", () => {
 
 test("runs page on the server and count its total", async ({ page }) => {
   await withRows(page);
-  await open(page, "/runs?tab=history");
+  await open(page, "/runs?runs_tab=history");
   const table = page.getByRole("table", { name: "Runs", exact: true });
   await expect(table.locator("tbody tr")).toHaveCount(50);
   const bar = page.getByRole("search", { name: "Search and filters" });

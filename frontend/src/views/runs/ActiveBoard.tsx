@@ -245,6 +245,8 @@ export function ActiveBoard(p: {
   const [compare, setCompare] = useState<{ runs: { namespace: string; runId: string }[]; taskNote?: string } | null>(
     null,
   );
+  // The task whose runs "Compare runs of this task" is reading, if any.
+  const [taskReading, setTaskReading] = useState<string | null>(null);
   const prHintId = useId();
 
   // Another org is another board: nothing of the last one stays on screen.
@@ -256,6 +258,7 @@ export function ActiveBoard(p: {
     setSeen(NOTHING_SEEN);
     setFilters(NO_FILTERS);
     setPrDraft("");
+    setTaskReading(null);
   }
 
   // The fleet in code-point order: the set is what is read, so a namespace switch that keeps
@@ -293,8 +296,11 @@ export function ActiveBoard(p: {
   const absent = isOpAbsent(error);
   // A server a release behind refuses a pull request's 30-day window, which needs a task there.
   const prRefused = prMode && error instanceof ApiError && error.status === 422;
-  // Either answers the same on every tick: Retry or another filter reads again.
-  const polls = refresh > 0 && req !== null && !absent && !prRefused;
+  // Either answers the same on every tick, so with nothing else on screen polling stops: Retry
+  // or another filter reads again. Over this request's rows it goes on, since one poll that
+  // reached a replica a release behind says nothing of the next, whose answer clears it.
+  const stopped = (absent || prRefused) && shown === null;
+  const polls = refresh > 0 && req !== null && !stopped;
   useVisiblePoll(() => setTick((n) => n + 1), refresh || 60_000, polls);
 
   // The repositories in view: those of the answers so far, by reference.
@@ -369,37 +375,52 @@ export function ActiveBoard(p: {
 
   const fleetRef = useRef(fleet);
   fleetRef.current = fleet;
-  const compareTask = useCallback(
-    (taskId: string) => {
-      const names = fleetRef.current?.namespaces ?? [];
-      if (names.length === 0) return;
-      activeRuns(identity.org, {
-        namespaces: names,
-        task_id: taskId,
-        closed_within_seconds: RUN_ACTIVE_MAX_CLOSED_WITHIN,
-        limit: TASK_RUNS_READ,
+  const orgNow = useRef(identity.org);
+  orgNow.current = identity.org;
+  // The task read out: a click waits for it, and its answer opens Compare only while it is the
+  // newest and the board still shows the org it was asked in.
+  const taskRead = useRef<{ org: string } | null>(null);
+  const compareTask = useCallback((taskId: string) => {
+    const names = fleetRef.current?.namespaces ?? [];
+    const org = orgNow.current;
+    if (names.length === 0 || taskRead.current?.org === org) return;
+    const mine = { org };
+    taskRead.current = mine;
+    setTaskReading(taskId);
+    const current = () => taskRead.current === mine && orgNow.current === org;
+    activeRuns(org, {
+      namespaces: names,
+      task_id: taskId,
+      closed_within_seconds: RUN_ACTIVE_MAX_CLOSED_WITHIN,
+      limit: TASK_RUNS_READ,
+    })
+      .then((task) => {
+        if (!current()) return;
+        const readable = task.runs
+          .filter((r) => !r.presence_only)
+          .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""));
+        // Compare takes two runs or more, as the toolbar's action does.
+        if (readable.length < 2) {
+          toast(NO_OTHER_TASK_RUN, "info");
+          return;
+        }
+        const picked = readable.slice(0, COMPARE_MAX);
+        setCompare({
+          runs: picked.map((r) => ({ namespace: r.namespace, runId: r.run_id })),
+          ...(readable.length > picked.length && {
+            taskNote: `Showing ${picked.length} of ${readable.length} runs of this task`,
+          }),
+        });
       })
-        .then((task) => {
-          const readable = task.runs
-            .filter((r) => !r.presence_only)
-            .sort((a, b) => (b.last_activity_at ?? "").localeCompare(a.last_activity_at ?? ""));
-          // Compare takes two runs or more, as the toolbar's action does.
-          if (readable.length < 2) {
-            toast(NO_OTHER_TASK_RUN, "info");
-            return;
-          }
-          const picked = readable.slice(0, COMPARE_MAX);
-          setCompare({
-            runs: picked.map((r) => ({ namespace: r.namespace, runId: r.run_id })),
-            ...(readable.length > picked.length && {
-              taskNote: `Showing ${picked.length} of ${readable.length} runs of this task`,
-            }),
-          });
-        })
-        .catch((e: unknown) => toastError("Couldn't read the runs of this task", e, { read: true }));
-    },
-    [identity.org],
-  );
+      .catch((e: unknown) => {
+        if (current()) toastError("Couldn't read the runs of this task", e, { read: true });
+      })
+      .finally(() => {
+        if (taskRead.current !== mine) return;
+        taskRead.current = null;
+        setTaskReading(null);
+      });
+  }, []);
   const compareSelected = () =>
     setCompare({
       runs: runs
@@ -419,6 +440,7 @@ export function ActiveBoard(p: {
       onToggle={toggleRun}
       onOpen={openRun}
       onCompareTask={compareTask}
+      taskReading={taskReading !== null && r.task_id === taskReading}
     />
   );
   const rowsOf = (g: RepoGroup) => <div className="space-y-2">{g.runs.map(row)}</div>;
@@ -570,7 +592,6 @@ export function ActiveBoard(p: {
 
   const compareDialog = compare && (
     <Compare
-      open
       onOpenChange={(v) => {
         if (!v) setCompare(null);
       }}
@@ -608,6 +629,21 @@ export function ActiveBoard(p: {
         />
       </>
     );
+
+  // A repository the viewer reads but does not maintain withholds the runs in namespaces they
+  // do not read. One fixed sentence says so, under other people's runs or in their place, and
+  // whether such runs exist or not, so the board never reads as nobody else working there.
+  const readers =
+    out && !flat && out.presence_scope === "maintainers"
+      ? out.repos_read.filter((r) => r.audience === "reader" && r.repo)
+      : [];
+  const maintainersNote = readers.length > 0 && (
+    <div className="space-y-1 text-xs text-text-muted">
+      {readers.map((r) => (
+        <p key={r.repo_id || r.repo}>{maintainersSee(r.repo)}</p>
+      ))}
+    </div>
+  );
 
   const writer = canWrite(roleRead.role);
   let body: ReactNode;
@@ -653,8 +689,6 @@ export function ActiveBoard(p: {
     );
   } else {
     const othersByDefault = board.mine.length === 0;
-    const readers =
-      out.presence_scope === "maintainers" ? out.repos_read.filter((r) => r.audience === "reader" && r.repo) : [];
     body = (
       <div className="space-y-5">
         {board.mine.length === 0 && board.othersCount > 0 && (
@@ -675,13 +709,7 @@ export function ActiveBoard(p: {
             {rowsOf(g)}
           </Fold>
         ))}
-        {!flat && readers.length > 0 && (
-          <div className="space-y-1 text-xs text-text-muted">
-            {readers.map((r) => (
-              <p key={r.repo_id || r.repo}>{maintainersSee(r.repo)}</p>
-            ))}
-          </div>
-        )}
+        {maintainersNote}
         {board.completed.length > 0 && (
           <Fold
             label={`Completed (${board.completed.length})`}
@@ -708,6 +736,7 @@ export function ActiveBoard(p: {
         aria-busy={(loading && (out !== null || error !== null)) || undefined}
       >
         {body}
+        {runs.length === 0 && maintainersNote && <div className="mt-4">{maintainersNote}</div>}
       </div>
       {compareDialog}
     </>

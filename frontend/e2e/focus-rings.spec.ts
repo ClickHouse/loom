@@ -322,7 +322,7 @@ const ROUTE_TARGETS: Record<string, string[]> = {
   "/spaces": [ROW],
   "/profile": [ROW],
   "/runs": [TAB],
-  "/runs?tab=history": [ROW],
+  "/runs?runs_tab=history": [ROW],
   "/tasks": [".tq-row", '[data-nav^="group:"]'],
   "/admin/health": [TAB],
   "/admin/suites": [ROW],

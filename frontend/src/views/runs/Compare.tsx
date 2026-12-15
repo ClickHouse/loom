@@ -8,6 +8,7 @@ import { getRun, type RunGetResponse } from "../../api";
 import { ChecksLine, RunStateChip } from "../../components/RunBits";
 import { SectionHeading } from "../../components/ui";
 import { Modal } from "../../components/ui/Modal";
+import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import {
   INTENTS_EXPIRED,
@@ -21,9 +22,11 @@ import {
 } from "../../lib/runWords";
 import { useStore } from "../../lib/state";
 import { useShowMore, type ShowMoreRows } from "../../lib/useShowMore";
-import { COMPARE_LETTERS, comparePaths, type CompareRun, type PathRow } from "./compareRows";
+import { COMPARE_LETTERS, comparePaths, pathsKnown, type CompareRun, type PathRow } from "./compareRows";
 
 export const COULD_NOT_LOAD = "Couldn't load this run";
+export const NO_PATHS = "No edited or declared paths";
+export const NO_KNOWN_PATHS = "No edited or declared paths in the runs that report them";
 // The paths drawn before the first Show more.
 const FIRST_PATHS = 200;
 // The rows hold no control, so the last Show more hands the focus to their region.
@@ -52,6 +55,19 @@ function headLine(run: CompareRun): string {
   if (state) parts.push(whoName(whoOf(state.actor, run.detail?.own === true)));
   if (state?.branch) parts.push(state.branch);
   return parts.join(" · ");
+}
+
+/** Why a run's column holds no path it may have: its read failed, its server sends no intents,
+ *  or its edited paths aged out. */
+function pathsNote(run: CompareRun): string | null {
+  if (!run.detail) return COULD_NOT_LOAD;
+  if (run.detail.intents === undefined) return NOT_REPORTED;
+  return run.detail.intents_expired ? INTENTS_EXPIRED : null;
+}
+
+/** "Couldn't load this run", with the failure's reason when the read had one. */
+function loadFailure(run: CompareRun): string {
+  return run.error ? `${COULD_NOT_LOAD}: ${errorLine(run.error, { read: true })}` : COULD_NOT_LOAD;
 }
 
 /** A run's checks; NO_CHECKS for none, and NOT_REPORTED from a server that sends no
@@ -83,16 +99,19 @@ function FilesTable({ runs }: { runs: readonly CompareRun[] }) {
   const { shown, moreLabel, showMore } = useShowMore(rows, FIRST_PATHS, PATH_ROWS, null, () => region.current);
   const headers: TableColumnConfigProps[] = [
     { label: "Path" },
-    ...runs.map((r) => ({
-      label: r.detail?.intents_expired ? (
-        <span>
-          {r.letter}
-          <span className="block text-xs font-normal text-text-muted">{INTENTS_EXPIRED}</span>
-        </span>
-      ) : (
-        r.letter
-      ),
-    })),
+    ...runs.map((r) => {
+      const note = pathsNote(r);
+      return {
+        label: note ? (
+          <span>
+            {r.letter}
+            <span className="block text-xs font-normal text-text-muted">{note}</span>
+          </span>
+        ) : (
+          r.letter
+        ),
+      };
+    }),
     { label: "Only in" },
   ];
   return (
@@ -109,7 +128,7 @@ function FilesTable({ runs }: { runs: readonly CompareRun[] }) {
           aria-label="Files"
           size="sm"
           headers={headers}
-          noDataMessage="No edited or declared paths"
+          noDataMessage={runs.every(pathsKnown) ? NO_PATHS : NO_KNOWN_PATHS}
           rows={shown.map((r) => ({
             id: r.path,
             items: [
@@ -129,8 +148,8 @@ function FilesTable({ runs }: { runs: readonly CompareRun[] }) {
   );
 }
 
+/** Mounted open; its owner unmounts it to close it. */
 export function Compare(p: {
-  open: boolean;
   onOpenChange: (v: boolean) => void;
   runs: { namespace: string; runId: string }[];
   taskNote?: string;
@@ -141,20 +160,17 @@ export function Compare(p: {
   const [reads, setReads] = useState<{ key: string; byRun: Record<string, Read> }>({ key: "", byRun: {} });
   useAbortableEffect(
     async (_signal, live) => {
-      if (!p.open || p.runs.length === 0) return;
+      if (p.runs.length === 0) return;
       const answers = await Promise.allSettled(p.runs.map((r) => getRun({ org, namespace: r.namespace }, r.runId)));
       if (!live()) return;
       const byRun: Record<string, Read> = {};
       answers.forEach((a, i) => {
         const found = a.status === "fulfilled" && a.value.run ? a.value : null;
-        byRun[keyOf(p.runs[i])] = {
-          detail: found,
-          error: a.status === "rejected" ? a.reason : found ? null : COULD_NOT_LOAD,
-        };
+        byRun[keyOf(p.runs[i])] = { detail: found, error: a.status === "rejected" ? a.reason : null };
       });
       setReads({ key: readKey, byRun });
     },
-    [p.open, org, readKey],
+    [org, readKey],
   );
   const loaded = reads.key === readKey;
   const runs: CompareRun[] = p.runs.slice(0, COMPARE_LETTERS.length).map((r, i) => {
@@ -170,7 +186,7 @@ export function Compare(p: {
   });
   return (
     <Modal
-      open={p.open}
+      open
       onOpenChange={p.onOpenChange}
       title="Compare runs"
       className="max-w-[1100px] w-full"
@@ -181,7 +197,7 @@ export function Compare(p: {
         {runs.map((r) => (
           <li key={r.key} className="font-mono break-all">
             {headLine(r)}
-            {loaded && !r.detail && <span className="font-sans text-text-muted"> · {COULD_NOT_LOAD}</span>}
+            {loaded && !r.detail && <span className="font-sans text-text-muted"> · {loadFailure(r)}</span>}
           </li>
         ))}
       </ul>

@@ -92,7 +92,7 @@ export const RUNS_FIELDS = [
  * Runs — the ledger of agent executions.
  *
  * The page opens on the Active tab, the board of runs in progress in every namespace the
- * viewer reads (`runs/ActiveBoard.tsx`); `?tab=history` opens the History tab, the list
+ * viewer reads (`runs/ActiveBoard.tsx`); `?runs_tab=history` opens the History tab, the list
  * described below, as does a link to one agent's runs, to the runs that read an item or to
  * a request. The run detail dialog opens over either.
  *
@@ -1228,6 +1228,10 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
 
 type RunsTab = "active" | "history";
 const RUNS_TABS = ["active", "history"] as const;
+// Not `tab`: Settings, the Review queue, Repositories and a skill's page own that key, and a
+// navigation carries every key its destination owns, so a skill's History tab would open
+// this page's History.
+const TAB_KEY = "runs_tab";
 
 /** Whether the address names what only the list shows: one agent's runs, the runs that read
  *  an item, or a request. */
@@ -1235,10 +1239,10 @@ function historyLinked(): boolean {
   return Boolean(urlParam("agent") || urlParam("served_key") || urlParam("request"));
 }
 
-/** The tab the address opens (`?tab=`): the list for a link to what only it shows, else the
- *  board of active runs. */
+/** The tab the address opens (`?runs_tab=`): the list for a link to what only it shows, else
+ *  the board of active runs. */
 function linkedTab(): RunsTab {
-  return oneOf(RUNS_TABS, urlParam("tab")) ?? (historyLinked() ? "history" : "active");
+  return oneOf(RUNS_TABS, urlParam(TAB_KEY)) ?? (historyLinked() ? "history" : "active");
 }
 
 // The 8 px a list toolbar reaches past its column, given back as padding.
@@ -1312,12 +1316,12 @@ export function Runs() {
     setViewParam("run", runId);
     setViewParam("run_namespace", namespace === identity.namespace ? null : namespace);
   };
-  // A tab choice is no navigation: it writes `?tab=` in the entry. Active is the page's
+  // A tab choice is no navigation: it writes `?runs_tab=` in the entry. Active is the page's
   // default, written only where the address names what only the list shows.
   const selectTab = (v: string) => {
     const next: RunsTab = v === "history" ? "history" : "active";
     setTab(next);
-    setViewParam("tab", next === "history" ? "history" : historyLinked() ? "active" : null);
+    setViewParam(TAB_KEY, next === "history" ? "history" : historyLinked() ? "active" : null);
   };
   // A navigation to this page (a memory's "Runs that read this" chosen over it) opens what
   // its address names: its tab and its run, or none.
@@ -1328,16 +1332,6 @@ export function Runs() {
     setTab(linkedTab());
     setOpened((current) => linkedRun(identity.namespace, current));
   }
-  // Settings, the Review queue, Repositories and a skill's page own `tab` too, and a
-  // navigation carries it between pages: a value that names no tab here leaves the address.
-  useEffect(() => {
-    const drop = () => {
-      if (urlParam("tab") !== null && !oneOf(RUNS_TABS, urlParam("tab"))) setViewParam("tab", null);
-    };
-    drop();
-    window.addEventListener("popstate", drop);
-    return () => window.removeEventListener("popstate", drop);
-  }, [navSeq]);
   // Another namespace: the open run is the address's, which the switch emptied, so the run
   // of the namespace left is never asked of this one.
   const scope = `${identity.org}\n${identity.namespace}`;

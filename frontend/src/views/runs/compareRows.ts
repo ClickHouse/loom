@@ -14,6 +14,7 @@ export interface CompareRun {
   namespace: string;
   runId: string;
   detail: RunGetResponse | null;
+  /** Why the read failed; null when it answered. */
   error: unknown;
 }
 
@@ -23,8 +24,8 @@ export interface PathRow {
   path: string;
   /** One cell a run, in the runs' order. */
   cells: PathCell[];
-  /** The letter of the one run that has the path, when the paths of two or more runs are
-   *  known. */
+  /** The letter of the one run that has the path, when two or more runs are compared and the
+   *  paths of every one are known. */
   onlyIn: string | null;
 }
 
@@ -41,16 +42,19 @@ function pathsOf(detail: RunGetResponse | null): Map<string, PathCell> {
   return paths;
 }
 
+/** Whether a run's paths are known: its read answered, from a server that sends intents. */
+export const pathsKnown = (r: CompareRun): boolean => r.detail?.intents !== undefined;
+
 /** Every path of the runs, sorted by code unit, with each run's cell. A run whose paths are
- *  not known (its read failed, or its server sends no intents) has none, and no path is
- *  marked as only in another run for its sake. */
+ *  not known (its read failed, or its server sends no intents) has none, and then no path is
+ *  marked "only in" another run: that is a claim about every run compared. */
 export function comparePaths(runs: readonly CompareRun[]): PathRow[] {
   const each = runs.map((r) => pathsOf(r.detail));
-  const known = runs.filter((r) => r.detail?.intents !== undefined).length;
+  const marks = runs.length >= 2 && runs.every(pathsKnown);
   const all = [...new Set(each.flatMap((m) => [...m.keys()]))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return all.map((path) => {
     const cells = each.map((m) => m.get(path) ?? "");
     const holders = runs.filter((_, i) => cells[i] !== "");
-    return { path, cells, onlyIn: known >= 2 && holders.length === 1 ? holders[0].letter : null };
+    return { path, cells, onlyIn: marks && holders.length === 1 ? holders[0].letter : null };
   });
 }

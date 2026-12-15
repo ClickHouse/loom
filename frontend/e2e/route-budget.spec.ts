@@ -44,7 +44,7 @@ const ROUTES: Array<[string, string]> = [
   ["Namespaces in your org", "/spaces"],
   ["Profile", "/profile"],
   ["Runs", "/runs"],
-  ["Runs history", "/runs?tab=history"],
+  ["Runs history", "/runs?runs_tab=history"],
   ["Tasks", "/tasks"],
   ["Review queue", "/admin/review_queue"],
   ["Health", "/admin/health"],
@@ -74,7 +74,7 @@ for (const [name, path] of ROUTES) {
       }
     });
     // The Runs route renders rows, projected by the request's fields — a field the page reads but did not ask for fails here.
-    const api = await installApi(page, path === "/runs?tab=history" ? { runRows: 12 } : {});
+    const api = await installApi(page, path === "/runs?runs_tab=history" ? { runRows: 12 } : {});
     // A route that crashes still paints its heading (the error boundary's), so the budget listens for the crash itself.
     const crashes: string[] = [];
     page.on("pageerror", (e) => crashes.push(String(e.message).slice(0, 160)));

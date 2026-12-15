@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunGetResponse, RunIntent, RunRow } from "../../api";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { cleanup, render, screen, within } from "../../test/rtl";
 import { NO_CHECKS, NO_CODE, NOT_REPORTED } from "../../lib/runWords";
-import { COULD_NOT_LOAD, Compare } from "./Compare";
+import { COULD_NOT_LOAD, Compare, NO_KNOWN_PATHS } from "./Compare";
 
 // Compare reads each run with run.get in its own namespace and draws them side by side: the
 // paths each edited or declared, its checks, its commits and pull requests, how it ended.
@@ -79,7 +79,7 @@ describe("Compare", () => {
           })
         : detail(runId, { intents: [intent("src/billing.py", "declared")] }),
     );
-    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    render(<Compare onOpenChange={() => {}} runs={RUNS} />);
     const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
     expect(vi.mocked(getRun).mock.calls.map(([id, runId]) => [id.org, id.namespace, runId])).toEqual([
       ["dev", "team", "cc-1"],
@@ -102,7 +102,7 @@ describe("Compare", () => {
       const { checks: _checks, code: _code, ...behind } = detail(runId);
       return runId === "cc-1" ? behind : detail(runId);
     });
-    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    render(<Compare onOpenChange={() => {}} runs={RUNS} />);
     const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
     await within(dialog).findByRole("table", { name: "Files" });
     expect(within(dialog).getAllByText(NOT_REPORTED)).toHaveLength(2);
@@ -110,26 +110,40 @@ describe("Compare", () => {
     expect(within(dialog).getByText(NO_CODE)).toBeInTheDocument();
   });
 
-  // Fails when one refused run blanks the comparison of the others.
-  it("says which run could not load, and draws the others", async () => {
+  // Fails when one refused run blanks the comparison of the others, or its column reads as a
+  // run that touched no file.
+  it("says which run could not load and why, and draws the others", async () => {
     vi.mocked(getRun).mockImplementation(async (_id, runId) => {
-      if (runId === "cx-2") throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "" });
+      if (runId === "cx-2") throw new ApiError({ status: 503, code: "", message: "the store is restarting" });
       return detail(runId, { intents: [intent("src/billing.py")] });
     });
-    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    render(<Compare onOpenChange={() => {}} runs={RUNS} />);
     const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
-    await waitFor(() =>
-      expect(within(dialog).getAllByText(COULD_NOT_LOAD, { exact: false }).length).toBeGreaterThan(0),
-    );
-    // B's files are not known: A's path is not "only in A".
+    expect(await within(dialog).findByText(/Couldn't load this run: .*the store is restarting/)).toBeInTheDocument();
+    // B's files are not known: its column says so, and A's path is not "only in A".
     const table = within(dialog).getByRole("table", { name: "Files" });
-    expect(fileRows(table, ["Path", "A", "B", "Only in"])).toEqual([["src/billing.py", "edited", "", ""]]);
+    expect(within(table).getAllByRole("columnheader")[2]).toHaveTextContent(`B${COULD_NOT_LOAD}`);
+    expect(fileRows(table, ["Path", "A", `B${COULD_NOT_LOAD}`, "Only in"])).toEqual([
+      ["src/billing.py", "edited", "", ""],
+    ]);
+  });
+
+  // Fails when a run whose server sends no intents reads as a run that touched no file.
+  it("names a column whose paths the server does not report, and claims no empty table", async () => {
+    vi.mocked(getRun).mockImplementation(async (_id, runId) => {
+      const { intents: _intents, ...behind } = detail(runId);
+      return runId === "cx-2" ? behind : detail(runId);
+    });
+    render(<Compare onOpenChange={() => {}} runs={RUNS} />);
+    const table = await screen.findByRole("table", { name: "Files" });
+    expect(within(table).getAllByRole("columnheader")[2]).toHaveTextContent(`B${NOT_REPORTED}`);
+    expect(within(table).getByText(NO_KNOWN_PATHS)).toBeInTheDocument();
   });
 
   it("names the task's runs it left out, and closes", async () => {
     vi.mocked(getRun).mockImplementation(async (_id, runId) => detail(runId));
     const onOpenChange = vi.fn();
-    render(<Compare open onOpenChange={onOpenChange} runs={RUNS} taskNote="Showing 4 of 6 runs of this task" />);
+    render(<Compare onOpenChange={onOpenChange} runs={RUNS} taskNote="Showing 4 of 6 runs of this task" />);
     const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
     expect(within(dialog).getByText("Showing 4 of 6 runs of this task")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -142,7 +156,7 @@ describe("Compare", () => {
     vi.mocked(getRun).mockImplementation(async (_id, runId) =>
       detail(runId, { intents: runId === "cc-1" ? many : [] }),
     );
-    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    render(<Compare onOpenChange={() => {}} runs={RUNS} />);
     const table = await screen.findByRole("table", { name: "Files" });
     expect(within(table).getAllByRole("row")).toHaveLength(201);
     await userEvent.click(screen.getByRole("button", { name: /Show/ }));
@@ -151,7 +165,7 @@ describe("Compare", () => {
 
   it("has no axe violations", async () => {
     vi.mocked(getRun).mockImplementation(async (_id, runId) => detail(runId, { intents: [intent("src/a.py")] }));
-    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    render(<Compare onOpenChange={() => {}} runs={RUNS} />);
     const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
     await within(dialog).findByRole("table", { name: "Files" });
     expect(await axeViolations(dialog)).toEqual([]);

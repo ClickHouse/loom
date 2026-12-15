@@ -602,7 +602,7 @@ refusing the call. The cases every implementation of the rule is tested against 
 The Runs page opens on its **Active** tab, a board of the runs in the namespaces you read
 ([which namespaces](#which-namespaces-a-persons-view-reads)), read with one `run.active`
 call: `my_repos`, `with_intents`, the runs closed in the last hour, at most 200. The
-**History** tab (`/runs?tab=history`) lists the selected namespace's runs; an address that
+**History** tab (`/runs?runs_tab=history`) lists the selected namespace's runs; an address that
 names an agent, a served item or a request opens it.
 
 - **Groups.** Your runs come first, under one heading a repository. Other people's runs

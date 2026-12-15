@@ -16,6 +16,7 @@ import { OverlapBadge } from "./OverlapBadge";
 
 export const COMPARE_HIDDEN = "Details hidden: Compare needs a run you can read";
 export const COMPARE_TASK = "Compare runs of this task";
+export const READING_TASK = "Reading the runs of this task";
 const BACK = "Runs";
 
 /** The key a run is selected and focused by: its namespace and id. */
@@ -44,6 +45,8 @@ export interface BoardRowProps {
   onToggle: (key: string) => void;
   onOpen: (run: ActiveRun) => void;
   onCompareTask: (taskId: string) => void;
+  /** The runs of this row's task are being read for Compare. */
+  taskReading: boolean;
 }
 
 export const BoardRow = memo(function BoardRow({
@@ -54,6 +57,7 @@ export const BoardRow = memo(function BoardRow({
   onToggle,
   onOpen,
   onCompareTask,
+  taskReading,
 }: BoardRowProps) {
   const hiddenId = useId();
   const key = boardKey(run);
@@ -200,9 +204,10 @@ export const BoardRow = memo(function BoardRow({
             type="button"
             size="sm"
             className="list-row-control"
+            aria-disabled={taskReading || undefined}
             onClick={() => onCompareTask(run.task_id ?? "")}
           >
-            {COMPARE_TASK}
+            {taskReading ? READING_TASK : COMPARE_TASK}
           </Link>
         )}
         {own && run.visible_to && <VisibleToLine visibleTo={run.visible_to} />}

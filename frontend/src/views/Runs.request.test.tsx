@@ -86,7 +86,7 @@ const served = (items: RunRelianceItem[], over: Partial<RunRelianceResponse> = {
 });
 
 const SCOPE = { org: "dev", namespace: "ns" };
-const HOME = "/runs?namespace=ns&tab=history";
+const HOME = "/runs?namespace=ns&runs_tab=history";
 const ID = "req-0123456789";
 const address = () => window.location.pathname + window.location.search;
 const NOTHING = "This request served nothing that was recorded.";
@@ -260,7 +260,7 @@ describe("Runs shows what the request its address names served", () => {
     await heading();
     act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Served by request req-0123…" })).toBeNull());
-    expect(address()).toBe("/runs?namespace=other&tab=history");
+    expect(address()).toBe("/runs?namespace=other&runs_tab=history");
     expect(vi.mocked(getRequestServed).mock.calls.every(([id]) => id.namespace === "ns")).toBe(true);
   });
 });

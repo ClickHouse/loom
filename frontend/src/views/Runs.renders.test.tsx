@@ -55,7 +55,7 @@ describe("Runs row renders", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     renders.count = 0;
-    window.history.replaceState(null, "", "/runs?tab=history");
+    window.history.replaceState(null, "", "/runs?runs_tab=history");
     listRunsPage.mockResolvedValue({ runs: [run(1), run(2), run(3)], total: 3, paged: true });
     useStore.setState({ authed: true, identity: { org: "dev", namespace: "ns", agent: "loom-ui" }, view: "runs" });
   });

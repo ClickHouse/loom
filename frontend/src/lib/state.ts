@@ -202,8 +202,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?run_namespace=`), starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, keeps the runs that were served one memory, document or skill
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
-  // served (`?request=`). `?tab=history` opens the list rather than the board of active runs.
-  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "tab"],
+  // served (`?request=`). `?runs_tab=history` opens the list rather than the board of active
+  // runs: other pages own `tab`, and a navigation keeps the keys its destination owns.
+  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "runs_tab"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],

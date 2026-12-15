@@ -120,7 +120,7 @@ describe("Runs page", () => {
     getRun.mockResolvedValue(detail());
     getRunReliance.mockResolvedValue({ found: true, items: [], truncated: false });
     // The open run is in the address: a run the test before left open would open here.
-    window.history.replaceState(null, "", "/runs?tab=history");
+    window.history.replaceState(null, "", "/runs?runs_tab=history");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
@@ -352,7 +352,7 @@ describe("Runs page", () => {
     expect(within(dialog).queryByRole("heading", { name: "Summary" })).toBeNull();
     expect(within(dialog).queryByRole("heading", { name: "Questions" })).toBeNull();
     cleanup();
-    window.history.replaceState(null, "", "/runs?tab=history");
+    window.history.replaceState(null, "", "/runs?runs_tab=history");
 
     getRun.mockResolvedValue(detail({ run: full }));
     render(<Runs />);
