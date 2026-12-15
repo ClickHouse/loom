@@ -5,10 +5,12 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
@@ -21,7 +23,7 @@ from server.code.store.index.rows import (
     VERSION_INVARIANT_COLS,
     _mirror_row,
 )
-from server.core.ch import own_write_reads
+from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_errors import (
     clickhouse_answers,
     error_code,
@@ -76,12 +78,34 @@ def _is_fenced(row: dict[str, Any]) -> bool:
     return row.get("tombstoned_at") is None
 
 
+# The check every write below makes first while a pass holds an entry's lease
+# (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
+write_fence: ContextVar[Callable[[], None] | None] = ContextVar("code_write_fence", default=None)
+
+
+@contextlib.contextmanager
+def _fenced() -> Iterator[None]:
+    """The block's write checked by the fence: once here, before the reads the client
+    makes for it, then before each attempt the client sends, a retry's included."""
+    check = write_fence.get()
+    if check is None:
+        yield
+        return
+    check()
+    with checked_attempts(check):
+        yield
+
+
 class CodeRepoBase:
     """The injected ClickHouse client plus the operations every domain uses:
     `insert_rows`, the `code_index_state` rows, and row mirroring."""
 
     def __init__(self, ch: _CHClient | None = None) -> None:
         self._ch = ch or _default_client()
+
+    async def _fenced_insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        with _fenced():
+            await self._ch.insert(table, rows)
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if not rows:
@@ -104,19 +128,19 @@ class CodeRepoBase:
                 label = str(r.get("embedding_model") or "")
                 by_table.setdefault(code_vector_table(label), []).append(r)
             for target, part in by_table.items():
-                await self._ch.insert(target, part)
+                await self._fenced_insert(target, part)
             # A served-label row is mirrored, cut to its prefix, into every
             # configured twin table — tombstones and
             # placeholders too, so the twin follows the served rows' lifecycle.
             from server.code.domain.index.prefix_twin import twin_rows
 
             for target, part in twin_rows(rows).items():
-                await self._ch.insert(target, part)
+                await self._fenced_insert(target, part)
             return
         if table == "code_files" and any(_is_fenced(r) for r in rows):
             await self._insert_fenced_file_rows(rows)
             return
-        await self._ch.insert(f"loom.{table}", rows)
+        await self._fenced_insert(f"loom.{table}", rows)
 
     async def _insert_fenced_file_rows(self, rows: list[dict[str, Any]]) -> None:
         """`rows` hold a live file row (`_is_fenced`): each such row is stamped, and the
@@ -146,7 +170,7 @@ class CodeRepoBase:
                 # no deadline of its own: the fence bounds the send
                 with rmt_carry.claim_writes(math.inf) as unanswered:
                     try:
-                        await self._ch.insert("loom.code_files", rows)
+                        await self._fenced_insert("loom.code_files", rows)
                     except BaseException:
                         # an insert that returned holds every row; a late copy of an
                         # attempt it dropped and retried carries the same rows and stamp
@@ -362,7 +386,7 @@ class CodeRepoBase:
             )
         else:
             version = past + 1
-        await self._ch.insert(
+        await self._fenced_insert(
             "loom.code_index_state",
             [
                 {
@@ -399,7 +423,7 @@ class CodeRepoBase:
                 )
             assert row is not None  # an aggregate with no GROUP BY answers one row
             version, now = int(row["v"]), _now()
-            await self._ch.insert(
+            await self._fenced_insert(
                 "loom.code_index_state",
                 [
                     {
@@ -474,7 +498,7 @@ class CodeRepoBase:
                 assert got is not None  # an aggregate with no GROUP BY answers one row
                 version = max(version, int(got["v"]))
         now = _now()
-        await self._ch.insert(
+        await self._fenced_insert(
             "loom.code_index_state",
             [
                 {
@@ -507,12 +531,13 @@ class CodeRepoBase:
         """Every version of those state rows: a cursor that named an address leaves no
         older version behind."""
         for part in chunks(sorted(keys)):
-            await self._ch.execute(
-                "DELETE FROM loom.code_index_state WHERE org = {org:String}"
-                " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"
-                " SETTINGS lightweight_deletes_sync = 2",
-                params={"org": org, "ns": ns, "keys": part},
-            )
+            with _fenced():
+                await self._ch.execute(
+                    "DELETE FROM loom.code_index_state WHERE org = {org:String}"
+                    " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"
+                    " SETTINGS lightweight_deletes_sync = 2",
+                    params={"org": org, "ns": ns, "keys": part},
+                )
 
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""
@@ -524,7 +549,7 @@ class CodeRepoBase:
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
-        await self._ch.insert(
+        await self._fenced_insert(
             "loom.code_index_state",
             [
                 {

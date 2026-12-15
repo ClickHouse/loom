@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from server.auth.context import current_caller
+from server.code.app.index.entry_lock import entry_fenced
 from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -291,8 +292,11 @@ async def ingest_round_robin(
         pass_context.set_namespace(stream.cfg.namespace)
         set_worker_identity("code_ingest", org=stream.cfg.org, namespace=stream.cfg.namespace)
         # The caller's model calls when code.refresh runs the pass (its token's subject).
-        with customer.for_org(
-            stream.cfg.org, namespace=stream.cfg.namespace, subject=current_caller()[0]
+        with (
+            entry_fenced(stream.cfg.org, stream.cfg.namespace),
+            customer.for_org(
+                stream.cfg.org, namespace=stream.cfg.namespace, subject=current_caller()[0]
+            ),
         ):
             landed = await stream.step(clock=clock)
         if landed is None:

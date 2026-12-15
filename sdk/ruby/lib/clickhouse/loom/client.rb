@@ -72,7 +72,9 @@ module ClickHouse
       # What an attempt returns for an answer a client with a store could not read. The
       # answer is refused by the caller of the attempt, after the attempt's rescue ended.
       UNCHECKED = Object.new.freeze
-      private_constant :UNCHECKED
+      # The three bytes of a UTF-8 byte order mark, compared as bytes whatever a body is tagged.
+      BYTE_ORDER_MARK = "\xEF\xBB\xBF".b.freeze
+      private_constant :UNCHECKED, :BYTE_ORDER_MARK
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -330,9 +332,10 @@ module ClickHouse
         @protection.mark! if marked
       end
 
-      # Whether the answer's body carries the mark. Raises for a body that is not one
-      # JSON object, a mark that is not a Boolean and an answer past the walk's limits.
-      # An empty body is nothing to check only where the status has none.
+      # Whether the answer's body carries the mark. Raises for a body that is not UTF-8,
+      # that starts with a byte order mark or that is not one JSON object, a mark that is
+      # not a Boolean and an answer past the walk's limits. An empty body is nothing to
+      # check only where the status has none.
       def carries_mark?(response)
         text = response.body.to_s
         if text.empty?
@@ -340,7 +343,11 @@ module ClickHouse
 
           raise SessionProtectionUnavailable.new, cause: nil
         end
-        parsed = JSON.parse(text)
+        # The client makes both checks itself, so no parser's reading of such a body decides.
+        raise SessionProtectionUnavailable.new, cause: nil unless text.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+        raise SessionProtectionUnavailable.new, cause: nil if text.b.start_with?(BYTE_ORDER_MARK)
+
+        parsed = SessionProtection.decode_answer(text)
         raise SessionProtectionUnavailable.new, cause: nil unless parsed.is_a?(Hash)
 
         SessionProtection.marked?(parsed)
@@ -533,8 +540,9 @@ module ClickHouse
         end
       end
 
+      # A 2xx answer is decoded as the check of a client with a store decodes it.
       def parse_object(text)
-        parsed = JSON.parse(text.to_s)
+        parsed = SessionProtection.decode_answer(text.to_s)
         parsed.is_a?(Hash) ? parsed : nil
       rescue JSON::ParserError
         nil

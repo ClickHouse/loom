@@ -183,6 +183,9 @@ FIXED_FIELDS = (
     "block_types",
     "known_as_of",
     "live_sources",
+    # The fixture promotes no definition, so `glossary` would add nothing to measure.
+    "glossary",
+    "glossary_namespaces",
     "order",
     "cursor",
     "include_hidden",

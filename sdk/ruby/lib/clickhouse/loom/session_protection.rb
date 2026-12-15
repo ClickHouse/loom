@@ -46,13 +46,36 @@ module ClickHouse
       NODE_LIMIT = 10_000
       TEXT_BYTE_LIMIT = 4 * 1024 * 1024
 
+      # The arrays and objects one answer or text block object may hold inside one another.
+      DEPTH_LIMIT = 512
+
       # A character of a text block that is not padding. Padding is what a text block may
       # carry around the object it holds: Unicode white space, U+001C to U+001F, U+FEFF and
       # NUL, written out as the 31 characters every client's walk drops.
       UNPADDED = /[^\u0000\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/
       private_constant :UNPADDED
 
+      # One backslash of a JSON text and what it takes with it, tried in this order: a
+      # high surrogate escape followed at once by a low one, which is a pair; any other
+      # escape of a value from D800 to DFFF, which is half of a pair; any other
+      # character, so an escaped backslash does not start an escape.
+      LONE_SURROGATE = /\\(?:(u[dD][89abAB]\h\h\\u[dD][c-fC-F]\h\h)|(u[dD][89a-fA-F]\h\h)|.)/m
+      # The escape for U+FFFD, as long as the escape it replaces.
+      REPLACEMENT = "\\ufffd"
+      private_constant :LONE_SURROGATE, :REPLACEMENT
+
       module_function
+
+      # One answer or text block object as JSON: no more than DEPTH_LIMIT arrays and
+      # objects inside one another, and an escape for half of a surrogate pair read as
+      # U+FFFD. The escape is rewritten before the parse, so the parser's own reading of
+      # one decides nothing. Raises JSON::ParserError for a text that is not JSON.
+      def decode_answer(text)
+        if text.include?("\\ud") || text.include?("\\uD")
+          text = text.gsub(LONE_SURROGATE) { Regexp.last_match(2) ? REPLACEMENT : Regexp.last_match(0) }
+        end
+        JSON.parse(text, max_nesting: DEPTH_LIMIT)
+      end
 
       # Whether a decoded answer carries "mirrored": true: at the top level, under
       # result, structuredContent or error.data, in a row of items, or in the JSON object
@@ -100,7 +123,7 @@ module ClickHouse
 
             # The object a block holds runs from its first to its last character that is not padding.
             first = text.index(UNPADDED)
-            stack << JSON.parse(text[first..text.rindex(UNPADDED)]) if first && text[first] == "{"
+            stack << decode_answer(text[first..text.rindex(UNPADDED)]) if first && text[first] == "{"
           end
         end
         false

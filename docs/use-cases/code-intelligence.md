@@ -2,7 +2,7 @@
 title: "ClickHouse Loom: a code index and call graphs for coding agents"
 description: ClickHouse Loom indexes the repositories a team's coding agents share. Ask for a definition, its callers, or the lessons flagged when that code changes.
 seo:
-  title: "ClickHouse Loom: code index and call graphs"
+  title: "ClickHouse Loom: code search MCP server and code index for coding agents"
 ---
 
 # ClickHouse Loom: a code index and call graphs for coding agents

@@ -486,6 +486,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         first_pass_due="first_pass_due",
     ),
+    # Always on: the one-time identity pass keys every stored name, repairs the graph
+    # rows of reversed joins and sweeps the alias map, a namespace at a time; after its
+    # walk, a pass a minute catches up the orgs it stepped past.
+    _Worker(
+        "entity_redecide",
+        "server.memory.workers.entity_redecide",
+        None,
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -619,6 +629,8 @@ _WORKERS: tuple[_Worker, ...] = (
     # the four-interval default: a window over a large tree (and a fresh pod's
     # first configure or install) takes far longer than the interval, and an
     # entry's harness timeout must fire before the pass is cancelled mid-apply.
+    # A pass that ends before an entry whose last run would not fit its time left
+    # resumes there after the behind interval (`compiler_tier.run_tier`).
     _Worker(
         "code_scip_delta",
         "server.code.workers.scip_delta",
@@ -626,6 +638,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_delta_interval_seconds",
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # The checkout move's whole sequence: the fetch, the forced checkout and the
         # two submodule sync-update pairs, each run once more after a timeout. The
         # count is that list's (`compiler_tier.checkout_move_attempts`, via the
@@ -639,6 +652,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_ts_delta_interval_seconds",
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -649,6 +663,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_py_delta_interval_seconds",
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -659,6 +674,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_go_delta_interval_seconds",
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -673,6 +689,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # the checkout move (fetch, checkout, submodules) may take 4 h with its
         # retries, then the apply and the repack
         max_pass_headroom=6 * 3600.0,
+        behind_interval="code_tier_behind_interval_seconds",
     ),
     _Worker(
         "code_crossref",
@@ -1166,6 +1183,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.conflict_resolver._resolve_one",
     ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
+    "entity_redecide": _picks(
+        "server.memory.store.entity_identity.next_namespace",
+        "server.memory.app.entity_redecide._Pass",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",

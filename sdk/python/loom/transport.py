@@ -51,10 +51,10 @@ from loom.session_protection import (
     SessionProtectionUnavailable,
     automatic_for,
     automatic_roots,
+    decode_answer,
     has_protection,
     observation_scope,
     observe_response,
-    refuse_constant,
     refuse_response,
     require_automatic_allowed,
     response_roots,
@@ -431,10 +431,12 @@ class Transport:
                 decoded = (
                     {}
                     if not response.content and response.status_code in {204, 304}
-                    else response.json(parse_constant=refuse_constant)
+                    else decode_answer(response.content)
                 )
             except (ValueError, RecursionError):
-                refuse_response(self.session_protection)
+                # The parser's error holds the body, so the refusal is raised after this
+                # clause and carries no cause.
+                decoded = None
             if not isinstance(decoded, dict):
                 refuse_response(self.session_protection)
             observe_response(decoded, self.session_protection)

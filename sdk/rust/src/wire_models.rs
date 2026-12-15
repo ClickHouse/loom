@@ -5268,6 +5268,8 @@ pub struct KnowledgeSearchHit {
     pub locator: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_search_hit_keys_matched")]
     pub keys_matched: Vec<String>,
+    #[serde(default = "default_knowledge_search_hit_glossary_name")]
+    pub glossary_name: String,
     #[serde(default = "default_knowledge_search_hit_noise")]
     pub noise: bool,
     #[serde(default = "default_knowledge_search_hit_synced_from")]
@@ -5409,6 +5411,41 @@ pub struct KnowledgeLiveResults {
     pub reason: KnowledgeLiveResultsReason,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GlossaryResultStatus {
+    #[serde(rename = "expanded")]
+    Expanded,
+    #[serde(rename = "no_match")]
+    NoMatch,
+    #[serde(rename = "ambiguous")]
+    Ambiguous,
+    #[serde(rename = "capped")]
+    Capped,
+    #[serde(rename = "timed_out")]
+    TimedOut,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GlossaryDefinition {
+    pub namespace: String,
+    pub memory_key: String,
+    pub version: Integer,
+    pub promotion_event: String,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GlossaryResult {
+    pub status: GlossaryResultStatus,
+    #[serde(default = "default_glossary_result_definitions")]
+    pub definitions: Vec<GlossaryDefinition>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchOutput {
@@ -5436,6 +5473,8 @@ pub struct KnowledgeSearchOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_knowledge_search_output_code_note")]
     pub code_note: String,
+    #[serde(default = "default_knowledge_search_output_glossary")]
+    pub glossary: Option<GlossaryResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5657,6 +5696,18 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub glossary: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub glossary_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub live_sources: Option<Vec<KnowledgeSearchInputLiveSourceRef>>,
     #[serde(
         default,
@@ -5695,6 +5746,8 @@ impl KnowledgeSearchInput {
             rerank: None,
             brute_force: None,
             known_as_of: None,
+            glossary: None,
+            glossary_namespaces: None,
             live_sources: None,
             include_hidden: None,
         }
@@ -5828,6 +5881,17 @@ impl KnowledgeSearchInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn glossary(mut self, glossary: bool) -> Self {
+        self.glossary = Some(glossary);
+        self
+    }
+    pub fn glossary_namespaces(
+        mut self,
+        glossary_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.glossary_namespaces = Some(glossary_namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub fn live_sources(mut self, live_sources: Vec<KnowledgeSearchInputLiveSourceRef>) -> Self {
@@ -57109,6 +57173,35 @@ pub struct UserCorrectionRate {
     pub weeks: Vec<UserCorrectionWeek>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryHealthIdentityPassState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "swept")]
+    Swept,
+    #[serde(rename = "not_needed")]
+    NotNeeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryHealthIdentity {
+    pub pass_state: MemoryHealthIdentityPassState,
+    #[serde(default = "default_memory_health_identity_healed")]
+    pub healed: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_variant_groups")]
+    pub variant_groups: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_repaired_rows")]
+    pub repaired_rows: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_not_rederived")]
+    pub not_rederived: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_residue_rows")]
+    pub residue_rows: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_swept_at")]
+    pub swept_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryHealthOutput {
@@ -57135,6 +57228,8 @@ pub struct MemoryHealthOutput {
     pub store_writes: Option<MemoryHealthStoreWrites>,
     #[serde(default = "default_memory_health_output_user_corrections")]
     pub user_corrections: Option<UserCorrectionRate>,
+    #[serde(default = "default_memory_health_output_identity")]
+    pub identity: Option<MemoryHealthIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92683,6 +92778,9 @@ fn default_knowledge_search_hit_locator() -> Option<std::collections::HashMap<St
 fn default_knowledge_search_hit_keys_matched() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_search_hit_glossary_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -92817,6 +92915,12 @@ fn default_knowledge_search_output_coverage() -> Option<Coverage> {
 }
 fn default_knowledge_search_output_code_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_glossary_result_definitions() -> Vec<GlossaryDefinition> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_output_glossary() -> Option<GlossaryResult> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")
@@ -101496,6 +101600,27 @@ fn default_user_correction_rate_weeks() -> Vec<UserCorrectionWeek> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_health_output_user_corrections() -> Option<UserCorrectionRate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_healed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_variant_groups() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_repaired_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_not_rederived() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_residue_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_swept_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_output_identity() -> Option<MemoryHealthIdentity> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_history_row_version_text() -> String {

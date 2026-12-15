@@ -338,6 +338,7 @@ async def _dry_run(
     no part and anchors at the tip, as a write whose effects were deferred."""
     from server.knowledge.app import anchoring  # anchoring reads these modules' callers
 
+    # not served: the planned row decides the marks and anchors, which answer by id
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
@@ -612,10 +613,15 @@ def stored_note(source_uri: str, d: DraftStored) -> str:
 
 
 def review_link(namespace: str, source_uri: str, draft_id: str) -> str:
-    """Where a person reviews the draft: the Library path on the public base URL (a bare
-    path when none is set)."""
+    """Where a person reviews the draft: the Library path on the host the write came in
+    on, an org host or else the public base URL (a bare path when none is set), where
+    the person's dashboard session is."""
+    from server.auth import org_host
+
     path = drafts.review_path(namespace, source_uri, draft_id, collection=is_collection(namespace))
-    return f"{settings.public_base_url.strip().rstrip('/')}{path}"
+    org = org_host.current()
+    base = org_host.origin(org) if org else settings.public_base_url.strip().rstrip("/")
+    return f"{base}{path}"
 
 
 def _ordered(rows: Sequence[DraftRow], lives: Mapping[tuple[str, str], Live]) -> list[DraftRow]:
@@ -1113,6 +1119,7 @@ async def _claimed_reads(
     org, ns, uri = input.org, input.namespace, input.source_uri
     with sequential_reads():
         draft = await store.get(org, ns, uri, input.draft_id)
+        # not served: the prior row gives the live revision and whether the draft landed
         prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         rows = await store.of_document(org, ns, uri, since=naive_utc_now_ms() - _KEEP)
     if draft is None:  # erased since the read before the claim
@@ -1198,6 +1205,7 @@ async def _publish(
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
     it, after the audit row."""
+    # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
     )

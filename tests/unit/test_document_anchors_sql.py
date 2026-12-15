@@ -440,15 +440,17 @@ async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
 async def test_a_users_erasure_blanks_their_names_in_the_rules_row_and_keeps_the_rest(
     ch: KeptCH,
 ) -> None:
-    """ada set one protected prefix, switched automatic anchors and wrote the row; bo set
-    the other prefix and changed the row last. Erasing ada blanks her names, the setter
-    of her prefix among them, and keeps both prefixes protected, bo's names and every
-    `set_at`."""
+    """ada set one protected prefix, switched automatic anchors and Agent drafts and wrote
+    the row; bo set the other prefix and changed the row last. Erasing ada blanks her
+    names, the setter of her prefix among them, and keeps both prefixes protected, bo's
+    names and every `set_at`."""
     await ch.execute(
         "INSERT INTO loom.document_rules (org, namespace, agent, user_id, session_id,"
         " document_repo, document_auto_anchors, auto_anchors_set_by, auto_anchors_set_at,"
-        " auto_anchors_channel, updated_by, updated_at, version, protected_prefixes) VALUES"
+        " auto_anchors_channel, document_review, review_set_by, review_set_at, review_channel,"
+        " updated_by, updated_at, version, protected_prefixes) VALUES"
         " ('acme', 'docs', 'writer', 'ada', 's1', 'r1', 0, 'human:ada',"
+        " '2026-01-05 12:00:00.123', 'http', 'agent_drafts', 'human:ada',"
         " '2026-01-05 12:00:00.123', 'http', 'human:bo', '2026-01-06 08:00:00.000', 7,"
         " [('policies/', 'human:ada', '2026-01-05 12:00:00.123'),"
         " ('drafts/', 'human:bo', '2026-01-06 08:00:00.000')])"
@@ -472,6 +474,10 @@ async def test_a_users_erasure_blanks_their_names_in_the_rules_row_and_keeps_the
             "auto_anchors_set_by": "",
             "auto_anchors_set_at": datetime(2026, 1, 5, 12, 0, 0, 123000),
             "auto_anchors_channel": "",
+            "document_review": "agent_drafts",
+            "review_set_by": "",
+            "review_set_at": datetime(2026, 1, 5, 12, 0, 0, 123000),
+            "review_channel": "",
             "updated_by": "human:bo",
             "updated_at": datetime(2026, 1, 6, 8, 0),
             "prefixes": [
