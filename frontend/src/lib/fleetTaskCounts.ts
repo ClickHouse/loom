@@ -12,6 +12,8 @@ import { useStore } from "./state";
 const SESSION_TTL_MS = 120_000;
 const POLL_MS = 60_000;
 const NO_FLEET: Fleet = { namespaces: [], total: 0 };
+// The same empty list on every render until an answer lands, so a memo keyed on it holds.
+const NONE: readonly never[] = [];
 
 export interface FleetTaskCounts {
   /** The fleet is known and has a namespace: only then is anything read. */
@@ -89,8 +91,8 @@ export function useFleetTaskCounts(opts: { selectedAlone?: boolean } = {}): Flee
   return {
     ready,
     fleet,
-    selected: answer?.selected ?? [],
-    questions: answer?.questions ?? [],
+    selected: answer?.selected ?? NONE,
+    questions: answer?.questions ?? NONE,
     settled: answer !== null,
   };
 }

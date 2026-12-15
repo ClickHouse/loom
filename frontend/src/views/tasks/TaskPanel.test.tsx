@@ -141,6 +141,7 @@ function mount(status: TaskStatus, extra: Partial<TaskRow> = {}, props: Partial<
       onAction={onAction}
       onOpenTask={noop}
       writeReason={null}
+      answerReason={null}
       {...props}
     />,
   );
@@ -214,6 +215,7 @@ describe("TaskPanel", () => {
         onAction={vi.fn()}
         onOpenTask={noop}
         writeReason={null}
+        answerReason={null}
       />,
     );
     const panel = await screen.findByRole("complementary", { name: "Task detail" });
@@ -432,6 +434,7 @@ describe("TaskPanel", () => {
         now={NOW}
         reloadKey={0}
         writeReason={null}
+        answerReason={null}
         onClose={noop}
         onAction={noop}
         onOpenTask={noop}
@@ -459,6 +462,7 @@ describe("TaskPanel", () => {
         now={NOW}
         reloadKey={0}
         writeReason={null}
+        answerReason={null}
         onClose={noop}
         onAction={noop}
         onOpenTask={noop}
@@ -473,6 +477,7 @@ describe("TaskPanel", () => {
         now={NOW}
         reloadKey={1}
         writeReason={null}
+        answerReason={null}
         onClose={noop}
         onAction={noop}
         onOpenTask={noop}
@@ -726,6 +731,7 @@ describe("TaskPanel", () => {
                   now={NOW}
                   reloadKey={0}
                   writeReason={null}
+                  answerReason={null}
                   onClose={() => setOpen(false)}
                   onAction={noop}
                   onOpenTask={noop}

@@ -83,7 +83,7 @@ interface Props {
   /** Why the caller's role cannot move the task, or null: the moves stay in view with it. */
   writeReason: string | null;
   /** Why the caller's role cannot answer or dismiss a question, or null. */
-  answerReason?: string | null;
+  answerReason: string | null;
   /** The dashboard's subject: a question says "For you" when it names it. */
   subject?: string;
   /** The namespaces the viewer reads (`lib/fleet.ts`): a question's run and precedents are read there only. */
@@ -448,7 +448,7 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
     row,
     inboxes,
     writeReason,
-    answerReason = null,
+    answerReason,
     subject = "",
     fleet = [],
     now,

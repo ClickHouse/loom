@@ -282,6 +282,16 @@ describe("TaskInboxBell", () => {
     expect(screen.queryByText("Question q-1")).not.toBeInTheDocument();
   });
 
+  it("questions answered since the count leave a line that says none waits", async () => {
+    answerWith([questionRow("team", "questions-team", true, 2, "2026-09-18T01:00:00")], ["team"]);
+    seed(viewer, [row("viewer")]);
+    const user = userEvent.setup();
+    render(<TaskInboxBell />);
+    await user.click(await screen.findByRole("button", { name: /^2 questions for you/ }));
+    expect(await screen.findByText("No question waits for you now.")).toBeInTheDocument();
+    expect(screen.getByText("Questions for you · 2")).toBeInTheDocument();
+  });
+
   it("an unknown role, or a code namespace, sends nothing and renders no bell", async () => {
     seed(viewer, []);
     const { container } = render(<TaskInboxBell />);

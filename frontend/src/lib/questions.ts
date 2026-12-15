@@ -113,7 +113,7 @@ export function questionState(
 }
 
 /** Switches the dashboard to `namespace` as the namespace picker does; true when it did. */
-function switchTo(namespace: string): boolean {
+function switchNamespace(namespace: string): boolean {
   const { identity, setIdentity } = useStore.getState();
   if (!identity || !namespace || namespace === identity.namespace) return false;
   setIdentity({ ...identity, namespace });
@@ -125,7 +125,7 @@ function switchTo(namespace: string): boolean {
  *  not the page's. The arrival focuses the question's panel. `back` offers the way back,
  *  kept only when no switch happened. */
 export function openQuestion(namespace: string, inbox: string, taskId: string, back?: string): void {
-  const elsewhere = switchTo(namespace);
+  const elsewhere = switchNamespace(namespace);
   useStore.getState().navigate("tasks", {
     query: { inbox, task: taskId },
     arriveFocus: TASK_PANEL_FOCUS + taskId,
@@ -135,7 +135,7 @@ export function openQuestion(namespace: string, inbox: string, taskId: string, b
 
 /** Opens a question inbox of another namespace on the Tasks page (the questions tile). */
 export function openQuestionInbox(namespace: string, inbox: string): void {
-  switchTo(namespace);
+  switchNamespace(namespace);
   useStore.getState().navigate("tasks", { query: { inbox } });
 }
 

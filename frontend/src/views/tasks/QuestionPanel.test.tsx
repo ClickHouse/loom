@@ -199,6 +199,40 @@ describe("QuestionPanel", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(closed));
   });
 
+  it("a double click on Dismiss sends task.cancel once; a refused one lets it be pressed again", async () => {
+    vi.mocked(getRun).mockResolvedValue(run("completed"));
+    let answer!: () => void;
+    vi.mocked(cancelTask).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          answer = () => r({ task: question({ status: "cancelled" }), seq: 2 });
+        }),
+    );
+    const { onChanged } = mount(question());
+    await screen.findByText("Asking run ended");
+    const user = userEvent.setup();
+    await user.dblClick(screen.getByRole("button", { name: "Dismiss" }));
+    expect(cancelTask).toHaveBeenCalledTimes(1);
+    answer();
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    // Until the panel reads the closed task, the button stays waiting.
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(cancelTask).toHaveBeenCalledTimes(1);
+    cleanup();
+    vi.mocked(cancelTask)
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce({
+        task: question({ status: "cancelled" }),
+        seq: 2,
+      });
+    mount(question());
+    await screen.findByText("Asking run ended");
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(cancelTask).toHaveBeenCalledTimes(3);
+  });
+
   it("an answered question shows the option's label, then the decision's words, reason and person", async () => {
     vi.mocked(readDecision).mockResolvedValue(DECISION);
     // The search finds the question's own decision beside an earlier one.
@@ -220,6 +254,24 @@ describe("QuestionPanel", () => {
     const precedents = sectionOf("Precedents");
     expect(await within(precedents).findByText("Seven tries")).toBeInTheDocument();
     expect(within(precedents).queryByText("Five tries")).toBeNull();
+  });
+
+  it("an answered question asks for one more precedent, so its own decision leaves three", async () => {
+    const earlier = (n: number) => ({
+      ...DECISION,
+      memory_key: `decision/older-${n}`,
+      outcome: `${n} tries`,
+      similarity: 0.8,
+    });
+    vi.mocked(listPrecedents).mockResolvedValue({
+      precedents: [{ ...DECISION, similarity: 1 }, earlier(6), earlier(7), earlier(8)],
+      ignoredArgs: [],
+    });
+    mount(answered());
+    const precedents = sectionOf("Precedents");
+    expect(await within(precedents).findByText("8 tries")).toBeInTheDocument();
+    expect(within(precedents).getAllByRole("listitem")).toHaveLength(3);
+    expect(vi.mocked(listPrecedents).mock.calls[0][1].topK).toBe(4);
   });
 
   it("an agent's answer names its maker once, and none when the decision can't be read", async () => {

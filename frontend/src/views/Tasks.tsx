@@ -171,7 +171,7 @@ const ROW_MENU: readonly TaskAction[] = [
 /** The reason Dismiss records on a reminder: the move asks for none. */
 const DISMISSED = "dismissed";
 
-/** The page's inbox list with a fresh read merged in, as a save does: an entry the read
+/** The page's inbox list with a fresh read, or a saved inbox, merged in: an entry the read
  *  has replaces the page's, a new one is appended, one it lacks stays (an inbox just
  *  registered, on a replica behind). The same array when nothing changed. */
 function mergeInboxes(cur: Inbox[], read: Inbox[]): Inbox[] {
@@ -412,7 +412,15 @@ export function Tasks() {
     reset: resetRows,
   } = useInboxRows({ caller, picked, targets, questionScope });
 
-  // The lease bars and ages tick while something runs.
+  // The ages and deadlines read the clock of the latest rows and counts, set during render
+  // as they land: a question asked after the page loaded never reads "oldest in 12m", and a
+  // deadline passed meanwhile reads as expired.
+  const [clockFor, setClockFor] = useState({ rows, questions: fleetCounts.questions });
+  if (clockFor.rows !== rows || clockFor.questions !== fleetCounts.questions) {
+    setClockFor({ rows, questions: fleetCounts.questions });
+    setNow(Date.now());
+  }
+  // Between reads, the lease bars and ages tick while something runs.
   const anyRunning = !!rows?.some((r) => r.status === "in_progress");
   useEffect(() => {
     if (!anyRunning) return;
@@ -588,8 +596,9 @@ export function Tasks() {
         return;
       }
       if (action === "answer") {
-        const brief = isFullTask(task) ? questionBrief(task.brief) : null;
-        if (brief && isFullTask(task)) {
+        if (!isFullTask(task)) return;
+        const brief = questionBrief(task.brief);
+        if (brief) {
           answerDone.current = false;
           setAnswering({ task, brief });
         }
@@ -1196,12 +1205,7 @@ export function Tasks() {
             identity={caller}
             inbox={settings === "edit" ? inbox : null}
             onSaved={(i) => {
-              setInboxes((cur) => {
-                const list = cur ?? [];
-                return list.some((x) => x.inbox === i.inbox)
-                  ? list.map((x) => (x.inbox === i.inbox ? i : x))
-                  : [...list, i];
-              });
+              setInboxes((cur) => mergeInboxes(cur ?? [], [i]));
               if (settings === "register") pick(i.inbox);
             }}
           />

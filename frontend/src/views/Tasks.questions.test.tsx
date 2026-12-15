@@ -501,6 +501,26 @@ describe("Tasks page: questions", () => {
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("inbox")).toBe("questions-factory"));
   });
 
+  it("a question asked after the page loaded reads its age at the count, and a deadline passed meanwhile reads Expired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      DB = [question("q-old", 30), question("q-due", 20, { deadline: iso(-5) })];
+      seed();
+      render(<Tasks />);
+      await screen.findByRole("button", { name: "Questions for you: 0" });
+      const due = () => within(screen.getByRole("row", { name: "Question q-due" }));
+      expect(due().queryByText(/Expired/)).toBeNull();
+      // A quarter of an hour on an open page with nothing running, so nothing ticks its clock.
+      vi.setSystemTime(Date.now() + 15 * 60_000);
+      QUESTION_COUNTS = [{ namespace: "team", inbox: "questions-team", for_me: true, n: 1, oldest: iso(0) }];
+      await nextMinute();
+      expect(await screen.findByRole("button", { name: "Questions for you: 1, oldest 1m ago" })).toBeInTheDocument();
+      expect(due().getByText(/Expired/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a fleet count naming a question inbox the page lacks adds it with one re-read, and the next minute reads none", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

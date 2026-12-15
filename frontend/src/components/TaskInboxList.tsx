@@ -68,6 +68,10 @@ function QuestionsForYou({ questions, onOpen }: { questions: QuestionCounts; onO
         </div>
       )}
       {!failed && items === null && <div className="py-2 text-sm text-text-muted">Loading the questions…</div>}
+      {/* The count can be a minute old: a question it counted may have been answered since. */}
+      {!failed && items?.length === 0 && (
+        <div className="py-2 text-sm text-text-muted">No question waits for you now.</div>
+      )}
       {!failed &&
         items?.map((q) => (
           <button

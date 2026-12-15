@@ -121,12 +121,15 @@ function AskingRun({
   read,
   open,
   writeReason,
+  dismissing,
   onDismiss,
 }: {
   brief: QuestionBrief;
   read: Read<RunGetResponse> | null;
   open: boolean;
   writeReason: string | null;
+  /** The dismissal is sent: the button waits. */
+  dismissing: boolean;
   onDismiss: () => void;
 }) {
   if (!brief.runId) return null;
@@ -147,7 +150,7 @@ function AskingRun({
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <Alert state="warning" size="small" className="flex-1" text="Asking run ended" />
               <Unavailable reason={writeReason}>
-                <Button type="secondary" htmlType="button" onClick={onDismiss}>
+                <Button type="secondary" htmlType="button" onClick={onDismiss} loading={dismissing}>
                   Dismiss
                 </Button>
               </Unavailable>
@@ -248,22 +251,26 @@ export function QuestionPanel({
   const [precedents, setPrecedents] = useState<Read<Precedent[]>>({ kind: "loading" });
   const [run, setRun] = useState<Read<RunGetResponse>>({ kind: "loading" });
   const [decision, setDecision] = useState<DecisionRow | null>(null);
+  // The task Dismiss was sent for, kept until the panel reads it again (a new object): a
+  // second click while task.cancel is out, or before the closed task is read, sends nothing.
+  const [dismissed, setDismissed] = useState<TaskRow | null>(null);
 
   useAbortableEffect(
     async (_signal, live) => {
       if (!brief) return;
       setPrecedents({ kind: "loading" });
       try {
+        // An answered question's own decision is its closest match, and it is the Answer
+        // section, not a precedent: one more is asked for, so as many precedents remain.
         const out = await listPrecedents(identity, {
           query: brief.question,
           namespaces: [task.namespace, ...others],
           category: "question",
-          topK: PRECEDENTS,
+          topK: decisionKey ? PRECEDENTS + 1 : PRECEDENTS,
         });
-        // The question's own answer is its Answer section, not a precedent.
-        const value = out.precedents.filter(
-          (p) => !(p.memory_key === decisionKey && (p.namespace ?? "") === decisionNs),
-        );
+        const value = out.precedents
+          .filter((p) => !(p.memory_key === decisionKey && (p.namespace ?? "") === decisionNs))
+          .slice(0, PRECEDENTS);
         if (live()) setPrecedents({ kind: "done", value });
       } catch {
         if (live()) setPrecedents({ kind: "failed" });
@@ -306,10 +313,16 @@ export function QuestionPanel({
       </Section>
     );
   }
+  const dismissing = dismissed === task;
   const dismiss = () => {
+    if (dismissing) return;
+    setDismissed(task);
     cancelTask(identity, task.task_id, RUN_ENDED_REASON)
       .then((out) => onChanged(out.task))
-      .catch((e) => toastError("Dismiss", e));
+      .catch((e) => {
+        setDismissed(null);
+        toastError("Dismiss", e);
+      });
   };
   return (
     <>
@@ -338,6 +351,7 @@ export function QuestionPanel({
         read={runReadable ? run : null}
         open={open}
         writeReason={writeReason}
+        dismissing={dismissing}
         onDismiss={dismiss}
       />
     </>
