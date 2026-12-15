@@ -833,7 +833,9 @@ page = await agent.run.list(served_key="<memory_key>")
 In the dashboard, **Runs that read this** in a memory's More menu opens the Runs page on
 `/runs?namespace=<namespace>&served_key=<memory_key>`. The page then lists the runs that
 were served the memory, shows runs with no memory activity too, and names the key in a
-chip that removes the filter.
+chip that removes the filter. **Runs that were served this**, under a document's preview
+in the Library and on a skill's **Fetches** tab, opens the page the same way, with
+`served_kind=document` or `served_kind=skill` beside the key.
 
 ## What an item's revisions were served to
 

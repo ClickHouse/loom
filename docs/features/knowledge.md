@@ -4968,13 +4968,15 @@ closed, and links to the report. It takes the writer role on the namespace that 
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 A search on the dashboard's Recall page that abstained or found nothing offers **Report
-missing knowledge…**, which files a report with no target that names the search.
+missing knowledge…**, which files a report with no target that names the search, and an
+answered search of the Library's **Find a passage** offers it too.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
-person who filed a report that waits for evidence adds a run's id as evidence, which
+person who filed a report adds a run's id as evidence while the report is open, taken or
+waiting for evidence; on a report that waits for it, that
 sends the report back to the admin who took it, or to the queue. An admin resolves a
 report from the same dialog: for a report about a memory or a document the dashboard
 reads the item and sends the revision readers are served now, and for a report with no

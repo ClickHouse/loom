@@ -1085,8 +1085,12 @@ as a fetch. For an administrator of the namespace the tab adds **Who fetched**: 
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
 The tab says "fetched" throughout: Loom does not know whether a session followed the text.
+The tab's **Time window** counts the fetches of the last 7, 30 or 90 days, 30 as the tab
+opens.
 Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each
-revision and their grades, from the read record.
+revision and their grades, from the read record. Under the tab, for a skill of the
+header's namespace, **Runs that were served this** opens the Runs page on
+[the runs that were served the skill](runs.md#the-runs-an-item-was-served-to).
 
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
@@ -1119,7 +1123,10 @@ tabs beside **Files**:
   is absent for a skill that holds one revision. A reader below `writer` gets the tab on a
   superseded revision, compared with the published one.
 - **Checks** lists the operations the revision named when it was saved, and what a check
-  of its files finds **Worth a look** when the tab opens.
+  of its files finds **Worth a look** when the tab opens. An operation this server's build
+  holds also says the least role a call needs ("needs writer"), carries **Not served over
+  MCP** when MCP does not serve it, and names the toolsets that list it after "in
+  toolsets:".
 - **History** lists every act on the skill, newest first: each save, publish, sending
   back, archive and delete, with who did it, when, and the note. **Compare** on a revision
   opens **Changes** between it and the latest one.
@@ -1174,7 +1181,9 @@ Under it, **Decision** holds the review of a draft:
   **Publish**, with the names: a session that follows the skill is told to call them.
   **Publish** stays available, because a skill may name an operation of another server
   version or a tool of its host, and **Checks** lists every operation the revision names.
-  The confirmation of a publish says how many such names the published revision holds.
+  The confirmation of a publish says how many such names the published revision holds. A
+  revision that names operations MCP does not serve says how many above **Publish** and
+  points to **Checks**.
 - A draft that names evidence which no longer exists says above **Publish** that it
   cannot be published and to save it again without that evidence. The warning shows when
   an entry listed under **Evidence** is **Gone**, and on the draft that waits when the
@@ -1187,7 +1196,8 @@ Under it, **Decision** holds the review of a draft:
 its revisions stay. The confirmation lists who can read the namespace and says what
 publishing the skill again takes: a human administrator other than the contributors of
 its latest revision. It also says that pulled copies stay where they are: an archive
-does not reach a folder a pull wrote. An archived skill's page says the same, and offers
+does not reach a folder a pull wrote. It takes a **Note (optional)** of at most 500
+characters, which **History** shows with the archive. An archived skill's page says the same, and offers
 no restore. **Review revision N to publish** opens its latest revision with the same
 decision, so the text is read before it
 is served again, and the page says when that revision was never published. A contributor
@@ -1217,7 +1227,8 @@ namespace you write, as a draft there.
   original.
 - **Fork** works once a namespace is picked and the three reads have answered. It names
   the latest revision of the target that the dialog showed, 0 for a namespace that holds
-  no such skill. A stored fork opens the draft's page. A conflict says which revision the
+  no such skill, and sends the dialog's **Note (optional)**, at most 500 characters,
+  which the draft's **History** shows with the save. A stored fork opens the draft's page. A conflict says which revision the
   target is at and that nothing was saved; the dialog reads the target again, and the
   next press names the revision then shown. The server's refusals and errors show in the
   dialog in the server's words, and nothing is sent again by itself.
@@ -1246,8 +1257,9 @@ namespace you write, as a draft there.
   files.
 - The answer has three lists: **Refused** (the rules the folder breaks), **Worth a look**
   (what a reviewer may want to read) and **Operations it names** (an operation the
-  server's build does not hold is marked). The name, the description and the content
-  hash the folder declares follow.
+  server's build does not hold is marked; one it holds says the role a call needs,
+  whether MCP serves it and the toolsets that list it, as on a skill's **Checks** tab).
+  The name, the description and the content hash the folder declares follow.
 - A finding that has a section on the [skills page](skills.md#check-a-folder) links to
   it with **What to do**, here and on a skill's **Checks** tab.
 - A folder with no refusal is a package Loom accepts. The check does not say whether the
@@ -1267,16 +1279,27 @@ you publish the draft yourself.
   for review** works only on a check of the text now in the editor that refuses nothing.
 - The skill's other files are saved with the text, unchanged. They change through
   **Import a folder**.
-- When the revision names evidence, **Evidence this draft cites** has one checkbox for
-  each entry in a namespace you can read. An available entry is checked, and unchecking it
+- Once the revision names evidence or an entry is added, **Evidence this draft cites**
+  has one checkbox for each of the revision's entries in a namespace you can read. An
+  available entry is checked, and unchecking it
   leaves it out of the save. A gone entry is unchecked and cannot be checked: a draft
-  cannot cite a row that does not exist. The save sends the checked entries. While the
+  cannot cite a row that does not exist. The save sends the checked entries and the
+  added ones. While the
   latest revision is not the published one, the same text with fewer entries is stored as
   a new revision, which is how a draft that evidence blocks is saved again without it;
-  over the published revision it stores nothing. The editor adds no entry. Under the
+  over the published revision it stores nothing. Under the
   group it says how many entries are in namespaces you cannot read and how many no longer
   exist: a save from the editor carries neither. A server one release behind stores the
   draft without its evidence, and the confirmation says so.
+- **Cite a run or a memory…**, under the group, opens one row: **Run** or **Memory**,
+  its id and **Add**. An added entry is in the namespace that holds the skill and is not
+  read before the save; the group lists it with **Remove**. A draft cites at most 50
+  entries, an entry the draft already cites is refused in the row, and an id typed and
+  not added keeps **Send for review** off. When the server finds no such row, the entry
+  says "No run with this id in this namespace. Nothing was saved.", or the same of a
+  memory. The editor sets no source for the skill.
+- **Note (optional)** takes at most 500 characters on what the revision changes and why.
+  **History** shows it with the save.
 - When the skill's latest revision is not the one your text started from, nothing is
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
@@ -1294,7 +1317,8 @@ you publish the draft yourself.
 **Import a folder** reads a folder as **Check a folder** does, checks it, and names what a
 save would do: start a new skill, or save a draft on top of the latest revision, with who
 saved that revision and when, and who publishes the draft. **Send for review** works once
-that is read, and sends the files as they were read. An import sends no evidence: when
+that is read, and sends the files as they were read, with the dialog's
+**Note (optional)**, which is the editor's. An import sends no evidence: when
 the revision it replaces cites entries, the dialog says how many and that an imported
 folder cites none. **New skill** and **Import a folder** save to the namespace in
 the header.
@@ -1330,15 +1354,15 @@ rule copies nothing, approves nothing and gives nobody access to the source. A r
 evaluated when someone previews it, when its owner runs it, and on the schedule its owner
 turned on.
 
-| Column   | Shows                                                                                                                                                            |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rule     | The rule's name. A rule keeps it.                                                                                                                                |
-| From     | The namespace the rule reads. A rule keeps it.                                                                                                                   |
-| Selects  | The conditions in words, such as "key starts with runbooks/; pinned". A memory is selected when it meets every one.                                              |
-| Owner    | The person who saved the rule.                                                                                                                                   |
-| Revision | A number that rises by one each time the conditions change. Enabling or pausing a rule does not change it.                                                       |
-| Schedule | A **Run daily** switch for the rule's owner. Anyone else reads the schedule in words. Under it, what the rule's last scheduled run did and when the next is due. |
-| Enabled  | A switch for the rule's owner. Anyone else reads **On** or **Paused**.                                                                                           |
+| Column   | Shows                                                                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Rule     | The rule's name. A rule keeps it.                                                                                                                                        |
+| From     | The namespace the rule reads. A rule keeps it.                                                                                                                           |
+| Selects  | The conditions in words, such as "key starts with runbooks/; pinned". A memory is selected when it meets every one.                                                      |
+| Owner    | The person who saved the rule.                                                                                                                                           |
+| Revision | A number that rises by one each time the conditions change. Enabling or pausing a rule does not change it.                                                               |
+| Schedule | A **Run on a schedule** switch for the rule's owner. Anyone else reads the schedule in words. Under it, what the rule's last scheduled run did and when the next is due. |
+| Enabled  | A switch for the rule's owner. Anyone else reads **On** or **Paused**.                                                                                                   |
 
 A rule whose conditions the server cannot read, such as one a later build saved with a
 condition this build does not know, says so in place of its conditions. It shows its state
@@ -1442,11 +1466,16 @@ dialog says nothing was proposed and to try again in a moment. The page has no c
 that accepts or rejects a proposal: the Review queue's Proposals tab does that
 ([the Review queue](#the-review-queue)).
 
-**Schedule** holds the owner's **Run daily** switch, over the line "Runs propose; someone
-other than you accepts". Turning it on opens the preview with one primary button,
-**Schedule daily**, in place of the run. The button stores a daily
-[schedule](../architecture/copy-rules.md#schedule) for the revision the preview answered
-and runs nothing. It is unavailable until the preview answers, after a refused preview and
+**Schedule** holds the owner's **Run on a schedule** switch, over the line "Runs propose;
+someone other than you accepts". Turning it on opens the preview with one primary button,
+**Save schedule**, in place of the run. Under what the preview answered, the dialog has a
+**Run on a schedule** checkbox, ticked as it opens, over the schedule's fields:
+**Every**, a number, and **hours** or **days**. The interval is 1 hour to 30 days, one
+day as the dialog opens, and a value outside it reads "Enter 1 hour to 30 days.". The
+button stores a [schedule](../architecture/copy-rules.md#schedule) at that interval for
+the revision the preview answered and runs nothing. With the checkbox unticked the fields
+leave, and the button stores no schedule and closes the dialog. The button is unavailable
+until the preview answers, after a refused preview and
 for a rule that selects more than 1,000 memories, and it is available when there is
 nothing new to propose: a schedule is for what matches later. A consent the server refuses
 stores nothing, the switch stays off and the dialog shows the server's reason: the rule
@@ -1457,12 +1486,15 @@ build during a [rolling upgrade](../architecture/rolling-upgrades.md) stores no 
 the dialog says nothing was scheduled and to try again in a moment. Turning the switch off
 saves at once, with no dialog.
 
-The page schedules daily and offers no other interval. An interval of 1 to 720 hours set
-through the API, an SDK or the CLI reads "Runs every 6 hours" with the switch on; turning
-it off and on again schedules daily. Enabling, pausing and **Revise** send no schedule. A
-paused rule keeps its schedule: it reads "Scheduled daily; paused", and its switch is
-unavailable until the rule is enabled. Anyone but the owner reads "Scheduled daily", the
-interval or "Not scheduled", with no switch.
+Under the switch the row says the interval in words: "Runs daily", "Runs every 3 days",
+"Runs every 6 hours" or "Runs every hour", whichever surface set it. A stored interval
+has no edit control: the owner turns the switch off and on again, which opens the preview
+with its fields at one day, whatever the rule held. Enabling, pausing and **Revise** send
+no schedule. A paused rule keeps its schedule: it adds "; paused" to those words, as in
+"Runs daily; paused", and its switch is unavailable until the rule is enabled. A paused
+rule that holds no schedule reads "Enable the rule to schedule it." under its
+unavailable switch. Anyone but the owner reads the same words, or "Not scheduled", with
+no switch.
 
 Under the schedule every viewer of the namespace reads what the rule's last scheduled or
 requested run did, and when the next is due:
@@ -1620,7 +1652,8 @@ and **All documents** say nothing of it.
 members in place for its admins (`grants.*`), with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
 who**, the same dialog with its controls unavailable. Besides **Take it up**, the
-collection's menu holds **Budget…**, unavailable below admin, and for its admins
+collection's menu holds **Budget…** and **Regression suites**, both unavailable below
+admin, the second opening [the collection's suites](#regression-suites), and for its admins
 **Move…** and **Delete collection**: they move it under another collection or to the top
 (`collection.move`; beside the tree, dragging it onto a collection it may go inside, or
 onto **Drop here for the top level**, opens that move set to it) and delete it, which
@@ -1716,6 +1749,11 @@ server's counts, flags and sentences and adds none of its own.
 - **The window** is 7, 30 or 90 days back from now, 30 when the section opens. An item
   read too often for one request shows the server's refusal beside the control, which
   stays so a shorter window can be chosen.
+- **The section lists the 10 most recently served revisions.** **Show more revisions**
+  lists 10 more at a press, up to 50. Past that the section says "Set an earlier end date
+  to see older ones.", and **Served before**, a date beside the window, sets that date.
+  When the server cut the oldest served versions from the read, the section says so and
+  to choose a shorter window.
 - **A row is one revision**, the most recently served first: its versions, when a memory
   revision was written, when it was first and last served, the runs that read it, their
   grades (Pass, Fail, Ungraded), for a memory whether those runs reported relying on it
@@ -1736,7 +1774,11 @@ server's counts, flags and sentences and adds none of its own.
   the server's reason.
 - **Problem reports** show to an administrator of the namespace: how many open and closed
   [reports name the revision](runs.md#problem-reports-on-a-revision), each as a link to
-  the report in the Review queue's Reports tab, and the reports the revision resolved.
+  the report in the Review queue's Reports tab, and the reports the revision resolved. A
+  report opened there that names a revision has a folded section, **Runs of this
+  revision**, read when it is first opened, which shows this panel for the report's
+  item. In that section alone, a revision's row carries the badge **Reported** or
+  **Resolved here**.
 - **Harm labels are not in the table**: they are counted against the key, not a version.
 
 Two revisions that each have a recorded version can be compared. Each row has a checkbox,
@@ -1925,10 +1967,19 @@ it: it reads what that one remembers and asks as the checkbox says, and it is of
 subject starter is (while an answer is coming in, or when its read is refused and nothing
 would be asked).
 
+The card that answers what a namespace's documents are has a line that opens "Lexical
+index:" and says how far the namespace's postings are: not read, a reset requested,
+complete with when it was checked, filling with the share of the chunks that hold
+postings, or not started. Where the last check filled postings or found orphans, the line
+ends with how many. See
+[inspecting a namespace's documents](knowledge.md#inspecting-a-namespaces-documents).
+
 The **Audit** card ends with **Over time**: the finding counts the curator's scheduled
-pass stored by day over the last 30 days
-([stored findings](namespaces-and-sharing.md#stored-findings)), read with the audit and
-again by **Read again** and the window select. The audit's window does not change them:
+pass stored by day ([stored findings](namespaces-and-sharing.md#stored-findings)), over a
+window of its own. A second select, **Over time**, beside the card's **Window**, offers
+**30 days** and **90 days**, 30 as the card opens, where the section shows a read of the
+counts. The counts are read with the audit, and again when either select changes or
+**Read again** is pressed. The audit's window does not change them:
 a stored count is at its report's default inputs. The table has a row for each code
 that was above zero on a stored day, by report (audit, validation, worklist) and then
 by newest count, with the count on the newest stored day, the count on the first stored
@@ -1957,14 +2008,14 @@ serve the counts yet the card has no such section. A card restored from History 
 the table it stored.
 
 The **Worklist** card lists what waits for a person's decision, read with
-the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
-window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Disputed definitions, Evidence changed, Reports, Stale verifications, Reviews, Proposals,
-Drafted answers, Skill drafts, Corrections, Possibly stale sections) with why its
-rows wait and its count, or "N of M
-listed" when more wait than the card lists; a count the server could only bound reads "at
-least M". A section shows five rows, and **Show the other N listed** shows the rest of
-what the card read. A kind the dashboard does not know yet shows under its
+the operation's defaults (served reads over 30 days, 10 rows of each kind). It has no
+window control, and **List all** is its one control over how many rows are read. Each
+kind that holds a waiting row is a section (Conflicts, Disputed definitions, Contradicted
+by the user, Evidence changed, Upstream changes, Possibly stale sections, Reports, Stale
+verifications, Reviews, Proposals, Drafted answers, Skill drafts, Draft suite cases,
+Corrections) with why its rows wait and its count; a count the server could only bound
+reads "at least M". A section shows five rows, and **Show the other N listed** shows the
+rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key a steward line
 has one of four forms: "Steward <name>", followed by what keeps the steward from acting
@@ -2042,6 +2093,18 @@ told that the worklist needs a token for the whole namespace, and nothing is rea
 front of a server that does not serve the operation yet the card says that the worklist is
 not available on this deployment, with no **Read again**; a **Read again** that held the
 focus when that answer came hands it to the card's heading.
+
+A kind that holds more than the card read shows its first five rows over a line such as
+"Showing 5 of 37" with **List all**, which reads that kind again, up to the 100 rows the
+operation serves. A kind that holds more than those reads "Showing the first 100 of 240.
+Settle these to list the rest." and has no button. When the read fails, the rows on hand
+stay over "Showing 10 of 37. The rest could not be read." with **Retry**. An
+administrator's row under Draft suite cases is a regression suite whose draft cases
+wait: it names the suite, says how many of its draft cases wait and "Waiting for
+review", and opens [that suite's page](#regression-suites). For an answer that is
+missing a part, the card shows the "Part of this answer is missing:" notice of the
+Memories search above its sections, and "Nothing waits in what was read." when such an
+answer lists nothing.
 
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
@@ -2334,6 +2397,32 @@ requests the person can decide; for an org admin, also those on a namespace with
 marked "no admin", or "no maintainer" on a repository). The phone's More sheet lists the same admin entries with the same badges; a
 badge whose read fails is hidden.
 
+On **Health**, each row of the **Workers** tab says what the worker does and its state:
+**Healthy**, **Degraded**, a count of consecutive failures, **Stalled — overdue for a
+tick**, or **State unknown** from a server that answers none. A worker that is off says
+why on its badge, **Not run in this mode** for one the answering process's mode does not
+run, and disabled workers are folded behind a button such as **Show 3 disabled
+workers**. **Details** opens a row's last pass:
+**Items**, **Rows written**, **Model calls**, **Spend** and **Partial failures**
+([seeing what the workers did](../reference/workers.md#seeing-what-the-workers-did)).
+**Consolidations**, shown once the namespace has a run, lists each run as **Written**,
+**Failed** or **Skipped**, with **Details** for why, the memories it merged or did not,
+what it wrote and the model. The tab lists the newest 50 runs and says so when it holds
+that many. On **Namespace**, each row under **Recent extractions** says its status, and a
+failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
+
+**Audit log** sends four filters to the server: the **Time window** (7, 30 or 90 days),
+**Only my actions**, and the two a row's **Details** offer, **Only this actor** and
+**Only this event type**, each shown as a chip that removes it. The text field filters
+only the events already loaded, as its placeholder says, and the count then reads "3 of
+50 loaded events match". The window and the two chips are in the address (`period`,
+`actor`, `event`). An org admin, who reads the whole org, sees a **Namespace** column. A
+row's details show the request id with **Copy** and, for a row of the picked namespace,
+**What this request served**, which opens the request's panel on the Runs page. When the
+server reports audit rows it could not write, a notice above the list says "This log may
+be incomplete."
+([limits and failure modes](observability/audit.md#limits-and-failure-modes)).
+
 ### The Review queue
 
 The Review queue's tabs, in tab-bar order:
@@ -2355,7 +2444,9 @@ The Review queue's tabs, in tab-bar order:
   for one agent, its near-duplicates. **Preview merges** asks the model for the merged
   text of each cluster and writes nothing. **Merge selected** then merges the ticked
   clusters as previewed, with no model call, and a cluster whose memories changed since
-  the preview is skipped until it is previewed again.
+  the preview is skipped until it is previewed again. The preview of one agent's
+  near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
+  to no user.
 - **Definitions**: the namespace's definitions. For every role, it lists the names whose
   definitions differ, those that need review before those marked as alternatives or
   allowed. Each name shows its definitions side by side, each with the team, product or
@@ -2467,7 +2558,8 @@ The Reports tab lists the [problem reports](knowledge.md#knowledge-reports) file
 the namespace's memories and documents, the latest change first: every report for an
 admin, and for anyone else the reports they filed (under the heading **Reports you
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
-filters by state and by kind; an admin also filters to the reports assigned to them.
+filters by state and by kind; an admin also filters to the reports assigned to them and,
+with **Filed by me**, to the reports they filed.
 **By revision** shows, under the same filters, each reported revision with its counts of
 reports, reporters and runs and the time of its last report, and a row there opens the
 list of that revision's reports. A row of the list opens the report in a dialog: the item
@@ -2481,7 +2573,8 @@ percent-encoded, lists the reports about one memory or document. A report that d
 exist, or that is not the caller's to read, shows one notice and no dialog.
 
 A person files a report with **Report a problem…**, which sits in a memory's **More**
-menu beside **This misled** and **Mark as wrong…**, on each hit of the Library's **Find a
+menu beside **This misled** and **Mark as wrong…**, under a document's preview in the
+Library, on each hit of the Library's **Find a
 passage**, on each memory and document row of a run's **What this run read**, and on each
 definition of a name that differs on the Review queue's Definitions tab. Its
 dialog says that it asks the namespace's administrators to correct the item and that
@@ -2496,10 +2589,13 @@ report in the same words that an administrator took or asked evidence for, each 
 the same words that is closed files nothing and the dialog asks for other words. An item
 that changed since it was read files nothing and says so, and a failure keeps what was
 typed. The control stays in view for a person who is not a writer of the namespace that
-holds the item, unavailable with the role it needs.
+holds the item, unavailable with the role it needs. A **Schema check** section in drift
+has **Report this result…**, which opens the same dialog and files a report that cites
+the check's newest result.
 
 A search on the Recall page that abstained or found nothing offers **Report missing
-knowledge…** under its result. Its dialog asks what is missing and, optionally, what it
+knowledge…** under its result, and an answered search of the Library's **Find a passage**
+has it in its status row. Its dialog asks what is missing and, optionally, what it
 should say, and files one report with no item in the namespace the search read. The
 report names the search by the request id of its response, with the verdict the answer
 carried and up to 20 of the memories it served, and holds no word of the query. A search
@@ -2516,19 +2612,34 @@ the one readers are served now, and records the served one as the revision that 
 the item, so nobody types a revision; it sends nothing, and says why, for an item that has
 not changed since the report or that cannot be read. For a report with no target it asks
 what now holds the knowledge: a memory, by its key and its agent (no agent for a fact
-shared with every agent), or a document, by its address. A refused resolve is one alert
+shared with every agent), or a document, by its address. It takes a **Note (optional)**,
+shown to the reporter with the resolution. A refused resolve is one alert
 in that dialog, in words for the rule it broke, and the dialog keeps what was typed.
+While a correction the report lists is open, **Resolve** and **Dismiss** each say "A
+correction is open on this report." and that the act does not close it.
 For a caller below admin the admin's controls stay in view, unavailable, with the
-role they need. The person who filed a report that waits for evidence presses **Add evidence** and gives a run
-id, with or without its `run:` prefix; an admin who filed it may give a knowledge gap's id
-instead. After each act the dialog and the list read again. A report someone else changed
+role they need. The person who filed a report presses **Add evidence** while the report
+is open, taken or waiting for evidence, and gives a run
+id, with or without its `run:` prefix; a filer who may update reports, an admin, chooses
+the reference's kind: **Run**, **Knowledge gap** or **Reflection**. After each act the
+dialog and the list read again. A report someone else changed
 meanwhile is read again and shown, with "This report changed elsewhere. Check it and try
 again.", and nothing is written over it. Any other refusal is one alert under the form
 that names the act and gives the server's words, and the form keeps what was typed while
 the report still offers the act: evidence that was refused reads the report again, so a
-report that stopped waiting for it shows as it is. The one refusal that closes the dialog
+report that is no longer open shows as it is. The one refusal that closes the dialog
 is a report that is no longer there, which shows the notice above. Each act can also be
 done [without the dashboard](../guides/without-the-dashboard.md#work-the-report-queue).
+
+**Add a suite case…** is the last of the admin's controls and is offered in every state.
+Its dialog, **Add a suite case**, takes the **Suite**, and **Open suite** opens
+[that suite's page](#regression-suites) with a new case that names the report. Nothing
+is saved until the suite's changes are published, and nothing is written to the report. A
+namespace with no suite says so and links to Regression suites. The report's dialog also
+lists the report's corrections under **Corrections**, each a link to the correction on
+the Corrections tab, with "Showing the newest 20" and **List all** when the report has
+more than those, links the run of its evidence to the Runs page, and holds **Runs of
+this revision** ([Served revisions](#served-revisions)).
 
 The Corrections tab lists the namespace's [corrections](../architecture/corrections.md),
 each the record of one investigation of doubtful shared knowledge, the latest change
@@ -2537,9 +2648,10 @@ The server decides which, and the tab names no opener. A row shows the correctio
 when it last changed, its state (**Open**, **Closed** or **Cancelled**, with
 **Interrupted** on an open one that has had no write for longer than its idle limit), its
 result, the state of its change plan, who opened it and what it cost in US dollars. A plan
-that published changes says how many ("Rejected, 1 of 3 published"). One filter narrows
-the list: **Awaiting review** to the corrections whose plan awaits review or is published
-in part, and **Interrupted** to the open ones that stopped. The tab reads 50 rows, and
+that published changes says how many ("Rejected, 1 of 3 published"). Three presets
+narrow the list: **Awaiting review** to the corrections whose plan awaits review or is
+published in part, **Interrupted** to the open ones that stopped, and **Closed** to the
+ones that are no longer open. The tab reads 50 rows, and
 **Load more** reads the next 50; when a later page fails, the rows on hand stay, with the
 failure and **Retry** under them. The tab does not poll: it reads when it opens, when the
 filter changes, after a cancel and after a decision on a plan. Below `writer` the tab
@@ -2550,13 +2662,15 @@ for an opened correction, `knowledge.corrections.get`; **Cancel correction…** 
 
 A row opens the correction in place of the list, and **Back to corrections** returns to
 it. `/admin/review_queue?tab=corrections&correction=<id>` opens one correction, and so does
-an address that carries `correction` and no `tab`. The page shows:
+an address that carries `correction` and no `tab`. `for_report=<report id>` lists the
+corrections of one report, under a chip that reads "Report" and the first 12 characters
+of the id and removes the filter. The page shows:
 
 - the id, the state, the result, the opener, the attempt, when it was opened and last
-  changed, and on a stopped one "Interrupted: no write for longer than its idle limit"
-  with that limit;
-- the inputs, each with the revision read when the correction was opened, and the limits
-  it was opened with;
+  changed, **Reason**, **Cancelled by** and **Run** where the correction has them, and on
+  a stopped one "Interrupted: no write for longer than its idle limit" with that limit;
+- the inputs, each with the revision read when the correction was opened and **Changed
+  since** as under a stage, and the limits it was opened with;
 - each stage in the order recorded: its name, outcome and reason, and its cost in US
   dollars with its tokens and model, marked **reported** when the host measured it and
   **metered** when the server did;
@@ -2569,8 +2683,10 @@ an address that carries `correction` and no `tab`. The page shows:
   the host named as the stage's outputs;
 - under the stages, the change plan of a correction that has one, described below.
 
-Everything the server sends is drawn as plain text: nothing in a reason, a label, an
-address, a reference, a value or a passage is drawn as markup or as a link. A correction
+Everything the server sends is drawn as plain text, with one exception: a reference that
+names a run or a report, and the correction's own run, is a link to that run or report
+on its page. No reason, label, address, value or passage is drawn as markup, and none of
+them is a link. A correction
 that does not exist, one that is not the caller's to read and an
 address whose `correction` is not a correction's id all read "This correction is not
 available: it does not exist, or you cannot read it."
@@ -2635,9 +2751,11 @@ The button still works: the server stores the plan stale, the page reads it agai
 shows why for each item, and neither button is offered. The next open of the same inputs
 starts a new attempt.
 
-After an accept the page shows one line for each item (**Published** with the first 12
-characters of the published content hash, **Published, under test** for a procedure
-revision that waits for its evaluation, or **Refused** with the error code of the write)
+After an accept the page shows one line for each item ("Published and promoted to every
+reader" for a definition the shared layer serves, "Published as revision 4, under test"
+for a procedure revision that waits for its evaluation, "Published as revision 4" for
+one that serves, **Published** with the first 12 characters of the published content
+hash for an item that names neither, or **Refused** with the error code of the write)
 and one line for each report the plan resolves: resolved on a revision, dismissed, or
 still open with the reason. A refused item or an open report leaves the plan open to a
 repeat of the accept, which tries them again: the plan reads published in part once an
@@ -2687,6 +2805,10 @@ decision: **Accept reviewed fact** and **Reject** stay as they are while the cou
 read and when they cannot be. A proposal that cites nothing has no such line and its
 review makes no added read.
 
+After an accept, the confirmation says when the server's check did not find all of the
+accepted fact's citations: "Its citation was not found." or "1 of its 3 citations was
+not found.". A batch lists the keys of those facts under **Citations not found**.
+
 The review of a proposal that the run of a
 [copy rule](namespaces-and-sharing.md#run-a-rule) wrote has a line **Copied from** under
 the key: the namespace the copy came from, the rule and its revision ("field-notes by copy
@@ -2724,8 +2846,10 @@ every row when the server could not read the checks. See
 
 The review of a proposal with checks also holds **Suite checks**, between the text and the
 reason field. For an administrator of the namespace it shows how the regression suite that
-covers the key went for the text shown: the state, who recorded the results, with which
-model and when, and one row a case with its baseline outcome, its outcome with the proposed
+covers the key went for the text shown: the state, who recorded the results, when, and
+the settings they were recorded with (**Model**, **Grader**, **Trials**, **Candidate
+read**, and any other under the runner's name for it), and one row a case with its
+baseline outcome, its outcome with the proposed
 text and the change between the two; a case's id opens its prompt and its expected
 behaviour. A role below `admin` reads the state the list shows, with the suite's name and
 revision, and no case. For a suite that is not required the panel decides nothing. For a
@@ -2853,9 +2977,12 @@ Under the toolbar the tab says how the namespace's newest
 [request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever
 filed it: when it was asked and that the curator starts at its next check, within 5
 minutes; how many proposals the model is reading; how many of them got an opinion, with
-why when fewer did; that the request was not started within 20 minutes and was dropped,
+why when fewer did and, for a request that made model calls, what they cost ("3 of 4
+proposals got an opinion, $0.0123 for 4 model calls.", or ", cost unknown"); that the
+request was not started within 20 minutes and was dropped,
 or stopped before it finished, with what to do; or that the namespace left `assist` mode
-before it finished. The line comes with the tab's read of the opinions on the first 100
+before it finished, with the calls the request made and their cost. The line comes with
+the tab's read of the opinions on the first 100
 rows listed. While the request is queued or running and the page is visible, the tab
 makes that one read again every 15 seconds, and once more when a request has been queued
 for 20 minutes; it reads no more once the request ended. The opinions appear on the rows
@@ -2965,8 +3092,8 @@ facts, and on **Pins to remove** from the facts that card lists
 ([start a draft from memories](skills.md#start-a-draft-from-memories)). Where more than one agent, user or session
 holds a fact under the key, the drawer opens the one the finding lists. Under each key of
 **Needs a second look**, **Served revisions** opens the same fact with its
-[Served revisions](#served-revisions) section unfolded. A list holds at
-most 20 findings and says so when it holds that many. The tab reads once each time it
+[Served revisions](#served-revisions) section unfolded. The tab asks for 50 findings a
+section, and a card draws the first 10 of a list. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
 says **Nothing to do**. Above the cards, **Scheduled pass** says
 [whether the curator's scheduled pass runs](../architecture/curator.md#whether-the-pass-runs)
@@ -2977,7 +3104,8 @@ namespace, each with what it is needed for (a pass, model opinions or a draftabl
 question) and who can change it: an operator of the deployment, an org admin or a
 namespace admin. It shows when the newest pass ran and how it ended and, for a pass that
 asked a model, how that ended, the calls it made, what they cost and what the curator
-spent in 24 hours against its share of the namespace's daily cost cap. For a pass that
+spent "over the current hour and the 24 before it" against its share of the namespace's
+daily cost cap. For a pass that
 took up reported facts, a **Corrections:** line counts how each ended, such as "A
 correction was prepared (2)". **Pass history**
 opens the [Runs page](runs.md#curator-passes) on the curator's passes. Every role sees the tab: below admin it shows when the newest
@@ -2985,15 +3113,32 @@ pass ran and how it ended, and names the role the report needs.
 On a deployment whose server does not serve the report, the tab says in one line that the
 curator's findings are not available there.
 
+A card whose list holds more than 10 findings has **Show the other N** under them and
+says "Showing 10 of 24.", or "Showing 10 of at least 50." when the list is as long as the
+tab asked for. A list drawn whole at that length reads "Showing the first 50. Settle
+these to list the rest.", and the reported documents say "The first 50 documents are
+listed.". The **Proposals** card says "More proposals are pending than the Proposals tab
+lists at once." and how many need a new opinion, where the report says so. **Scheduled
+pass** says how long the newest pass took, after "Took", and lists under **Questions**
+the questions the pass counted, each a line of its title and its count.
+
 ### Regression suites
 
 **Regression suites** (`/admin/suites`) lists the
-[regression suites](regression-suites.md) of the namespace the header selects, one row a
+[regression suites](regression-suites.md) of the picked namespace, or of a shared
+collection when the address names one, one row a
 suite: its name, the memory keys, key prefixes, document addresses and address prefixes
 it covers, its cases counted by kind, its revision, and who published that revision and
 when. A row names the first three of each selection and counts the rest. A suite that
 covers no key and no document is retired and says **Covers nothing**, and a suite that
 requires its checks says **Required** beside its name. The drawer lists the page on a memory namespace only.
+
+**Regression suites** in a shared collection's menu in the Library opens the page on
+that collection's suites (`/admin/suites?namespace=<namespace>&suites_of=<collection>`,
+with `suite` and `revision` as on a namespace), under the line "Regression suites of"
+and the collection's name. Below admin of the collection the item is unavailable with
+the role it needs, and it needs a namespace picked. An address whose `suites_of` names
+no shared collection shows the picked namespace's suites.
 
 **New suite** opens a dialog for the suite's name, which cannot be changed afterwards, at
 least one memory key, key prefix, document address or address prefix, and the first
@@ -3010,16 +3155,28 @@ prefix it covers, and a table of its cases with each case's id, its kind as **Ex
 **Must not state**, and its prompt. A name the namespace holds no suite under shows one
 not-found state.
 
+**Revision** picks an earlier revision, from the newest 100 with **Show older** for the
+rest, and the address carries it (`?suite=<name>&revision=<n>`). A past revision reads
+"Revision 3 of 7. Read-only.", shows what it covered and its cases, each opened in
+place, serves no draft and edits nothing. **Back to the current revision** returns. A
+number the suite does not hold reads "This suite has no revision 9.".
+
 The suite's page is where the suite is edited. A key or prefix is added in its field and
 removed with its own button, and so is a document address or an address prefix, in the
 **Documents** and **Document prefixes** fields under the key fields. The page sends
 the document lists only when one of them changed, and says after the publish when a
 server a release behind did not take them. **Add case** and a case's id open the case form: the id,
 the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
-withdrawn statement. The id of a case that a published revision holds is fixed, and the
-origin the server served the reader is shown as text, under **Origin runs** and, for a
-case written from a problem report the reader can open, **Origin reports**: each entry
-is a namespace and an id, and neither is a link. **Remove** in a case's menu
+withdrawn statement. A case added in the page also has a group **Came from (optional)**:
+up to 8 rows, each a **Run** or a **Report** with its id, the next added with **Add
+another**. It is recorded when the case is first published and cannot be added later
+([origin runs and reports](regression-suites.md#origin-runs-and-reports)). **Add a suite
+case…** on an opened report in the Review queue opens the form with that report as its
+first row. The id of a case that a published revision holds is fixed, and the
+origin the server served the reader is shown under **Origin runs** and, for a
+case written from a problem report the reader can open, **Origin reports**: an origin
+run opens the run on the Runs page and an origin report the report on the Review queue's
+Reports tab, each with its namespace when that is another than the page's. **Remove** in a case's menu
 removes it, and **Restore** puts a published case back before the next publish. Removing
 a case that was added or edited in the page asks first, because that text is not
 published and **Restore** cannot bring it back. Each edit is an unpublished change,
@@ -3064,6 +3221,11 @@ which is fixed; the case opens in the case form like any other and is sent with
 **Publish**. Removing it before the publish returns it to **Draft cases** as it was
 drafted. **Dismiss…** in a draft's menu asks first, saying that a dismissed draft cannot
 be restored, then dismisses the draft at once: a dismissal is not an unpublished change.
+**Details** opens a draft to its whole prompt, its expected behaviour or rubric and, for
+**Must not state**, its withdrawn statement.
+Ticking drafts offers **Dismiss selected…** for all of them, at most 200, which asks
+first ("Dismiss 3 drafts?", "A dismissed draft cannot be brought back.") and then says
+how many were dismissed, or how many had already been added or dismissed.
 
 Unpublished changes are kept in the open page only. The page's Back link, a navigation
 to another page, the browser's Back and a namespace switch ask before they discard them,
