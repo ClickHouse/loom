@@ -6,13 +6,16 @@
       "inputSchema": {
         "properties": {
           "namespace": {
-            "type": "string"
+            "type": "string",
+            "description": "Namespace."
           },
           "run_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Does not choose the row."
           },
           "memory_key": {
-            "type": "string"
+            "type": "string",
+            "description": "scope/kind/id, then this user's row under any agent."
           }
         },
         "required": [
@@ -23,26 +26,31 @@
     },
     {
       "name": "loom_memory_get",
-      "description": "WHAT: Fetch one memory by exact `memory_key`. WHEN: The user names a key explicitly ('what is foo_bar in Loom?', 'show me the value of user_employer'). The response shape includes `found: true/false` + `value`.",
+      "description": "WHAT: Fetch one memory by exact `memory_key`. WHEN: The user names a key. The response includes `found` and `value`.",
       "inputSchema": {
         "properties": {
           "namespace": {
-            "type": "string"
+            "type": "string",
+            "description": "Namespace."
           },
           "run_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Does not choose the row."
           },
           "memory_key": {
-            "type": "string"
+            "type": "string",
+            "description": "This identity, then this user's row under any agent."
           },
           "if_version": {
             "type": [
               "integer",
               "string"
-            ]
+            ],
+            "description": "Same version returns no body."
           },
           "include_recall_breakdown": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Per-agent reads."
           },
           "known_as_of": {
             "type": "string",
@@ -57,10 +65,12 @@
               "type": "string"
             },
             "maxItems": 64,
-            "type": "array"
+            "type": "array",
+            "description": "Fields to return."
           },
           "follow": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Duplicate's canonical."
           },
           "agent": {
             "type": "string",
@@ -83,21 +93,25 @@
     },
     {
       "name": "loom_memory_set",
-      "description": "Save a durable fact to Loom, which teammates and the user's other tools share.",
+      "description": "Save a durable fact to Loom. Call this proactively — one call per fact.",
       "inputSchema": {
         "properties": {
           "namespace": {
-            "type": "string"
+            "type": "string",
+            "description": "Namespace."
           },
           "run_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Task id on the version."
           },
           "memory_key": {
-            "type": "string"
+            "type": "string",
+            "description": "Key."
           },
           "memory_type": {
             "default": "semantic",
-            "type": "string"
+            "type": "string",
+            "description": "Default semantic."
           },
           "value": {
             "anyOf": [
@@ -123,19 +137,22 @@
               {
                 "type": "boolean"
               }
-            ]
+            ],
+            "description": "The fact: text or JSON."
           },
           "tags": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "description": "Recall labels."
           },
           "entities": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "description": "Entity names, lowercased."
           },
           "files": {
             "items": {
@@ -143,23 +160,28 @@
               "type": "string"
             },
             "maxItems": 32,
-            "type": "array"
+            "type": "array",
+            "description": "Repo paths; [] clears."
           },
           "confidence": {
             "default": 1.0,
-            "type": "number"
+            "type": "number",
+            "description": "0 to 1."
           },
           "source_resource_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Cited file or URL."
           },
           "ttl_seconds": {
             "type": [
               "integer",
               "string"
-            ]
+            ],
+            "description": "Seconds until expiry."
           },
           "clear_expiry": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Force no expiry."
           },
           "on_expire": {
             "enum": [
@@ -168,23 +190,29 @@
               "demote",
               "anonymize"
             ],
-            "type": "string"
+            "type": "string",
+            "description": "tombstone, demote or anonymize."
           },
           "expire_reason": {
             "maxLength": 512,
-            "type": "string"
+            "type": "string",
+            "description": "Why it expires."
           },
           "valid_at": {
-            "type": "string"
+            "type": "string",
+            "description": "When the fact became true."
           },
           "valid_to": {
-            "type": "string"
+            "type": "string",
+            "description": "When the fact ends."
           },
           "pinned": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Block a conflicting write."
           },
           "if_match_sha256": {
-            "type": "string"
+            "type": "string",
+            "description": "Hash or 'absent'."
           },
           "sensitivity": {
             "enum": [
@@ -193,13 +221,16 @@
               "medium",
               "high"
             ],
-            "type": "string"
+            "type": "string",
+            "description": "high is not searched."
           },
           "dry_run": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "No write; verdict only."
           },
           "proposed": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "A proposal, not a served fact."
           },
           "citations": {
             "description": "With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none.",
@@ -286,10 +317,12 @@
       "inputSchema": {
         "properties": {
           "namespace": {
-            "type": "string"
+            "type": "string",
+            "description": "Namespace that holds the key."
           },
           "memory_key": {
-            "type": "string"
+            "type": "string",
+            "description": "Key, across the namespace."
           },
           "value": {
             "anyOf": [
@@ -318,50 +351,60 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "New fact."
           },
           "run_id": {
             "maxLength": 128,
-            "type": "string"
+            "type": "string",
+            "description": "Stamped on the new version."
           },
           "tags": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "description": "None keeps tags; [] clears."
           },
           "concepts": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "description": "New code concepts."
           },
           "confidence": {
             "maximum": 1.0,
             "minimum": 0.0,
-            "type": "number"
+            "type": "number",
+            "description": "Confidence, 0 to 1."
           },
           "reason": {
             "maxLength": 500,
-            "type": "string"
+            "type": "string",
+            "description": "Why it changed."
           },
           "if_match_sha256": {
-            "type": "string"
+            "type": "string",
+            "description": "Required content hash."
           },
           "char_limit": {
             "type": [
               "integer",
               "string"
-            ]
+            ],
+            "description": "Char cap."
           },
           "revive": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Update an expired row; clear expiry."
           },
           "entities": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": "array",
+            "description": "None keeps them; [] clears."
           }
         },
         "required": [
@@ -372,7 +415,7 @@
     },
     {
       "name": "loom_op",
-      "description": "Run a Loom op by its dotted name: {\"op\": \"help\", \"query\": \"<words>\"} finds ops and arguments; then {\"op\": \"memory.related\", \"arguments\": {\"memory_key\": \"deploy_day\"}}. \"(via loom_op)\" routes here.",
+      "description": "WHAT: Run a Loom op: {\"op\": \"help\", \"query\": \"<words>\"} finds ops; then {\"op\": \"memory.related\", \"arguments\": {\"memory_key\": \"deploy_day\"}}. WHEN: \"(via loom_op)\", or help finds it. Also: the source turns behind a memory (memory.evidence); session digests (memory.digests).",
       "inputSchema": {
         "type": "object",
         "properties": {

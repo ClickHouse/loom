@@ -244,6 +244,113 @@ def _marked_hidden(schema: dict[str, Any]) -> frozenset[str]:
     return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
 
 
+# One sentence per listed field that pydantic leaves undescribed. The reference
+# page and the SDKs keep the comment above the field; a comment is not a JSON
+# Schema description, and the listing pays for every character of one.
+_SET_FIELD_HELP: dict[str, str] = {
+    "namespace": "Namespace. Server fills your home.",
+    "run_id": "Task id on the version.",
+    "memory_key": "Key. Existing one adds a version.",
+    "memory_type": "Default semantic.",
+    "value": "The fact: text or JSON.",
+    "tags": "Recall labels.",
+    "entities": "Entity names, lowercased.",
+    "files": "Repo paths; [] clears.",
+    "confidence": "0 to 1. Default 1.",
+    "source_resource_id": "Cited file or URL.",
+    "ttl_seconds": "Seconds until expiry.",
+    "clear_expiry": "Force no expiry.",
+    "on_expire": "tombstone, demote or anonymize.",
+    "expire_reason": "Why it expires.",
+    "valid_at": "When the fact became true.",
+    "valid_to": "When the fact ends.",
+    "pinned": "Block a conflicting write.",
+    "if_match_sha256": "Hash or 'absent'. Empty skips.",
+    "sensitivity": "high is not searched.",
+    "dry_run": "No write; verdict only.",
+    "proposed": "A proposal, not a served fact.",
+}
+_INPUT_FIELD_HELP: dict[str, dict[str, str]] = {
+    "memory.set": _SET_FIELD_HELP,
+    "memory.pin": _SET_FIELD_HELP,
+    "memory.get": {
+        "namespace": "Namespace. Server fills your home.",
+        "run_id": "Does not choose the row.",
+        "memory_key": "This identity, then this user's row under any agent.",
+        "if_version": "Same version returns no body.",
+        "include_recall_breakdown": "Per-agent reads. Default off.",
+        "fields": "Fields to return. Empty means all.",
+        "follow": "Duplicate's canonical. Default off.",
+    },
+    "memory.delete": {
+        "namespace": "Namespace. Server fills your home.",
+        "run_id": "Does not choose the row.",
+        "memory_key": "scope/kind/id, then this user's row under any agent.",
+    },
+    "memory.update": {
+        "namespace": "Namespace that holds the key.",
+        "memory_key": "Key, across the namespace.",
+        "value": "New fact. None keeps the value.",
+        "run_id": "Stamped on the new version. Not a filter.",
+        "tags": "None keeps tags; [] clears.",
+        "concepts": "New code concepts. None keeps them.",
+        "confidence": "Confidence, 0 to 1. None keeps it.",
+        "reason": "Why it changed. Audit only.",
+        "if_match_sha256": "Required content hash. '' skips.",
+        "char_limit": "Char cap. None means no cap.",
+        "revive": "Update an expired row; clear expiry.",
+        "entities": "None keeps them; [] clears.",
+    },
+    "memory.history": {
+        "namespace": "Namespace. Server fills your home.",
+        "run_id": "Task id. It does not choose the key.",
+        "memory_key": "Key whose versions are listed.",
+        "limit": "Versions to list. Default 50, max 500.",
+    },
+    "memory.apply": {
+        "namespace": "Namespace. Server fills your home.",
+        "run_id": "Task id. It does not choose rows.",
+        "target": "One of keys, filter, search or rows.",
+        "action": "delete, expire, lock, label or demote.",
+        "reason": "Why, 1 to 512 characters.",
+        "limit": "Row cap. Required for filter or search.",
+        "dry_run": "True writes nothing. False writes only target.rows.",
+        "expire": "For expire: ttl_seconds or until.",
+        "lock": "For lock: read_only or no_delete.",
+        "label": "For label: tags to add, replace or remove.",
+        "demote": "For demote: a confidence delta or factor.",
+    },
+    "context.pack": {
+        "token_budget": "Pack token cap. Default 2000.",
+        "read_scope": "namespace, own_user or own_session.",
+        "mode": "startup fast; task balanced; debug quality.",
+        "only_sections": "Empty means every section the mode allows.",
+    },
+}
+
+
+def describe_input_fields(op_name: str, schema: Any) -> Any:
+    """Add the short MCP sentence to each listed field that has no description."""
+    fields = _INPUT_FIELD_HELP.get(op_name)
+    if not fields or not isinstance(schema, dict):
+        return schema
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return schema
+    changed = False
+    out: dict[str, Any] = {}
+    for name, prop in props.items():
+        text = fields.get(name)
+        if text and isinstance(prop, dict) and "description" not in prop:
+            out[name] = {**prop, "description": text}
+            changed = True
+        else:
+            out[name] = prop
+    if not changed:
+        return schema
+    return {**schema, "properties": out}
+
+
 def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """Hide the op's dashboard-only input fields (`_HIDDEN_OP_PROPS`) from
     its MCP schema.

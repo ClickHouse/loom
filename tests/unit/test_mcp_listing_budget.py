@@ -723,13 +723,14 @@ def test_listing_budget_chars_over_four():
     # loom_op's WHEN NOT names loom_memory_set, loom_search and loom_context_pack,
     # loom_search's Not-for line points a task start and one key at those tools,
     # and memory.pin says the forced pin is the only difference from memory.set.
-    assert _tok({"tools": _listing("core", True)}) <= 10_277
+    # Parameter descriptions on the core memory tools (set twice, via pin).
+    assert _tok({"tools": _listing("core", True)}) <= 10_698
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_809
+    assert _tok({"tools": _listing("core", False)}) <= 7_231
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -745,7 +746,8 @@ def test_listing_budget_chars_over_four():
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
     # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
     # hidden.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_166
+    # memory.set, memory.get and memory.delete parameter descriptions.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_419
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1089,7 +1091,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # the clause naming code.repo_group.list 31 tokens.
     # `loom_code_rename_plan` and the impact text's pointer to it cost the union 286
     # tokens.
-    assert _tok({"tools": union}) <= 12_570
+    assert _tok({"tools": union}) <= 12_569
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

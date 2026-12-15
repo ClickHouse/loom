@@ -95,6 +95,7 @@ from server.transport.mcp_schemas import (
     _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
+    describe_input_fields,
     loads_on_demand,
     model_schema,
     names_plugin_profile,
@@ -785,9 +786,12 @@ async def _tools_descriptor(
                 f"{'idempotent' if op.idempotent else 'state-transition'}, "
                 f"min role {op.required_role.name})"
             )
-        input_schema = _strip_blob_fields_from_knowledge(
+        input_schema = describe_input_fields(
             op.name,
-            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
+            _strip_blob_fields_from_knowledge(
+                op.name,
+                _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
+            ),
         )
         if op.name == "code.read":
             for choice in input_schema["properties"]["ranges"]["anyOf"]:

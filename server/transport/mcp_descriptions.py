@@ -16,11 +16,8 @@ FIRST_STEP_HOOK = "a Loom hook already put Loom's context in this session"
 # `{update}` names the tool that updates under the key on that surface
 # (memory.update on core/all, memory.set itself on atomic).
 REVISION_POLICY = (
-    "Revision policy: if a read this session returned the key of a fact that "
-    "has now changed or got more precise, update it under that same key with "
-    "{update} — never save a second copy and never delete + re-save. A fact "
-    "about a new subject or scope gets its own memory_key (include the "
-    "project / scope token in the key)."
+    "Revision policy: a fact that changed updates under that same key with "
+    "{update} — never save a second copy. A new subject gets its own memory_key."
 )
 
 
@@ -94,31 +91,20 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
-        "Save a durable fact to Loom, which teammates and the user's other tools share.\n\n"
-        "**Call this proactively whenever the user states a personal fact, "
-        "decision, preference, or current state — even without 'remember' or "
-        "'save'.** Declarative statements ARE save triggers: 'my X is Y', "
-        "'I prefer X over Y', 'we decided X', 'we're at X', 'I deploy on X' — "
-        "one call per fact.\n\n"
-        "**Don't search before saving.** A stated fact is a write; the server dedups. "
+        "Save a durable fact to Loom, which teammates and the user's other tools share. "
+        "**Call this proactively** — one call per fact.\n\n"
+        "**Don't search before saving.** "
         + revision_policy("memory.update")
-        + "\n\n**Other writes:** memory.pin guards a fact from later conflicting "
-        "writes, memory.lock from change or deletion; memory.apply changes many.\n\n"
-        "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
-        "Do NOT save questions, code help, world knowledge, acknowledgements, "
-        "hypotheticals or your own echoes.\n\n"
-        "Writes land in ONE namespace (your home); pass "
-        "`namespace=<name>` only to write elsewhere. Don't override "
-        "`memory_type` (defaults `semantic`); use "
-        "`tags` for classification. Cite the response's `namespace` and "
-        "`memory_key` in your confirmation; `conflict_verdict`, `peers` and "
-        "`next` say what the store held (`dry_run=true` checks without "
-        "writing). `value` is stored verbatim; never base64 (see `advisories`).\n\n"
-        "**A fact with a natural lifetime gets one at write time.** A "
-        "deadline, a temporary state ('on call this week'), a rotating value: "
-        "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
-        "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
+        + " Dedup: merge writes nothing and reinforces that key; duplicate is "
+        "status duplicate; conflict is stored and next names the peer; "
+        "a pinned peer is 409.\n\n"
+        "**Other writes:** memory.pin, memory.lock, memory.apply. "
+        "Cite the response's `namespace` and `memory_key` in your confirmation; "
+        "`conflict_verdict`, `peers` and `next` say what the store held.\n\n"
+        "**Auto-tag** " + REPOSITORY_MEMORY_TAGS + " "
+        "Do NOT save questions or echoes. "
+        "Writes land in ONE namespace (your home). Pass ttl_seconds and on_expire "
+        "when the fact expires. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -142,17 +128,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.get": (
         "WHAT: Fetch one memory by exact `memory_key`.\n"
-        "WHEN: The user names a key explicitly ('what is foo_bar in "
-        "Loom?', 'show me the value of user_employer'). The response "
-        "shape includes `found: true/false` + `value`.\n"
-        "WHEN NOT: Don't call for natural-language recall — that's "
-        "loom_search. On `found: false`, fall through to loom_search; "
-        "the key might have a slightly different name.\n"
-        "ARGS: memory_key. "
-        "`fields: [value, tags, status, …]` returns only those output "
-        "fields (plus `found`) when the whole row is not needed. "
-        "`follow: true` serves the live canonical of a duplicate row "
-        "(`resolved_from` = the key asked for, `canonical_key` = the key served)."
+        "WHEN: The user names a key. The response includes `found` and `value`.\n"
+        "WHEN NOT: Natural-language recall is loom_search. On `found: false`, search."
     ),
     "memory.search": (
         "Search Loom for personal facts about the user — preferences, "
@@ -710,13 +687,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "action but delete needs its block. dry_run defaults to TRUE and lists "
         "every row it would touch; to write, send dry_run=false with "
         "target.rows: the previewed rows to change, each {memory_key, version}. "
-        "A locked row is 'refused', not an error. Rows "
-        "say if pinned, verified or has_files, `protected` totals them; "
+        "A locked row is 'refused', not an error. delete tombstones the row: "
+        "memory.restore can reverse that within 14 days, and the value stays refused "
+        "so later intake cannot write it back. expire only sets an expiry; "
+        "memory.set with clear_expiry clears it before a sweep tombstones the row. "
+        "Rows say if pinned, verified or has_files, `protected` totals them; "
         "filter.pinned=false, filter.verified=false leave those out.\n"
-        "WHEN: a set rather than one key — 'forget everything about the Q3 "
-        "migration', 'these are stale, lower their confidence', 'tag every "
-        "runbook as ops', 'lock the incident notes', 'expire the "
-        "meeting notes in 30 days'.\n"
+        "WHEN: the change covers a set of keys, not one key.\n"
         "WHEN NOT: One key is memory.delete, memory.update or memory.lock; "
         "every memory of an agent or user is memory.clear. Show the user the "
         "list first."
@@ -733,18 +710,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.update": (
         'Update a saved fact by memory_key: the operation for "the fact '
         'changed or got more specific".\n\n'
-        "WHEN: a read (memory.get or loom_search) returned this key and the "
-        "user now states a new value, a correction, or a more precise version "
-        "of it — 'the deploy day moved to Thursday', 'the budget is actually "
-        "40k'. It keeps the row's tags, confidence, expiry, lock and history; "
-        "memory.set would write a new version blind. " + revision_policy("memory.update") + " "
-        "Do NOT use it for a genuinely new fact — call memory.set.\n\n"
-        "Resolves the key across the namespace; pass agent/user_id/session_id "
-        "only to narrow when the key is live under several writers (409 "
-        "AMBIGUOUS_KEY lists them). updated=false with reason=not_found means "
-        "the key has no live row — save it with memory.set instead. Pass "
-        "if_match_sha256 from the read for a no-clobber update. Given a "
-        "memory_id rather than a key, call memory.update_by_id."
+        "WHEN: the value of a key you read has changed. " + revision_policy("memory.update") + " "
+        "A new fact is memory.set.\n\n"
+        "Several live rows is 409 AMBIGUOUS_KEY; use memory.update_by_id. "
+        "not_found means there is no live row."
     ),
     "memory.update_by_id": (
         "Update a memory by UUID with an optimistic concurrency check. "
@@ -2667,19 +2636,12 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN: A fact worth keeping past this task appeared, or a fact you already "
         "hold changed. " + revision_policy("memory.set") + "\n"
         "WHEN NOT: Task-local state — put that in working_memory.set.\n"
-        "ARGS: memory_key, value (plain text or JSON — never base64; stored "
-        "verbatim); memory_type (semantic|procedural|preference). "
-        + REPOSITORY_MEMORY_TAGS
-        + " "
-        + REVIEW_RULE_WRITES
+        "ARGS: " + REPOSITORY_MEMORY_TAGS + " " + REVIEW_RULE_WRITES
     ),
     "memory.get": (
         "WHAT: READ one memory by its exact memory_key.\n"
-        "WHEN: You hold the key (from a search or an earlier set) and need the "
-        "current value; pass if_version with the version you hold to get "
-        "`unchanged` instead of the body. `follow: true` serves the live "
-        "canonical of a `status='duplicate'` row (`resolved_from` names the key "
-        "asked for).\n"
+        "WHEN: You hold the key and need the current value. if_version returns "
+        "unchanged when it still matches; follow serves a duplicate's canonical.\n"
         "WHEN NOT: Natural-language recall — that is loom_search / memory.ask."
     ),
     "memory.delete": (

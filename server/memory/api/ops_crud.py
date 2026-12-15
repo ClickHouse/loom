@@ -210,6 +210,8 @@ memory_apply = Operation(
     # idempotency key it answers the stored result.
     idempotent=True,
     required_role=Role.WRITER,
+    # `delete` tombstones rows, and the name does not say so.
+    destructive=True,
     # A wide write is exactly what an audit wants to see: the keys or rows it named
     # and its reason's hash.
     audit=True,
