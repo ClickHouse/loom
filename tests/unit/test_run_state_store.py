@@ -156,8 +156,8 @@ async def test_a_row_reads_back_every_column(tmp_path: Path) -> None:
 
 async def _fleet(ch: KeptCH, now: datetime) -> None:
     """Runs of namespace `n`: two active, one closed a minute ago over an older active row,
-    one closed two hours ago, one closed and begun again, the server's reserved ids, a
-    caller's id that only starts like one, and an active run of namespace `other`."""
+    one closed two hours ago, one closed and begun again, and an active run of namespace
+    `other`."""
 
     def minutes(n: float) -> datetime:
         return now - timedelta(minutes=n)
@@ -171,9 +171,6 @@ async def _fleet(ch: KeptCH, now: datetime) -> None:
     await store.insert_state(ch, _row("long-closed", 1, **long_closed))
     await store.insert_state(ch, _row("again", 1, status="completed", closed_at=minutes(4)))
     await store.insert_state(ch, _row("again", 2, last_activity_at=minutes(3)))
-    for reserved in ("mcp-" + "a" * 40, "cur-1234567890", "curq-1234567890"):
-        await store.insert_state(ch, _row(reserved, 1))
-    await store.insert_state(ch, _row("mcp-review", 1, last_activity_at=minutes(20)))
     elsewhere = _row("elsewhere", 1, namespace="other", last_activity_at=minutes(0.5))
     await store.insert_state(ch, elsewhere)
 
@@ -181,12 +178,11 @@ async def _fleet(ch: KeptCH, now: datetime) -> None:
 @pytest.mark.asyncio
 async def test_namespace_states_lists_active_runs_newest_first(tmp_path: Path) -> None:
     """Status and close time are the run's newest row's: a run closed over an older active
-    row is not active, and one closed and begun again is. The server's reserved ids are
-    left out, and a caller's id that only starts like one is kept."""
+    row is not active, and one closed and begun again is."""
     ch = _kept(tmp_path)
     await _fleet(ch, naive_utc_now_ms())
     rows = await store.namespace_states(ch, ORG, [NS])
-    assert [r["run_id"] for r in rows] == ["new", "again", "old", "mcp-review"]
+    assert [r["run_id"] for r in rows] == ["new", "again", "old"]
     within = await store.namespace_states(ch, ORG, [NS, "other"], closed_within_s=3600)
     assert [r["run_id"] for r in within] == [
         "new",
@@ -194,7 +190,6 @@ async def test_namespace_states_lists_active_runs_newest_first(tmp_path: Path) -
         "closed",
         "again",
         "old",
-        "mcp-review",
     ], "a run closed two hours ago is outside the hour"
     assert await store.namespace_states(ch, ORG, ["absent"]) == []
 

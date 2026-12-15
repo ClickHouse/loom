@@ -202,7 +202,18 @@ def _build(
         if input.states and label not in input.states:
             continue
         own = str(stored.get("actor") or "") in plan.own
-        listed.append(_Listed(stored, head, facts, summaries, label, reason, since, own))
+        listed.append(
+            _Listed(
+                stored=stored,
+                head=head,
+                facts=facts,
+                summaries=summaries,
+                label=label,
+                reason=reason,
+                since=since,
+                own=own,
+            )
+        )
     # Two stable sorts: newest activity first, then by group, which keeps that order.
     listed.sort(key=lambda run: run.facts.last_activity_at, reverse=True)
     listed.sort(key=lambda run: (0 if run.own else 1, STATE_ORDER[run.label]))

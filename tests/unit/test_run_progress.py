@@ -17,7 +17,7 @@ from server.core.errors import NotFoundError, RunChecksLimitError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.memory.app import blacklist_guard
 from server.settings import settings
-from server.tasks.api.models_run import CheckIn, RunProgressInput
+from server.tasks.api.models_run import CheckIn, RunBeginInput, RunProgressInput
 from server.tasks.app import run_progress
 from server.tasks.domain.run_states import RUN_CHECKS_MAX, derived_check_id
 from tests.unit.ch_fake import RecordingCH, server_error
@@ -160,6 +160,21 @@ async def test_the_servers_own_runs_answer_as_missing_before_any_read(
         await run_progress.handle_run_progress(
             RunProgressInput(org="o", namespace="n", run_id=run_id, doing="x")
         )
+    assert ch.statements() == [] and ch.inserted("run_state") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", ["mcp-" + "0" * 40, "cur-0123456789", "curq-0123456789"])
+async def test_the_servers_own_runs_get_no_live_state_row(
+    monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    """Neither a begin nor a close of an MCP session's run or a curator's writes live
+    state, which is why `run.active` lists none of them without filtering their ids."""
+    ch = _install(monkeypatch, ledger=_ledger(run_id=run_id), state=_state(run_id=run_id))
+    begin = RunBeginInput(org="o", namespace="n", agent="claude", run_id=run_id, goal="x")
+    ledger = _ledger(run_id=run_id)
+    await run_progress.write_begin_state(ch, begin, ledger, ledger)
+    await run_progress.write_close_state(ch, ledger, "completed")
     assert ch.statements() == [] and ch.inserted("run_state") == []
 
 

@@ -3,13 +3,12 @@ branch, last activity and state; a run begun and never reported reads unknown; a
 closed run is listed only inside the call's window; the idle setting and one call's own
 window decide `stuck`; and the read never touches the request ledger.
 
-Needs LOOM_BASE_URL; the request-ledger case reads `system.query_log` on the configured
-ClickHouse.
+Needs LOOM_BASE_URL; the idle case writes a live-state version and the request-ledger
+case reads `system.query_log`, both on the configured ClickHouse.
 """
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import uuid
 from pathlib import Path
@@ -50,6 +49,18 @@ async def _begun(agent: Any, client: str, **fields: Any) -> str:
 
 def _by_id(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {run["run_id"]: run for run in answer["runs"]}
+
+
+def _idle_for(ch_client: Any, org: str, run_id: str, seconds: int) -> None:
+    """A newer live-state version of the run, its last activity `seconds` earlier."""
+    ch_client.command(
+        "INSERT INTO loom.run_state SELECT * REPLACE ("
+        " last_activity_at - toIntervalSecond({s:UInt32}) AS last_activity_at,"
+        " version + 1 AS version)"
+        " FROM loom.run_state FINAL"
+        " WHERE org = {org:String} AND namespace = 'ns' AND run_id = {run:String}",
+        parameters={"org": org, "run": run_id, "s": seconds},
+    )
 
 
 @pytest.mark.asyncio
@@ -135,10 +146,12 @@ async def test_mine_keeps_the_callers_runs(control_plane_url: str, mint_test_tok
 
 @pytest.mark.asyncio
 async def test_the_idle_setting_and_one_calls_window_decide_stuck(
-    agent: Any, control_plane_url: str, mint_test_token: Any
+    agent: Any, control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """With the deployment's idle window at one second an open turn reads stuck at once;
-    the same call with an hour of its own reads working."""
+    """With the deployment's idle window at ten minutes, a turn idle for twenty reads
+    stuck; the same call with an hour of its own reads working. The run's last activity
+    is moved back rather than waited for, so the window set for the whole deployment is
+    one that no other test's run stays idle through."""
     operator = mint_test_token(org="*", roles=["platform_admin"], subject="run-active-operator")
 
     async def idle_setting(body: dict[str, Any]) -> None:
@@ -153,9 +166,9 @@ async def test_the_idle_setting_and_one_calls_window_decide_stuck(
 
     run_id = await _begun(agent, "claude-code")
     await agent.run.progress(run_id, turn_open=True, signal_seq=1)
-    await idle_setting({"value": 1})
+    _idle_for(ch_client, agent.org, run_id, seconds=1200)
+    await idle_setting({"value": 600})
     try:
-        await asyncio.sleep(1.5)
         (stuck,) = (await agent.run.active())["runs"]
         assert (stuck["state"], stuck["reason"]) == ("stuck", "idle")
         (working,) = (await agent.run.active(stuck_idle_seconds=3600))["runs"]

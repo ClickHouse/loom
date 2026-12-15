@@ -339,19 +339,18 @@ which reads `loom.agent_events`:
 
 1. `namespace_states` in `server/tasks/store/run_state.py` reads `loom.run_state FINAL`
    by the sort-key prefix `(org, namespace)`, newest activity first, at most
-   `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. The server's reserved
-   ids (`mcp-` with 40 hex digits, `cur-` and `curq-` with 10 digits, the shapes
-   `is_reserved_run_id` matches, written in SQL as `SESSION_RUN_ID_SQL` and
-   `NOT_A_CURATOR_ROW`) are dropped in `PREWHERE`, before `FINAL`, which is exact since
-   `run_id` is in the key.
+   `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. It filters no run id:
+   the server's own runs, an MCP session's and a curator's, have no row
+   ([live state](#live-state)).
    Status, close time, task, client, actor and repository are mutable, so their
    predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
    not read as active, and one begun again is, and the read covers the closed rows the
    table keeps for 30 days as well as the active ones. Over 100,000 rows of 20
-   namespaces, 5,000 of them active, one read of every namespace read 126,535 rows in
-   392 of 470 granules, with a p99 of 110 ms and 70 MB at most
-   (`bench/run_coordination_seed.py --fleet-reads`). Each optional filter is a fixed
-   fragment over its own parameter, kept only when the call sends a value.
+   namespaces, 5,000 of them active, each of 50 reads of every namespace read 125,888
+   rows in the 392 granules the key prefix selects, with a p99 of 80 ms and 76 MB at most
+   (`bench/run_coordination_seed.py --runs 100000 --active 5000 --fleet-reads 50`). Each
+   optional filter is a fixed fragment over its own parameter, kept only when the call
+   sends a value.
 2. `run_heads` in `server/tasks/store/runs.py` reads the run rows of those pairs, a
    slice at a time, four slices at once, with `ACTIVE_HEAD_COLUMNS`: the status (the
    truth, since a build that predates live state closes the run row alone), the start,
