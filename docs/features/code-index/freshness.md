@@ -155,8 +155,9 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
   `already_running`, `head_before` and `head_after`. In Postgres mode a call that finds
   the namespace's lease held, by the poller's pass (which may have fetched before the
   merge) or another replica's refresh, waits for it first, then runs its own pass; only
-  triggers on one replica coalesce. On a ClickHouse-only deployment a call that finds
-  another replica's refresh running answers `already_running`.
+  triggers on one replica coalesce. When the lease store does not answer, a call with
+  `wait=true` fails with 503 and can be sent again. On a ClickHouse-only deployment a
+  call that finds another replica's refresh running answers `already_running`.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The

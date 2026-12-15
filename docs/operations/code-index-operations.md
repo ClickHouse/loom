@@ -542,16 +542,17 @@ after a merge. It runs the same ingest pass immediately for that namespace on th
 that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). On a
 ClickHouse-only deployment, triggers landing on different replicas coalesce into one pass.
 In Postgres mode the `code_ingest` pass takes the same lease for each entry it runs, skips
-an entry another process holds and writes nothing more for one whose lease it lost. It
-gives up an entry's lease once the entry's own work in the pass has ended. Its fetch may
-predate the push, so a trigger waits for the lease, whoever holds it, and then runs its
-own pass: within `wait_timeout_seconds` with `wait=true`, or in the background for up to
-the `code_ingest` deadline. Only a trigger that finds a refresh already running or waiting
-on its replica answers `already_running`, and one whose wait the lease store cannot answer
-runs no pass (the next `code_ingest` pass indexes the push). It answers 404 for a
-namespace no entry configures, so the pusher never decides what gets indexed. It works
-with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a
-deployment that no CI job has refreshed is the `code_repos_untriggered` health error
+an entry another process holds and writes nothing more for one whose lease it lost. Once
+the entry's own work in the pass has ended, it records the entry's tier health and gives
+up its lease. Its fetch may predate the push, so a trigger waits for the lease, whoever
+holds it, and then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or
+in the background for up to the `code_ingest` deadline. Only a trigger that finds a
+refresh already running or waiting on its replica answers `already_running`. When the
+lease store does not answer, a call with `wait=true` fails with 503 and can be sent again,
+and a background trigger runs no pass. It answers 404 for a namespace no entry configures,
+so the pusher never decides what gets indexed. It works with the poller disabled
+(`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a deployment that no CI job has
+refreshed is the `code_repos_untriggered` health error
 ([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments)).
 After the pass it rechecks the memories linked to the namespace's code under the link
 worker's per-repository lease, with no model call, so link state does not wait for the

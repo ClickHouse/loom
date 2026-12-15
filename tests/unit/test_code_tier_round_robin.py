@@ -20,6 +20,8 @@ from server.code.app.index import compiler_tier, entry_lock
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.app.index import pass_budget as ingest_budget
 from server.code.app.index import pass_stream as ingest_stream
+from server.code.app.index import tier_health as tier_health_app
+from server.code.domain.index import tier_health
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import build_row
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
@@ -346,6 +348,15 @@ def test_the_leaders_ingest_pass_holds_each_entrys_refresh_lease_and_skips_a_hel
     assert lease_a.released and lease_c.released
 
 
+def _health_written(ch: Any) -> list[tuple[str, str]]:
+    """The (namespace, state key) of each tier-health row that reached `ch`."""
+    return [
+        (r["namespace"], r["state_key"])
+        for r in ch.inserted
+        if r.get("state_key", "").startswith(tier_health.STATE_PREFIX)
+    ]
+
+
 def test_an_ingest_pass_that_lost_an_entrys_lease_writes_nothing_more_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -353,6 +364,7 @@ def test_an_ingest_pass_that_lost_an_entrys_lease_writes_nothing_more_for_it(
     _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
     mode = _mode(monkeypatch, ingest_worker, postgres=True)
     ch = _FakeCH()
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: CodeRepoBase(ch))
 
     async def walk(plan: Any, result: Any, budget: Any) -> None:
         if plan.cfg.namespace == "code-a":
@@ -361,10 +373,10 @@ def test_an_ingest_pass_that_lost_an_entrys_lease_writes_nothing_more_for_it(
 
     monkeypatch.setattr(ingest_worker, "_walk_leg", walk)
     result = asyncio.run(ingest_worker.run_pass())
-    assert [r["namespace"] for r in ch.inserted] == ["code-b"]
+    assert {r["namespace"] for r in ch.inserted} == {"code-b"}
     assert any("EntryLockLost" in e for e in result.errors)
-    # code-a is another process's now: this pass records no ingest outcome for it
-    assert set(result.tier_outcomes) == {("o", "code-b", "ingest")}
+    # code-a is another process's now: this pass records no tier health for it
+    assert _health_written(ch) == [("code-b", tier_health.state_key("ingest"))]
 
 
 def _commit_plans(ch: Any, pending: dict[str, list[str]]) -> dict[str, Any]:
@@ -390,6 +402,7 @@ def test_a_commit_after_the_entrys_lease_is_lost_writes_nothing(
     _wire_streams(monkeypatch, clock)
     mode = _mode(monkeypatch, ingest_worker, postgres=True)
     monkeypatch.setattr(settings, "code_ingest_lanes", lanes)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: CodeRepoBase(ch))
 
     async def ingest_commit(
         repo: Any, org: str, ns: str, git_dir: str, base: str, sha: str, **kw: Any
@@ -401,10 +414,12 @@ def test_a_commit_after_the_entrys_lease_is_lost_writes_nothing(
     monkeypatch.setattr(ingest_stream, "_ingest_commit", ingest_commit)
     result = asyncio.run(ingest_worker.run_pass())
     assert sorted(r["sha"] for r in ch.inserted if "sha" in r) == ["a1", "b1", "b2"]
-    heads = [(r["namespace"], r["state_value"]) for r in ch.inserted if "state_key" in r]
+    heads = [
+        (r["namespace"], r["state_value"]) for r in ch.inserted if r.get("state_key") == "git_head"
+    ]
     assert sorted(heads) == [("code-a", "a1"), ("code-b", "b1"), ("code-b", "b2")]
     assert any("EntryLockLost" in e for e in result.errors)
-    assert ("o", "code-a", "ingest") not in result.tier_outcomes
+    assert [ns for ns, _ in _health_written(ch)] == ["code-b"]
 
 
 @pytest.mark.parametrize("phase", ["commits", "walk"])
@@ -469,6 +484,70 @@ def test_a_leased_entry_gives_its_lease_up_once_its_own_work_ends(
         "post:code-b",
         "release:code_refresh:o/code-b",
     ]
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+def test_an_entrys_tier_health_is_recorded_while_the_pass_holds_its_lease(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """code-c's commits and code-a's walk fail. In Postgres mode each entry's outcome is
+    recorded under its lease, before the lease goes, so a refresh that takes the lease
+    after records the newer outcome; ClickHouse-only, every outcome after the last leg."""
+    a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
+    order = _wire_run(monkeypatch, [a, b, c], _ingest_plans(a, b), _Clock())
+    mode = _mode(monkeypatch, ingest_worker, postgres=postgres)
+    run_repo, walk = ingest_worker._run_repo, ingest_worker._walk_leg
+
+    async def commits(cfg: Any, result: Any, budget: Any = None) -> Any:
+        plan = await run_repo(cfg, result, budget)
+        if cfg.namespace == "code-c":
+            raise RuntimeError("commits failed")
+        return plan
+
+    async def walk_leg(plan: Any, result: Any, budget: Any) -> None:
+        await walk(plan, result, budget)
+        if plan.cfg.namespace == "code-a":
+            raise RuntimeError("walk failed")
+
+    async def record(repo: Any, org: str, ns: str, tier: str, error: Any = None) -> None:
+        if tier == "ingest":
+            fenced = "fenced" if entry_lock.current_holder() else "unfenced"
+            order.append(f"health:{ns}={'failed' if error else 'ok'} {fenced}")
+
+    async def released(lease: Any) -> None:
+        if not lease.released:
+            order.append(f"release:{lease.name.rsplit('/', 1)[1]}")
+        await lease.release()
+
+    monkeypatch.setattr(ingest_worker, "_run_repo", commits)
+    monkeypatch.setattr(ingest_worker, "_walk_leg", walk_leg)
+    monkeypatch.setattr(tier_health_app, "record", record)
+    monkeypatch.setattr(leases, "release_shielded", released)
+    asyncio.run(ingest_worker.run_pass())
+    if postgres:
+        assert order == [
+            "commits:code-a",
+            "commits:code-b",
+            "commits:code-c",
+            "health:code-c=failed fenced",
+            "release:code-c",
+            "walk:code-a",
+            "post:code-a",
+            "health:code-a=failed fenced",
+            "release:code-a",
+            "walk:code-b",
+            "post:code-b",
+            "health:code-b=ok fenced",
+            "release:code-b",
+        ]
+    else:
+        assert mode.taken == []
+        assert order[-4:] == [
+            "post:code-b",
+            "health:code-c=failed unfenced",
+            "health:code-a=failed unfenced",
+            "health:code-b=ok unfenced",
+        ]
 
 
 @pytest.mark.asyncio

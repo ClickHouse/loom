@@ -70,18 +70,6 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
     return lease
 
 
-async def _wait_for_lease(org: str, ns: str, wait_s: float) -> leases.Lease | None:
-    """In Postgres mode, the refresh lease once its holder gives it up, within `wait_s`.
-    None when it stayed held, or when the store failed to answer: a refresh then runs no
-    pass, as the leader's pass runs no entry whose lease it could not take."""
-    name = refresh_lease_name(org, ns)
-    try:
-        return await leases.take(name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s)
-    except leases.LeaseUnavailable as e:
-        logger.warning("code.refresh lease %s: %s", name, e.__cause__ or e)
-        return None
-
-
 def _renewed(lease: leases.Lease | None) -> contextlib.AbstractAsyncContextManager[object]:
     """`lease` renewed for the block and released after; nothing without one."""
     return lease.renewed() if lease is not None else contextlib.nullcontext()
@@ -98,9 +86,12 @@ async def _held_taken(lock: asyncio.Lock, lease: leases.Lease | None) -> AsyncIt
 @contextlib.asynccontextmanager
 async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> AsyncIterator[bool]:
     """In Postgres mode, the lock, so a trigger here meanwhile answers `already_running`,
-    then the lease within `wait_s` (`_wait_for_lease`); False without it."""
+    then the refresh lease once its holder gives it up, within `wait_s`; False when it
+    stayed held. LeaseUnavailable when the store did not answer: the refresh runs no pass
+    then, as the leader's pass runs no entry whose lease it could not take."""
     async with lock:
-        lease = await _wait_for_lease(org, ns, wait_s)
+        name = refresh_lease_name(org, ns)
+        lease = await leases.take(name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s)
         if lease is None:
             yield False
             return
@@ -175,22 +166,19 @@ async def _one_refresh(
     org: str, ns: str, held: contextlib.AbstractAsyncContextManager[bool]
 ) -> bool:
     """Whether a refresh's ingest pass ran to its end, under `held` (`_held_taken`,
-    `_held_waited`)."""
+    `_held_waited`). An error taking `held` goes up: no pass ran."""
     try:
         async with held as free:
             if not free:
-                logger.info(
-                    "code.refresh(%s/%s): the lease was not taken; the next pass indexes it",
-                    org,
-                    ns,
-                )
+                logger.info("code.refresh(%s/%s): the lease stayed held; no pass ran", org, ns)
                 return False
-            await _refresh_pass(org, ns)
+            try:
+                await _refresh_pass(org, ns)
+            except Exception:
+                logger.exception("code.refresh: ingest pass failed")
+                return False
     except leases.LeaseLost:
         logger.warning("code.refresh(%s/%s): lease lost; the pass stopped", org, ns)
-        return False
-    except Exception:
-        logger.exception("code.refresh: ingest pass failed")
         return False
     return True
 
@@ -207,7 +195,8 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     one namespace coalesce wherever they land, and a trigger racing the poller runs
     beside it, harmlessly. In Postgres mode the poller's pass holds the lease of each
     entry it runs, and may have fetched before the push: a trigger waits for the lease,
-    whoever holds it, then runs its own pass, so only triggers on one replica coalesce.
+    whoever holds it, then runs its own pass, so only triggers on one replica coalesce;
+    with `wait`, a wait the lease store cannot answer fails the call (503).
     A mirror this host lacks is cloned in the background, not in the pass.
     A pass that ran to its end is followed by the recheck of the memories linked to the
     namespace's code (`_settle_links`), inside the wait when the caller waits.
@@ -286,7 +275,8 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     if input.wait:
         # the links are followed in what the pass leaves of the wait, and never fail it
         wait_ends = loop.time() + input.wait_timeout_seconds
-        # the wait for a pass that holds the lease counts against the timeout too
+        # the wait for a pass that holds the lease counts against the timeout too; a wait
+        # the lease store does not answer fails the call (503), so CI sends it again
         one = _one_refresh(org, ns, held(math.inf))
         if await asyncio.wait_for(one, timeout=input.wait_timeout_seconds):
             await _settle_links(org, ns, wait_ends)
@@ -301,8 +291,18 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     async def _in_background() -> None:
         from server.workers.registry import pass_deadline_seconds
 
-        # as long as the poller's pass may hold the lease
-        if await _one_refresh(org, ns, held(pass_deadline_seconds("code_ingest"))):
+        try:
+            # as long as the poller's pass may hold the lease
+            ran = await _one_refresh(org, ns, held(pass_deadline_seconds("code_ingest")))
+        except leases.LeaseUnavailable as e:
+            logger.warning(
+                "code.refresh(%s/%s): the lease store did not answer; no pass ran: %s",
+                org,
+                ns,
+                e.__cause__ or e,
+            )
+            return
+        if ran:
             # for as long as a pass of the link worker may run
             await _settle_links(org, ns, loop.time() + settings.memory_code_links_max_pass_seconds)
 

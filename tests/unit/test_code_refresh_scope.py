@@ -263,11 +263,8 @@ async def test_in_postgres_mode_a_background_refresh_waits_at_most_a_pollers_pas
     assert out.triggered is True and ran == [] and poller.waits == [0.05]
 
 
-async def test_in_postgres_mode_a_lease_store_that_fails_while_a_refresh_waits_runs_no_pass(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The store fails to answer a poll while the poller's pass may still hold the lease:
-    the refresh runs no pass beside it, as the poller runs no entry without its lease."""
+def _store_unanswered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Postgres mode with a lease store that does not answer; the passes run, in order."""
     from server.core import leases
 
     _postgres_mode(monkeypatch)
@@ -278,8 +275,33 @@ async def test_in_postgres_mode_a_lease_store_that_fails_while_a_refresh_waits_r
     monkeypatch.setattr(leases, "take", unanswered)
     ran: list[str] = []
     _passes(monkeypatch, ran)
-    out = await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
+    return ran
+
+
+async def test_in_postgres_mode_a_waiting_refresh_the_lease_store_fails_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store fails to answer while the poller's pass may still hold the lease: the
+    refresh runs no pass beside it, as the poller runs no entry without its lease, and a
+    waiting caller hears so and can send it again."""
+    from server.core import leases
+
+    ran = _store_unanswered(monkeypatch)
+    with pytest.raises(leases.LeaseUnavailable) as raised:
+        await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
+    assert raised.value.status_code == 503 and ran == []
+    # the lock is free again: the next call waits for the lease, not `already_running`
+    assert not handler_mod._REFRESH_LOCKS.get(("clickhouse", "code-clickhouse")).locked()
+
+
+async def test_in_postgres_mode_a_background_refresh_the_lease_store_fails_runs_no_pass(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ran = _store_unanswered(monkeypatch)
+    out = await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse"))
+    await asyncio.gather(*handler_mod._REFRESH_TASKS)
     assert out.triggered is True and ran == []
+    assert "the lease store did not answer; no pass ran" in caplog.text
 
 
 async def test_the_refresh_lease_is_released_after_the_pass(

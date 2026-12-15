@@ -62,8 +62,9 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
-        # Only when the pass ran to its end: a cancelled pass may have lost its lease.
-        await _record_tier_health(result)
+        # Only when the pass ran to its end: a cancelled pass may have lost its lease. An
+        # entry the leader's pass held a lease for recorded its own under it (`_give_up`).
+        await _record_tier_health(result.tier_outcomes)
         log_pass_errors(logger, "code_ingest", result.errors)
         rec.outcome = pass_outcome(result)
     return result
@@ -117,13 +118,14 @@ def _ingest_served(cfg: Any, result: CodeIngestResult) -> None:
         result.tier_ok(cfg, "ingest")
 
 
-async def _record_tier_health(result: CodeIngestResult) -> None:
-    """Each entry's fetch and ingest outcome of this pass as its tier-health record."""
+async def _record_tier_health(outcomes: Mapping[tuple[str, str, str], str]) -> None:
+    """Each entry's fetch and ingest outcome of this pass (`tier_outcomes`) as its
+    tier-health record."""
     from server.code.app.index import tier_health
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
-    for (org, ns, tier), error in result.tier_outcomes.items():
+    for (org, ns, tier), error in outcomes.items():
         await tier_health.record(repo, org, ns, tier, error or None)
 
 
@@ -146,8 +148,9 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
     are written per leg) → the repositories' Markdown files as documents
     (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
-    table counts). Each loop checks the pass budget before starting a unit; past it the
-    pass records where it stopped and returns a success with `partial: true`."""
+    table counts), after the last leg, or in Postgres mode right after each entry's own
+    last unit (`_serve`). Each loop checks the pass budget before starting a unit; past
+    it the pass records where it stopped and returns a success with `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches
@@ -187,11 +190,10 @@ async def _refresh_leases(
     repos: list[Any], result: CodeIngestResult
 ) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
     """The refresh lease of each entry, taken without waiting and kept renewed until the
-    block ends or gives it up: the lease `code.refresh` takes, so this pass and a refresh
-    or another process never index one entry at once. An entry another process holds
-    waits for the next pass; one whose lease cannot be taken is an error of this pass and
-    waits too. An entry whose lease was lost records no ingest outcome: another process
-    holds it now."""
+    block ends or gives it up (`_give_up`): the lease `code.refresh` takes, so this pass
+    and a refresh or another process never index one entry at once. An entry another
+    process holds waits for the next pass; one whose lease cannot be taken is an error of
+    this pass and waits too."""
     from server.code.app.ingest import refresh_lease_name
 
     leased: dict[tuple[str, str], leases.Lease] = {}
@@ -213,14 +215,10 @@ async def _refresh_leases(
                 logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
                 continue
             leased[(cfg.org, cfg.namespace)] = lease
-        # A copy: the block gives some up early, and this finally must still see those. It
-        # drops the ingest outcome of one whose lease was lost first, and releases every
+        # A copy: the block gives some up early, and this finally still releases every
         # lease when the block is cancelled; a second release of one is a no-op.
         yield dict(leased)
     finally:
-        for (org, ns), lease in leased.items():
-            if lease.lost:
-                result.tier_outcomes.pop((org, ns, "ingest"), None)
         # Every release starts before any is awaited, so a second cancellation cannot
         # leave the later leases renewed.
         await asyncio.shield(
@@ -249,9 +247,10 @@ async def _serve(
     mode), only the entries whose refresh lease the pass holds, each unit of one fenced by
     it (`entry_fenced`): once the lease is lost, the entry's writes fail and the pass goes
     on with the others. Such an entry's post-steps run as soon as its last unit ends, and
-    its lease is given up then, so a `code.refresh` of it waits for its own work alone.
-    Without `leased`, every entry's post-steps run after the last leg, outside the legs'
-    budget."""
+    its lease is given up then (`_give_up`), so a `code.refresh` of it waits for its own
+    work alone; the post-steps count against the legs' budget for that. Without `leased`
+    no refresh waits on this pass, so every entry's post-steps run after the last leg,
+    outside the legs' budget."""
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):
@@ -297,8 +296,8 @@ async def _serve(
             if plan is not None:
                 plans.append(plan)
         planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
-        for key in [k for k in held if k not in planned]:
-            await leases.release_shielded(held.pop(key))
+        for org, ns in [k for k in held if k not in planned]:
+            await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -309,11 +308,13 @@ async def _serve(
         last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
         for leg, _, owing in legs:
             last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
+        finished: set[tuple[str, str]] = set()
 
         async def finish_leased(plan: RepoPass, leg: str) -> None:
             key = (plan.cfg.org, plan.cfg.namespace)
             if key in held and last_leg[key] == leg:
                 await _finish(plan, result, held)
+                finished.add(key)
 
         for plan in plans:
             await finish_leased(plan, "")
@@ -322,7 +323,7 @@ async def _serve(
             await _run_leg(result, budget, ordered, leg, run, finish_leased)
         # The rest: every entry without a lease, and a leased one a budget cut left a leg.
         for plan in plans:
-            if leased is None or (plan.cfg.org, plan.cfg.namespace) in held:
+            if (plan.cfg.org, plan.cfg.namespace) not in finished:
                 await _finish(plan, result, held)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
@@ -332,13 +333,29 @@ async def _serve(
 async def _finish(
     plan: RepoPass, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
 ) -> None:
-    """The entry's post-steps, then its lease, when the pass holds one, given up."""
+    """The entry's post-steps, then its lease, when the pass holds one, given up
+    (`_give_up`)."""
     pass_context.set_namespace(plan.cfg.namespace)
     with entry_fenced(plan.cfg.org, plan.cfg.namespace):
         await _post_steps(plan, result)
     _ingest_served(plan.cfg, result)
-    if (lease := held.pop((plan.cfg.org, plan.cfg.namespace), None)) is not None:
-        await leases.release_shielded(lease)
+    await _give_up(plan.cfg.org, plan.cfg.namespace, result, held)
+
+
+async def _give_up(
+    org: str, ns: str, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
+) -> None:
+    """When the pass holds the entry's lease: its tier outcomes of this pass recorded under
+    that lease and taken out of `result`, then the lease given up. A lost lease refuses the
+    record, as a refresh may have run the entry and recorded its own since; the end of the
+    pass records only the entries without a lease."""
+    if (org, ns) not in held:
+        return
+    mine = [key for key in result.tier_outcomes if key[:2] == (org, ns)]
+    outcomes = {key: result.tier_outcomes.pop(key) for key in mine}
+    with entry_fenced(org, ns):
+        await _record_tier_health(outcomes)
+    await leases.release_shielded(held.pop((org, ns)))
 
 
 async def _run_leg(
@@ -422,10 +439,10 @@ async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
 
 
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
-    """Seconds per entry, after every cursor of the pass is written so a cut
-    pass never loses them: the lags the pass left behind (`tier_lags`), the
-    change-driven table counts for an entry whose commits moved rows this pass,
-    where the head now sits in the merged-PR ledger (`history_bound`), and the
+    """Seconds per entry, after the entry's cursors of the pass are written so a cut
+    pass never loses them (`_serve` says when): the lags the pass left behind
+    (`tier_lags`), the change-driven table counts for an entry whose commits moved rows
+    this pass, where the head now sits in the merged-PR ledger (`history_bound`), and the
     `embedding` → `ready` flip for a self-service entry whose first index exists."""
     await tier_lags.publish(plan.repo, plan.cfg, plan.head)
     if plan.commits:
