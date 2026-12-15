@@ -450,9 +450,8 @@ def test_a_connection_row_is_filed_under_the_connections_defaults(
     """Fails when a row the MCP transport files for a connection names another org,
     namespace or agent than the connection's defaults, or holds the text of an agent
     default that is no string or is longer than 1,024 characters. No gate admitted a
-    connection, so a scope its request holds is not the row's: one is recorded before
-    the row is built, on the request an earlier entry of the batch left for the
-    `mcp.initialize` row and on the call the `loom_activate` row begins itself.
+    connection, so a scope its request holds is not the row's: the case records one by
+    hand before the row is built, to hold the builder to that.
 
     Fails too when the row is built from an argument: the defaults are its identity and
     nothing else, so its `args` hold no digest, which a restricted namespace keeps of a

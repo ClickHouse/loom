@@ -203,8 +203,7 @@ def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
     """The identity of a row the MCP transport files for a connection and not for a call
     to an op: the org, namespace and agent the connection's `defaults` resolved to, each
     only as `row_takes` it, then the token's org and pins as `ledger_identity` fills
-    them. No gate admitted a connection, so the scope an earlier call of the same batch
-    was admitted in is not read."""
+    them. No gate admitted a connection, so no admitted scope is read for its row."""
     return _filed(_named(defaults, IDENTITY_FIELDS, failed=True), None)
 
 
