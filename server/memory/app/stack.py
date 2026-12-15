@@ -22,6 +22,7 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
@@ -148,6 +149,8 @@ class _StackFill:
             ("profile", "pinned", "recent_recall", "procedure", "knowledge"), 0
         )
     )
+    # Each memory row's entry with its row, for a decision's trust fields.
+    rows: list[tuple[_StackEntry, dict[str, Any]]] = field(default_factory=list)
 
     def fits(self, cost: int) -> bool:
         """Whether `cost` more tokens fit; a miss marks the bundle truncated."""
@@ -156,10 +159,12 @@ class _StackFill:
             return False
         return True
 
-    def add(self, entry: _StackEntry) -> None:
+    def add(self, entry: _StackEntry, row: dict[str, Any] | None = None) -> None:
         self.entries.append(entry)
         self.used += entry.tokens
         self.section_counts[entry.section] += 1
+        if row is not None:
+            self.rows.append((entry, row))
 
 
 async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
@@ -282,7 +287,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
-        fill.add(entry)
+        fill.add(entry, r)
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
@@ -369,7 +374,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
-        fill.add(entry)
+        fill.add(entry, r)
     return most_recent_excerpt
 
 
@@ -557,6 +562,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
                 _, knowledge = await asyncio.gather(
                     _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
                 )
+            await apply_page_trust(input.org, fill.rows)
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 

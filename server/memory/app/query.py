@@ -41,6 +41,7 @@ from server.memory.api.models_search import (
     _AggregateRow,
 )
 from server.memory.app import scope_ended, serve_line
+from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
@@ -448,58 +449,58 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
-    return _project_entries(
-        MemoryListOutput(
-            total=total,
-            today=today,
-            namespace_version=namespace_version,
-            **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
-            entries=[
-                _MemoryListEntry(
-                    memory_key=r.memory_key,
-                    memory_type=r.memory_type,
-                    confidence=r.confidence,
-                    version=r.version,
-                    created_at=r.created_at,
-                    updated_at=r.updated_at or r.created_at,
-                    expires_at=r.expires_at,
-                    valid_at=r.valid_at,
-                    tombstoned_at=r.tombstoned_at,
-                    status=r.status or "active",
-                    pinned=r.pinned,
-                    verified_by=r.verified_by,
-                    verification=_trust.verification_state(
-                        r.verified_by,
-                        r.verified_sha256,
-                        _trust.row_content_sha256(r),
-                    ),
-                    evidence_count=r.evidence_count,
-                    recall_count=r.recall_count,
-                    last_recalled_at=r.last_recalled_at,
-                    sensitivity=r.sensitivity,
-                    tags=list(r.tags or []),
-                    # A row labelled high after the extractor ran keeps entities mined from
-                    # its value.
-                    entities=[] if r.sensitivity == "high" else public_entities(r.entities),
-                    agent=r.agent or "",
-                    user_id=r.user_id or "",
-                    session_id=r.session_id or "",
-                    source_trace=trace_body(r.source_trace),
-                    value=pv,
-                    value_truncated=pcut,
-                    # A short secret's hash can be guessed; a high row's comes with the value.
-                    content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
-                    char_limit=r.char_limit,
-                    instruction_refs=refs.get(str(r.memory_id), []),
-                    fact_scope_label=person_label(input.org, r.tags, r.actor),
-                )
-                for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
-            ],
-            truncated=truncated,
-            rows_read=rows_read,
-        ),
-        keep,
+    out = MemoryListOutput(
+        total=total,
+        today=today,
+        namespace_version=namespace_version,
+        **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
+        entries=[
+            _MemoryListEntry(
+                memory_key=r.memory_key,
+                memory_type=r.memory_type,
+                confidence=r.confidence,
+                version=r.version,
+                created_at=r.created_at,
+                updated_at=r.updated_at or r.created_at,
+                expires_at=r.expires_at,
+                valid_at=r.valid_at,
+                tombstoned_at=r.tombstoned_at,
+                status=r.status or "active",
+                pinned=r.pinned,
+                verified_by=r.verified_by,
+                verification=_trust.verification_state(
+                    r.verified_by,
+                    r.verified_sha256,
+                    _trust.row_content_sha256(r),
+                ),
+                evidence_count=r.evidence_count,
+                recall_count=r.recall_count,
+                last_recalled_at=r.last_recalled_at,
+                sensitivity=r.sensitivity,
+                tags=list(r.tags or []),
+                # A row labelled high after the extractor ran keeps entities mined from
+                # its value.
+                entities=[] if r.sensitivity == "high" else public_entities(r.entities),
+                agent=r.agent or "",
+                user_id=r.user_id or "",
+                session_id=r.session_id or "",
+                source_trace=trace_body(r.source_trace),
+                value=pv,
+                value_truncated=pcut,
+                # A short secret's hash can be guessed; a high row's comes with the value.
+                content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
+                char_limit=r.char_limit,
+                instruction_refs=refs.get(str(r.memory_id), []),
+                fact_scope_label=person_label(input.org, r.tags, r.actor),
+            )
+            for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
+        ],
+        truncated=truncated,
+        rows_read=rows_read,
     )
+    want = wanted_trust_fields(input.fields)
+    await apply_page_trust(input.org, list(zip(out.entries, rows, strict=True)), want=want)
+    return _project_entries(out, keep)
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
@@ -732,10 +733,20 @@ async def _list_by_score(
     )
     return MemoryListOutput(
         total=score_total,
-        entries=[_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows_dict],
+        entries=await _score_entries(input, rows_dict, refs),
         truncated=truncated,
         rows_read=rows_read,
     )
+
+
+async def _score_entries(
+    input: MemoryListInput, rows: list[dict[str, Any]], refs: dict[str, list[InstructionRef]]
+) -> list[_MemoryListEntry]:
+    """The score list's entries, a decision's with its trust fields."""
+    entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
+    want = wanted_trust_fields(input.fields)
+    await apply_page_trust(input.org, list(zip(entries, rows, strict=True)), want=want)
+    return entries
 
 
 async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

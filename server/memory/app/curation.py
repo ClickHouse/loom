@@ -70,6 +70,7 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
+from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
@@ -707,7 +708,7 @@ async def fetch_timeline(
     sql = f"""
     SELECT
         memory_key, memory_type, content_excerpt,
-        valid_at, created_at, namespace{named},
+        valid_at, created_at, namespace, agent, user_id, session_id{named},
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
     WHERE {" AND ".join(where_clauses)}
@@ -772,6 +773,7 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         )
         for r in rows
     ]
+    await apply_head_trust(input.org, list(zip(events, rows, strict=True)))
     total = int(rows[0]["total_matching"]) if rows else 0
     block = None
     if identity is not None:

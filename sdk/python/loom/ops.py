@@ -8881,8 +8881,14 @@ class CheckSummaryView(TypedDict, total=False):
 
 
 class DecisionRow(TypedDict, total=False):
+    origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
+    check_flags: NotRequired[list["CheckFlagOut"]]
     memory_key: Required[str]
     namespace: NotRequired[str]
+    memory_id: NotRequired[str]
+    content_sha256: NotRequired[str]
+    version: NotRequired[int]
+    quote: NotRequired[Optional["QuoteOut"]]
     category: NotRequired[str]
     scenario: NotRequired[str]
     reasoning: NotRequired[str]
@@ -8900,6 +8906,39 @@ class DecisionRow(TypedDict, total=False):
     addressed_to: NotRequired[str]
     question_id: NotRequired[str]
     record_id: NotRequired[str]
+
+
+class CheckFlagOut(TypedDict, total=False):
+    "A word of a meeting decision to check against the recording."
+
+    category: Required[Literal["number", "name", "term", "term_near"]]
+    text: Required[str]
+    field: Required[Literal["outcome", "reasoning", "scenario", "alternatives", "quote"]]
+    quote_index: NotRequired[Optional[int]]
+    char_start: Required[int]
+    char_end: Required[int]
+    offset_ms: NotRequired[Optional[int]]
+    said_at: NotRequired[Optional[str]]
+    suggestion: NotRequired[str]
+    reviewed: NotRequired[bool]
+
+
+class QuoteOut(TypedDict, total=False):
+    "A mined decision's quote as the document holds it, with the turn it was said in."
+
+    text: Required[str]
+    turn_id: NotRequired[Optional[int]]
+    speaker: NotRequired[str]
+    offset_start_ms: NotRequired[Optional[int]]
+    offset_end_ms: NotRequired[Optional[int]]
+    said_at: NotRequired[Optional[str]]
+    permalink: NotRequired[str]
+    recording_file: NotRequired[int]
+    recording_files: NotRequired[int]
+    offset_text: NotRequired[str]
+    link: NotRequired[str]
+    time_precision: NotRequired[Literal["turn", "marker", "section"]]
+    section_window: NotRequired[str]
 
 
 class CodeDecisionRef(TypedDict, total=False):
@@ -12214,6 +12253,8 @@ class ConflictsListOutput(TypedDict, total=False):
 
 
 class ConflictRow(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_id: Required[str]
     memory_key: Required[str]
     memory_type: Required[str]
@@ -12626,6 +12667,8 @@ class ContextBlock(TypedDict, total=False):
 
 
 class ContextUseGuidance(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     section: Required[str]
     citation: Required[str]
     item_index: Required[int]
@@ -21911,6 +21954,8 @@ class MemoryAskOutput(TypedDict, total=False):
 
 
 class MemorySearchHit(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     content_excerpt: Required[str]
@@ -22218,6 +22263,8 @@ class MemoryBulkGetOutput(TypedDict, total=False):
 
 
 class MemoryGetOutput(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -22272,6 +22319,8 @@ class MemoryGetOutput(TypedDict, total=False):
     instruction_refs: NotRequired[list["InstructionRef"]]
     upstream_changes: NotRequired[list["UpstreamChange"]]
     upstream_changes_more: NotRequired[int]
+    quote: NotRequired[Optional["QuoteOut"]]
+    source_gone: NotRequired[bool]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -23335,6 +23384,8 @@ class MemoryEvidenceBody(TypedDict, total=False):
 
 
 class MemoryEvidenceOutput(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     found: Required[bool]
     memory_key: NotRequired[str]
     memory_id: NotRequired[str]
@@ -23612,6 +23663,8 @@ class MemoryForFileOutput(TypedDict, total=False):
 
 
 class MemoryForFileHit(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     value: Required[str]
@@ -23816,6 +23869,8 @@ class MemoryGetByIdBody(TypedDict, total=False):
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -23872,6 +23927,8 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     instruction_refs: NotRequired[list["InstructionRef"]]
     upstream_changes: NotRequired[list["UpstreamChange"]]
     upstream_changes_more: NotRequired[int]
+    quote: NotRequired[Optional["QuoteOut"]]
+    source_gone: NotRequired[bool]
 
 
 class MemoryHealthInput(TypedDict, total=False):
@@ -24320,6 +24377,8 @@ class InspectCount(TypedDict, total=False):
 class InspectRow(TypedDict, total=False):
     "One live row, with the identifiers a citation needs and a short excerpt."
 
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_id: Required[str]
     version: Required[int]
@@ -24814,6 +24873,8 @@ class MemoryListOutput(TypedDict, total=False):
 
 
 class MemoryListEntry(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -25875,6 +25936,8 @@ class MemoryRelatedOutput(TypedDict, total=False):
 
 
 class MemoryRelatedHit(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     content_excerpt: Required[str]
@@ -26613,6 +26676,8 @@ class MemoryStackOutput(TypedDict, total=False):
 
 
 class StackEntry(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     section: Required[Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]]
     memory_key: NotRequired[str]
@@ -26726,6 +26791,8 @@ class MemoryTimelineOutput(TypedDict, total=False):
 
 
 class MemoryTimelineEntry(TypedDict, total=False):
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     memory_type: Required[str]
     content_excerpt: Required[str]
@@ -28798,9 +28865,12 @@ class WorklistKind(TypedDict, total=False):
 class WorklistItem(TypedDict, total=False):
     "One waiting row under one kind. A key with several live copies lists each copy."
 
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     kind: Required[str]
     memory_key: Required[str]
     memory_id: Required[str]
+    memory_type: NotRequired[str]
     version: Required[int]
     agent: Required[str]
     user_id: Required[str]
@@ -30385,6 +30455,10 @@ class QuestionAskOutput(TypedDict, total=False):
 
 
 class QuestionPrecedent(TypedDict, total=False):
+    "An earlier decision like the question. The call that searched it serves the"
+
+    origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
+    check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
     memory_key: Required[str]
     namespace: Required[str]
     scenario: NotRequired[str]

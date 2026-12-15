@@ -6006,6 +6006,22 @@ full stop covers it.
      which N-1 neither reads nor writes, stops the purge worker, and leaves `purge_due`
      rows for the next N build; the mixed-version gate does not check this rule.
 
+312. **Decision trust fields are served by N only** (no migration): N serves a decision
+     row's `origin`, `check_flags` (`[]`), and on `memory.get` and `memory.get_by_id` its
+     `quote` (with `recording_file` and `recording_files`) and `source_gone`, and on
+     `decision.precedents`, `decision.chain` and `run.get` its `quote` and the row's
+     `memory_id`, `content_sha256` and `version`; N-1 serves none of them, which the
+     dashboard reads as no origin badge, no "Said by" line and no source-gone banner. A
+     stored quote without the `recording_file` key reads 0 and prints no file; only N writes
+     quotes located in turns, and fills it. N-1's extractor mines rows without `valid_at`,
+     and edges whose quotes have no turn; N's first run on the document rewrites such a
+     `live` edge's quotes, with no new version of the row. A row with no edge yet reads its
+     `origin` from its cited document's head, the read the edge backfill makes, so it reads
+     the same before and after the edge is written. N-1's `decision.outcome` drops the row's
+     `valid_at`; such a row is dated by its `created_at` until the extractor revises it.
+     Nothing new is stored, so a rollback leaves nothing behind and no erasure is affected.
+     The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

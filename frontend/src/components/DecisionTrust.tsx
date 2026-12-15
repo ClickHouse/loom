@@ -1,0 +1,86 @@
+import { useId } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
+import type { DecisionOrigin, DecisionQuote } from "../api";
+import { goToText } from "../lib/discussion";
+import { ORIGIN_WORDS } from "../lib/decisionWords";
+import { listTimeTitle } from "../lib/format";
+import { Alert } from "./ui";
+
+// Where a decision came from, who said its outcome and when, and the link to the words.
+// Every offset printed here is the server's `offset_text`; none is formatted from a raw
+// offset.
+
+/** Where the decision came from, as a badge beside its type. */
+export function OriginBadge({ origin }: { origin: DecisionOrigin }) {
+  return <Badge size="sm" state="neutral" text={ORIGIN_WORDS[origin].badge} />;
+}
+
+/** "Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC" for a quote located in
+ *  a turn; "Said between 10:00 and 15:00 into the recording" for a meeting quote known by its
+ *  section only; no line when neither is served. Then the quote's link. */
+export function SaidBy({ quote, origin }: { quote: DecisionQuote; origin: DecisionOrigin }) {
+  const line = saidLine(quote, origin);
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+      {line && <span>{line}</span>}
+      <QuoteLink quote={quote} origin={origin} />
+    </div>
+  );
+}
+
+function saidLine(quote: DecisionQuote, origin: DecisionOrigin): string {
+  if (quote.turn_id !== null) {
+    const parts = [quote.speaker ? `Said by ${quote.speaker}` : "Said"];
+    if (origin === "meeting" && quote.offset_text) parts.push(quote.offset_text);
+    const at = listTimeTitle(quote.said_at);
+    if (at) parts.push(at);
+    return parts.length > 1 || quote.speaker ? parts.join(" · ") : "";
+  }
+  const [from, to] = quote.section_window.split("–");
+  return origin === "meeting" && from && to ? `Said between ${from} and ${to} into the recording` : "";
+}
+
+/** The button that opens the quote's words: the recording, the transcript or the Slack
+ *  message. A recording opens at its start, so no label promises a position; beside
+ *  "Open recording" the muted text says where to go in it. */
+export function QuoteLink({ quote, origin }: { quote: DecisionQuote; origin: DecisionOrigin }) {
+  const id = useId();
+  if (!quote.link) return null;
+  // A meeting read from recording files links its recording; one with none (a Meet export)
+  // links its transcript.
+  const recording = origin === "meeting" && quote.recording_files >= 1;
+  const label = origin === "chat" ? "Open in Slack" : recording ? "Open recording" : "Open transcript in Drive";
+  const goTo = recording
+    ? goToText(quote.offset_start_ms, quote.time_precision, quote.recording_file, quote.recording_files)
+    : "";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <Button
+        type="secondary"
+        htmlType="button"
+        aria-describedby={goTo ? id : undefined}
+        onClick={() => window.open(quote.link, "_blank", "noopener,noreferrer")}
+      >
+        {label}
+      </Button>
+      {goTo && (
+        <span id={id} className="text-text-muted">
+          {goTo}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Above the value of a decision whose source document was removed while a person kept it. */
+export function SourceGoneBanner() {
+  return (
+    <Alert
+      role="status"
+      state="warning"
+      size="small"
+      text="Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it stays."
+    />
+  );
+}

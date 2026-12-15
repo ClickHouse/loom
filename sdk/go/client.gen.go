@@ -269,6 +269,9 @@ type ChainNodeRow = wire.ChainNodeRow
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
 
+// CheckFlagOut is a model used by Loom operations.
+type CheckFlagOut = wire.CheckFlagOut
+
 // CheckIn is a model used by Loom operations.
 type CheckIn = wire.CheckIn
 
@@ -4303,6 +4306,9 @@ type QuestionRef = wire.QuestionRef
 
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
+
+// QuoteOut is a model used by Loom operations.
+type QuoteOut = wire.QuoteOut
 
 // Ratio is a model used by Loom operations.
 type Ratio = wire.Ratio

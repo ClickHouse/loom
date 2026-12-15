@@ -146,6 +146,8 @@ class _CH:
         self.proposed: set[str] = set()
         # keys whose writer's row a conflict resolution superseded behind another row
         self.superseded: set[str] = set()
+        # keys whose writer's live row was deleted after the record
+        self.deleted: set[str] = set()
 
     async def query_all(self, sql, params=None):
         self.queries.append(sql)
@@ -156,6 +158,9 @@ class _CH:
                     "rid": f"rec-{k}",
                     "record_json": json.dumps(v),
                     "created_at": datetime(2026, 1, 1),
+                    "identity_agent": self.identities.get(k, ("-", "-", "-"))[0],
+                    "user_id": self.identities.get(k, ("-", "-", "-"))[1],
+                    "session_id": self.identities.get(k, ("-", "-", "-"))[2],
                     "proposed": k in self.proposed,
                 }
                 for k, v in self.records.items()
@@ -276,7 +281,34 @@ def env(monkeypatch):
             source_class=last.source_class or "asserted",
             source_resource_id=last.source_resource_id,
             tags=list(last.tags),
+            valid_at=last.valid_at,
         )
+
+    async def fake_rows_by_identity(idents):
+        # The writers' live rows: the last memory.set under each identity and key.
+        out = {}
+        for ident in idents:
+            _org, ns, agent, user_id, session_id, key = ident
+            sets = [
+                c
+                for c in calls["set"]
+                if c.memory_key == key and (c.agent, c.user_id, c.session_id) == ident[2:5]
+            ]
+            if sets and key not in ch.deleted:
+                out[ident] = SimpleNamespace(
+                    memory_id=f"id-{key}",
+                    version=len(sets),
+                    memory_type="decision",
+                    namespace=ns,
+                    agent=agent,
+                    user_id=user_id,
+                    session_id=session_id,
+                    memory_key=key,
+                    value=sets[-1].value,
+                    source_resource_id=sets[-1].source_resource_id,
+                    valid_at=sets[-1].valid_at,
+                )
+        return out
 
     async def fake_outcome_run(inp):
         calls["outcome_run"].append(inp)
@@ -309,6 +341,7 @@ def env(monkeypatch):
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
     monkeypatch.setattr(h, "tombstone_decision_records", fake_tombstone)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", fake_rows_by_identity)
     from server.memory.store import operator_edges
 
     # The watched edges out of the decision read before a record: none here.
@@ -894,6 +927,7 @@ def test_outcome_keeps_an_empty_files_list_from_the_live_row(env, monkeypatch) -
             source_class="asserted",
             source_resource_id="",
             tags=[],
+            valid_at=None,
         )
 
     monkeypatch.setattr(h, "get_by_key", row_without_files)
@@ -1307,3 +1341,64 @@ def test_precedents_and_chain_say_which_decisions_are_proposed(env) -> None:
     )
     assert plan.memory_key in ch.proposed
     assert {p.memory_key: p.stage for p in out.precedents}[plan.memory_key] == "decided"
+
+
+# ------------------------------------------------------------------ trust fields
+
+
+def test_a_precedent_names_its_row_and_where_it_came_from(env) -> None:
+    from server.core.hashing import served_content_sha256
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    (p,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert (p.memory_id, p.namespace, p.version) == (f"id-{d.memory_key}", "n", 1)
+    assert p.content_sha256 == served_content_sha256(calls["set"][-1].value)
+    assert (p.origin, p.check_flags, p.quote) == ("recorded", [], None)
+    dumped = p.model_dump(mode="json")
+    assert {"origin", "check_flags", "quote", "memory_id", "content_sha256"} <= set(dumped)
+
+
+def test_a_chain_node_whose_writer_row_is_gone_keeps_its_place(env) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _calls, h = env
+    seed = asyncio.run(h.handle_decision_record(record_input()))
+    other = asyncio.run(
+        h.handle_decision_record(record_input(scenario="Pin or float the runner image?"))
+    )
+    ch.edges.append((seed.memory_key, other.memory_key, "caused"))
+    ch.deleted.add(other.memory_key)
+    out = asyncio.run(
+        h.handle_decision_chain(
+            DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)
+        )
+    )
+    assert out.seed_decision is not None
+    assert out.seed_decision.memory_id == f"id-{seed.memory_key}"
+    (node,) = [n for n in out.nodes if n.memory_key == other.memory_key]
+    assert node.decision is not None and node.decision.memory_id == ""
+    assert node.decision.origin == "recorded"
+
+
+def test_an_outcome_keeps_when_a_decision_took_effect(env) -> None:
+    from datetime import timedelta
+
+    from server.core.datetimes import naive_utc_now_seconds
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    _ch, calls, h = env
+    said = naive_utc_now_seconds() - timedelta(days=7)
+    d = asyncio.run(h.handle_decision_record(record_input(valid_at=said)))
+    assert calls["set"][-1].valid_at == said
+    asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o", namespace="n", memory_key=d.memory_key, realized_outcome="it held"
+            )
+        )
+    )
+    assert calls["set"][-1].valid_at == said

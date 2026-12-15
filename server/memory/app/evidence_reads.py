@@ -21,6 +21,7 @@ from server.memory.api.models_lifecycle import (
     MemoryProvenanceOutput,
 )
 from server.memory.app import evidence_turns
+from server.memory.app.decision_trust import apply_trust, trust_fields
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace
@@ -113,6 +114,33 @@ async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> N
     )
 
 
+async def _key_head(
+    ch: Any, input: MemoryEvidenceInput, scope: ReadFilters
+) -> dict[str, Any] | None:
+    """The live row of the key under a wildcard identity, as memory.list accepts: a key is
+    unique within a namespace, so the row is resolved by key alone. Extracted memories
+    carry the extraction's session_id, which a caller auditing a namespace does not know.
+    Still inside the read scope."""
+    params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
+    hit = await ch.query_all(
+        "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
+        "session_id, source_resource_id FROM loom.memory FINAL "
+        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
+        "AND tombstoned_at IS NULL"
+        + scope_and(scope, params)
+        + " ORDER BY status = 'active' DESC, version DESC LIMIT 1",
+        params,
+    )
+    if not hit:
+        return None
+    return {
+        **hit[0],
+        "memory_id": str(hit[0].get("mid") or ""),
+        "namespace": input.namespace,
+        "memory_key": input.memory_key,
+    }
+
+
 async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOutput:
     """The turns a memory was extracted from, with spans and link scope.
 
@@ -134,26 +162,15 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     row = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
     ch = _get_client()
     memory_id = str(getattr(row, "memory_id", "") or "") if row is not None else ""
+    # The row a decision's trust fields are read from: the key's head, or its wildcard hit.
+    trust_row: Any = row
     value: Any = row.value if row is not None else None
     sensitivity = row.sensitivity if row is not None else ""
     if row is None and (input.agent == "*" or input.session_id == "*" or input.user_id == "*"):
-        # Wildcard identity, as memory.list accepts: a key is unique within a
-        # namespace, so resolve the live row by key alone. Extracted memories
-        # carry the extraction's session_id, which a caller auditing a
-        # namespace does not know. Still inside the read scope.
-        params: dict[str, Any] = {"o": input.org, "n": input.namespace, "k": input.memory_key}
-        hit = await ch.query_all(
-            "SELECT toString(memory_id) AS mid, value, sensitivity FROM loom.memory FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-            "AND tombstoned_at IS NULL"
-            + scope_and(scope, params)
-            + " ORDER BY status = 'active' DESC, version DESC LIMIT 1",
-            params,
-        )
-        if hit:
-            memory_id = str(hit[0].get("mid") or "")
-            value = hit[0].get("value")
-            sensitivity = str(hit[0].get("sensitivity") or "")
+        hit = await _key_head(ch, input, scope)
+        if hit is not None:
+            memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
+            sensitivity = str(hit.get("sensitivity") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
     links = await _belief_links(ch, input, memory_id, scope)
@@ -223,7 +240,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         # A key read of a 'high' row is audited, as memory.get audits it,
         # once the answer is built.
         await _audit_sensitive_read(input, memory_id)
-    return MemoryEvidenceOutput(
+    out = MemoryEvidenceOutput(
         found=True,
         memory_key=input.memory_key,
         memory_id=memory_id,
@@ -235,6 +252,9 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         window=counts["window"],
         derived=counts["derived"],
     )
+    if trust_row is not None:
+        apply_trust(out, (await trust_fields(input.org, [trust_row])).get(memory_id))
+    return out
 
 
 async def _live_thread(

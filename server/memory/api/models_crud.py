@@ -37,6 +37,7 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_trust import DecisionTrustOptional, QuoteOut, without_unset_trust
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
@@ -142,7 +143,7 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
-class MemoryGetOutput(ProjectedRow, PastTimeItem):
+class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -175,6 +176,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
             without_past_time_fields(data, "coverage")
         elif self.coverage is None:
             data.pop("coverage", None)
+        without_unset_trust(data, self)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -274,6 +276,13 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # The outcome quote of a mined decision with its turn, speaker, offset and link; null
+    # for a recorded decision and one mined before quotes were recorded. Left out, with
+    # `source_gone`, for a row that is no decision.
+    quote: QuoteOut | None = None
+    # True for a decision mined from a document that was removed, kept because a person
+    # stood behind it: its quotes can no longer be checked.
+    source_gone: bool = False
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -1017,7 +1026,7 @@ class MemoryListInput(_Identity):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem):
+class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1032,6 +1041,7 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         without_unscoped_fields(data)
+        without_unset_trust(data, self)
         return _project_fields(data, self._projection)
 
     memory_key: str
@@ -1212,7 +1222,7 @@ class MemoryGetByIdInput(BaseModel):
     omit_high_value: bool = False
 
 
-class MemoryGetByIdOutput(PastTimeItem):
+class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -1223,7 +1233,7 @@ class MemoryGetByIdOutput(PastTimeItem):
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
-        return data
+        return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
     # namespace, or it can read more than one holding it (a restored namespace keeps the
@@ -1297,6 +1307,13 @@ class MemoryGetByIdOutput(PastTimeItem):
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # The outcome quote of a mined decision with its turn, speaker, offset and link; null
+    # for a recorded decision and one mined before quotes were recorded. Left out, with
+    # `source_gone`, for a row that is no decision.
+    quote: QuoteOut | None = None
+    # True for a decision mined from a document that was removed, kept because a person
+    # stood behind it: its quotes can no longer be checked.
+    source_gone: bool = False
 
 
 class MemoryUpdateByIdInput(BaseModel):

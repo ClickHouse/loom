@@ -23,6 +23,7 @@ suite is a CI gate: it is asserted to be zero.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -2808,6 +2809,90 @@ async def test_hidden_text_reads(control_plane_url: str, mint_test_token: Any) -
             r = await download(token)
             assert r.status_code in (403, 404), (who, r.text[:300])
             assert RUN not in r.text and WHITE not in r.text, who
+
+
+async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_its_readers(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A decision in Y mined from a meeting in X serves its own copy of the outcome
+    quote (the words, the speaker, the time said) to anyone who may read Y. Its recording
+    link, the meeting's file count and title reach only a caller who may also read X:
+    a viewer of Y alone finds none of them in `memory.get`, `memory.get_by_id`,
+    `decision.precedents` or `context.pack`, and a viewer of both gets the link. Both
+    read `origin` `meeting`."""
+    from server.core.ch import get_client
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-meeting")
+    ns_x, ns_y = f"x-{uuid.uuid4().hex[:6]}", f"y-{uuid.uuid4().hex[:6]}"
+    uri = await lineage.add_meeting(org, ns_x)
+    citation = f"knowledge:{ns_x}/{uri}#12:34–12:43: We ship the export on Friday."
+    key = await lineage.record_as_extractor(
+        org, ns_y, citation, "export ship date", lineage.MEETING_OUTCOME
+    )
+    await lineage.record_mined(
+        org,
+        ns_y,
+        key,
+        ns_x,
+        uri,
+        "12:34–12:43: We ship the export on Friday.",
+        lineage.MEETING_QUOTE,
+        {"ingested_format": "transcript"},
+    )
+    memory_id = (await lineage.rows(org, ns_y))[key]["memory_id"]
+
+    def person(namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=["viewer"], subject="p", is_service_account=False
+        )
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns_y, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, (op, r.status_code, r.text[:300])
+            out: dict[str, Any] = r.json()
+            return out
+
+        async def reads(token: str) -> dict[str, dict[str, Any]]:
+            got = {
+                "get": await call(
+                    token, "memory.get", {"agent": EXTRACTOR_AGENT, "memory_key": key}
+                ),
+                "get_by_id": await call(token, "memory.get_by_id", {"memory_id": memory_id}),
+            }
+            query = {"query": "ship the export on Friday", "top_k": 5}
+            for _ in range(60):
+                found = await call(token, "decision.precedents", query)
+                mine = [p for p in found["precedents"] if p["memory_key"] == key]
+                pack = await call(token, "context.pack", {"agent": "a", **query})
+                if mine and "speaker=Ben" in pack["rendered"]:
+                    return {**got, "precedent": mine[0], "pack": pack}
+                await asyncio.sleep(1)
+            raise AssertionError(f"the decision never reached precedents and the pack: {pack}")
+
+        alone = await reads(person([ns_y]))
+        for name, out in alone.items():
+            text = json.dumps(out)
+            assert lineage.RECORDING_LINK not in text, (name, text[:500])
+            assert lineage.MEETING_TITLE not in text, (name, text[:500])
+        for name in ("get", "get_by_id", "precedent"):
+            quote = alone[name]["quote"]
+            assert alone[name]["origin"] == "meeting", alone[name]
+            assert (quote["text"], quote["speaker"]) == (lineage.MEETING_OUTCOME, "Ben"), quote
+            assert (quote["link"], quote["permalink"], quote["recording_files"]) == ("", "", 0)
+
+        both = await reads(person([ns_x, ns_y]))
+        for name in ("get", "get_by_id", "precedent"):
+            assert both[name]["origin"] == "meeting", both[name]
+            assert both[name]["quote"]["link"] == lineage.RECORDING_LINK, both[name]["quote"]
 
 
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(

@@ -8403,8 +8403,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "definition": the namespace's claim around a definition's strong read and writes.
     "memory.demote": {"definition": 150},
     "memory.evidence": {"audited": 200},
-    "memory.get": {"audited": 75},
-    "memory.get_by_id": {"audited": 100},
+    # "decision": the row is a decision and its trust fields were read: the extractor's
+    # edges of the row, and the cited document's facts (two statements) beside them.
+    # "audited_decision": both, the audit-row wait and the trust read.
+    "memory.get": {"audited": 75, "decision": 60, "audited_decision": 110},
+    "memory.get_by_id": {"audited": 100, "decision": 90, "audited_decision": 140},
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py).

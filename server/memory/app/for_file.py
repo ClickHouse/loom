@@ -28,6 +28,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
@@ -1624,6 +1625,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
+    await apply_page_trust(input.org, list(zip(hits, rows, strict=True)))
 
     shown: list[dict[str, Any]] = []
     rendered, tokens, truncated = render_block(

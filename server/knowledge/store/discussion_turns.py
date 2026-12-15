@@ -245,6 +245,25 @@ async def turn_maps_many(
     }
 
 
+# S-F1: the newest map's header of each document, no array of turns.
+_ITEM_ROWS = f"""SELECT source_uri, revision, topic, recording_link, participant_emails,
+  recording_files
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}
+ORDER BY source_uri, revision DESC
+LIMIT 1 BY source_uri"""
+
+
+async def item_rows(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """source_uri -> the newest map's topic, recording link, participant emails and
+    recording file count, for each of `uris` that has a map. No uri, no read."""
+    params = {"org": org, "ns": namespace, "uris": sorted(set(uris))}
+    rows = await query_all_sliced(ch or _default_client(), _ITEM_ROWS, params, "uris")
+    return {str(r["source_uri"]): r for r in rows}
+
+
 async def has_turn_map(
     org: str, namespace: str, uri: str, revision: int, *, ch: _CHClient | None = None
 ) -> bool:
@@ -292,6 +311,7 @@ __all__ = [
     "TurnRow",
     "delete_revisions",
     "has_turn_map",
+    "item_rows",
     "revisions_of",
     "turn_map_of",
     "turn_maps",

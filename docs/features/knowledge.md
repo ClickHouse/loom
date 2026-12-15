@@ -1927,7 +1927,17 @@ mined from a document through those edges, and the `decision_cascade` worker wri
 edge of a decision that has none, such as one an older build mined. A frozen decision
 that worker finds with its document gone gets a `kept` edge and reads "source gone":
 `use_guidance` answers `freshness.source: missing` for it, and `curator.status` and the
-worklist's `evidence_changed` kind list it `source_gone`.
+worklist's `evidence_changed` kind list it `source_gone`, and `memory.get` and
+`memory.get_by_id` answer `source_gone: true`.
+
+A decision mined from a meeting transcript or a Slack conversation cites the turn of each
+quote: its edge's quotes, up to six with the outcome's first, take the speaker, the time
+said, the offset into the recording file and the permalink from the document's turn map,
+never from the model. The decision is written with `valid_at` set to when its outcome
+quote was said, else to the conversation's time. Every read serves where a decision came
+from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
+and the decision reads its outcome quote in `quote`
+([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
 
 The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
 in `loom.agent_events`). Before each document the pass reads the namespace's spend: one

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
+from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.operations.base import MCP_HIDDEN
 
@@ -247,7 +248,7 @@ class MemoryRelatedInput(_Identity):
     min_overlap: int = Field(default=1, ge=1, le=32)
 
 
-class _MemoryRelatedHit(BaseModel):
+class _MemoryRelatedHit(DecisionTrustOptional):
     memory_key: str
     memory_type: MemoryType
     content_excerpt: str

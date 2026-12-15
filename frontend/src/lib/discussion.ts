@@ -32,6 +32,16 @@ export function offsetText(ms: number, precision: string, file = 1, files = 1): 
   return `${clockText(ms)} into the recording`;
 }
 
+/** Where to go in a recording that opens at its start: "then go to 12:34", or "then go to 0:05
+ *  in recording 2 of 2" for a later file of a meeting recorded in several; '' without a
+ *  turn's own offset. */
+export function goToText(at: number | null, precision: string, file: number, files: number): string {
+  if (at === null || precision !== "turn") return "";
+  return files > 1 && file >= 1
+    ? `then go to ${clockText(at)} in recording ${file} of ${files}`
+    : `then go to ${clockText(at)}`;
+}
+
 /** Where a turn can be opened: a meeting's recording (which opens at its start, so `goTo` says
  *  where to go in it), a chat message's own link, or the transcript in its store; null when
  *  none is kept. */
@@ -41,15 +51,8 @@ export function turnLink(
   doc: { source_link?: string | null },
 ): { label: string; href: string; goTo: string } | null {
   if (discussion.recording_link) {
-    const at = turn.offset_start_ms;
-    let goTo = "";
-    if (at !== null && discussion.time_precision === "turn") {
-      const files = discussion.recording_files;
-      goTo =
-        files > 1 && turn.recording_file >= 1
-          ? `then go to ${clockText(at)} in recording ${turn.recording_file} of ${files}`
-          : `then go to ${clockText(at)}`;
-    }
+    const { recording_files: files, time_precision: precision } = discussion;
+    const goTo = goToText(turn.offset_start_ms, precision, turn.recording_file, files);
     return { label: "Open recording", href: discussion.recording_link, goTo };
   }
   if (turn.permalink) return { label: "Open in Slack", href: turn.permalink, goTo: "" };

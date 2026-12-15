@@ -735,6 +735,8 @@ def _precedent_views(found: Sequence[DecisionRow], brief: Brief) -> list[Questio
                 answered_via=r.answered_via,
                 addressed_to=r.addressed_to,
                 made_at=r.made_at,
+                origin=r.origin,
+                check_flags=r.check_flags,
             )
             for r in found[:SHOWN_PRECEDENTS]
         ]

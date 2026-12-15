@@ -595,6 +595,11 @@ class MemorySearchHit:
     since: str = field(default="", kw_only=True)
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
+    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`) and the
+    # words to check against its recording. None on any other row, or from a server that
+    # predates them.
+    origin: str | None = field(default=None, kw_only=True)
+    check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -846,6 +851,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         since=str(r.get("since") or ""),
         status_dated=(None if r.get("status_dated") is None else bool(r.get("status_dated"))),
         withheld=str(r.get("withheld") or ""),
+        origin=_opt_str(r.get("origin")),
+        check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
     )
 
 
