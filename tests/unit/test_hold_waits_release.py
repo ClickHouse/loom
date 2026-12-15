@@ -120,13 +120,14 @@ def w(monkeypatch: pytest.MonkeyPatch) -> World:
     return world
 
 
-def _run(**kw: Any) -> int:
+def _run(**kw: Any) -> hold_waits.Released:
+    """(rows made done, whether free rows were left for a later call)."""
     return asyncio.run(hold_waits.run_released(ORG, NS, **kw))
 
 
 def test_a_released_document_runs_and_is_made_done(w: World) -> None:
     w.rows = [_row("doc://a"), _row("doc://b"), _row("doc://c", E2)]
-    assert _run() == 3
+    assert _run() == (3, False)
     assert w.runs == [(E1, ["doc://a", "doc://b"]), (E2, ["doc://c"])]
     assert all(r["state"] == "done" and r["finished_at"] is not None for r in w.written)
     assert {r["version"] for r in w.written} == {101}  # a wait recorded since outranks it
@@ -140,34 +141,34 @@ def test_a_released_document_runs_and_is_made_done(w: World) -> None:
 def test_a_document_a_hold_still_covers_is_not_run(w: World) -> None:
     w.rows = [_row("doc://a", name="planning"), _row("doc://b")]
     w.held = HeldSet(sources={"planning": (2,)}, docs={"doc://b": (3,)})
-    assert _run() == 0
+    assert _run() == (0, False)
     assert w.runs == [] and w.written == [] and w.finished == []
 
 
 def test_a_document_the_runner_left_stays_waiting(w: World) -> None:
     w.rows = [_row("doc://a"), _row("doc://b")]
     w.behaviour = hold_waits.ReleaseLeft(["doc://b"])
-    assert _run() == 1
+    assert _run() == (1, True)
     assert [r["source_uri"] for r in w.written] == ["doc://a"]
 
 
 def test_a_failing_runner_leaves_every_row_of_the_call_waiting(w: World) -> None:
     w.rows = [_row("doc://a"), _row("doc://b")]
     w.behaviour = RuntimeError("boom")
-    assert _run() == 0
+    assert _run() == (0, True)
     assert w.written == [] and w.audits == [] and w.finished == []
 
 
 def test_a_scope_type_without_a_runner_waits(w: World) -> None:
     w.rows = [_row("doc://a", scope_type="speaker")]
-    assert _run() == 0 and w.runs == [] and w.written == []
+    assert _run() == (0, False) and w.runs == [] and w.written == []
 
 
 def test_the_index_is_rebuilt_once_and_a_document_with_vectors_left_waits(w: World) -> None:
     w.rows = [_row("doc://a"), _row("doc://b", E2)]
     w.behaviour = lambda _docs: hold_waits.note_index_due(NS)
     w.vectors_left = {"doc://b": 2}
-    assert _run() == 1
+    assert _run() == (1, True)
     assert w.rebuilds == [NS]
     assert [r["source_uri"] for r in w.written] == ["doc://a"]
 
@@ -183,12 +184,12 @@ def test_a_failed_rebuild_leaves_every_document_waiting(
     monkeypatch.setattr(saga_steps, "rebuild_document_index", fails)
     w.rows = [_row("doc://a")]
     w.behaviour = lambda _docs: hold_waits.note_index_due(NS)
-    assert _run() == 0 and w.written == []
+    assert _run() == (0, True) and w.written == []
 
 
 def test_no_rebuild_when_no_released_document_had_vectors(w: World) -> None:
     w.rows = [_row("doc://a")]
-    assert _run() == 1 and w.rebuilds == []
+    assert _run() == (1, False) and w.rebuilds == []
 
 
 def test_a_stop_before_a_page_leaves_it_waiting_and_keeps_what_finished(
@@ -245,7 +246,7 @@ def test_a_page_past_one_filter_runs_as_halves_until_every_document_finishes(
             raise FilterOverflow(f"{len(docs)} documents")
 
     w.behaviour = overflows
-    assert _run() == 5
+    assert _run() == (5, False)
     assert [len(d) for _, d in w.runs] == [5, 2, 3, 1, 2]
     assert sorted(r["source_uri"] for r in w.written) == [f"doc://{i}" for i in range(5)]
 
@@ -258,8 +259,107 @@ def test_a_document_that_overflows_alone_waits_and_the_others_finish(w: World) -
             raise FilterOverflow("one document")
 
     w.behaviour = overflows
-    assert _run() == 2
+    # No later call fits it either: it waits without holding the leg's round open.
+    assert _run() == (2, False)
     assert sorted(r["source_uri"] for r in w.written) == ["doc://a", "doc://c"]
+
+
+def test_a_stop_while_halving_runs_no_further_half(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each half of an overflowing page is checked against the stop as a page is: a stop
+    after the first half writes nothing more, and the finished half is done."""
+    w.rows = [_row(f"doc://{i}") for i in range(4)]
+    w.behaviour = lambda docs: _overflow_past(docs, 2)
+    calls = {"n": 0}
+
+    def check_stop() -> None:
+        calls["n"] += 1
+        if calls["n"] > 2:  # the page, then its first half
+            raise pass_context.PassStopped
+
+    monkeypatch.setattr(pass_context, "check_stop", check_stop)
+    with pytest.raises(pass_context.PassStopped):
+        _run()
+    assert [len(d) for _, d in w.runs] == [4, 2]
+    assert [r["source_uri"] for r in w.written] == ["doc://0", "doc://1"]
+
+
+def test_stop_at_passing_while_halving_leaves_the_other_half_for_a_later_call(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w.rows = [_row(f"doc://{i}") for i in range(4)]
+    clock = {"t": 0.0}
+
+    def runs(docs: Sequence[str]) -> None:
+        _overflow_past(docs, 2)
+        clock["t"] = 10.0  # the first half finishes past the deadline
+
+    w.behaviour = runs
+    monkeypatch.setattr(hold_waits.time, "monotonic", lambda: clock["t"])
+    assert _run(stop_at=5.0) == (2, True)
+    assert [len(d) for _, d in w.runs] == [4, 2]
+
+
+def _overflow_past(docs: Sequence[str], most: int) -> None:
+    if len(docs) > most:
+        raise FilterOverflow(f"{len(docs)} documents")
+
+
+def test_a_users_rebuild_counts_only_the_users_vectors(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer's vectors at a released address are refilled by the rebuild and are
+    no residue of the user's runner: only the user's own are counted after it."""
+    asked: list[tuple[list[str], str]] = []
+
+    async def vectors_left(_org: str, _ns: str, uris: Sequence[str], **k: Any) -> dict:
+        asked.append((list(uris), k.get("user_id", "")))
+        return {u: 0 if k.get("user_id") else 3 for u in uris}
+
+    monkeypatch.setattr(store, "released_vectors_left", vectors_left)
+    run = hold_waits.RELEASE_RUNNERS["test"].run
+    monkeypatch.setitem(hold_waits.RELEASE_RUNNERS, "user_id", hold_waits.ReleaseRunner(run=run))
+    w.rows = [{**_row("doc://a", scope_type="user_id"), "user_id": "ana"}, _row("doc://b")]
+    w.behaviour = lambda _docs: hold_waits.note_index_due(NS)
+    assert _run() == (1, True)
+    assert w.rebuilds == [NS]
+    assert sorted(asked) == [(["doc://a"], "ana"), (["doc://b"], "")]
+    assert [r["source_uri"] for r in w.written] == ["doc://a"]
+
+
+def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    asked: list[str] = []
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def have_vectors(_org: str, _ns: str, _uris: Any, **k: Any) -> bool:
+        asked.append(k.get("user_id", ""))
+        return False
+
+    async def spellings(_org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", have_vectors)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _steps: [])
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(census, "document_residue", residue)
+    asyncio.run(
+        hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
+    )
+    assert asked == ["ana"]
 
 
 def test_a_runner_reads_its_keys_before_any_step_and_runs_under_their_filter(
@@ -305,7 +405,7 @@ def test_a_runner_reads_its_keys_before_any_step_and_runs_under_their_filter(
 
 def test_a_stop_at_already_passed_runs_nothing(w: World) -> None:
     w.rows = [_row("doc://a")]
-    assert _run(stop_at=0.0) == 0 and w.runs == []
+    assert _run(stop_at=0.0) == (0, True) and w.runs == []
 
 
 def test_done_rows_past_the_kept_days_are_deleted(w: World) -> None:

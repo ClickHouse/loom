@@ -30,7 +30,6 @@ from server.core.vectors.index.domain import (
     SEARCH_HOLD_SECONDS,
     IndexSpec,
 )
-from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
@@ -695,7 +694,7 @@ async def beside_holds(
     if (f := held_steps.exclusion(held)) is not None:
         with doc_filter_scope(f):
             return await run()
-    with doc_filter_scope(DocFilter(mode="outside", namespaces=held.namespaces)):
+    with doc_filter_scope(held.outside()):
         n = await run()
     async for page in held_steps.erasable_pages(
         org, scope_type, scope, held, user_id=user_id, spellings=spellings, ch=ch

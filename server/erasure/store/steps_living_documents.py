@@ -13,7 +13,10 @@ An edge declared outside the scope that names a document inside it is scrubbed f
 new version names nothing (no address, key, owner or hash), so the page keeps its edge
 and the links leg finds it gone. Every version that still names an erased document or
 was declared by one goes. The pages whose edges were scrubbed are returned, for the
-caller to have them observed.
+caller to have them observed. A page of the user's scope that a legal hold keeps keeps
+its edges until the release scrubs them; a namespace erasure scrubs the edges other
+namespaces' pages declare into it whatever holds those pages, since a hold reaches no
+further than its own namespace (docs/architecture/legal-holds.md).
 
 A namespace's rows go with it. A user's rows go by whole key: every version of a row
 shares its key, so deleting only the versions the user wrote would let FINAL serve an
@@ -142,15 +145,18 @@ async def scrub_link_targets(
     params: dict[str, Any],
     *,
     before: datetime | None,
+    kept: str = "",
 ) -> set[tuple[str, str]]:
     """S9: each live derived_from edge that names a document in the scope (`targets`, a
     predicate both link tables take) and is not declared in it (`declared`) gets a
     version that names nothing; with `before`, only an edge last written before that
-    time. The pages whose edges were scrubbed."""
+    time. `kept`, the legal-hold filter's fragment on the declaring page (bound in
+    `params`), leaves a held page's edges or keeps to a released page's. The pages whose
+    edges were scrubbed."""
     cut = f" AND {_BEFORE}" if before is not None else ""
     where = (
         "org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL"
-        f" AND {targets} AND NOT ({declared}){cut}"
+        f" AND {targets} AND NOT ({declared}){cut}{kept}"
         " AND (org, namespace, source_uri, kind, edge_id) IN ("
         f"SELECT org, namespace, source_uri, kind, edge_id FROM {LINK_TARGETS}"
         f" WHERE org = {{org:String}} AND {targets})"
@@ -185,7 +191,8 @@ async def delete_by_namespace(
     f = current_doc_filter()
     # A release runner or an erasable page changes only its documents' rows: the
     # erasure's own run scrubbed the edges into the namespace, and the filter keeps every
-    # rule (`doc_filter_sql`).
+    # rule (`doc_filter_sql`). That run scrubs a held page of another namespace too: the
+    # scope's holds are its own namespaces', and the edge names an erased address.
     released = f is not None and f.mode == "include"
     scrubbed = (
         set()
@@ -295,13 +302,10 @@ async def _delete_user_links(
     version serves again), and every version still naming one of the user's documents
     goes. The rows deleted, the pages whose edges went, the pages scrubbed and the user's
     documents' target keys (a hash of their address, which a purge cursor may hold).
-    `kept` (the legal-hold filter's fragment) keeps a held page's own edges; a release
-    runner scrubs no other page's edge, which the erasure's own run did."""
-    f = current_doc_filter()
-    scrubbed = (
-        set()
-        if f is not None and f.mode == "include"
-        else await scrub_link_targets(ch, org, _TARGET_USER, _USER_IN, params, before=before)
+    `kept` (the legal-hold filter's fragment, bound in `params` and `keyed`) leaves a held
+    page's edges, the scrubbed ones too, until its release scrubs and deletes them."""
+    scrubbed = await scrub_link_targets(
+        ch, org, _TARGET_USER, _USER_IN, params, before=before, kept=kept
     )
     cut = f" AND {_BEFORE}" if before is not None else ""
     with sequential_reads():

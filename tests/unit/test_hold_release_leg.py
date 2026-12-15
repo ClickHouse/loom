@@ -671,6 +671,84 @@ def test_a_failing_namespace_is_noted_and_the_others_are_released(
     assert hold_release.parse_cursor(r.cursor).since == 0
 
 
+# ---- the erasures waiting on released holds ----
+
+
+def _waits(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[str]:
+    """`hold_waits.run_released` answers `answer` (a `Released`, or an exception it
+    raises); the namespaces it ran."""
+    from server.erasure.app import hold_waits
+
+    ran: list[str] = []
+
+    async def run_released(_org: str, ns: str, *, stop_at: float | None = None) -> Any:
+        ran.append(ns)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(hold_waits, "run_released", run_released)
+    return ran
+
+
+def _walk(*, waits: bool = True) -> tuple[bool | None, hold_release.LegResult]:
+    result = hold_release.LegResult()
+    out = asyncio.run(
+        hold_release._walk_key((ORG, NS), pass_id="p_test", result=result, waits=waits)
+    )
+    return out, result
+
+
+def _released(finished: int, left: bool) -> Any:
+    from server.erasure.app.hold_waits import Released
+
+    return Released(finished=finished, left=left)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (_released(0, False), False),
+        (_released(2, False), True),
+        # Free waits not run before the deadline, a runner's failure or residue left: the
+        # round stays dirty, so the namespace is walked again next round.
+        (_released(1, True), None),
+        (ConnectionError("down"), None),
+    ],
+    ids=["none", "finished", "left", "failed"],
+)
+def test_a_namespaces_waits_say_whether_it_finished(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, answer: Any, expected: bool | None
+) -> None:
+    _noting(monkeypatch)
+    _waits(monkeypatch, answer)
+    out, result = _walk()
+    assert out is expected
+    assert result.erasures_finished == getattr(answer, "finished", 0)
+
+
+def test_failing_deferred_records_still_finish_the_waits(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
+    ran = _waits(monkeypatch, _released(1, False))
+    leg.add(record("u"))
+    leg.head("u")
+    leg.broken = {NS: ConnectionError("down")}
+    out, result = _walk()
+    assert ran == [NS] and result.erasures_finished == 1
+    assert out is None and noted == ["release leg namespace"]
+
+
+def test_unread_holds_run_neither_the_records_nor_the_waits(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = _waits(monkeypatch, _released(1, False))
+    leg.unreadable = {(ORG, NS)}
+    out, result = _walk()
+    assert out is None and ran == [] and result.held_unreadable == 1
+
+
 # ---- the cursor ----
 
 

@@ -457,9 +457,7 @@ def test_the_postgres_people_scrub_keeps_a_held_documents_head(
 # ---- a release runner leaves the rows that are not its documents' ----
 
 
-def test_a_user_release_rewrites_no_setter_and_scrubs_no_other_page(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_user_release_rewrites_no_setter(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.erasure.store import steps_living_documents as living
 
     called: list[str] = []
@@ -480,7 +478,7 @@ def test_a_user_release_rewrites_no_setter_and_scrubs_no_other_page(
             return []
 
     for f, expected in (
-        (INCLUDE, ["scrub_anchor_cursors"]),
+        (INCLUDE, ["scrub_link_targets", "scrub_anchor_cursors"]),
         (
             EXCLUDE,
             [
@@ -495,6 +493,93 @@ def test_a_user_release_rewrites_no_setter_and_scrubs_no_other_page(
         with mutations.doc_filter_scope(f):
             asyncio.run(living.delete_by_user("o", ["ana"], ch=_Empty(n=0)))  # type: ignore[arg-type]
         assert called == expected, f.mode
+
+
+_HELD_PAGE = ("legal", "doc://brief.md")  # another writer's page a hold keeps
+_FREE_PAGE = ("team", "doc://free.md")  # another writer's page no hold keeps
+
+
+def _links_ch(tmp_path: Any) -> Any:
+    """loom.document_links (and its reverse index) holding one derived_from edge from each
+    of `_HELD_PAGE` and `_FREE_PAGE`, both written by `wes`, to `ana`'s document."""
+    from tests.unit.clickhouse_local import KeptCH, ddl, view
+
+    ch = KeptCH(
+        tmp_path,
+        *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
+        *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
+        *(ddl(t) for t in ("code_index_state", "document_rules")),
+        *(ddl(t) for t in ("document_links", "document_link_targets")),
+        view("document_link_targets_mv"),
+    )
+    for i, (ns, uri) in enumerate((_HELD_PAGE, _FREE_PAGE), start=1):
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+                " user_id, declared_by, target_namespace, target_uri, target_key,"
+                " target_user_id, state, version) VALUES ('o', {ns:String}, {uri:String},"
+                " 'derived_from', {edge:UUID}, 'wes', 'field', 'work', 'doc://notes.md', 42,"
+                " 'ana', 'live', 1)",
+                {"ns": ns, "uri": uri, "edge": f"00000000-0000-0000-0000-00000000000{i}"},
+            )
+        )
+    return ch
+
+
+def _edges(ch: Any) -> dict[tuple[str, str], tuple[str, int]]:
+    """Each page's served edge target and the number of versions it has."""
+    rows = asyncio.run(
+        ch.query_all(
+            "SELECT namespace, source_uri, argMax(target_uri, version) AS target,"
+            " count() AS versions FROM loom.document_links GROUP BY namespace, source_uri"
+        )
+    )
+    return {(r["namespace"], r["source_uri"]): (r["target"], int(r["versions"])) for r in rows}
+
+
+def _page_key(ch: Any) -> int:
+    row = asyncio.run(
+        ch.query_one(
+            "SELECT cityHash64({ns:String}, {uri:String}) AS k",
+            {"ns": _HELD_PAGE[0], "uri": _HELD_PAGE[1]},
+        )
+    )
+    return int(row["k"])
+
+
+@pytest.mark.parametrize("mode", ["exclude", "outside"])
+def test_a_held_page_keeps_its_edge_to_the_users_document_until_its_release(
+    tmp_path: Any, mode: str
+) -> None:
+    """Another writer's held page names the erased user as its edge's target: the user's
+    erasure neither scrubs nor deletes that edge, and the release does both."""
+    from server.erasure.store import steps_living_documents as living
+    from tests.unit.clickhouse_local import CLICKHOUSE
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = _links_ch(tmp_path)
+    key = _page_key(ch)
+    held = (
+        DocFilter(mode="exclude", doc_keys=((key,),), namespaces=(_HELD_PAGE[0],))
+        if mode == "exclude"
+        else DocFilter(mode="outside", namespaces=(_HELD_PAGE[0],))
+    )
+    with mutations.doc_filter_scope(held):
+        _, touched = asyncio.run(living.delete_by_user("o", ["ana"], ch=ch))
+    assert _edges(ch) == {_HELD_PAGE: ("doc://notes.md", 1), _FREE_PAGE: ("", 1)}
+    assert _HELD_PAGE not in touched and _FREE_PAGE in touched
+
+    released = DocFilter(mode="include", doc_keys=((key,),), docs=(_HELD_PAGE,))
+    with mutations.doc_filter_scope(released):
+        _, touched = asyncio.run(living.delete_by_user("o", ["ana"], ch=ch))
+    assert _edges(ch) == {_HELD_PAGE: ("", 1), _FREE_PAGE: ("", 1)}
+    assert _HELD_PAGE in touched
+    for table in ("loom.document_links", "loom.document_link_targets"):
+        named = asyncio.run(
+            ch.query_one(f"SELECT count() AS n FROM {table} WHERE target_user_id = 'ana'")
+        )
+        assert int(named["n"]) == 0, table
 
 
 def test_a_release_step_is_not_recorded_as_the_sagas(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -572,9 +657,13 @@ def fields(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(("counts", list(ids)))
         return state["counts"]
 
-    async def waiting_rows_at(_org: str, ids: Any, addresses: Any, **_k: Any) -> list[Any]:
-        state["asked"].append(("targeted", list(addresses)))
-        return [r for r in state["targeted"] if (r["namespace"], r["source_uri"]) in addresses]
+    async def waiting_rows_at_targets(_org: str, ids: Any, names: Any, **_k: Any) -> list[Any]:
+        state["asked"].append(("targeted", list(names)))
+        return [
+            r
+            for r in state["targeted"]
+            if r["namespace"] in names and r["source_uri"] in state["sets"][r["namespace"]].docs
+        ]
 
     async def held_set(_org: str, ns: str) -> HeldSet:
         if ns not in state["sets"]:
@@ -582,7 +671,7 @@ def fields(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["sets"][ns]
 
     monkeypatch.setattr(wait_store, "hold_counts", hold_counts)
-    monkeypatch.setattr(wait_store, "waiting_rows_at", waiting_rows_at)
+    monkeypatch.setattr(wait_store, "waiting_rows_at_targets", waiting_rows_at_targets)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     return state
 
@@ -635,10 +724,23 @@ def test_hold_fields_count_groups_and_attribute_each_by_the_hold_that_keeps_it(
         {"hold_id": "H-4", "namespace": "lost", "documents": 1, "turns": 0},
     ]
     assert out[E2].held_skipped == 1 and out[E2].waiting_on_holds is None
-    # One grouped read; the rows read one by one are those at a document target only.
-    assert fields["asked"] == [
-        ("counts", [ERASURE, E2]),
-        ("targeted", [("legal", "doc://x")]),
+    # One grouped read; the rows read one by one are those at a document target only,
+    # picked in the statement, which binds the namespaces with such targets alone.
+    assert fields["asked"] == [("counts", [ERASURE, E2]), ("targeted", ["legal"])]
+
+
+def test_a_document_held_through_another_source_tag_shows_its_recorded_hold(
+    fields: dict[str, Any],
+) -> None:
+    """Tagged source:a and source:b, held through b: the row records source a and hold
+    H-5. Its hold reads H-5, never null (null says the release leg erases it next)."""
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    fields["sets"]["legal"] = HeldSet(sources={"b": (5,)}, docs={})
+    fields["counts"] = [_group(ERASURE, "legal", "waiting", "a", [5], 1)]
+    out = asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "namespace", "legal")]))
+    assert out[ERASURE].waiting_on_holds == [
+        {"hold_id": "H-5", "namespace": "legal", "documents": 1, "turns": 0}
     ]
 
 
@@ -666,6 +768,123 @@ def test_hold_fields_leave_out_a_namespace_the_caller_does_not_administer(
         {"hold_id": "H-1", "namespace": "legal", "documents": 2, "turns": 0}
     ]
     assert "H-7" not in str(out)
+
+
+# ---- who reads the hold fields ----
+
+# An org-wide view that leaves out restricted namespace "r", as `every_namespace_scope`
+# answers a caller holding no grant and claim for it.
+_HIDING_R = (" AND namespace NOT IN {ns_hidden:Array(String)}", {"ns_hidden": ["r"]})
+
+
+@pytest.fixture
+def caller(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """`as_(...)` makes the caller an org admin or a member admin of `namespaces`, whose
+    org-wide view hides "r" (`hiding`), nothing, or cannot be classified (`accessible`).
+    The view's filter runs on clickhouse-local, as every org-wide read runs it."""
+    from server.auth import authz
+    from server.auth import context as auth_context
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    monkeypatch.setattr(wait_store, "_default_client", LocalCH)
+
+    def as_(
+        *,
+        org_admin: bool,
+        namespaces: tuple[str, ...] = ("*",),
+        hiding: bool = True,
+        accessible: bool = True,
+    ) -> None:
+        roles = (Role.ORG_ADMIN,) if org_admin else (Role.ADMIN,)
+        auth_context.set_current_auth(
+            AuthInfo(
+                subject="ana@acme.com",
+                org="o",
+                namespaces=namespaces,
+                roles=roles,
+                is_service_account=False,
+            )
+        )
+        where, params = _HIDING_R if hiding else ("", {})
+
+        async def every_namespace_scope(_org: str, **_k: Any) -> Any:
+            return auth_context.OrgScopeFilter(
+                accessible=accessible, where=where if accessible else "", params=dict(params)
+            )
+
+        async def row_reach(_org: str, ns: str, _role: Any) -> bool:
+            return ns in namespaces
+
+        monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
+        monkeypatch.setattr(authz, "row_reach", row_reach)
+
+    yield as_
+    auth_context.set_current_auth(None)
+
+
+def test_an_org_admin_reads_the_holds_of_what_its_view_admits(caller: Any) -> None:
+    caller(org_admin=True)
+    assert asyncio.run(hold_waits.admin_namespaces("o", ["n", "r"])) == {"n"}
+    caller(org_admin=True, hiding=False)
+    assert asyncio.run(hold_waits.admin_namespaces("o", ["n", "r"])) == {"n", "r"}
+
+
+def test_an_unclassified_view_reads_no_hold_fields(caller: Any, fields: dict[str, Any]) -> None:
+    caller(org_admin=True, accessible=False)
+    assert asyncio.run(hold_waits.admin_namespaces("o", ["n"])) is None
+    fields["counts"] = [_group(ERASURE, "legal", "waiting", "planning", [1], 2)]
+    assert asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "user_id", "ulla")])) == {}
+
+
+def test_a_member_admin_reads_the_holds_of_the_namespaces_it_administers(caller: Any) -> None:
+    caller(org_admin=False, namespaces=("n",))
+    assert asyncio.run(hold_waits.admin_namespaces("o", ["n", "r"])) == {"n"}
+
+
+@pytest.mark.parametrize(
+    ("who", "scope_type", "scope_value", "partial"),
+    [
+        ({"org_admin": True}, "user_id", "ulla", True),
+        ({"org_admin": True, "hiding": False}, "user_id", "ulla", False),
+        ({"org_admin": True}, "namespace_list", '["n", "r"]', True),
+        ({"org_admin": True}, "namespace", "n", False),
+        # A user's erasure reaches every namespace of the org, a member's view only some.
+        ({"org_admin": False, "namespaces": ("n",)}, "user_id", "ulla", True),
+    ],
+    ids=["hidden", "nothing-hidden", "list-hidden", "namespace", "member"],
+)
+def test_holds_partial_follows_the_scope_and_the_callers_view(
+    caller: Any, who: dict[str, Any], scope_type: str, scope_value: str, partial: bool
+) -> None:
+    caller(**who)
+    names = ["n", "r"] if scope_type == "namespace_list" else ["n"]
+    admitted = asyncio.run(hold_waits.admin_namespaces("o", names))
+    assert admitted is not None
+    got = asyncio.run(hold_waits.holds_partial("o", scope_type, scope_value, admitted))
+    assert got is partial
+
+
+def test_an_org_admins_answer_does_not_tell_whether_a_hidden_namespace_holds_a_wait(
+    caller: Any, fields: dict[str, Any]
+) -> None:
+    """A user's erasure with waits in hidden "r" and in "legal" reads the same as one with
+    waits in "legal" only: the count, the holds and `holds_partial`."""
+    caller(org_admin=True)
+    legal = _group(ERASURE, "legal", "waiting", "planning", [1], 2)
+    answers = []
+    for counts in ([legal, _group(ERASURE, "r", "waiting", "", [7], 5)], [legal]):
+        fields["counts"] = counts
+        answers.append(asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "user_id", "ulla")])))
+    assert answers[0] == answers[1]
+    out = answers[0][ERASURE]
+    assert (out.held_skipped, out.holds_partial) == (2, True)
+    assert out.waiting_on_holds == [
+        {"hold_id": "H-1", "namespace": "legal", "documents": 2, "turns": 0}
+    ]
 
 
 # ---- a released document's residue ----

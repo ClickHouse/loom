@@ -149,7 +149,8 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.document_open_marks": "doc",
     "loom.document_marks": "doc",
     "loom.document_mark_events": "doc",
-    # A link row belongs to the page that declares it: a held page keeps its edges.
+    # A link row belongs to the page that declares it: a held page of the scope keeps its
+    # edges (a namespace erasure still scrubs other namespaces' edges into it).
     "loom.document_links": "doc",
     "loom.document_link_targets": "doc",
     "loom.datasets": "doc",

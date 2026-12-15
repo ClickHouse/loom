@@ -14,10 +14,10 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.auth import authz, machines
 from server.auth import context as auth_context
@@ -237,11 +237,20 @@ async def _held_sets(org: str, namespaces: Sequence[str]) -> dict[str, HeldSet |
 
 def _keeper(name: str, uri: str, stored: Sequence[int], held: HeldSet | None) -> int | None:
     """The hold waiting documents are shown under: the lowest active hold covering them
-    now (by `name`, their recorded source, or by `uri`); the lowest they recorded when
-    the namespace's holds are unread; None when no active hold covers them any more,
-    whose erasure the release leg finishes on its next pass."""
-    ids = tuple(stored) if held is None else held.covers(name or None, uri)
+    now by `name`, their recorded source (a head's first `source:` tag), or by `uri`;
+    else the lowest hold they recorded that still holds a source, as a document held
+    through another tag of its head is; the lowest they recorded when the namespace's
+    holds are unread; None when no active hold covers them any more, whose erasure the
+    release leg finishes on its next pass."""
+    if held is None:
+        ids: Collection[int] = stored
+    else:
+        ids = held.covers(name or None, uri) or _source_holds(held).intersection(stored)
     return min(ids) if ids else None
+
+
+def _source_holds(held: HeldSet) -> set[int]:
+    return {n for numbers in held.sources.values() for n in numbers}
 
 
 # (erasure_id, namespace, recorded source, recorded holds): a group of waiting rows.
@@ -273,8 +282,10 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     counts = [r for r in counts if str(r["namespace"]) in admitted]
     waiting_ns = sorted({str(r["namespace"]) for r in counts if r["state"] == WAITING})
     sets = await _held_sets(org, waiting_ns)
-    targets = sorted({(ns, uri) for ns in waiting_ns if (h := sets[ns]) for uri in h.docs})
-    targeted = await store.waiting_rows_at(org, ids, targets)
+    # Rows at a document target are attributed by address; a namespace whose holds are
+    # unread attributes by the holds its rows recorded.
+    by_address = [ns for ns in waiting_ns if (h := sets[ns]) is not None and h.docs]
+    targeted = await store.waiting_rows_at_targets(org, ids, by_address)
     skipped: dict[str, int] = defaultdict(int)
     # (erasure_id, keeper, namespace) -> [documents, turns]
     waits: dict[tuple[str, int | None, str], list[int]] = defaultdict(lambda: [0, 0])
@@ -375,7 +386,8 @@ async def _run_docs(
     from server.erasure.app import saga_steps
 
     keys = await steps_held.release_keys(org, namespace, docs, user_id=user_id)
-    if await steps_held.released_have_vectors(org, namespace, docs):
+    # A user's runner deletes the user's chunks only, so only their vectors need the rebuild.
+    if await steps_held.released_have_vectors(org, namespace, docs, user_id=user_id):
         note_index_due(namespace)
     steps = saga_steps.USER_STEPS if user_id else saga_steps.NAMESPACE_STEPS
     scope: str = user_id or namespace
@@ -468,13 +480,22 @@ def _done_row(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
     return out
 
 
-async def run_released(org: str, namespace: str, *, stop_at: float | None = None) -> int:
+class Released(NamedTuple):
+    """What one `run_released` call did: the rows it made done, and whether free rows it
+    read are left waiting for a later call (not run before `stop_at`, a runner or the
+    rebuild failed, residue or vectors left)."""
+
+    finished: int
+    left: bool
+
+
+async def run_released(org: str, namespace: str, *, stop_at: float | None = None) -> Released:
     """Finish the waiting documents of `namespace` no active hold covers, a page at a time
     until `stop_at` (monotonic): run their erasure's steps, rebuild the document index
     once when any had vectors, mark the finished ones done, and delete the done rows past
-    DONE_KEPT_DAYS. The rows made done. HoldsUnreadable when the holds cannot be read.
-    A stopped pass marks done only the finished rows whose vectors no rebuild is owed
-    for, and rebuilds or deletes nothing more before PassStopped."""
+    DONE_KEPT_DAYS. HoldsUnreadable when the holds cannot be read. A stopped pass marks
+    done only the finished rows whose vectors no rebuild is owed for, and rebuilds or
+    deletes nothing more before PassStopped."""
     load_runners()
     groups = await _free_groups(org, namespace)
     run = await _run_groups(org, namespace, groups, stop_at)
@@ -488,15 +509,15 @@ async def run_released(org: str, namespace: str, *, stop_at: float | None = None
         )
         raise run.stopped
     if run.indexed:
-        uris = [str(r["source_uri"]) for rs in finished.values() for r in rs]
-        vectors_left = await _rebuild(org, namespace, uris)
+        indexed = [r for rs in finished.values() for r in rs if _key(r) in run.indexed]
+        vectors_left = await _rebuild(org, namespace, indexed)
+        run.left = run.left or bool(vectors_left)
         finished = {
-            st: [r for r in rs if str(r["source_uri"]) not in vectors_left]
-            for st, rs in finished.items()
+            st: [r for r in rs if _key(r) not in vectors_left] for st, rs in finished.items()
         }
     made = await _mark_done(org, namespace, finished)
     await _delete_expired(org, namespace)
-    return made
+    return Released(finished=made, left=run.left)
 
 
 def _key(row: Mapping[str, Any]) -> tuple[str, str]:
@@ -520,10 +541,12 @@ async def _free_groups(org: str, namespace: str) -> dict[tuple[str, str], list[d
 @dataclass(slots=True)
 class _Pass:
     """What a call's runners did: the rows they finished, by scope type; the keys of
-    those whose runner asked for an index rebuild; the stop that ended the pass early."""
+    those whose runner asked for an index rebuild; whether rows were left for a later
+    call; the stop that ended the pass early."""
 
     finished: dict[str, list[dict[str, Any]]]
     indexed: set[tuple[str, str]]
+    left: bool = False
     stopped: pass_context.PassStopped | None = None
 
 
@@ -533,7 +556,7 @@ async def _run_groups(
     groups: Mapping[tuple[str, str], list[dict[str, Any]]],
     stop_at: float | None,
 ) -> _Pass:
-    """Each group's runner over its rows a page at a time."""
+    """Each group's runner over its rows a page at a time, until the pass ends."""
     run = _Pass(finished=defaultdict(list), indexed=set())
     unrun: set[str] = set()
     for (scope_type, erasure_id), group in groups.items():
@@ -548,16 +571,26 @@ async def _run_groups(
                 )
             continue
         for i in range(0, len(group), RELEASE_PAGE):
-            try:
-                pass_context.check_stop()
-            except pass_context.PassStopped as e:
-                run.stopped = e
-                return run
-            if stop_at is not None and time.monotonic() >= stop_at:
-                break
             page = group[i : i + RELEASE_PAGE]
-            await _run_page(org, namespace, runner, erasure_id, page, run, scope_type)
+            if not await _run_page(
+                org, namespace, runner, erasure_id, page, run, scope_type, stop_at
+            ):
+                return run
     return run
+
+
+def _ends(run: _Pass, stop_at: float | None) -> bool:
+    """Whether the pass ends before the next run of a page: stopped (`run.stopped`, no
+    further write), or past `stop_at`, which leaves the rest waiting (`run.left`)."""
+    try:
+        pass_context.check_stop()
+    except pass_context.PassStopped as e:
+        run.stopped = e
+        return True
+    if stop_at is not None and time.monotonic() >= stop_at:
+        run.left = True
+        return True
+    return False
 
 
 async def _run_page(
@@ -568,30 +601,41 @@ async def _run_page(
     page: Sequence[dict[str, Any]],
     run: _Pass,
     scope_type: str,
-) -> None:
-    """Run `page` and add its finished rows to `run`. A page whose documents overflow one
-    filter runs as two halves, down to one document."""
+    stop_at: float | None,
+) -> bool:
+    """Run `page` and add its finished rows to `run`; False when the pass ended first. A
+    page whose documents overflow one filter runs as two halves, down to one document,
+    each run checked against the stop as a page is."""
+    if _ends(run, stop_at):
+        return False
     try:
         attempt = await _attempt(org, namespace, runner, erasure_id, page)
     except FilterOverflow:
         if len(page) == 1:
+            # No later call fits it either: it waits, logged, without holding the leg.
             log.warning(
                 "hold waits: a document of erasure %s in %s overflows one filter",
                 erasure_id,
                 log_value(namespace),
             )
-            return
+            return True
         half = len(page) // 2
         for part in (page[:half], page[half:]):
-            await _run_page(org, namespace, runner, erasure_id, part, run, scope_type)
-        return
+            if not await _run_page(
+                org, namespace, runner, erasure_id, part, run, scope_type, stop_at
+            ):
+                return False
+        return True
     if attempt is None:
-        return
+        run.left = True
+        return True
     left, indexed = attempt
     done = [r for r in page if str(r["source_uri"]) not in left]
+    run.left = run.left or bool(left)
     run.finished[scope_type] += done
     if indexed:
         run.indexed |= {_key(r) for r in done}
+    return True
 
 
 async def _attempt(
@@ -646,20 +690,30 @@ async def _mark_done(
     return len(made)
 
 
-async def _rebuild(org: str, namespace: str, uris: Sequence[str]) -> set[str]:
-    """The namespace's one index rebuild of the call, then the released documents whose
-    vectors are still stored: every one of them when the rebuild fails."""
+async def _rebuild(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]]
+) -> set[tuple[str, str]]:
+    """The namespace's one index rebuild of the call, then the keys of `rows` (finished
+    by a runner that asked for it) whose vectors are still stored, a user's runner's by
+    the user's own: every one of them when the rebuild fails."""
     from server.erasure.app import saga_steps
 
+    by_writer: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_writer[str(r["user_id"]) if r["scope_type"] == "user_id" else ""].append(r)
+    left: set[tuple[str, str]] = set()
     try:
         await saga_steps.rebuild_document_index(org, [namespace])
-        left = await store.released_vectors_left(org, namespace, uris)
+        for user_id, rs in by_writer.items():
+            uris = sorted({str(r["source_uri"]) for r in rs})
+            counts = await store.released_vectors_left(org, namespace, uris, user_id=user_id)
+            left |= {_key(r) for r in rs if counts.get(str(r["source_uri"]))}
     except Exception as e:  # noqa: BLE001 — the documents stay waiting and run again
         log.warning(
             "hold waits: index rebuild of %s failed: %s", log_value(namespace), type(e).__name__
         )
-        return set(uris)
-    return {u for u, n in left.items() if n}
+        return {_key(r) for r in rows}
+    return left
 
 
 async def _delete_expired(org: str, namespace: str) -> None:

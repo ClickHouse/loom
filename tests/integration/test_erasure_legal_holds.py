@@ -127,10 +127,13 @@ def _versions_left(ch_client: Any, org: str, ns: str, uri: str) -> int:
 
 
 def _leg(org: str, ns: str) -> int:
-    """One release-leg call over this namespace's waiting erasures."""
+    """One release-leg call over this namespace's waiting erasures: the rows it finished,
+    with none left for a later call."""
     from server.erasure.app import hold_waits
 
-    return run(lambda: hold_waits.run_released(org, ns))
+    released = run(lambda: hold_waits.run_released(org, ns))
+    assert not released.left, released
+    return released.finished
 
 
 def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
@@ -431,3 +434,43 @@ def test_an_unreadable_hold_refuses_the_erasure_with_nothing_recorded(
         parameters={"o": org},
     ).result_rows == [(0,)]
     assert api.live(uri)
+
+
+def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """`code.repo.remove` of a registry repository whose namespace is under legal hold
+    answers 423 naming the hold, and the repository is still listed."""
+    from server.code.app.index import repo_registry
+
+    org, tag = unique_org("eraseheldr"), uuid.uuid4().hex[:6]
+    ns = f"code-ehr-{tag}"
+    uri = f"doc://kept-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(uri)
+    assert _place(api, uri) == "H-1"
+    run(
+        lambda: repo_registry.insert_entry(
+            org=org,
+            namespace=ns,
+            repo=f"it/{ns}",
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="member",
+        )
+    )
+    try:
+        refused = api.call("code.repo.remove", confirm=ns)
+        assert refused.status_code == 423, refused.text[:400]
+        assert refused.json()["detail"]["hold_ids"] == ["H-1"]
+        listed = api.ok("code.repos")
+        assert ns in {r["namespace"] for r in listed["repos"]}, listed
+        assert api.live(uri)
+    finally:
+        ch_client.command(
+            "DELETE FROM loom.code_repos WHERE org = {o:String}", parameters={"o": org}
+        )

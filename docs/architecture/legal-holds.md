@@ -282,6 +282,18 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
+**Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
+page that declares it. A held page of the scope keeps its edges, and an edge of another
+writer's held page that names an erased user's document keeps the name until the release
+scrubs it. Two edges go although a hold keeps one end of them:
+
+- An edge that an erased page declares to a held document goes with that page, so the
+  held document loses that backlink.
+- A namespace erasure scrubs the edges that pages of other namespaces declare to its
+  documents, held pages included. The scope's holds are those of its own namespaces, and
+  the edge names an address of the erased namespace. Keeping the edge would take a wait
+  row in the other namespace and a census that counts across namespaces.
+
 **The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
 by namespace and carries an HNSW index. A held namespace's index partitions are dropped
 and the build refills them from the chunks the hold kept (`rebuild_document_index`), with

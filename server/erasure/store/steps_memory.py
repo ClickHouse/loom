@@ -830,14 +830,18 @@ async def delete_namespace_chunk_terms(
     return term_rows + every, True
 
 
-# A user's chunk rows after the key bound as `after_*`, in key order: a chunk row alone
-# carries the writer, and names the chunk whose term rows leave with it.
-_USER_CHUNK_ROWS = (
-    "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms"
-    f" WHERE {ORG_UID} AND {CHUNK_ROWS} AND (namespace, version_id, chunk_idx)"
-    " > ({after_ns:String}, {after_id:UInt64}, {after_idx:UInt32})"
-    " ORDER BY namespace, version_id, chunk_idx LIMIT {page:UInt32}"
-)
+def _user_chunk_rows(kept: str = "") -> str:
+    """A user's chunk rows after the key bound as `after_*`, in key order, less those
+    `kept` (a legal-hold filter's fragment) leaves out: a chunk row alone carries the
+    writer, and names the chunk whose term rows leave with it."""
+    return (
+        "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms"
+        f" WHERE {ORG_UID} AND {CHUNK_ROWS} AND (namespace, version_id, chunk_idx)"
+        f" > ({{after_ns:String}}, {{after_id:UInt64}}, {{after_idx:UInt32}}){kept}"
+        " ORDER BY namespace, version_id, chunk_idx LIMIT {page:UInt32}"
+    )
+
+
 _CHUNKS_IN = "(version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))}"
 # The most chunks one delete names; `ch_params.chunks` cuts a list to what one bound
 # parameter carries, which is fewer.
@@ -864,7 +868,7 @@ async def delete_chunk_terms_by_user(
     total = 0
     while True:
         page = await ch.query_all(
-            _USER_CHUNK_ROWS.replace(" ORDER BY", f"{kept} ORDER BY", 1),
+            _user_chunk_rows(kept),
             params={
                 "org": org,
                 "uid": user_id,

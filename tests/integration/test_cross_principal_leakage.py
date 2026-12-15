@@ -12270,8 +12270,7 @@ def test_a_draft_is_decided_only_in_its_namespace_by_its_writers(
 
 
 def _seed_hold(ch_client: Any, org: str, ns: str, reason: str, uri: str) -> None:
-    """Hold H-1 of `ns` over one document, as the server writes a hold: this build places
-    none."""
+    """Hold H-1 of `ns` over one document, as the server writes a hold."""
     now = datetime.now(UTC).replace(tzinfo=None)
     ch_client.insert(
         "loom.legal_holds",
@@ -12324,9 +12323,15 @@ def _restricted(ch_client: Any, org: str, ns: str, admin_subject: str) -> None:
             "updated_at",
         ],
     )
+    _grant(ch_client, org, ns, admin_subject, "admin", by=admin_subject)
+
+
+def _grant(ch_client: Any, org: str, ns: str, subject: str, role: str, *, by: str) -> None:
+    """An active grant of `role` on `ns` to `subject`."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     ch_client.insert(
         "loom.namespace_grants",
-        [[org, ns, admin_subject, "admin", now, admin_subject, None, 1, "active"]],
+        [[org, ns, subject, role, now, by, None, 1, "active"]],
         column_names=[
             "org",
             "namespace",
@@ -12551,3 +12556,101 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     assert listed.status_code == 200, listed.text[:300]
     (row,) = [r for r in listed.json()["rows"] if r["erasure_id"] == erasures["one"]]
     assert (row["held_skipped"], row["waiting_on_holds"]) == (1, [waits_a]), row
+
+
+def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A user's erasure that waits on holds in restricted namespace R and in ordinary
+    namespace N, read by an org admin who holds no grant and claim for R: on
+    `erasure.status` and `erasure.list` alike, `waiting_on_holds` names N's hold only,
+    `held_skipped` counts N's rows only and `holds_partial` is set, and the fields read
+    the same as those of an erasure that waits in N alone, so they tell nothing of R. An
+    org admin with R's grant and claim reads both (the positive control)."""
+    org = unique_org("leak-erasure-restricted")
+    tag = uuid.uuid4().hex[:6]
+    n, r = f"n-{tag}", f"vault-{tag}"
+    vault_admin = f"vera-{tag}@example.com"
+    ulla, ugo = f"ulla-{tag}", f"ugo-{tag}"  # ulla writes in N and R, ugo in N only
+    docs = {
+        (ulla, n): f"doc://ulla-n-{tag}.md",
+        (ulla, r): f"doc://ulla-r-{tag}.md",
+        (ugo, n): f"doc://ugo-n-{tag}.md",
+    }
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(ch_client, org, r, vault_admin)
+    _grant(ch_client, org, r, f"{ulla}@example.com", "writer", by=vault_admin)
+
+    def token(subject: str, namespaces: list[str], roles: list[str], **kw: Any) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=subject,
+            is_service_account=False,
+            **kw,
+        )
+
+    def call(tok: str, op: str, **body: Any) -> httpx.Response:
+        # An erasure runs to its end within the call.
+        with httpx.Client(base_url=control_plane_url, timeout=300.0) as client:
+            return client.post(
+                f"/v1/{op}",
+                json={"org": org, **body},
+                headers={"Authorization": f"Bearer {tok}"},
+            )
+
+    def ok(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        got = call(tok, op, **body)
+        assert got.status_code == 200, f"{op}: {got.text[:500]}"
+        return got.json()
+
+    boss = token(f"boss-{tag}@example.com", ["*"], ["org_admin", "admin", "writer"])
+    vera = token(vault_admin, [n, r], ["org_admin"])
+    for user, namespaces in ((ulla, [n, r]), (ugo, [n])):
+        writer = token(f"{user}@example.com", namespaces, ["writer"], read_user_id=user)
+        for ns in namespaces:
+            ok(writer, "knowledge.add", namespace=ns, source_uri=docs[(user, ns)], content="Plan.")
+    for placer, ns in ((boss, n), (vera, r)):
+        targets = [{"kind": "document", "value": uri} for (_, at), uri in docs.items() if at == ns]
+        placed = ok(
+            placer,
+            "knowledge.legal_hold.place",
+            namespace=ns,
+            reason="Matter 2026-14",
+            targets=targets,
+        )
+        assert placed["placed"] is True, placed
+    erasures = {}
+    for user in (ulla, ugo):
+        out = ok(
+            boss,
+            "erasure.request",
+            namespace=n,
+            scope_type="user_id",
+            scope_value=user,
+            requester="ops@example.com",
+        )
+        assert out["status"] == "completed", out
+        erasures[user] = out["erasure_id"]
+
+    def hold_fields(body: dict[str, Any]) -> dict[str, Any]:
+        return {k: body.get(k) for k in ("held_skipped", "waiting_on_holds", "holds_partial")}
+
+    in_n = {"hold_id": "H-1", "namespace": n, "documents": 1, "turns": 0}
+    seen = {"held_skipped": 1, "waiting_on_holds": [in_n], "holds_partial": True}
+    listed = call(boss, "erasure.list")
+    assert listed.status_code == 200 and r not in listed.text, listed.text[:500]
+    rows = {row["erasure_id"]: row for row in listed.json()["rows"]}
+    for user in (ulla, ugo):
+        got = call(boss, "erasure.status", erasure_id=erasures[user])
+        assert got.status_code == 200 and r not in got.text, got.text[:500]
+        assert hold_fields(got.json()) == seen, (user, got.text[:500])
+        assert hold_fields(rows[erasures[user]]) == seen, (user, rows[erasures[user]])
+
+    both = ok(vera, "erasure.status", erasure_id=erasures[ulla])
+    assert hold_fields(both) == {
+        "held_skipped": 2,
+        "waiting_on_holds": [in_n, {**in_n, "namespace": r}],
+        "holds_partial": False,
+    }, both

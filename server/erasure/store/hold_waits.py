@@ -12,7 +12,7 @@ from server.core import ch_params
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
-from server.knowledge.domain.legal_holds import covered_sql
+from server.knowledge.domain.legal_holds import HELD_TARGETS_SQL, covered_sql
 
 TABLE: Final = "loom.erasure_hold_waits"
 # `erasure_id` is read as the column, never aliased to its text: an alias would shadow the
@@ -188,42 +188,51 @@ async def hold_counts(
     return _texts(rows)
 
 
-async def waiting_rows_at(
+async def waiting_rows_at_targets(
     org: str,
     erasure_ids: Sequence[str],
-    addresses: Sequence[tuple[str, str]],
+    namespaces: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The waiting rows of the erasures at `addresses` (namespace, source_uri): those a
-    document target of an active hold names, which a hold attributes by address."""
-    if not erasure_ids or not addresses:
+    """The waiting rows of the erasures in `namespaces` whose address a `document` target
+    of an active hold of its namespace names: a hold attributes those by address. The
+    targets are read inside the statement, so only the namespaces are bound."""
+    if not erasure_ids or not namespaces:
         return []
     rows = await query_all_sliced(
         _ch(ch),
         "SELECT erasure_id, namespace, source_uri, source_name, hold_ids, turns "
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND erasure_id IN {{ids:Array(UUID)}} "
-        "AND state = 'waiting' "
-        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))}",
-        {"org": org, "ids": list(erasure_ids), "addresses": list(addresses)},
-        "addresses",
+        "AND namespace IN {held_ns:Array(String)} AND state = 'waiting' "
+        "AND (namespace, source_uri) IN (SELECT namespace, value FROM "
+        f"({HELD_TARGETS_SQL}) WHERE kind = 'document')",
+        {"org": org, "ids": list(erasure_ids), "held_ns": sorted(set(namespaces))},
+        "ids",
     )
     return _texts(rows)
 
 
 async def released_vectors_left(
-    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    user_id: str = "",
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """Vector rows of `uris` still stored, per address: counted after a rebuild."""
+    """Vector rows of `uris` still stored, per address, of `user_id`'s chunks only when
+    given (what a user's runner deleted): counted after a rebuild."""
     if not uris:
         return {}
+    mine = " AND user_id = {uid:String}" if user_id else ""
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
             "SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} "
+            f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
             "GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris)},
+            {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
             "uris",
         )
     return {str(r["source_uri"]): int(r["n"]) for r in rows}

@@ -432,7 +432,6 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     `mode` filter (one run excluding the held documents, the run outside the held
     namespaces, an include filter's page or release), the census and the re-verify counts
     with the held rows left out, and a release runner's document residue."""
-    from server.erasure.domain.held_scope import DocFilter
     from server.erasure.store import census as erasure_census
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_held
@@ -458,10 +457,10 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     ]
     keys = await steps_held.release_keys(ORG, "n", ["doc://b"], user_id=uid, ch=ch)
-    await steps_held.released_have_vectors(ORG, "n", ["doc://b"], ch=ch)
+    await steps_held.released_have_vectors(ORG, "n", ["doc://b"], user_id=uid, ch=ch)
     filters = {
         "exclude": steps_held.exclusion(held),
-        "outside": DocFilter(mode="outside", namespaces=held.namespaces),
+        "outside": held.outside(),
         "include": pages[0],
     }
     with (
@@ -492,8 +491,9 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
     with contextlib.suppress(RuntimeError):
         await hold_waits.delete_done(ORG, "n", {(_ID, "doc://a"): 2}, ch=ch)
     await hold_waits.hold_counts(ORG, [_ID], ch=ch)
-    await hold_waits.waiting_rows_at(ORG, [_ID], [("n", "doc://a")], ch=ch)
-    await hold_waits.released_vectors_left(ORG, "n", ["doc://a"], ch=ch)
+    await hold_waits.waiting_rows_at_targets(ORG, [_ID], ["n"], ch=ch)
+    for user_id in ("", "alice"):  # a namespace's runner, and a user's
+        await hold_waits.released_vectors_left(ORG, "n", ["doc://a"], user_id=user_id, ch=ch)
     await hold_waits.visible_namespaces(
         ["n", "n2"], " AND namespace NOT IN {ns_hidden:Array(String)}", {"ns_hidden": ["r"]}, ch=ch
     )

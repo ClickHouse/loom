@@ -435,16 +435,23 @@ def exclusion(held: HeldScope) -> DocFilter | None:
 
 
 async def released_have_vectors(
-    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    user_id: str = "",
+    ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a vector copy of any of `uris` is stored: whether their release needs an
+    """Whether a vector copy of any of `uris` is stored, of `user_id`'s chunks only when
+    given (a user's runner deletes no other writer's): whether their release needs an
     index rebuild."""
     if not uris:
         return False
+    mine = " AND user_id = {uid:String}" if user_id else ""
     rows = await _read(
         "SELECT 1 FROM loom.chunk_vectors WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_uri IN {uris:Array(String)} LIMIT 1",
-        {"org": org, "ns": namespace, "uris": list(uris)},
+        f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
+        {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
         ch=ch,
         sliced="uris",
     )

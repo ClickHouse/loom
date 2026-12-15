@@ -1,8 +1,9 @@
 """A namespace under an active legal hold is never removed: `namespace.delete` (and with it
-`collection.delete` and `code.repo.remove`) answers 423 naming the holds, read under the
-lock a placement writes under; unread holds answer 503; `tracker.source.remove` keeps and
-names a held namespace; `namespace_gc` skips one and counts it, and stops on an org whose
-holds it cannot read."""
+`collection.delete`) answers 423 naming the holds, read under the lock a placement writes
+under; unread holds answer 503; `tracker.source.remove` keeps and names a held namespace;
+`namespace_gc` skips one and counts it, and stops on an org whose holds it cannot read.
+`code.repo.remove`'s refusal and a hold landing during it are in
+tests/unit/test_code_repo_remove.py."""
 
 from __future__ import annotations
 
@@ -142,30 +143,6 @@ def test_the_tracker_keeps_and_names_a_held_namespace(monkeypatch: pytest.Monkey
     )
     assert out.namespaces_under_legal_hold == ["trk-held"]
     assert written == ["trk-free"]
-
-
-def test_a_hold_landing_during_a_repository_removal_keeps_its_namespace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The removal's own check passed; a hold placed before its namespace delete refuses
-    that delete. The repository is retired, the namespace stays, and the answer says so."""
-    from server.code.app import repo_admin
-
-    async def refresh(*_a: Any, **_k: Any) -> None:
-        return None
-
-    async def held_delete(_input: Any) -> Any:
-        raise LegalHoldError("held", hold_ids=["H-1"], namespace="code-a", removal="delete")
-
-    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", refresh)
-    monkeypatch.setattr(namespace_ops, "handle_namespace_delete", held_delete)
-    cfg = SimpleNamespace(
-        org="acme", namespace="code-a", repo="acme/a", git_branch="main", label="acme/a@main"
-    )
-    out = asyncio.run(repo_admin._finish_retirement(cfg, True, ["src"], 4))
-    assert out.namespace_under_legal_hold is True
-    assert (out.registry_deactivated, out.directory_deactivated) == (True, False)
-    assert out.sources_deactivated == ["src"] and out.purged_tables == 4
 
 
 def test_a_held_collection_is_refused_before_its_purge(monkeypatch: pytest.MonkeyPatch) -> None:

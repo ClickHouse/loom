@@ -2378,9 +2378,11 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
     let-go set of a release, a hold's documents (all, those waiting, those a removal lets
     go), the held documents per source tag and the namespace's own retention; what a
-    release lets run (its groups, their addresses, those another hold keeps), the waiting
-    deletions per hold and per document, a source's held documents, and the release leg's
-    reads of hold versions and its delete of a scrubbed hold's older versions."""
+    release lets run (its groups, their addresses, those another hold keeps) and the
+    erasures it lets finish (per erasure, and the addresses another hold keeps), the
+    waiting deletions per hold and per document, the erasures waiting per hold and the one
+    each document waits on, a source's held documents, and the release leg's reads of
+    hold versions and its delete of a scrubbed hold's older versions."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -2417,6 +2419,10 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     groups = [("weekly", "store_retired"), ("", "retention")]
     await store.would_run_addresses(ORG, NS, 7, gone, groups, limit=1000, ch=ch)
     await store.still_held_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
+    await store.would_run_erasures(ORG, NS, 7, gone, ch=ch)
+    await store.still_held_wait_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
+    await store.waiting_erasure_counts(ORG, [NS, other], ch=ch)
+    await store.waiting_erasure_of(ORG, NS, ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)

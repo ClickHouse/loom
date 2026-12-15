@@ -310,29 +310,54 @@ async def _walk_key(
     stop_at: float | None = None,
 ) -> bool | None:
     """Run one namespace's free records and, with `waits`, the erasures waiting there on
-    released holds (`hold_waits.run_released`): True when a record left `deferred` or a
-    wait finished (more may run now), False when none did, None when the namespace could
-    not finish: its holds could not be read, a write stayed busy, or a statement failed.
-    A None key keeps the round dirty, so the next round walks it again."""
+    released holds (`hold_waits.run_released`), each whatever the other did: True when a
+    record left `deferred` or a wait finished (more may run now), False when none did,
+    None when the namespace could not finish: its holds could not be read, a write stayed
+    busy, a statement failed, or free waits were left. A None key keeps the round dirty,
+    so the next round walks it again."""
     org, namespace = key
     set_worker_identity(WORKER, org=org, namespace=namespace)
     result.namespaces += 1
     where = f"{log_value(org)}/{log_value(namespace)}"
     try:
         held = await legal_holds.held_set(org, namespace)
-        moved = await run_namespace(
-            org, namespace, held, start=secrets.token_hex(32), pass_id=pass_id, result=result
-        )
-        if waits:
-            from server.erasure.app import hold_waits
-
-            finished = await hold_waits.run_released(org, namespace, stop_at=stop_at)
-            result.erasures_finished += finished
-            moved = bool(moved) or finished > 0
-        return moved
     except HoldsUnreadable as e:
-        result.held_unreadable += 1
-        log.warning("%s: legal holds of %s unread, nothing released there: %s", WORKER, where, e)
+        _held_unreadable(result, where, e)
+        return None
+    moved = await _guarded(
+        where,
+        result,
+        run_namespace(
+            org, namespace, held, start=secrets.token_hex(32), pass_id=pass_id, result=result
+        ),
+    )
+    if not waits:
+        return moved
+    finished = await _guarded(where, result, _finish_waits(org, namespace, stop_at, result))
+    if moved is None or finished is None:
+        return None
+    return moved or finished
+
+
+async def _finish_waits(
+    org: str, namespace: str, stop_at: float | None, result: LegResult
+) -> bool | None:
+    """The erasures waiting in the namespace on released holds: True when a wait finished,
+    None when free waits were left for a later pass."""
+    from server.erasure.app import hold_waits
+
+    released = await hold_waits.run_released(org, namespace, stop_at=stop_at)
+    result.erasures_finished += released.finished
+    return None if released.left else released.finished > 0
+
+
+async def _guarded(where: str, result: LegResult, leg: Awaitable[bool | None]) -> bool | None:
+    """`leg`'s answer, or None when it could not finish: its holds unread, a write busy,
+    or a statement failed."""
+    try:
+        return await leg
+    except HoldsUnreadable as e:
+        _held_unreadable(result, where, e)
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others' release
         if _source_busy(e):
             log.info("%s: %s busy, its records wait", WORKER, where)
@@ -340,6 +365,11 @@ async def _walk_key(
             pass_context.note_failure(e, "release leg namespace")
             log.warning("%s: release in %s failed: %s", WORKER, where, type(e).__name__)
     return None
+
+
+def _held_unreadable(result: LegResult, where: str, e: HoldsUnreadable) -> None:
+    result.held_unreadable += 1
+    log.warning("%s: legal holds of %s unread, nothing released there: %s", WORKER, where, e)
 
 
 def _source_busy(e: Exception) -> bool:
