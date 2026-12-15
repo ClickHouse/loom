@@ -2793,9 +2793,15 @@ may not have seen it yet, keeps its control state as one JSON document per subje
 `loom.control_state` (`server/core/control_state.py`), changed by compare-and-set on the
 document's `rev` and incarnation `gen` (a random hex set at create and carried unchanged by
 every write): of two writers that read one value one lands, and the other reads again and
-decides again (`mutate`). The `rev` is the fence a reader waits on, never a clock. The contract
-(`ControlStore`: read, read by prefix, create, compare-and-set, delete at a revision) has one
-backend per authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
+decides again (`mutate`). The `rev` is the fence a reader waits on, never a clock. A delete is
+logical: `delete_if` writes the reserved `{"__tombstone__": true}` body at `rev + 1` with the
+same `gen` and keeps the row (a KeeperMap key is never physically removed), while `read` and
+`read_prefix` skip tombstones and a conditional write or delete never matches one. `create`
+revives a tombstoned key with a new `gen` at `rev + 1` past the tombstone, so a key's revision
+keeps climbing across delete and revive; a feature body equal to the tombstone body is
+refused. The contract (`ControlStore`: read, read by prefix ordered by key with `after_key`
+paging and a limit, create, compare-and-set, delete at a revision) has one backend per
+authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 
 1. ClickHouse authority, Loom Lite included: `KeeperControlState`, a key of the KeeperMap table
    (migration 251) under `keeper_map_strict_mode = 1`, as `server/core/leases.py` takes a lease.

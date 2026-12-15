@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from server.core.control_state import (
+    TOMBSTONE_BODY,
     Change,
     ControlStore,
     KeeperControlState,
@@ -317,3 +318,66 @@ async def test_a_decision_returning_the_same_body_leaves_the_revision(store: Con
     assert (done.result, done.rev) == ("same", 1)
     got = await store.read(key)
     assert got is not None and got.rev == 1
+
+
+async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:
+    key = _key()
+    with pytest.raises(ValueError):
+        await store.create(key, dict(TOMBSTONE_BODY))
+    assert await store.read(key) is None
+    assert await store.create(key, {"n": 0}) is True
+    doc = await store.read(key)
+    assert doc is not None
+
+    with pytest.raises(ValueError):
+        await store.cas(key, doc.rev, doc.gen, dict(TOMBSTONE_BODY))
+
+    async def tombstone(cur: Versioned | None) -> Change[str]:
+        return write(dict(TOMBSTONE_BODY), "x")
+
+    with pytest.raises(ValueError):
+        await mutate(store, key, tombstone)
+    now = await store.read(key)
+    assert now is not None and now.rev == doc.rev and now.body == {"n": 0}
+
+
+async def test_a_crafted_non_boolean_tombstone_flag_remains_live(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"__tombstone__": 1}) is True
+    got = await store.read(key)
+    assert got is not None and got.body == {"__tombstone__": 1}
+    assert [v.key for v in await store.read_prefix(key)] == [key]
+
+
+async def test_a_json_type_change_is_a_real_write(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"flag": 1})
+    for new, expected_rev in ((True, 2), (1.0, 3)):
+
+        async def retype(cur: Versioned | None, new: Any = new) -> Change[str]:
+            assert cur is not None
+            return write({"flag": new}, "changed")
+
+        done = await mutate(store, key, retype)
+        assert (done.result, done.rev) == ("changed", expected_rev)
+    got = await store.read(key)
+    assert got is not None and got.rev == 3 and got.body == {"flag": 1.0}
+    assert isinstance(got.body["flag"], float)
+
+
+async def test_mutate_reports_the_revive_revision(store: ControlStore) -> None:
+    key = _key()
+    assert await store.create(key, {"n": 0})
+    first = await store.read(key)
+    assert first is not None
+    assert await store.delete_if(key, first.rev, first.gen) is True
+    tomb_rev = first.rev + 1
+
+    async def revive(cur: Versioned | None) -> Change[str]:
+        assert cur is None
+        return write({"n": 1}, "revived")
+
+    done = await mutate(store, key, revive)
+    assert (done.result, done.rev) == ("revived", tomb_rev + 1)
+    got = await store.read(key)
+    assert got is not None and got.rev == tomb_rev + 1 and got.body == {"n": 1}

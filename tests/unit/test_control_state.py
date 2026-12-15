@@ -553,3 +553,178 @@ async def test_a_delete_whose_answer_was_lost_reads_back_as_gone() -> None:
     ch.raises, ch.row = RuntimeError("timeout"), _row(2)
     with pytest.raises(RuntimeError):
         await state.delete_if("f:k", 2, "g1")
+
+
+def test_is_tombstone_matches_only_the_exact_boolean_flag() -> None:
+    assert cs.is_tombstone(cs.TOMBSTONE_BODY)
+    assert cs.is_tombstone({"__tombstone__": True})
+    for body in (
+        {"__tombstone__": 1},
+        {"__tombstone__": 1.0},
+        {"__tombstone__": False},
+        {"__tombstone__": "true"},
+        {"__tombstone__": True, "n": 1},
+        {},
+        None,
+    ):
+        assert not cs.is_tombstone(body), body
+
+
+async def test_create_and_cas_reject_the_reserved_tombstone_body() -> None:
+    from server.core.pg_control_state import PgControlState
+
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    with pytest.raises(ValueError):
+        await state.create("f:k", cs.TOMBSTONE_BODY)
+    with pytest.raises(ValueError):
+        await state.cas("f:k", 1, "g1", dict(cs.TOMBSTONE_BODY))
+    assert ch.sent == []
+    pg_state = PgControlState()
+    with pytest.raises(ValueError):
+        await pg_state.create("f:k", cs.TOMBSTONE_BODY)
+    with pytest.raises(ValueError):
+        await pg_state.cas("f:k", 1, "g1", dict(cs.TOMBSTONE_BODY))
+
+
+async def test_a_crafted_non_boolean_tombstone_flag_is_an_ordinary_body() -> None:
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    assert await state.create("f:k", {"__tombstone__": 1}) is True
+    ch.row = _row(1, **{"__tombstone__": 1})
+    got = await state.read("f:k")
+    assert got is not None and got.body == {"__tombstone__": 1}
+
+
+async def test_mutate_refuses_to_write_the_reserved_tombstone_body() -> None:
+    keys = _Keys()
+    keys.value = (3, "g0", {"n": 0})
+
+    async def tombstone(cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write(dict(cs.TOMBSTONE_BODY), "x")
+
+    with pytest.raises(ValueError):
+        await cs.mutate(keys, "f:k", tombstone)
+    assert keys.sends == 0
+
+
+async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:
+    for old, new in ((1, True), (True, 1.0), (1.0, 1)):
+        keys = _Keys()
+        keys.value = (7, "g0", {"n": old})
+
+        async def retype(cur: cs.Versioned | None, new: Any = new) -> cs.Change[str]:
+            assert cur is not None
+            return cs.write({"n": new}, "changed")
+
+        assert await cs.mutate(keys, "f:k", retype) == cs.Done("changed", 8)
+        assert keys.sends == 1, f"{old!r} -> {new!r}"
+
+
+async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes() -> None:
+    class _Vanishing:
+        def __init__(self) -> None:
+            self.sent = 0
+
+        async def read(self, key: str) -> cs.Versioned | None:
+            return None
+
+        async def _read_raw(self, key: str) -> cs.Versioned | None:
+            return cs.Versioned(key, 10, "old", "x", dict(cs.TOMBSTONE_BODY))
+
+        async def create(self, key: str, body: dict[str, Any]) -> bool:
+            self.sent += 1
+            return True
+
+        async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+            raise AssertionError("no cas")
+
+    keys = _Vanishing()
+
+    async def revive(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is None
+        return cs.write({"n": 1}, "revived")
+
+    assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 11)
+    assert keys.sent == 1
+
+
+async def test_a_raising_is_dead_does_not_pin_the_sweep_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = {
+        "f:a": cs.Versioned("f:a", 1, "ga", "x", {"dead": False}),
+        "f:b": cs.Versioned("f:b", 1, "gb", "x", {"bad": True}),
+        "f:c": cs.Versioned("f:c", 1, "gc", "x", {"dead": True}),
+        "g:a": cs.Versioned("g:a", 1, "gd", "x", {"dead": True}),
+    }
+    deleted: list[str] = []
+    calls: list[tuple[str, int | None, str | None]] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append((prefix, limit, after_key))
+            keys = sorted(
+                k
+                for k in docs
+                if k.startswith(prefix)
+                and k not in deleted
+                and (after_key is None or k > after_key)
+            )
+            if limit is not None:
+                keys = keys[:limit]
+            return [docs[k] for k in keys]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if doc.key == "f:b":
+            raise ValueError("malformed at")
+        return bool(doc.body["dead"])
+
+    cs.register_dead("f:", is_dead)
+    cs.register_dead("g:", is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 0
+    assert calls[-1] == ("f:", 2, None)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 2
+    assert ("f:", 2, "f:b") in calls
+    assert deleted == ["f:c", "g:a"]
+
+
+async def test_a_raising_delete_if_does_not_pin_the_sweep_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:k{i}", 1, f"g{i}", "x", {"dead": True}) for i in range(3)]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            if key == "f:k1":
+                raise ValueError("delete failed")
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return True
+
+    cs.register_dead("f:", is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 1
+    assert deleted == ["f:k0"]
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 1
+    assert deleted == ["f:k0", "f:k2"]
