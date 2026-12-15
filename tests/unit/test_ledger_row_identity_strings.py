@@ -1,27 +1,37 @@
 """The ledger row of a call that did not succeed takes an identity field and a memory key
 only as the string the call sent, and only up to the field's bound: a list, an object, a
 number, a boolean or a longer string in one of them leaves the column unset, on both
-transports, and the call is answered as before. A row that does not take an identity field
-the call sent holds no memory key and no argument of the call. An agent, a user or a session
-the op's input has no field for is bounded the same way on every row, and the row of a call
-the gate admitted names the org and namespace it was admitted in."""
+transports, and the call is answered as before. Such a row, when it does not take an
+identity field the call sent, holds no memory key and no argument of the call. An agent, a
+user or a session the op's input has no field for is bounded the same way on every row, and
+a served row keeps its memory key and its other arguments beside one it does not take. The
+row of a call the gate admitted names the org and namespace it was admitted in; before
+admission a row names no org the token may not act in, and a row under no org holds no
+label and no argument of the call."""
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from fastapi import Request, Response
 from pydantic import BaseModel
 
+from server.auth import org_host
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import register_exception_handler
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.observability import events
 from server.operations import registry
+from server.operations.base import Role
+from server.settings import settings
 from server.transport import http, mcp_call
 from server.transport._common import (
     ROW_NAME_CHARS,
@@ -57,6 +67,32 @@ _CODE = {
 }
 # An op whose input declares the five identity fields, and one whose input has none.
 _DECLARES_ALL, _DECLARES_NONE = "memory.set", "erasure.status"
+_LABELS = ("agent", "user_id", "session_id")
+_UNSET = dict.fromkeys(("org", "namespace", *_LABELS), "-")
+
+
+def _token(org: str = "o", **claims: Any) -> AuthInfo:
+    return AuthInfo(
+        subject="caller",
+        org=org,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        **claims,
+    )
+
+
+def _as(auth: AuthInfo | None, check: Callable[[], None], *, host: str = "") -> None:
+    """Run `check` as a request of `auth` (None: one with no token) that no gate has
+    admitted, on the org host `host`."""
+
+    def request() -> None:
+        set_current_auth(auth)
+        org_host.bind(host)
+        request_work.begin()
+        check()
+
+    contextvars.copy_context().run(request)
 
 
 class _Keyed(BaseModel):
@@ -342,7 +378,8 @@ def test_the_row_of_a_refusal_over_mcp_holds_no_string_past_the_field_bound(
 ) -> None:
     """Fails when the row of a validation refusal over MCP stores an identity field or a
     `memory_key` of 100,000 characters: that column is unset, an unset org is the
-    token's, and `args` has no `memory_key` entry."""
+    token's and the namespace sent with it is unset too, and `args` has no `memory_key`
+    entry."""
     op, wired, rows = env["needs"], env["wired"], env["rows"]
     body = {**IDENT, "memory_key": "k", "note": "n", field: _LONG}
     refused = wired.call(op, body)
@@ -357,8 +394,8 @@ def test_the_row_of_a_refusal_over_mcp_holds_no_string_past_the_field_bound(
         assert _columns(row) == {**_FILED, "memory_key": ""}
         assert _of_the_call(row, body) == ["_sha256"]
     else:
-        unset = "o" if field == "org" else "-"
-        assert _columns(row) == {**_FILED, "memory_key": "", field: unset}
+        unset = {"namespace": "-"} if field == "org" else {field: "-"}
+        assert _columns(row) == {**_FILED, "memory_key": "", **unset}
         assert _of_the_call(row, body) == []
     assert env["ran"] == []
 
@@ -453,11 +490,11 @@ def _row_of(
 def test_a_call_to_an_op_with_no_identity_field_is_filed_where_it_was_admitted(
     env: dict[str, Any], outcome: str, transport: str
 ) -> None:
-    """Fails when the row of a call to an op whose input has no identity field is filed
-    under a namespace its body carries, one the token reads, or drops the agent, user
-    and session the body carries as strings within the bound: a served call, a refusal,
-    a call whose handler failed and an interrupted call, on both transports, are filed
-    in the token's org with no namespace."""
+    """Fails when the row of a call to an op whose input has no identity field names a
+    namespace other than the one the gate admitted the call in, or drops an agent, a user
+    or a session that is a string within the bound: a served call, a refusal, a call
+    whose handler failed and an interrupted call, on both transports, are filed in the
+    token's org with no namespace."""
     body = {**IDENT, "user_id": "u", "session_id": "s"}
     row = _row_of(env, outcome, transport, body, bare=True)
     assert _columns(row) == {**body, "namespace": "-", "memory_key": ""}
@@ -614,7 +651,10 @@ def test_a_field_at_its_bound_is_filed_and_one_past_it_is_unset(
     arguments, or one that does not take a field keeps them."""
     op = _DECLARES_ALL
     assert ledger_identity(op, {**IDENT, field: fits}, failed=True) == {**_FILED, field: fits}
-    assert ledger_identity(op, {**IDENT, field: longer}, failed=True) == {**_FILED, field: "-"}
+    # An org the row does not take names nothing, and the namespace sent with it neither.
+    # With no token the row is then under no org, and holds no label.
+    unset = _UNSET if field == "org" else {**_FILED, field: "-"}
+    assert ledger_identity(op, {**IDENT, field: longer}, failed=True) == unset
     kept = {**IDENT, "memory_key": "k", field: fits}
     assert ledger_arguments(op, kept, failed=True) == kept
     assert ledger_arguments(op, {**IDENT, "memory_key": "k", field: longer}, failed=True) == {}
@@ -629,8 +669,13 @@ def test_a_string_within_its_bound_is_filed_as_the_gates_read_it(field: str, sha
     value = _TAKEN[shape]
     filed = (value.strip() or "-") if field in ("org", "namespace") else value
     named = ledger_identity(_DECLARES_ALL, {**IDENT, field: value}, failed=True)
-    assert named == {**_FILED, field: filed}
     body = {**IDENT, "memory_key": "k", field: value}
+    if (field, filed) == ("org", "-"):
+        # A call with no token and a blank org is filed under no org: no label, no argument.
+        assert named == {**_UNSET, "namespace": "n"}
+        assert ledger_arguments(_DECLARES_ALL, body, failed=True) == {}
+        return
+    assert named == {**_FILED, field: filed}
     assert ledger_arguments(_DECLARES_ALL, body, failed=True) == body
 
 
@@ -643,10 +688,14 @@ def test_only_a_failed_call_that_sent_an_untaken_field_is_filed_without_argument
     declares, or the row of a call that did not succeed keeps them beside an identity
     field it does not take. A null field is one the call did not send."""
     body = {**IDENT, "memory_key": "k", "text": "t", field: _NOT_A_STRING[shape]}
-    assert ledger_arguments(_DECLARES_ALL, body, failed=False) == body
-    assert ledger_arguments(_DECLARES_ALL, body, failed=True) == {}
     absent = {**body, field: None}
-    assert ledger_arguments(_DECLARES_ALL, absent, failed=True) == absent
+
+    def check() -> None:
+        assert ledger_arguments(_DECLARES_ALL, body, failed=False) == body
+        assert ledger_arguments(_DECLARES_ALL, body, failed=True) == {}
+        assert ledger_arguments(_DECLARES_ALL, absent, failed=True) == absent
+
+    _as(_token(), check)
 
 
 @pytest.mark.parametrize("shape", sorted(_UNTAKEN))
@@ -656,19 +705,126 @@ def test_a_label_the_input_has_no_field_for_is_bounded_on_a_served_row_too(
 ) -> None:
     """Fails when a served call's row holds the text of a list or a number, or a string
     past the bound, sent as an `agent`, a `user_id` or a `session_id` the op's input has
-    no field for, or keeps the call's arguments beside it: an erasure finds a row by the
-    id the call sent. An `org` and a `namespace` the input has no field for, within
-    their bounds, name nothing on the row and keep its arguments."""
+    no field for, or keeps that key among its arguments, or loses its `memory_key` or
+    another argument beside it; or when the row of a call that did not succeed keeps an
+    argument beside such a label. An `org` and a `namespace` the input has no field for,
+    within their bounds, name nothing on the row and keep its arguments."""
     taken = {**IDENT, "memory_key": "k", "text": "t", "user_id": "u", "session_id": "s"}
-    assert ledger_arguments(_DECLARES_NONE, taken, failed=False) == taken
-    named = ledger_identity(_DECLARES_NONE, taken)
-    assert named == {"org": "-", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "s"}
+    named = {"org": "o", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "s"}
     body = {**taken, field: _UNTAKEN[shape]}
-    assert ledger_arguments(_DECLARES_NONE, body, failed=False) == {}
-    assert ledger_identity(_DECLARES_NONE, body) == {**named, field: "-"}
-    # The same call to an op whose input declares the field keeps both.
-    assert ledger_arguments(_DECLARES_ALL, body, failed=False) == body
-    assert ledger_identity(_DECLARES_ALL, body)[field] == str(_UNTAKEN[shape])
+
+    def check() -> None:
+        assert ledger_arguments(_DECLARES_NONE, taken, failed=False) == taken
+        assert ledger_identity(_DECLARES_NONE, taken) == named
+        for failed in (False, True):
+            assert ledger_identity(_DECLARES_NONE, body, failed=failed) == {**named, field: "-"}
+        kept = {k: v for k, v in taken.items() if k != field}
+        assert ledger_arguments(_DECLARES_NONE, body, failed=False) == kept
+        assert ledger_arguments(_DECLARES_NONE, body, failed=True) == {}
+        # The same call to an op whose input declares the field keeps both.
+        assert ledger_arguments(_DECLARES_ALL, body, failed=False) == body
+        assert ledger_identity(_DECLARES_ALL, body)[field] == str(_UNTAKEN[shape])
+
+    _as(_token(), check)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_name_no_op_has_declares_no_field(failed: bool) -> None:
+    """Fails when a row filed under a name no op has takes an `org` or a `namespace` from
+    its arguments, or an `agent`, a `user_id` or a `session_id` other than as a string
+    within the bound: the org is the token's, there is no namespace, and an argument is
+    kept beside a label the row does not take only on a served row."""
+    name = "no.such.op"
+    assert name not in registry.OPERATIONS_BY_NAME
+    body = {**IDENT, "org": "other", "user_id": "u", "session_id": "s", "memory_key": "k"}
+    named = {"org": "o", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "s"}
+
+    def check() -> None:
+        assert ledger_identity(name, body, failed=failed) == named
+        assert ledger_arguments(name, body, failed=failed) == body
+        for label in _LABELS:
+            untaken = {**body, label: 7}
+            assert ledger_identity(name, untaken, failed=failed) == {**named, label: "-"}
+            kept = {} if failed else {k: v for k, v in body.items() if k != label}
+            assert ledger_arguments(name, untaken, failed=failed) == kept
+
+    _as(_token(), check)
+    # With no token nothing names an org, and the row holds nothing of the call.
+    _as(None, lambda: _is_under_no_org(name, body, failed))
+
+
+def _is_under_no_org(op: str, body: dict[str, Any], failed: bool, **named: str) -> None:
+    assert ledger_identity(op, body, failed=failed) == {**_UNSET, **named}
+    assert ledger_arguments(op, body, failed=failed) == {}
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("op", [_DECLARES_ALL, _DECLARES_NONE])
+def test_a_row_under_no_org_names_only_what_the_token_pins(op: str, failed: bool) -> None:
+    """Fails when a row whose org stays unset (no org named, by a token of every org or
+    with no token) holds an `agent`, a `user_id` or a `session_id` the call sent, or is
+    built from one of its arguments: the erasure of a user selects a row by its org. The
+    user a token is pinned to is the token's, and the row names it."""
+    body = {**IDENT, "user_id": "u", "session_id": "s", "memory_key": "k", "text": "t"}
+    del body["org"]
+    namespace = "n" if op == _DECLARES_ALL else "-"
+    _as(_token("*"), lambda: _is_under_no_org(op, body, failed, namespace=namespace))
+    _as(None, lambda: _is_under_no_org(op, body, failed, namespace=namespace))
+    pinned = _token("*", read_user_id="pinned")
+    _as(pinned, lambda: _is_under_no_org(op, body, failed, namespace=namespace, user_id="pinned"))
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_call_with_no_token_on_a_single_user_server_is_the_installs_own(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    """Fails when the row of a call with no token on a single-user server, which names no
+    org the row takes, is filed under another org than the install's own, or loses the
+    call's labels or arguments."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "self_signup_org", "install")
+    body = {**IDENT, "org": "other", "user_id": "u", "session_id": "s", "memory_key": "k"}
+    named = {"org": "install", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "s"}
+
+    def check() -> None:
+        assert ledger_identity(_DECLARES_NONE, body, failed=failed) == named
+        assert ledger_arguments(_DECLARES_NONE, body, failed=failed) == body
+
+    _as(None, check)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_row_filed_before_admission_names_no_org_the_token_may_not_act_in(
+    failed: bool,
+) -> None:
+    """Fails when a row filed before the gate admitted its call names an org the token
+    may not act in, or the namespace sent with it: the row is in the token's own org
+    with no namespace and keeps the call's labels and arguments. A token of every org
+    (`*`) acts in the host's org alone on an org host, and has no org of its own."""
+    body = {**IDENT, "org": "other", "user_id": "u", "memory_key": "k"}
+    own = {"org": "o", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "-"}
+
+    def another_org() -> None:
+        assert ledger_identity(_DECLARES_ALL, body, failed=failed) == own
+        assert ledger_arguments(_DECLARES_ALL, body, failed=failed) == body
+
+    def an_org_it_acts_in() -> None:
+        named = {**own, "org": "other", "namespace": "n"}
+        assert ledger_identity(_DECLARES_ALL, body, failed=failed) == named
+        assert ledger_arguments(_DECLARES_ALL, body, failed=failed) == body
+
+    _as(_token(), another_org)
+    _as(_token("*"), an_org_it_acts_in)
+    _as(_token("*"), an_org_it_acts_in, host="other")
+    _as(_token("*"), lambda: _is_under_no_org(_DECLARES_ALL, body, failed), host="o")
+
+    # A scope the gate admitted is the row's, whatever the token may act in.
+    def admitted() -> None:
+        request_work.begin().admitted = ("other", "n")
+        an_org_it_acts_in()
+
+    _as(_token(), admitted)
 
 
 @pytest.mark.parametrize("shape", sorted(_NOT_A_STRING))

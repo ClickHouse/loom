@@ -1,8 +1,9 @@
 """A call's ledger row names the org and namespace the gate admitted the call in. Before
-admission it takes an `org` or a `namespace` only where the op's input has the field. An
-`agent`, a `user_id` or a `session_id` the op's input has no field for is taken only as a
-string of at most 1,024 characters. The trace row of a refused `code.*` call, the rows a
-connection files and the key of the mentor hint name what the ledger row names.
+admission it takes an `org` or a `namespace` only where the op's input has the field and
+the token may act in the org. An `agent`, a `user_id` or a `session_id` the op's input has
+no field for is taken only as a string of at most 1,024 characters. A row under no org
+holds no label and no argument of the call. The trace row of a refused `code.*` call, the
+rows a connection files and the key of the mentor hint name what the ledger row names.
 
 The real router, MCP dispatch and role gate run up to stub handlers
 (`tests.unit.test_op_transport_contract`), and each row is kept where the ledger delivers
@@ -19,14 +20,17 @@ import pytest
 
 import tests.unit.test_op_transport_contract as contract
 from server.code.app import common as code_common
-from server.core import request_work
+from server.core import idempotency, request_work
+from server.identity.app.policy_gate import PolicyForbiddenError
+from server.identity.domain.policy_rules import PolicyDecision
 from server.insights.app import mentor
 from server.observability import ledger
 from server.operations.arguments import known_fields
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import gates, mcp_call, mcp_outcome, mcp_primer, post_rows
 from server.transport import http as http_mod
-from server.transport import mcp_call, mcp_outcome, mcp_primer
 from server.transport._common import IDENTITY_FIELDS, ROW_NAME_CHARS
 
 _LABELS = ("agent", "user_id", "session_id")
@@ -71,8 +75,19 @@ def env(_served: tuple[contract._Env, list[Any]]) -> Iterator[tuple[contract._En
     _served[1].clear()
 
 
-def _post(app_env: contract._Env, op: Operation, body: dict[str, Any], token: str) -> Any:
-    return contract._post(app_env, op, body, f"Bearer {token}")
+def _post(
+    app_env: contract._Env, op: Operation, body: dict[str, Any], token: str | None, **kw: Any
+) -> Any:
+    """`body` posted to `op` with `token`, or with no token."""
+    return contract._post(app_env, op, body, f"Bearer {token}" if token else None, **kw)
+
+
+def _no_token(monkeypatch: pytest.MonkeyPatch, identity_provider: str) -> None:
+    """A server that verifies no token, under `identity_provider` ("" is the single-user
+    one such a server takes)."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(settings, "identity_provider", identity_provider)
 
 
 def _tenant(row: Any) -> tuple[str, str]:
@@ -92,9 +107,9 @@ def _of_the_call(row: Any, body: dict[str, Any]) -> list[str]:
 def test_a_served_call_is_filed_in_the_org_it_was_admitted_in(
     env: tuple[contract._Env, list[Any]], name: str
 ) -> None:
-    """Fails when the row of a served call to an op whose input has no `org` field is
-    filed in an org or a namespace its body carries: the gate admitted the call in the
-    token's org, and the row names that org, no namespace and the token's subject."""
+    """Fails when the row of a served call to an op whose input has no `org` field names
+    an org or a namespace other than the ones the gate admitted the call in: the token's
+    org and no namespace, with the token's subject."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME[name]
     assert not {"org", "namespace"} & set(op.input_model.model_fields)
@@ -105,26 +120,85 @@ def test_a_served_call_is_filed_in_the_org_it_was_admitted_in(
     assert (row.subject, row.success) == ("rival-admin", True)
 
 
-def test_a_call_by_a_token_of_every_org_is_filed_in_the_org_it_was_admitted_in(
+_SENT = {"agent": "a", "user_id": "u", "session_id": "s"}
+
+
+@pytest.mark.parametrize("names_an_org", [True, False])
+@pytest.mark.parametrize("caller", ["a-token-of-every-org", "no-token"])
+def test_a_row_under_no_org_holds_no_label_and_no_argument_of_the_call(
     env: tuple[contract._Env, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+    names_an_org: bool,
 ) -> None:
-    """Fails when the row of a served call by a token of every org (`*`), to an op whose
-    input has no `org` field, is filed in the org its body carries: the gate admitted the
-    call in no org, and the row names none and keeps the call's agent, user and key."""
+    """Fails when a row filed under no org holds an `agent`, a `user_id` or a `session_id`
+    the call sent, its `memory_key` or an entry of its arguments: the erasure of a user
+    selects a row by its org, so a row no org holds names nothing of the call. The gate
+    admits in no org a call to an op whose input has no `org` field by a token of every
+    org (`*`), and one with no token on a server that is not a single-user one."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["memory.copy_to"]
-    body = {
-        **contract._body(op),
-        "org": contract.ORG,
-        "namespace": contract.NAMESPACE,
-        "agent": "a",
-        "user_id": "u",
-    }
-    assert _post(app_env, op, body, "tok-org-wide").status_code == 200
+    assert "org" not in op.input_model.model_fields
+    body = {**contract._body(op), **_SENT}
+    if names_an_org:
+        body.update(org=contract.ORG, namespace=contract.NAMESPACE)
+    if caller == "no-token":
+        _no_token(monkeypatch, "gateway")
+    token = "tok-org-wide" if caller == "a-token-of-every-org" else None
+    assert _post(app_env, op, body, token).status_code == 200
     (row,) = rows
+    assert (row.success, row.subject) == (True, "org-wide" if token else "")
     assert _tenant(row) == ("-", "-")
-    assert (row.agent, row.user_id, row.subject) == ("a", "u", "org-wide")
+    assert _labels(row) == dict.fromkeys(_LABELS, "-")
+    assert row.memory_key == ""
+    assert _of_the_call(row, body) == []
+
+
+def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_org(
+    env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row of a call with no token on a single-user server, to an op whose
+    input has no `org` field, names another org than the install's own, or drops the
+    call's agent, user, session, `memory_key` or arguments: that org's erasure of the
+    user selects the row."""
+    app_env, rows = env
+    op = OPERATIONS_BY_NAME["memory.copy_to"]
+    _no_token(monkeypatch, "")
+    monkeypatch.setattr(settings, "self_signup_org", "install")
+    body = {**contract._body(op), **_SENT, "org": "other", "namespace": contract.NAMESPACE}
+    assert _post(app_env, op, body, None).status_code == 200
+    (row,) = rows
+    assert (row.success, _tenant(row)) == (True, ("install", "-"))
+    assert _labels(row) == _SENT
     assert row.memory_key == body["memory_key"] != ""
+    assert "memory_key" in _of_the_call(row, body)
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_the_budget_row_of_a_call_admitted_in_the_plane_org_names_the_ledger_rows_agent(
+    env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the budget row of a call by a token of every org (`*`) that names no
+    org, which the gate admitted in the code plane's org, names another agent than the
+    call's ledger row: the row is in the org the gate admitted the call in and holds
+    the agent the call sent."""
+    app_env, rows = env
+    op = OPERATIONS_BY_NAME["code.search"]
+    agents: list[str] = []
+
+    async def _rows(_op: Any, **kw: Any) -> None:
+        agents.append(kw["agent"])
+
+    monkeypatch.setattr(http_mod, "post_handler_rows", _rows)
+    monkeypatch.setattr(post_rows, "post_handler_rows", _rows)
+    body = {k: v for k, v in contract._body(op).items() if k != "org"} | {"agent": "a"}
+    if transport == "http":
+        assert _post(app_env, op, body, "tok-org-wide").status_code == 200
+    else:
+        assert contract._mcp(op, body, _ORG_WIDE)["result"]["isError"] is False
+    (row,) = rows
+    assert (_tenant(row), row.agent) == ((contract.ORG, contract.NAMESPACE), "a")
+    assert agents == [row.agent]
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -132,10 +206,9 @@ def test_a_call_by_a_token_of_every_org_is_filed_in_the_org_it_was_admitted_in(
 def test_a_namespace_the_input_has_no_field_for_names_nothing_on_the_row(
     env: tuple[contract._Env, list[Any]], outcome: str, transport: str
 ) -> None:
-    """Fails when the row of a call to an op whose input has no `namespace` field is
-    filed under a namespace its body carries, served or refused at validation: over HTTP
-    by a viewer of one namespace that carries another, over MCP by an org admin that
-    carries one it reads."""
+    """Fails when the row of a call to an op whose input has no `namespace` field names
+    a namespace other than the one the gate admitted the call in, served or refused at
+    validation."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["help.search"]
     assert "namespace" not in op.input_model.model_fields
@@ -159,8 +232,8 @@ def test_a_label_the_input_has_no_field_for_is_filed_as_a_string_within_its_boun
 ) -> None:
     """Fails when a served call's row holds the text of a list, an object or a number, or
     a string of 1,025 characters, sent as an `agent`, a `user_id` or a `session_id` the
-    op's input has no field for, or keeps the call's arguments beside a label it does not
-    take, or drops a label that is a string of at most 1,024 characters."""
+    op's input has no field for, or drops a label that is a string of at most 1,024
+    characters, or loses the call's arguments beside a label it does not take."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["help.search"]
     assert not set(_LABELS) & set(op.input_model.model_fields)
@@ -185,30 +258,72 @@ def test_a_label_the_input_has_no_field_for_is_filed_as_a_string_within_its_boun
             body = {**contract._body(op), **sent, label: value}
             row = _row_of(body)
             assert _labels(row) == {**sent, label: "-"}, (label, shape)
-            assert _of_the_call(row, body) == [], (label, shape)
+            assert _of_the_call(row, contract._body(op)) == ["_sha256", "query"], (label, shape)
+            assert label not in row.args and "canary" not in str(row.args), (label, shape)
 
 
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_served_call_keeps_its_key_and_arguments_beside_a_label_its_row_does_not_take(
+    env: tuple[contract._Env, list[Any]], transport: str
+) -> None:
+    """Fails when the row of a served call that also sent a `session_id` the op's input
+    has no field for, as a number, holds another session than none, loses an entry of
+    the call's arguments, or holds a `session_id` entry: the row of a served call is
+    the one a history policy's argument leaf and the per-key rollups read."""
+    app_env, rows = env
+    op = OPERATIONS_BY_NAME["code.search"]
+    assert "session_id" not in op.input_model.model_fields
+    plain = {**contract._body(op), "user_id": "u", "top_k": 3}
+
+    def _row_of(body: dict[str, Any]) -> Any:
+        rows.clear()
+        if transport == "http":
+            assert _post(app_env, op, body, "tok-viewer").status_code == 200
+        else:
+            assert contract._mcp(op, body, Role.VIEWER)["result"]["isError"] is False
+        (row,) = rows
+        assert row.success is True
+        return row
+
+    def _held(row: Any) -> dict[str, str]:
+        return {key: row.args[key] for key in _of_the_call(row, plain)}
+
+    kept = _held(_row_of(plain))
+    assert {"_sha256", "query", "top_k"} <= set(kept)
+    row = _row_of({**plain, "session_id": 7})
+    assert _tenant(row) == (contract.ORG, contract.NAMESPACE)
+    assert _labels(row) == {"agent": "probe", "user_id": "u", "session_id": "-"}
+    assert _held(row) == kept
+    assert "session_id" not in row.args
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_every_op_files_no_org_or_namespace_its_input_has_no_field_for(
-    env: tuple[contract._Env, list[Any]],
+    env: tuple[contract._Env, list[Any]], transport: str
 ) -> None:
     """Fails when any op's served row holds an `org` or a `namespace` its input has no
     field for, or drops an `agent`, a `user_id` or a `session_id` it has no field for
-    that is a string within the bound. Every op is called over HTTP at its own role."""
+    that is a string within the bound. Every op is called at its own role, over HTTP and,
+    where the op is on MCP, over MCP."""
     app_env, rows = env
     failures: list[str] = []
     lacking = dict.fromkeys(IDENTITY_FIELDS, 0)
-    for op in ALL_OPERATIONS:
+    for op in ALL_OPERATIONS if transport == "http" else contract._ON_MCP:
         fields = known_fields(op.input_model, include_forbidden=True)
         assert fields is not None, f"{op.name} keeps extra arguments itself"
         canaries = {k: f"{k}-canary" for k in IDENTITY_FIELDS if k not in fields}
         for field in canaries:
             lacking[field] += 1
         rows.clear()
-        answered = _post(
-            app_env, op, {**contract._body(op), **canaries}, contract._token(op.required_role)
-        )
-        if answered.status_code != 200 or len(rows) != 1:
-            failures.append(f"{op.name}: answered {answered.status_code}, {len(rows)} row(s)")
+        body = {**contract._body(op), **canaries}
+        if transport == "http":
+            answered = _post(app_env, op, body, contract._token(op.required_role)).status_code
+            served = answered == 200
+        else:
+            answered = contract._mcp(op, body, op.required_role)["result"]["isError"]
+            served = answered is False
+        if not served or len(rows) != 1:
+            failures.append(f"{op.name}: answered {answered}, {len(rows)} row(s)")
             continue
         (row,) = rows
         # An org or a namespace canary on the row, or a label canary missing from it.
@@ -222,6 +337,47 @@ def test_every_op_files_no_org_or_namespace_its_input_has_no_field_for(
     contract._report(failures)
     # Each field is lacked by some op, so each half of the rule was exercised.
     assert all(lacking.values()), lacking
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("outcome", ["refused-by-policy", "replayed"])
+def test_a_row_filed_after_admission_names_the_scope_the_call_was_admitted_in(
+    env: tuple[contract._Env, list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    transport: str,
+) -> None:
+    """Fails when the row of a call the history policy refuses, or of a replayed answer,
+    to an op whose input has no `org` and no `namespace` field, names an org or a
+    namespace other than the ones the gate admitted the call in."""
+    app_env, rows = env
+    op = OPERATIONS_BY_NAME["memory.copy_to"]
+    assert not {"org", "namespace"} & set(op.input_model.model_fields)
+    body = {**contract._body(op), "org": "other", "namespace": "elsewhere"}
+
+    async def _deny(*_a: Any, **_k: Any) -> None:
+        denied = PolicyDecision("deny", ["r"], [], [], enforcing_rules=["r"])
+        raise PolicyForbiddenError("denied by a rule", denied)
+
+    async def _replay(*_a: Any, **_k: Any) -> gates.Replay:
+        return gates.Replay(hit=idempotency.CacheHit(200, {}, {}))
+
+    if outcome == "refused-by-policy":
+        monkeypatch.setattr(gates, "policy", _deny)
+    else:
+        monkeypatch.setattr(gates, "idempotency_check", _replay)
+    app_env.ran.clear()
+    if transport == "http":
+        answered = _post(app_env, op, body, contract._token(op.required_role)).status_code
+        assert answered == (403 if outcome == "refused-by-policy" else 200)
+    else:
+        result = contract._mcp(op, body, op.required_role)["result"]
+        assert result["isError"] is (outcome == "refused-by-policy")
+    (row,) = rows
+    code = "POLICY_FORBIDDEN" if outcome == "refused-by-policy" else ""
+    assert (row.success, row.error_code) == (outcome == "replayed", code)
+    assert _tenant(row) == (contract.ORG, "-")
+    assert app_env.ran == []
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -284,13 +440,18 @@ def test_a_connection_row_is_filed_under_the_connections_defaults(
     env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, row_of: str
 ) -> None:
     """Fails when a row the MCP transport files for a connection names another org,
-    namespace or agent than the connection's defaults (the scope an earlier call of its
-    batch was admitted in is one), or holds the text of an agent default that is no
-    string or is longer than 1,024 characters."""
+    namespace or agent than the connection's defaults, or holds the text of an agent
+    default that is no string or is longer than 1,024 characters. No gate admitted a
+    connection, so a scope its request holds is not the row's: one is recorded before
+    the row is built, on the request an earlier entry of the batch left for the
+    `mcp.initialize` row and on the call the `loom_activate` row begins itself."""
     _, rows = env
     defaults: dict[str, Any] = {"org": "o", "namespace": "n", "agent": "a"}
 
     async def _defaults(*_a: Any, **_k: Any) -> dict[str, Any]:
+        bag = request_work.current()
+        assert bag is not None
+        bag.admitted = ("another-org", "another-namespace")
         return defaults
 
     async def _primer(*_a: Any, **_k: Any) -> str:
@@ -300,7 +461,7 @@ def test_a_connection_row_is_filed_under_the_connections_defaults(
     monkeypatch.setattr(mcp_primer, "_loom_primer_text", _primer)
 
     async def _after_an_admitted_call() -> None:
-        request_work.begin().admitted = ("earlier-org", "earlier-namespace")
+        request_work.begin()
         if row_of == "mcp.initialize":
             await mcp_primer._emit_initialize_event(None, "client")
         else:
@@ -326,8 +487,8 @@ def test_the_mentor_hint_is_keyed_on_the_rows_tenant_and_agent(
     env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the mentor hint of a call to an op whose input has no `namespace` field
-    is keyed on a namespace its body carries, or on another agent than its ledger row
-    names: the key is the row's org, no namespace and the row's agent."""
+    is keyed on another org, namespace or agent than its ledger row names: the row's
+    org, no namespace and the row's agent."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["memory.update_by_id"]
     assert "namespace" not in op.input_model.model_fields
