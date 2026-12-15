@@ -565,7 +565,7 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
         (command_faults, "`loom reports lst`"),
         (command_faults, "`loom copy-rule pause\\|resum <rule_id>`"),
         (flag_faults, "`loom history versions <key> --dif`"),
-        (flag_faults, "`loom proposals accept\\|reject <key> --shaa x`"),
+        (flag_faults, "`loom proposals accept\\|reject <key> --namespace <ns> --reason x`"),
         (flag_faults, _table([("Memories", "`--apply` writes it", "")])),
         (flag_faults, _table([("Memories", "`loom history versions <key>`, `--diff --dif`", "")])),
         (operation_faults, "`loom call memory.serch query=x`"),

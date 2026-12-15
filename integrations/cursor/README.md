@@ -63,8 +63,8 @@ For a custom setup, follow the steps by hand:
 | Variable                     | Default                                               | Meaning                                                                                         |
 | ---------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `LOOM_NAMESPACE`             | required                                              | namespace the thread is written to                                                              |
-| `LOOM_API_KEY`               | the server's `loom login` session, else a saved token | the token; read by the CLI from the environment, never passed on the command line               |
-| `LOOM_BASE_URL`              | `http://localhost:7777`                               | Loom server; unset, the `loom login` session's server, then `~/.loom/config.json`'s `url`       |
+| `LOOM_API_KEY`               | `~/.loom/config.json`'s `token`, else `~/.loom/token` | the token; read by the CLI from the environment, never passed on the command line               |
+| `LOOM_BASE_URL`              | `http://localhost:7777`                               | Loom server                                                                                     |
 | `LOOM_AGENT`                 | `cursor`                                              | `agent` on the conversation rows                                                                |
 | `LOOM_BIN`                   | `loom`                                                | the CLI to run                                                                                  |
 | `LOOM_CAPTURE_CONVERSATIONS` | `true`                                                | `false` turns the hook into a no-op                                                             |
@@ -100,9 +100,8 @@ skipped with a message on stderr.
   only: `tool_use` blocks, tool results, thinking and every other role are
   dropped on this machine.
 - Not sent: the hook input's `user_email`, `workspace_roots` or model fields.
-  The writer is whoever the token names, which with `LOOM_API_KEY` unset is the
-  `loom login` session signed in to the server, when there is one, ahead of a saved
-  token; the rows carry `agent` and nothing from the Cursor account.
+  The writer is whoever the token names; the rows carry `agent` and nothing
+  from the Cursor account.
 - Not redacted: the turn text goes as written. Keep secrets out of chats you
   capture, or leave the namespace's logging off.
 
