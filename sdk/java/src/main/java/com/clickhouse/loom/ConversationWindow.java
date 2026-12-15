@@ -51,10 +51,10 @@ import java.util.UUID;
  * <p>On a client built with a session protection store, the two calls that write ({@code
  * conversation.append} and {@code conversation.create}) go through {@link
  * LoomClient#withAutomaticCapture()}: a chat framework sends them on its own. Once the store
- * reads anything but clean, {@link #replace} throws {@link AutomaticCaptureSuppressedException}
- * before anything is sent, under either {@link NotStored} setting, while {@link #read}, {@link
- * #threadIds} and {@link #delete} go on. A window on a client without a store writes through
- * the client as given.
+ * reads anything but clean, neither write is sent: {@link #replace} reads the thread and then
+ * throws {@link AutomaticCaptureSuppressedException}, under either {@link NotStored} setting,
+ * while {@link #read}, {@link #threadIds} and {@link #delete} go on. A window on a client
+ * without a store writes through the client as given.
  */
 public final class ConversationWindow {
   /** The metadata key of the window pointer: the window holds every turn from this log position on. */

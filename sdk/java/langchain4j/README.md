@@ -65,8 +65,8 @@ the server answers 403 (an admin of the namespace can delete it) and the store t
 ## Session protection
 
 On a client built with a session protection store, `updateMessages` is automatic capture:
-once the store reads anything but clean it throws `AutomaticCaptureSuppressedException`
-and sends nothing, while reading and deleting messages go on. See
+once the store reads anything but clean it reads the thread, sends no write and throws
+`AutomaticCaptureSuppressedException`, while reading and deleting messages go on. See
 [session protection](../README.md#session-protection).
 
 ## Build and test

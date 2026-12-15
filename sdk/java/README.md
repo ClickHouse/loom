@@ -18,7 +18,8 @@ framework dependency:
 - [`langchain4j/`](langchain4j/README.md): a LangChain4j `ChatMemoryStore`.
 - [`spring-ai/`](spring-ai/README.md): a Spring AI `ChatMemoryRepository`.
 
-Requires Java 17+. Dependencies: `java.net.http.HttpClient` and Jackson.
+Requires Java 17+. Dependencies: `java.net.http.HttpClient` and Jackson; a client built with a
+session protection store needs Jackson 2.16 or later.
 
 ## Example
 
