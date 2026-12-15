@@ -896,7 +896,6 @@ def test_a_nearer_package_whose_exports_name_no_config_gives_way_to_an_ancestor_
     _write(tmp_path, f"packages/near/{nearer}", "{}")
     _write(tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config"}))
     _write(tmp_path, f"packages/config/{read}", "{}")
-    (tmp_path / "packages/config/x").mkdir()  # the harness stats `x/..`; TypeScript drops it
     (tmp_path / "apps/web/node_modules/@org").mkdir(parents=True)
     (tmp_path / "apps/web/node_modules/@org/config").symlink_to("../../../../packages/near")
     (tmp_path / "node_modules/@org").mkdir(parents=True)
@@ -904,8 +903,7 @@ def test_a_nearer_package_whose_exports_name_no_config_gives_way_to_an_ancestor_
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     got = _MOD._extended_config(tmp_path / "apps/web/tsconfig.json", spec)
-    assert got is not None
-    assert os.path.normpath(got) == str(tmp_path / "node_modules/@org/config" / read)
+    assert got == tmp_path / "node_modules/@org/config" / read
     extended = frozenset(_MOD.extended_configs(tmp_path))
     projects = ["apps/web", "apps/admin"]
     for name, rebuilt in ((f"packages/config/{read}", projects), (f"packages/near/{nearer}", [])):
@@ -1266,41 +1264,52 @@ _PAST_THE_ROOT = "/".join([".."] * 64)
 
 
 @pytest.mark.parametrize(
-    ("spec", "manifest", "read"),
+    ("spec", "manifest", "tried", "read"),
     [
         (
             "@org/config/sub",
             {"typesVersions": {"*": {"sub": [_PAST_THE_ROOT, "fallback.json"]}}},
+            ["/.json", "/tsconfig.json"],
             "fallback.json",
         ),
-        ("@org/config", {"tsconfig": _PAST_THE_ROOT}, "tsconfig.json"),
+        ("@org/config", {"tsconfig": _PAST_THE_ROOT}, ["/tsconfig.json"], "tsconfig.json"),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": [_PAST_THE_ROOT]}}},
+            ["/tsconfig.json"],
+            None,
+        ),
     ],
-    ids=["types-versions-target", "tsconfig-field"],
+    ids=["subpath-map-target", "tsconfig-field", "directory-map-target"],
 )
-def test_a_package_lookup_that_reaches_the_root_tries_root_json_and_reads_the_next(
-    tmp_path: Path, spec: str, manifest: dict[str, Any], read: str
+def test_a_package_lookup_that_reaches_the_root_tries_what_typescript_tries_there(
+    tmp_path: Path, spec: str, manifest: dict[str, Any], tried: list[str], read: str | None
 ) -> None:
-    """TypeScript 5.9.3 (`tsc --showConfig`) tries `/.json` and `/tsconfig.json` for a
-    `typesVersions` target or a `tsconfig` field that normalizes to the root, then reads
-    the next file: a window that edits only that file is a config change."""
+    """TypeScript 5.9.3 (`tsc --showConfig`, its stat calls traced) tries `/.json` and
+    `/tsconfig.json` for a subpath's `typesVersions` target that normalizes to the root,
+    and then the next target, but only `/tsconfig.json` for such a `tsconfig` field or
+    directory's `typesVersions` target, whose name ends in the separator: then the
+    package's tsconfig.json for the field, and nothing after a matched key's last target.
+    The check answers and does not fail."""
     _versioned_package(tmp_path, spec, manifest)
-    _write(tmp_path, f"packages/config/{read}", "{}")
+    _write(tmp_path, "packages/config/fallback.json", "{}")
+    _write(tmp_path, "packages/config/tsconfig.json", "{}")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     config = tmp_path / "apps/web/tsconfig.json"
     root = Path("/")
-    assert [root / ".json", root / "tsconfig.json"] == [
-        path for path in _MOD._extends_candidates(config, spec) if path.parent == root
-    ]
-    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config" / read
+    candidates = _MOD._extends_candidates(config, spec)
+    assert [path for path in candidates if path.parent == root] == [Path(p) for p in tried]
+    got = _MOD._extended_config(config, spec)
+    assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
     listed = tmp_path / "changed.txt"
-    listed.write_bytes(os.fsencode(f"packages/config/{read}") + b"\0")
+    listed.write_bytes(f"packages/config/{read}\0".encode() if read else b"src/a.ts\0")
     out = subprocess.run(
         [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
         + ["--changed-file-list", str(listed)],
         capture_output=True,
     )
-    assert out.returncode == 0, out.stderr
+    assert out.returncode == (0 if read else 1), out.stderr
 
 
 def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path) -> None:
@@ -1322,6 +1331,60 @@ def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path
         capture_output=True,
     )
     assert out.returncode == 1, out.stderr
+
+
+@pytest.mark.parametrize(
+    ("config", "spec", "read", "unread"),
+    [
+        # a leading dot alone does not make a path: `.cfg` names a package
+        (
+            "apps/web/tsconfig.json",
+            ".cfg/base.json",
+            "apps/web/node_modules/.cfg/base.json",
+            "apps/web/.cfg/base.json",
+        ),
+        # `.` and `..` name a directory, read as a package's, never a file beside it
+        ("apps/web/tsconfig.app.json", ".", "apps/web/base.json", "apps/web.json"),
+        ("apps/web/tsconfig.json", "..", "apps/tsconfig.json", "apps.json"),
+    ],
+    ids=["dot-name", "dot", "dot-dot"],
+)
+def test_an_extends_entry_is_a_path_only_when_it_starts_with_dot_slash_or_dot_dot_slash(
+    tmp_path: Path, config: str, spec: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads an `extends` entry as a path only when
+    it is rooted or starts with `./` or `../`. It resolves `.cfg/base.json` under
+    node_modules, and `.` or `..` as a directory: the `tsconfig` field of its
+    `package.json`, then its tsconfig.json. A window that edits only the config it reads
+    rebuilds every member, and one that edits the file a path would name rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, config, json.dumps({"extends": spec}))
+    _write(tmp_path, "apps/web/package.json", json.dumps({"tsconfig": "./base.json"}))
+    for name in (read, unread):
+        _write(tmp_path, name, "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD._extended_config(tmp_path / config, spec) == tmp_path / read
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    projects = ["packages/a", "packages/b"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+
+
+def test_a_package_subpath_with_dot_dot_is_resolved_by_name_not_through_the_link(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 resolves `@org/config/../other/base.json` by name, to
+    node_modules/@org/other/base.json, which is missing, and does not follow the
+    `@org/config` link to the `packages/other/base.json` beside its target: that file
+    does not count."""
+    _versioned_package(tmp_path, "@org/config/../other/base.json", {})
+    _write(tmp_path, "packages/other/base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _MOD._extended_config(config, "@org/config/../other/base.json") is None
+    assert "packages/other/base.json" not in _MOD.extended_configs(tmp_path)
 
 
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(

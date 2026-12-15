@@ -279,16 +279,20 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
 
 
 def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list[Path]:
-    """The files an `extends` entry can name, in the order TypeScript tries them: a
-    relative path, and the path with `.json` added when it has no such ending, or a
-    config under node_modules: the files the package's `exports` maps the entry's
-    subpath to when it has one (`_exported`; without `ranged`, none under a `types@` key),
-    else the path, where a package's `package.json` can name its config in its `tsconfig`
-    field (`_package_config`) and map the entry to other files in `typesVersions`
+    """The files an `extends` entry can name, in the order TypeScript tries them: a path
+    (`_names_a_file`), and the path with `.json` added when it has no such ending; the
+    directory `.` or `..` names, read as a package's (`_in_directory`); or a config under
+    node_modules: the files the package's `exports` maps the entry's subpath to when it
+    has one (`_exported`; without `ranged`, none under a `types@` key), else the path,
+    where a package's `package.json` can name its config in its `tsconfig` field
+    (`_package_config`) and map the entry to other files in `typesVersions`
     (`_unexported`). TypeScript reads the first that exists."""
-    if spec.startswith(".") or os.path.isabs(spec):
+    if _names_a_file(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
         return [path] if spec.endswith(".json") else [path, Path(f"{path}.json")]
+    if spec in (".", ".."):
+        directory = Path(os.path.normpath(config.parent / spec))
+        return _in_directory(directory, _manifest(directory), ranged, True)
     name, subpath = _package_name(spec)
     candidates = []
     for parent in (config.parent, *config.parent.parents):
@@ -302,15 +306,22 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
     return candidates
 
 
+def _names_a_file(spec: str) -> bool:
+    """Whether TypeScript reads an `extends` entry as the path of a file: a rooted one, or
+    one that starts with `./` or `../`. Any other is a module name, a directory for `.`
+    and `..`, else a package, a leading dot or not."""
+    return os.path.isabs(spec) or spec.startswith(("./", "../"))
+
+
 def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: bool) -> list[Path]:
     """The configs TypeScript tries for an `extends` entry of a package whose `exports`
     is missing, null, false or empty, in its order: the files the package's `typesVersions`
-    maps the subpath to (`_versioned`), then the path (`_as_file`), then the directory the
-    path names, with the `tsconfig` field of its own `package.json` (`_in_directory`). A
-    subpath reads a `package.json` of its own, instead of the package's and with no
-    subpath mapped, only when the package's manifest holds no `exports` field at all. A
-    `typesVersions` key that matches ends the list."""
-    base = package / subpath if subpath else package
+    maps the subpath to (`_versioned`), then the path, `..` resolved by name as TypeScript
+    does (`_as_file`), then the directory the path names, with the `tsconfig` field of its
+    own `package.json` (`_in_directory`). A subpath reads a `package.json` of its own,
+    instead of the package's and with no subpath mapped, only when the package's manifest
+    holds no `exports` field at all. A `typesVersions` key that matches ends the list."""
+    base = Path(os.path.normpath(package / subpath)) if subpath else package
     own = not subpath or ("exports" not in manifest and os.path.isfile(base / "package.json"))
     candidates: list[Path] = []
     if not own:
@@ -431,16 +442,18 @@ def _substituted(
     as the map writes it and `target` with its star filled in: the target itself when the
     pattern ends in a file extension (`_EXTENSIONS`), then the rest by the map's loader.
     A directory's map reads a target as a `tsconfig` field: as a file (`_as_file`) unless
-    it ends in `/`, then its tsconfig.json. A subpath's map, whose manifest is `root`,
-    reads one ending in `/` as the file `.json` in it, another as a file, then the
-    directory it names with the map of `root` (`_in_directory`), and the `tsconfig` field
-    of `root` only in the package's own directory, which a target ending in `/` never
-    names, as TypeScript keeps the separator."""
+    it ends in `/` or names the root, then its tsconfig.json. A subpath's map, whose
+    manifest is `root`, reads one ending in `/` as the file `.json` in it, another as a
+    file, the root too, then the directory it names with the map of `root`
+    (`_in_directory`), and the `tsconfig` field of `root` only in the package's own
+    directory, which a target ending in `/` never names, as TypeScript keeps the
+    separator."""
     path = Path(os.path.normpath(directory / target))
     files = [path] if pattern.endswith(_EXTENSIONS) else []
     folder = target.endswith("/")
     if root is None:
-        return [*files, *([] if folder else _as_file(path)), path / "tsconfig.json"]
+        as_file = [] if folder or path == path.parent else _as_file(path)
+        return [*files, *as_file, path / "tsconfig.json"]
     files += [path / ".json"] if folder else _as_file(path)
     return files + _in_directory(path, root, ranged, path == directory and not folder)
 
@@ -536,13 +549,14 @@ def _targets(entry: object, ranged: bool) -> list[str]:
 def _package_config(package: Path) -> tuple[Path, list[Path]] | None:
     """The path the `tsconfig` field of the `package.json` in `package` names, and the
     files TypeScript tries for it, in its order: the path as a file (`_as_file`), unless
-    the field ends in `/`, then the tsconfig.json in it. None when the manifest holds no
-    such field or cannot be read."""
+    the field ends in `/` or names the root, then the tsconfig.json in it. None when the
+    manifest holds no such field or cannot be read."""
     field = _manifest(package).get("tsconfig")
     if not isinstance(field, str) or not field:
         return None
     path = Path(os.path.normpath(package / field))
-    return path, [*([] if field.endswith("/") else _as_file(path)), path / "tsconfig.json"]
+    as_file = [] if field.endswith("/") or path == path.parent else _as_file(path)
+    return path, [*as_file, path / "tsconfig.json"]
 
 
 def _extended_config(config: Path, spec: str) -> Path | None:
@@ -874,19 +888,21 @@ def _referenced_configs(config: Path, data: dict[str, Any]) -> list[Path]:
 
 
 def _manifests_read(config: Path, spec: str) -> list[Path]:
-    """The `package.json` files TypeScript reads to resolve a package `extends` entry, the
-    package's own and one in the directory the entry names (`_exported`,
-    `_package_config`, `_versioned`): one that gains, changes or drops its `exports`,
+    """The `package.json` files TypeScript reads to resolve an `extends` entry that is no
+    path (`_names_a_file`): the one in the directory `.` or `..` names, or a package's own
+    and one in the directory the entry names, `..` resolved by name (`_exported`,
+    `_package_config`, `_versioned`). One that gains, changes or drops its `exports`,
     `tsconfig` or `typesVersions` field moves the config the entry names."""
-    if spec.startswith(".") or os.path.isabs(spec):
+    if _names_a_file(spec):
         return []
-    name, _ = _package_name(spec)
-    found = []
-    for parent in (config.parent, *config.parent.parents):
-        for directory in dict.fromkeys([name, spec]):
-            if os.path.isfile(manifest := parent / "node_modules" / directory / "package.json"):
-                found.append(manifest)
-    return found
+    if spec in (".", ".."):
+        directories = [config.parent / spec]
+    else:
+        name, _ = _package_name(spec)
+        parents = (config.parent, *config.parent.parents)
+        directories = [parent / "node_modules" / d for parent in parents for d in (name, spec)]
+    found = (Path(os.path.normpath(d / "package.json")) for d in directories)
+    return [manifest for manifest in dict.fromkeys(found) if os.path.isfile(manifest)]
 
 
 def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
