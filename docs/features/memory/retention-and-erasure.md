@@ -487,9 +487,9 @@ before its completed row, and a write that fails fails the saga, which the recov
 runs again, so a session erasure its saga completed has it. It names the time the saga's
 census found the session empty, which `loom restore-carry` carries. A run again deletes the turns
 written to the session since the last run, and writes another of each, except after a receipt
-`loom restore-carry apply` wrote in a restored copy, which it marks `carried`: a run from a
-checkpoint naming every step, with no run begun since the receipt, writes the completed row
-only and keeps the turns. A build from migration
+`loom restore-carry apply` wrote in a restored copy, which it marks `carried`: a run from
+the checkpoint naming every step that the apply wrote before it, with no run begun since,
+writes the completed row only and keeps the turns. A build from migration
 `205_session_erasure.sql` to 250 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
@@ -722,7 +722,8 @@ The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, 
 table the read paths touch. Any row left fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
-if its checkpoint says it finished, and always counts again.
+if its checkpoint says it finished, and always counts again, except a session saga
+`loom restore-carry apply` completed with no step, below.
 
 ### The receipt
 

@@ -498,7 +498,9 @@ async def run_saga(
     or a fresh count): the steps that own its tables are re-run even if
     `previously_completed` names them. A checkpoint is a claim that a step ran; the
     census is evidence of what it left. Without this, a saga an older build tombstoned
-    would fail `verify.residue` on every resume, its tombstone steps checkpointed.
+    would fail `verify.residue` on every resume, its tombstone steps checkpointed. A
+    session saga's run after a receipt `complete_session_carried` wrote runs no step and
+    no census (`_run_steps`).
 
     `resumes_abandoned`: a run again of a saga the recovery worker abandoned (`loom
     erasure-re-verify --resume`), whose row reads `in_progress` before any step runs.
@@ -576,18 +578,22 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # A saga a process of the previous build registered has no Postgres ledger row,
         # and its Postgres steps would mark none (`steps_pg._mark_step`).
         await erasure_pg_ledger.record(row)
-    if input.scope_type == "session" and not run.started and _every_step(run.completed):
-        # `loom restore-carry apply` wrote this saga's receipt with no step run, in a copy
-        # whose checkpoint names every step, as this one does, and its completed row did
-        # not land: the copy holds the saga's deletes and the turns written to the session
-        # since its census, which a step would delete, and so would the census here,
-        # reopening the steps. A run that names fewer, as the apply's own does, runs them.
-        namespace = audit_namespace(input.scope_type, input.scope_value)
-        run.carried = await erasure_ledger.carried_census(input.org, namespace, erasure_id)
-        if run.carried is not None:
-            return None
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
+    held = run.completed - erasure_census.steps_to_reopen(residue, census_scope)
+    if input.scope_type == "session" and not run.started and _every_step(held):
+        # `complete_session_carried` checkpointed this saga as every step done, under the
+        # apply's actor, then wrote the receipt it marks, and its completed row did not
+        # land: the copy holds the saga's deletes and the turns written to the session
+        # since its census, which a step would delete, and so would the census here,
+        # reopening the steps. The receipt counts from that checkpoint, the copy's latest
+        # row, which a restore of another backup replaces, and while no run began after it.
+        namespace = audit_namespace(input.scope_type, input.scope_value)
+        run.carried = await erasure_ledger.carried_census(
+            input.org, namespace, erasure_id, actor=row["actor"]
+        )
+        if run.carried is not None:
+            return None
     run.completed = await _reopen_checkpointed_steps(
         input.org, erasure_id, run.completed, residue, census_scope
     )
@@ -836,9 +842,12 @@ async def complete_session_carried(
     empty at `verified_at`: the copy holds its deletes and the turns written since, which
     the saga kept. A run would delete those, and so would the recovery worker's resume of
     a checkpoint the copy holds, whose census reopens the steps. The receipt is written
-    first, as `_record_completed` writes it, and raises when it is not. It is marked
-    `carried`: when the completed row is not written, the next run of the saga writes it
-    and runs no step (`run_saga`)."""
+    before the completed row, as `_record_completed` writes it, and raises when it is not.
+    It is marked `carried`, and follows a checkpoint of every step under `row`'s actor,
+    the apply's: when the completed row is not written, a run of the saga from that
+    checkpoint writes it and runs no step (`run_saga`)."""
+    steps = sorted(name for name, _ in SESSION_STEPS)
+    await checkpoint(row=row, status="in_progress", steps_completed=steps, current_step=len(steps))
     requested = row["requested_at"]
     await _audit_completed(
         input, row, erasure_id, [], None, requested, verified_at, strict=True, carried=True

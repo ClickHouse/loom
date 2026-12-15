@@ -1123,7 +1123,8 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
             )
             if out.status == "completed" and not out.steps:
-                # Every run of the steps returns them: `saga._record_carried`.
+                # Only a run after the apply's marked receipt completes with none
+                # (`saga._record_carried`).
                 print(
                     "    no step: a receipt `loom restore-carry apply` wrote stands for them; "
                     "the residue above was written to the session since its census"

@@ -629,8 +629,9 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     drops the saga's rows. The apply runs no step: the copy keeps the turn, holds the
     deleted one deleted and reads the erasure completed, so the recovery worker resumes
     no checkpoint. When the apply's completed row fails after its receipt, the apply
-    fails the entry and the copy keeps the backup's checkpoint, whose census counts the
-    turn: the recovery worker's run of it writes the completed row and runs no step."""
+    fails the entry and the copy keeps the apply's checkpoint of every step, whose census
+    would count the turn: the recovery worker's run of it writes the completed row and
+    runs no step."""
     from server.cli import restore_carry
     from server.core import instances
     from server.core.errors import BackendUnavailableError
@@ -730,6 +731,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     if completed_row == "failed":
         assert rc == 1 and ": failed: " in line, applied
         monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", insert)
+        await asyncio.sleep(1.1)  # the apply's checkpoint, a whole second old
         left = await erasure_ledger.list_stuck_in_progress(**stuck, ch=store)
         (backed_up,) = [r for r in left if str(r["id"]) == erasure_id]
         result = recovery.RecoveryResult()
