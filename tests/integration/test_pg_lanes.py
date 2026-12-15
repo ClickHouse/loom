@@ -490,17 +490,17 @@ async def test_a_search_confirms_the_markers_it_captured_and_no_later_ones(
     org = committed[0]["org"]
     assert (await pg_delivery.lane_pass()).published == 1
     assert len(await _markers(org)) == 2
-    assert await pg_validation.admit(org, ["ns0"], stamps=False) is True
+    assert await pg_validation.admit(org, ["ns0"]) is True
     assert await _markers(org) == []  # the search's own confirm deleted them
     absent = unconfirmed.Marker(org, "ns0", "memory", ("a", "-", "-", "absent"), 1)
     async with pg.transaction() as conn:
         await unconfirmed.insert(conn, [absent])
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 50)
     with pytest.raises(pg_admission.ProjectionBehindError):
-        await pg_validation.admit(org, ["ns0"], stamps=False)
-    assert await pg_validation.admit(org, ["ns1"], stamps=False) is False
+        await pg_validation.admit(org, ["ns0"])
+    assert await pg_validation.admit(org, ["ns1"]) is False
     monkeypatch.setattr(unconfirmed, "_listing", dataclasses.replace(replicas, shared=True))
-    assert await pg_validation.admit(org, ["ns0"], stamps=False) is True
+    assert await pg_validation.admit(org, ["ns0"]) is True
     # What a wait reads: the markers up to the newest the barrier saw, and those of a
     # revision through the generation it saw of a namespace behind, not a later write's.
     (newest,) = [s.id for s in await unconfirmed.captured(org, ["ns0"], 2**62, {}, 10)]

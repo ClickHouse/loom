@@ -927,11 +927,12 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # Seconds a namespace counts as just written: searches of it (both storage modes), any
-    # read admitted at the Postgres barrier and facts.traverse read it with
-    # select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under
-    # Postgres, the barrier's wait for an owed delivery and the sequential read after it
-    # stay. See docs/architecture/clickhouse.md#read-your-writes.
+    # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
+    # with select_sequential_consistency and a hit this recent re-reads; in both storage
+    # modes, facts.traverse and identity decisions read that way. Under Postgres a search
+    # reads no window: its barrier decides from the owed deliveries and unconfirmed markers.
+    # 0 turns the window off; the empty-pool retry stays. See
+    # docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.
@@ -3054,6 +3055,10 @@ class KnowledgeSettings(BaseModel):
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
+    # Seconds the source governance worker waits after a pass that left work it could do
+    # at once (what a released legal hold let go beyond one pass's share); a pass with
+    # nothing left waits the worker's 900 s interval.
+    knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
     # Documents one pass fetches, writes, retires or mines for decisions across the
     # namespace sources; the rest wait for the next pass. Also the documents the turns a
     # sync request starts may fetch, write or retire in one sync interval, all of them

@@ -463,8 +463,8 @@ async def _admit(
     """The Postgres barrier (`pg_validation.admit`), then the term leg's launch. A
     re-entrant pass (a fallback, a re-read) waits no longer than its parent's time left, a
     first pass the barrier's own bound. The rest of the pass reads sequentially when the
-    barrier's statement found a delivery owed or a write stamp within the window; a parked
-    delivery it found is named in `degraded`."""
+    barrier's statement found a delivery owed or an unconfirmed marker; a parked delivery
+    it found is named in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
     if await pg_validation.admit(input.org, run.namespaces, cap_s, parked="heads"):
         run.sequential_scope.enter_context(sequential_reads())

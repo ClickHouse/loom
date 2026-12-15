@@ -716,9 +716,7 @@ async def search_at(
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = _settled(input)
-    await pg_validation.admit(
-        input.org, [input.namespace], owed=MEMORY_ROW, stamps=False, parked="history"
-    )
+    await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)

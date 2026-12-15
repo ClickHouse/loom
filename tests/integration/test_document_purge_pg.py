@@ -101,7 +101,7 @@ async def test_a_purge_leaves_no_head_and_fences_the_ids_it_finds(pg_conn: Any) 
     # A merge may already have collapsed the first revision: the purge fences the ids
     # ClickHouse holds, every version read, and the one the removal recorded.
     held = await _doc_ids(org, ns, uri)
-    assert await worker._purge_batch(org, ns, records, "p2") == (1, 0)
+    assert await worker._purge_batch(org, ns, records, "p2") == (1, 0, 0)
 
     for table in ("knowledge_heads", "knowledge_deliveries"):
         left = await pg_conn.fetchval(

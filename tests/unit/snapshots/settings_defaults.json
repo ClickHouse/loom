@@ -709,6 +709,7 @@
  "knowledge_source_absent_share_max": 0.1,
  "knowledge_source_acl_max_entries": 10000,
  "knowledge_source_acl_stale_seconds": 3600,
+ "knowledge_source_governance_behind_interval_seconds": 30,
  "knowledge_source_max_documents": 50000,
  "knowledge_source_mirror_documents_per_pass": 40,
  "knowledge_source_probe_timeout_s": 20.0,
