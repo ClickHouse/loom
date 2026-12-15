@@ -1761,7 +1761,15 @@ answer shows whether it ran; when unsure, run it again, which is harmless. A bui
 resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
 earlier include edges. A build that reads Java annotation routes owes this step: until
 then a Java file indexed before the build holds no route, and `cross_repo.keys` is 0 on
-its handlers.
+its handlers. A build that reads Java inheritance owes this step for Java inheritance; when
+the Kotlin files were already re-read after the newest build that resolves JVM imports,
+`grep -E '\.java$'` suffices. A Java class that lists its base under `code.symbol`'s
+`hierarchy.supertypes` does not show that the step ran: the worker also writes a class's
+inheritance when a commit changes its file, and may write it when a commit elsewhere adds
+or removes a definition of a name the file's calls use, because the worker then derives the
+file's edges again. Until the run, `code.callers` on a Java override answers `lower_bound`
+with `dispatch_seeds_missing`; that cause also stays after it on an override whose base the
+index does not find, so it does not show whether the run happened either.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

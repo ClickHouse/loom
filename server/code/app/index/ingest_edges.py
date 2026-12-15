@@ -325,6 +325,8 @@ async def _derive_edges(
             edges.extend(prisma_edges(pf))  # The relation graph
         if pf.lang in LANE_UNIT_LANGS:
             edges.extend(await _lane_site_edges(repo, org, ns, pf))
+        if pf.lang == "java":
+            edges.extend(await _java_heritage_edges(repo, org, ns, pf))
         if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
             edges.extend(await _simple_lane_edges(repo, org, ns, pf))
         return edges, misses
@@ -908,6 +910,29 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     names = sorted({s[1] for s in sites if s[2] in rules and rules[s[2]].allow_repo_wide})
     table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang) if names else {}
     return bind_lane_sites(pf, lane, sites, table)
+
+
+async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
+    """A Java type's `extends` / `implements` names as `inherits` edges: same file 1.0,
+    0.6 for the one candidate declared in a file the name can come from (F1), nothing for a
+    library or `java.lang` name or an ambiguous one. `pf.inherits` stays empty: the stamped
+    walker would bind it again. Fails open: the file's stamped call edges are bound in the
+    same `_run`, which a failure here would drop with it."""
+    from server.code.domain.extract.lang_java import heritage_edges, heritage_sites
+
+    try:
+        sites = heritage_sites(pf)
+        if not sites:
+            return []
+        names = sorted({s[1] for s in sites})  # the bases; F1 reads no candidate of its own
+        table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
+        live = await _live_paths(repo, org, ns, pf)
+        # a fake without the live set: fewer edges, never a wrong one
+        present = live if live is not None else set(pf.includes)
+        return heritage_edges(pf, sites, table, present)
+    except Exception as e:  # noqa: BLE001 — a heritage edge is never worth the file's call edges
+        logger.warning("code ingest: Java heritage failed for %s: %s", pf.path, e)
+        return []
 
 
 async def _ts_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:

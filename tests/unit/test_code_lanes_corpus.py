@@ -23,6 +23,11 @@ _NEW_JVM_FIXTURES = (
     "java/src/main/java/com/acme/web/UserController.java",
     "java/src/main/java/com/acme/web/OrderResource.java",
     "java/src/main/java/com/acme/web/BookController.java",
+    "java/src/main/java/com/acme/audit/AuditTagged.java",
+    "java/src/main/java/com/acme/legacy/CrudRepository.java",
+    "java/src/main/java/com/acme/repo/AccountCrud.java",
+    "java/src/main/java/com/acme/repo/AuditedRepository.java",
+    "java/src/main/java/com/acme/repo/UserCrud.java",
 )
 
 

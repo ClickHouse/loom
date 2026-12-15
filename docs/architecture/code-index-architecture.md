@@ -442,6 +442,12 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
 method name or signature on an unrelated class does not establish virtual dispatch.
+A Java row spells a member after a `.` (`Type.member`, as in
+`src.main.java.com.acme.Impl::Impl.run`), so for a `.java` path the readers that split a
+method from its class, and the member fold of `code.callers` on a class, split at the
+last `.` after the `::`. The walk from a JVM class reads the class by qualified name in
+both tiers and follows both tiers' `inherits` edges, and reads a base method under both
+member spellings, because Java and Kotlin classes extend each other's.
 Missing relationships leave the graph answer a lower bound, with the missing-dispatch
 cause disclosed when the compiler tier cannot rule it out.
 

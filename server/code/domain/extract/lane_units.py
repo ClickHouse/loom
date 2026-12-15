@@ -111,7 +111,7 @@ def _top_level(symbols: list[Symbol]) -> list[Symbol]:
     return out
 
 
-def _lane_symbols(pf: ParsedFile) -> list[Symbol]:
+def lane_symbols(pf: ParsedFile) -> list[Symbol]:
     """The lane's own symbols: those of the SQL a file runs follow them, statements first
     (`ingest_parse._join_island_symbols`)."""
     own = next((i for i, s in enumerate(pf.symbols) if s.kind == STATEMENT_KIND), len(pf.symbols))
@@ -235,7 +235,7 @@ def span_chunks(
         leader,
         comment_leaders,
         comment_blocks,
-        _units(_lane_symbols(pf), unit_kinds, leaf_kinds),
+        _units(lane_symbols(pf), unit_kinds, leaf_kinds),
     )
     header = _header_chunk(pf, src_lines, covered, (*header_prefixes, *comment_leaders))
     if header is not None:
@@ -429,7 +429,7 @@ def _leftover_chunks(
 def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     """The innermost symbol around each line (the first of two alike spans), in one sweep.
     The SQL a file runs gives none: a call written in it is its method's."""
-    starts = sorted((s.start_line, i) for i, s in enumerate(_lane_symbols(pf)))
+    starts = sorted((s.start_line, i) for i, s in enumerate(lane_symbols(pf)))
     open_spans: list[tuple[int, int]] = []  # (span length, index in pf.symbols)
     out: dict[int, Symbol] = {}
     k = 0
@@ -512,7 +512,7 @@ def bind_sites(
     `top_level` when given (the file's own unit), else records nothing, as do a name that stays
     ambiguous, a self-reference and a repeat of one (edge, source, target,
     line). An object the file's SQL creates is no target."""
-    own = _lane_symbols(pf)
+    own = lane_symbols(pf)
     sql_ids = {s.id for s in pf.symbols[len(own) :]}
     local: dict[str, list[Symbol]] = {}
     for s in own:
@@ -624,5 +624,6 @@ __all__ = [
     "bind_sites",
     "dotted_scope",
     "lane_file_unit",
+    "lane_symbols",
     "span_chunks",
 ]

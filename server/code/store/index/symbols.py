@@ -36,6 +36,8 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+# Paths whose rows spell a member after a `.` (Java's `<scope>::Type.member`)
+_DOT_MEMBER_PATH = r"\.java$"
 
 
 def _marks_in_force(keys: str) -> str:
@@ -953,10 +955,13 @@ class SymbolsMixin(CodeRepoBase):
     async def members_of(
         self, org: str, ns: str, qualified_names: list[str], limit: int = 64
     ) -> list[dict[str, Any]]:
-        """Direct members of container symbols: rows whose
-        qualified name extends a seed's by exactly one `::` segment. The key
-        starts `(org, namespace, tier, qualified_name)`, so each seed is a
-        range read per tier, never a namespace scan."""
+        """Direct members of container symbols: rows whose qualified name extends a
+        seed's by exactly one `::` segment, or for a Java row one `.` member (a nested
+        type `m::Outer.Inner` is a member of `m::Outer`, its method `m::Outer.Inner.run`
+        is not). The key starts `(org, namespace, tier, qualified_name)`, so each seed is
+        a range read per tier, never a namespace scan; the path pattern runs only on rows
+        in that range. The pattern is bound, never interpolated (ClickHouse string
+        literals eat backslashes)."""
         if not qualified_names:
             return []
         rows = await self._ch.query_all(
@@ -965,13 +970,22 @@ class SymbolsMixin(CodeRepoBase):
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
               AND arrayExists(
-                    q -> startsWith(qualified_name, concat(q, '::'))
-                         AND position(substring(qualified_name, length(q) + 3), '::') = 0,
+                    q -> (startsWith(qualified_name, concat(q, '::'))
+                          AND position(substring(qualified_name, length(q) + 3), '::') = 0)
+                         OR (match(path, {dot_member_path:String})
+                             AND startsWith(qualified_name, concat(q, '.'))
+                             AND position(substring(qualified_name, length(q) + 2), '.') = 0),
                     {qns:Array(String)})
             ORDER BY qualified_name
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "qns": qualified_names[:8], "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "qns": qualified_names[:8],
+                "limit": int(limit),
+                "dot_member_path": _DOT_MEMBER_PATH,
+            },
         )
         return _prefer_scip(rows)
 
