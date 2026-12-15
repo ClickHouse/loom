@@ -983,8 +983,8 @@ def test_the_cursor_self_test_refuses_when_the_hook_prints_another_allow(
     assert _install("--client", "cursor", "--no-record-sessions") == 1
     err = capsys.readouterr().err
     assert (
-        "ERROR (cursor): the code hook did not print Cursor's allow output; "
-        "~/.cursor/hooks.json was not changed" in err
+        "ERROR (cursor): the code hook did not print Cursor's allow output, so it was not "
+        "installed" in err
     )
     assert "installed: none; failed: cursor" in err
     assert not (home / ".cursor" / "hooks.json").exists()
@@ -1018,12 +1018,18 @@ def test_a_cursor_hook_that_fails_installs_no_transcript_capture(
     assert (home / ".cursor" / "mcp.json").is_file()
 
 
+@pytest.mark.parametrize("failure", ["no_node", "self_test"])
 @pytest.mark.parametrize("hook", [False, True], ids=["capture-only", "with-hook"])
 def test_no_record_sessions_takes_cursor_capture_out_when_the_hook_fails(
-    home: Path, hook: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    home: Path,
+    hook: bool,
+    failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Turning capture off needs no Node: its entry and wrapper go, every other entry of
-    hooks.json stays as it was, Loom's code hook included, and the failure exits 1."""
+    """Turning capture off needs neither Node nor a passing self-test: its entry and
+    wrapper go, every other entry of hooks.json stays as it was, Loom's code hook included,
+    and the failure exits 1."""
     path = home / ".cursor" / "hooks.json"
     path.parent.mkdir()
     wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
@@ -1041,18 +1047,55 @@ def test_no_record_sessions_takes_cursor_capture_out_when_the_hook_fails(
     doc["hooks"]["stop"] = [mine]
     path.write_text(json.dumps(doc, indent=2) + "\n")
     capsys.readouterr()
-    monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+    if failure == "no_node":
+        monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+        error = (
+            "the code hook needs Node 18 or newer on PATH (found: none), so it was not installed"
+        )
+    else:
+        monkeypatch.setenv("FAKE_ALLOW", '{"permission":"allow"}')
+        monkeypatch.setenv("FAKE_HOOK", "{}")
+        error = "the code hook did not print Cursor's allow output, so it was not installed"
     assert _install("--client", "cursor", "--no-record-sessions") == 1
     out, err = capsys.readouterr()
     assert (
         f"✓ cursor: removed transcript capture ~/.loom/code-hook/{VERSION}/cursor/"
         "loom-session-hook.sh\n" in out
     )
-    assert "ERROR (cursor): the code hook needs Node 18 or newer on PATH (found: none)" in err
+    assert f"ERROR (cursor): {error}\n" in err
     assert "installed: none; failed: cursor" in err
     doc["hooks"]["sessionEnd"].remove(capture)
     assert json.loads(path.read_text()) == doc
     assert not wrapper.exists()
+
+
+def test_a_cursor_capture_that_cannot_be_taken_out_is_named_and_left(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hooks.json with comments cannot be rewritten: the no to capture names it, with a
+    hint that names the capture wrapper alone, and leaves it and the wrapper as they are."""
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/usr/bin/env bash\n")
+    capture = {"command": f"'{wrapper}'", "timeout": 150}
+    text = "// mine\n" + json.dumps({"version": 1, "hooks": {"sessionEnd": [capture]}}) + "\n"
+    path.write_text(text)
+    written = path.read_bytes()
+    monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+    assert _install("--client", "cursor", "--no-record-sessions") == 1
+    out, err = capsys.readouterr()
+    assert (
+        "cursor: transcript capture was not taken out: ~/.cursor/hooks.json holds comments, "
+        "which `loom install` cannot keep when it rewrites the file; the file was not changed. "
+        "Delete the entries that name ~/.loom/code-hook/<version>/cursor/loom-session-hook.sh "
+        "yourself.\n" in err
+    )
+    assert "ERROR (cursor): the code hook needs Node 18 or newer on PATH (found: none)" in err
+    assert "removed transcript capture" not in out
+    assert path.read_bytes() == written
+    assert wrapper.is_file()
 
 
 @pytest.mark.skipif(REAL_NODE is None, reason="needs node on PATH")

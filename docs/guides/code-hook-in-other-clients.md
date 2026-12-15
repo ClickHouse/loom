@@ -63,11 +63,11 @@ with Grok Build 3.34.14 and 3.34.23. The output it prints for a call it lets run
 permission, so the run mode you chose in Cursor still decides whether a command asks. In
 recorded sessions, Cursor ran `Shell`, `Grep` and `Read` calls whose `preToolUse` hook
 printed that output (3.34.14), and in the Allowlist run mode it still asked before a shell
-command that is not on the allowlist (3.34.23). Before it changes `~/.cursor/hooks.json`,
-`loom install --client cursor` runs the installed hook on a shell call it lets run, and
-refuses to install unless the hook exits 0 printing exactly that output within 5 seconds.
-Cursor puts your email address in every hook payload (`user_email`); the hook neither
-records nor sends it.
+command that is not on the allowlist (3.34.23). Before it adds the hook's entries to
+`~/.cursor/hooks.json`, `loom install --client cursor` runs the installed hook on a shell
+call it lets run, and refuses to install it unless the hook exits 0 printing exactly that
+output within 5 seconds. Cursor puts your email address in every hook payload
+(`user_email`); the hook neither records nor sends it.
 
 The same command asks whether to keep full session transcripts (`--record-sessions`
 answers it). Yes installs Cursor's

@@ -483,11 +483,15 @@ def _render(
         return before, _dump({"version": 1, "hooks": ours}) if ours else ""
     if not ours and not pattern.search(before):
         return before, before
-    hint = (
-        'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
-        if ours
-        else "Delete the entries that name ~/.loom/code-hook yourself."
-    )
+    if ours:
+        hint = 'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
+    else:
+        named = (
+            f"~/.loom/code-hook/<version>/{_WRAPPER}"
+            if pattern is _CAPTURE
+            else "~/.loom/code-hook"
+        )
+        hint = f"Delete the entries that name {named} yourself."
     doc = _load(path, before, hint)
     if not _swap(doc, ours, path, pattern) and not ours:
         return before, before
@@ -670,7 +674,8 @@ class _Install:
         """Cursor's transcript capture when the code hook step failed. Capture installs with
         the hook, so a yes says it was not installed; a no still takes a stored capture out:
         its entries in hooks.json, the file's other entries as they are, and its wrapper. A
-        hooks.json that cannot be changed is named and left as it is."""
+        hooks.json that cannot be parsed or written is named and left as it is; one that
+        cannot be read counts as holding no capture."""
         answer = self.record_sessions.flag
         if answer is None or answer == cursor_capture_installed():
             return
@@ -774,8 +779,7 @@ def _cursor_self_test(node: str, bundle: Path) -> None:
             ok = False
     if not ok:
         raise HookInstallError(
-            "the code hook did not print Cursor's allow output; ~/.cursor/hooks.json was not "
-            "changed"
+            "the code hook did not print Cursor's allow output, so it was not installed"
         )
 
 

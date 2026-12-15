@@ -1926,17 +1926,20 @@ and `--remove` deletes only an entry that carries it, since no other writer adds
 Cursor blocks a call whose hook output does not match its schema, so
 `HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
 install writes none for a client whose allow output no recorded session has confirmed.
-For Cursor recorded Grok Build sessions did. In 3.34.14 Cursor ran `Shell`, `Grep` and
+For Cursor, recorded Grok Build sessions did: in 3.34.14, Cursor ran `Shell`, `Grep` and
 `Read` calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads
 carried a `Grep`'s path as `file_path`. In 3.34.23, with the Allowlist run mode and a
 command off the allowlist, Cursor still asked the person before it ran a `Shell` call the
 hook let run with `{}`: an allow that names no permission leaves the run mode deciding.
 Neither session showed a refusal reaching the model or a call of a Loom MCP tool, so
-Cursor's `refusal_verified` and `tool_follow_verified` are false. Before it writes
-`hooks.json`, install runs the installed hook on an allowed `Shell` payload with the
-recorded fields, and writes the file only when the hook exits 0 printing exactly the
-bundle's `CURSOR_ALLOW`. Every Cursor payload also carries the person's `user_email`,
-which the adapter never reads, so the hook neither records nor sends it.
+Cursor's `refusal_verified` and `tool_follow_verified` are false. Before it writes the
+hook's entries to `hooks.json`, install runs the installed hook on an allowed `Shell`
+payload with the recorded fields, and writes them only when the hook exits 0 printing
+exactly the bundle's `CURSOR_ALLOW`. When that step fails (no Node 18, or a failed
+self-test), a no to record-sessions still takes a stored transcript capture out of
+`hooks.json`: the entries that name the capture wrapper (`_CAPTURE`) go, the file's other
+entries stay. Every Cursor payload also carries the person's `user_email`, which the
+adapter never reads, so the hook neither records nor sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
