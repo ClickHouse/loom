@@ -1,8 +1,12 @@
 package com.clickhouse.loom;
 
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+
 import com.clickhouse.loom.SessionProtectionVectorsTest.Repeat;
+import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -136,5 +140,14 @@ class SessionProtectionEdgeTest {
   @MethodSource("rows")
   void theAnswerHasItsOneOutcome(String name, String expect, List<Object> parts) {
     SessionProtectionVectorsTest.judge(expect, SessionProtectionVectorsTest.join(parts));
+  }
+
+  /** A long integer costs time in proportion to its digits, not to their square. */
+  @Test
+  void anIntegerOfAMillionDigitsIsReadInTime() {
+    byte[] body = SessionProtectionVectorsTest.join(List.of("{\"n\":", times("7", 1_000_000), "}"));
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(10), () -> SessionProtectionVectorsTest.judge("clean", body));
   }
 }

@@ -14,6 +14,9 @@ final class RecordingStore implements SessionProtectionStore {
   /** When set, {@link #mark} throws it. */
   volatile RuntimeException markFails;
 
+  /** When set, {@link #mark} throws it: a failure that is not an exception. */
+  volatile Error markDies;
+
   /** True makes {@link #mark} return without changing the state. */
   volatile boolean markChangesNothing;
 
@@ -51,6 +54,9 @@ final class RecordingStore implements SessionProtectionStore {
       } catch (InterruptedException e) {
         throw new IllegalStateException("interrupted while the mark was held");
       }
+    }
+    if (markDies != null) {
+      throw markDies;
     }
     if (markFails != null) {
       throw markFails;

@@ -9,8 +9,8 @@ package com.clickhouse.loom;
  * <p>The state only moves from clean to protected; the interface has no reset.
  *
  * <p>The client holds a lock while it calls the store, so neither method calls a Loom client. The
- * client's timeout bounds the HTTP exchange and not the store: a store call that blocks blocks the
- * call that made it.
+ * client's timeout does not bound the store: a store call that blocks holds that call and every
+ * other call of the client and its copies that reads or marks the store.
  */
 public interface SessionProtectionStore {
   /** The state a store reads. */

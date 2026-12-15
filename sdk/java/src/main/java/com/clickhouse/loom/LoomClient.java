@@ -462,8 +462,10 @@ public final class LoomClient {
    * Sends the request and reads the answer with {@code handler}. {@code answered} is set by the
    * handler of a client with a store once an answer began, and is null without a store. With a
    * store, an answer that began and did not arrive whole, and an answer that is not HTTP, mark
-   * the store and are withheld; every other failure is the {@link LoomException} it is without
-   * one and marks nothing.
+   * the store and are withheld. Every other failure marks nothing. With a store, an I/O failure
+   * or an unchecked exception before the answer began is a {@link LoomException} that names the
+   * failure's class and holds neither its message nor a cause, since the runtime's message can
+   * quote what the peer sent; without a store it keeps both.
    */
   private <T> HttpResponse<T> send(
       String op,
@@ -485,13 +487,21 @@ public final class LoomClient {
       if (began(answered) || (protection != null && notHttp(e))) {
         throw protection.refused();
       }
+      if (protection != null) {
+        throw noAnswerByClass(op, requestId, e);
+      }
       throw noAnswer(op, "UNREACHABLE", "no answer: " + e.getMessage(), requestId, e);
     } catch (InterruptedException e) {
       if (began(answered)) {
         // The store is called before the interrupt is set again, so a store that does
-        // interruptible I/O is not failed by it.
-        SessionProtectionUnavailableException refused = protection.refused();
-        Thread.currentThread().interrupt();
+        // interruptible I/O is not failed by it. The interrupt is set again whatever the store
+        // throws.
+        SessionProtectionUnavailableException refused;
+        try {
+          refused = protection.refused();
+        } finally {
+          Thread.currentThread().interrupt();
+        }
         throw refused;
       }
       Thread.currentThread().interrupt();
@@ -499,6 +509,9 @@ public final class LoomClient {
     } catch (RuntimeException e) {
       if (began(answered)) {
         throw protection.refused();
+      }
+      if (protection != null) {
+        throw noAnswerByClass(op, requestId, e);
       }
       throw e;
     }
@@ -543,6 +556,12 @@ public final class LoomClient {
       String op, String code, String message, String requestId, Throwable cause) {
     return new LoomException(
         op, 0, code, op + ": " + message, "dependency", true, null, requestId, null, cause);
+  }
+
+  /** The no-answer error of a client with a store: the failure's class, not its text or itself. */
+  private static LoomException noAnswerByClass(String op, String requestId, Exception failure) {
+    String message = "no answer: " + failure.getClass().getSimpleName();
+    return noAnswer(op, "UNREACHABLE", message, requestId, null);
   }
 
   private static JsonNode parse(String text) {
@@ -651,7 +670,8 @@ public final class LoomClient {
     }
 
     /**
-     * @throws IllegalStateException when the declaration is set and no store was given
+     * @throws IllegalStateException when the declaration is set and no store was given, or when
+     *     a store was given and the Jackson on the class path is older than 2.16
      */
     public LoomClient build() {
       if (declareProtection && protectionStore == null) {

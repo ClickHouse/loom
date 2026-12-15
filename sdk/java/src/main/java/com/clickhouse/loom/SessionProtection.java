@@ -12,6 +12,12 @@ final class SessionProtection {
 
   SessionProtection(SessionProtectionStore store) {
     this.store = store;
+    try {
+      // A Jackson without the mapper's settings fails here and not on the first answer.
+      SessionProtectionWalk.decode("{}");
+    } catch (LinkageError e) {
+      throw new IllegalStateException("a session protection store needs Jackson 2.16 or later", e);
+    }
   }
 
   /**
@@ -76,7 +82,8 @@ final class SessionProtection {
    * decoded object, or null for an empty 204 or 304. A marked answer is released only after the
    * store confirms the protected state. An answer that cannot be checked (a body that is not one
    * JSON object in UTF-8, a mark that is not a Boolean, an answer past the walk's limits) marks
-   * the store and is withheld.
+   * the store and is withheld. An {@link Error} while the answer is decoded or walked marks the
+   * store too and is thrown again.
    */
   JsonNode observe(byte[] body, int status) {
     if (body == null || body.length == 0) {
@@ -95,6 +102,9 @@ final class SessionProtection {
       marked = SessionProtectionWalk.marked(value);
     } catch (RuntimeException e) {
       throw refused();
+    } catch (Error e) {
+      refused(); // the answer was not checked: the store is marked before the error goes on
+      throw e;
     }
     if (marked) {
       mark(); // outside the block above: a mark that fails is not tried twice

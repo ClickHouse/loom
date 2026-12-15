@@ -71,8 +71,10 @@ repository throws `LoomException`. See
 
 On a client built with a session protection store, `saveAll` is automatic capture: once
 the store reads anything but clean it reads the thread, sends no write and throws
-`AutomaticCaptureSuppressedException`, while reading and deleting messages go on. See
-[session protection](../README.md#session-protection).
+`AutomaticCaptureSuppressedException`, while reading and deleting messages go on. The
+chat memory checks the one store of its client for every memory id, so build one chat
+memory per conversation on that conversation's client, or give every client the same
+store. See [session protection](../README.md#session-protection).
 
 ## Build and test
 

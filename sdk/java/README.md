@@ -18,8 +18,9 @@ framework dependency:
 - [`langchain4j/`](langchain4j/README.md): a LangChain4j `ChatMemoryStore`.
 - [`spring-ai/`](spring-ai/README.md): a Spring AI `ChatMemoryRepository`.
 
-Requires Java 17+. Dependencies: `java.net.http.HttpClient` and Jackson; a client built with a
-session protection store needs Jackson 2.16 or later.
+Requires Java 17+. Dependencies: `java.net.http.HttpClient` and Jackson. A client built with a
+session protection store needs Jackson 2.16 or later: on an older one `build()` throws
+`IllegalStateException` and nothing is sent.
 
 ## Example
 
@@ -124,8 +125,9 @@ store keeps the promise, so the declaration without a store throws
 The application owns the store and gives the same one to every client of a conversation.
 `read()` throws for a state it did not find. `mark()` returns after the state is durable,
 and also runs for an answer the client cannot check, so it succeeds on a protected state.
-The state never goes back to clean. A store call that blocks holds the call, which the
-client's timeout does not bound.
+The state never goes back to clean. The client's timeout does not bound the store: a
+store call that blocks holds that call and every other call of the client and its copies
+that reads or marks the store.
 
 ```java
 final class ConversationProtection implements SessionProtectionStore {
@@ -147,7 +149,11 @@ final class ConversationProtection implements SessionProtectionStore {
         if (!row.next()) { // never CLEAN for a row that is not there
           throw new IllegalStateException("the conversation has no protection state");
         }
-        return row.getBoolean(1) ? State.PROTECTED : State.CLEAN;
+        boolean stored = row.getBoolean(1);
+        if (row.wasNull()) { // getBoolean answers false for NULL: never CLEAN for it
+          throw new IllegalStateException("the conversation has no protection state");
+        }
+        return stored ? State.PROTECTED : State.CLEAN;
       }
     } catch (SQLException e) {
       throw new IllegalStateException("the protection state could not be read", e);
@@ -184,8 +190,10 @@ With a store, the client:
   when the mark cannot be confirmed;
 - withholds an answer it cannot check and marks the store: a body that is not one JSON
   object, that is not UTF-8 or starts with a byte order mark, whose arrays and objects
-  nest more than 512 deep, that did not arrive whole (a call interrupted once the answer
-  began included), or whose mark is not a Boolean;
+  nest more than 512 deep, that passes the walk's limits (10,000 nodes, 4 MiB of text
+  blocks), whose text block starts a JSON object and is not one, whose mark is not a
+  Boolean, or that did not arrive whole (a call interrupted once the answer began
+  included), and an answer whose first line is not HTTP;
 - refuses what the application sends on its own once the store reads anything but
   `CLEAN`. Such calls go through `loom.withAutomaticCapture()`: each call of that client,
   a read included, throws `AutomaticCaptureSuppressedException`, and
@@ -194,10 +202,16 @@ With a store, the client:
   client;
 - treats the chat memory modules' writes as such calls whenever their client holds a
   store: after protection `updateMessages` and `saveAll` throw, and the application keeps
-  the rest of the conversation elsewhere.
+  the rest of the conversation elsewhere. A chat memory checks the one store of its
+  client for every memory id, so build one chat memory per conversation on that
+  conversation's client, or give every client the same store.
 
 Calls of the plain client go on after protection. The two exceptions are not
-`LoomException` and carry no text of an answer.
+`LoomException` and carry no text of an answer. A call that fails before an answer began
+marks nothing and throws `LoomException` with `status()` 0; with a store, the error of an
+I/O failure other than a timeout, and of an unchecked exception of the `HttpClient`, has
+the code `UNREACHABLE`, names the failure's class and holds neither the runtime's message
+nor a cause.
 
 The client has one route and reads each answer whole, so it reads no event stream,
 downloads no document and sends no call twice. A request the application sends with its

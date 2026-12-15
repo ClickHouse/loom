@@ -18,6 +18,7 @@ import java.net.Authenticator;
 import java.net.CookieHandler;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ProtocolException;
 import java.net.ProxySelector;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -25,11 +26,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
@@ -117,20 +120,20 @@ class SessionProtectionTest {
     final CountDownLatch applied = new CountDownLatch(1);
 
     /** When set, {@code send} throws it before anything is sent. */
-    volatile RuntimeException failsBeforeTheHead;
+    volatile Exception failsBeforeTheHead;
 
     /** When set, {@code send} applies the body handler and then throws it. */
-    volatile RuntimeException failsAfterTheHead;
+    volatile Exception failsAfterTheHead;
 
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
         throws IOException, InterruptedException {
       if (failsBeforeTheHead != null) {
-        throw failsBeforeTheHead;
+        throw raised(failsBeforeTheHead);
       }
       if (failsAfterTheHead != null) {
         handler.apply(HEAD);
-        throw failsAfterTheHead;
+        throw raised(failsAfterTheHead);
       }
       return real.send(
           request,
@@ -139,6 +142,14 @@ class SessionProtectionTest {
             applied.countDown();
             return subscriber;
           });
+    }
+
+    /** Throws {@code failure} when it is an I/O failure, and returns it when it is unchecked. */
+    private static RuntimeException raised(Exception failure) throws IOException {
+      if (failure instanceof IOException io) {
+        throw io;
+      }
+      return (RuntimeException) failure;
     }
 
     @Override
@@ -324,6 +335,20 @@ class SessionProtectionTest {
     assertEquals(0, e.getSuppressed().length);
   }
 
+  /** Whether {@code thread} is parked where an automatic call takes the latch's lock. */
+  private static boolean waitsOnTheLatch(Thread thread) {
+    if (thread.getState() != Thread.State.WAITING) {
+      return false;
+    }
+    for (StackTraceElement frame : thread.getStackTrace()) {
+      if (frame.getClassName().equals(SessionProtection.class.getName())
+          && frame.getMethodName().equals("isProtected")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static void assertSuppressed(Executable call) {
     AutomaticCaptureSuppressedException e =
         assertThrows(AutomaticCaptureSuppressedException.class, call);
@@ -422,6 +447,26 @@ class SessionProtectionTest {
   }
 
   @Test
+  void everyMirroredAnswerAsksTheStoreAgain() {
+    RecordingStore store = new RecordingStore();
+    store.markChangesNothing = true;
+    LoomClient client = withStore(store);
+    answers.add(json(200, MIRRORED));
+    answers.add(json(200, MIRRORED));
+    answers.add(json(200, MIRRORED));
+
+    assertWithheld(() -> client.get("k"));
+    assertWithheld(() -> client.get("k"));
+    assertEquals(2, store.marks.get());
+
+    // Nothing is remembered as confirmed: the third answer is returned once the store marks.
+    store.markChangesNothing = false;
+    assertTrue(client.get("k").found());
+    assertEquals(3, store.marks.get());
+    assertEquals(State.PROTECTED, store.state);
+  }
+
+  @Test
   void aMirroredRefusalMarksTheStore() {
     RecordingStore store = new RecordingStore();
     answers.add(
@@ -505,6 +550,18 @@ class SessionProtectionTest {
   }
 
   @Test
+  void anEmpty304MarksNothing() {
+    RecordingStore store = new RecordingStore();
+    answers.add(json(304, ""));
+
+    LoomException e = assertThrows(LoomException.class, () -> withStore(store).get("k"));
+
+    assertEquals(304, e.status());
+    assertEquals(0, store.reads.get());
+    assertEquals(0, store.marks.get());
+  }
+
+  @Test
   void cleanAnswersNeverCallTheStore() {
     RecordingStore store = new RecordingStore();
     LoomClient client = declared(store);
@@ -538,7 +595,7 @@ class SessionProtectionTest {
   }
 
   @Test
-  void anUnreachableServerWithAStoreIsTheErrorItWas() throws IOException {
+  void anUnreachableServerWithAStoreMarksNothing() throws IOException {
     RecordingStore store = new RecordingStore();
     String dead = url();
     server.stop(0);
@@ -547,10 +604,43 @@ class SessionProtectionTest {
 
     LoomException e = assertThrows(LoomException.class, () -> client.get("k"));
 
+    assertEquals("UNREACHABLE", e.code());
     assertEquals(0, e.status());
     assertTrue(e.retryable());
+    assertNull(e.getCause());
+    assertEquals(0, store.reads.get());
     assertEquals(0, store.marks.get());
     server = HttpServer.create(); // so stop() in @AfterEach has a server
+  }
+
+  static Stream<Arguments> answersThatEndInsideTheirHead() {
+    return Stream.of(
+        Arguments.of("a first line with no line end", bytes("the peer's own first line")),
+        Arguments.of(
+            "a header line cut off", bytes("HTTP/1.1 200 OK\r\nX-The-Peer's-Own-Header")),
+        Arguments.of(
+            "a 204 whose Content-Length is not a number",
+            bytes("HTTP/1.1 204 No Content\r\nContent-Length: the peer's own value\r\n\r\n")));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("answersThatEndInsideTheirHead")
+  void aFailureBeforeTheBodyCarriesNothingThePeerSent(String name, byte[] raw) throws IOException {
+    RecordingStore store = new RecordingStore();
+    LoomClient client = builder(rawPeer(raw, null)).sessionProtection(store).build();
+
+    LoomException e = assertThrows(LoomException.class, () -> client.get("k"));
+
+    assertEquals("UNREACHABLE", e.code());
+    assertEquals(0, e.status());
+    assertTrue(e.retryable());
+    assertNull(e.getCause());
+    assertEquals(0, e.getSuppressed().length);
+    assertTrue(e.getMessage().startsWith("memory.get: no answer: "), e.getMessage());
+    assertFalse(e.getMessage().toLowerCase(Locale.ROOT).contains("peer"), e.getMessage());
+    assertFalse(e.toString().toLowerCase(Locale.ROOT).contains("peer"), e.toString());
+    assertEquals(0, store.reads.get());
+    assertEquals(0, store.marks.get());
   }
 
   @Test
@@ -561,6 +651,7 @@ class SessionProtectionTest {
 
     assertEquals("UNREACHABLE", e.code());
     assertEquals(0, e.status());
+    assertTrue(e.getCause() instanceof IOException);
   }
 
   @Test
@@ -606,6 +697,39 @@ class SessionProtectionTest {
   }
 
   @Test
+  void anInterruptedCallStaysInterruptedWhenTheStoreThrowsAnError() throws Exception {
+    RecordingStore store = new RecordingStore();
+    Error died = new Error("the store died");
+    store.markDies = died;
+    Delegating http = new Delegating();
+    String base = rawPeer(SHORT_BODY, new CountDownLatch(1));
+    LoomClient client = builder(base).httpClient(http).sessionProtection(store).build();
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicBoolean interruptedAfterTheThrow = new AtomicBoolean();
+    Thread caller =
+        new Thread(
+            () -> {
+              try {
+                client.get("k");
+              } catch (Throwable t) {
+                thrown.set(t);
+              }
+              interruptedAfterTheThrow.set(Thread.currentThread().isInterrupted());
+            });
+
+    caller.start();
+    assertTrue(http.applied.await(30, TimeUnit.SECONDS));
+    caller.interrupt();
+    caller.join(30_000);
+
+    assertFalse(caller.isAlive());
+    assertSame(died, thrown.get());
+    assertEquals(1, store.marks.get());
+    assertFalse(store.interruptedInMark);
+    assertTrue(interruptedAfterTheThrow.get());
+  }
+
+  @Test
   void anInterruptBeforeTheAnswerMarksNothing() {
     RecordingStore store = new RecordingStore();
     LoomClient client = withStore(store);
@@ -632,14 +756,68 @@ class SessionProtectionTest {
     assertWithheld(() -> client.get("k"));
     assertEquals(1, store.marks.get());
 
+    // Before the head the failure marks nothing, and its own text and object stay behind.
     RecordingStore untouched = new RecordingStore();
+    Delegating early = new Delegating();
+    early.failsBeforeTheHead = new IllegalStateException("the exchange's own text");
+    LoomClient other = builder(url()).httpClient(early).sessionProtection(untouched).build();
+
+    LoomException e = assertThrows(LoomException.class, () -> other.get("k"));
+    assertEquals("UNREACHABLE", e.code());
+    assertEquals("memory.get: no answer: IllegalStateException", e.getMessage());
+    assertNull(e.getCause());
+    assertEquals(0, untouched.marks.get());
+  }
+
+  @Test
+  void withoutAStoreAnUncheckedFailureIsThrownAsItIs() {
     Delegating early = new Delegating();
     IllegalStateException before = new IllegalStateException("nothing was sent");
     early.failsBeforeTheHead = before;
+    LoomClient client = builder(url()).httpClient(early).build();
+
+    assertSame(before, assertThrows(IllegalStateException.class, () -> client.get("k")));
+  }
+
+  @Test
+  void aTimeoutAfterTheHeadMarksTheStore() {
+    RecordingStore store = new RecordingStore();
+    Delegating late = new Delegating();
+    late.failsAfterTheHead = new HttpTimeoutException("request timed out");
+    LoomClient client = builder(url()).httpClient(late).sessionProtection(store).build();
+
+    assertWithheld(() -> client.get("k"));
+    assertEquals(1, store.marks.get());
+
+    RecordingStore untouched = new RecordingStore();
+    Delegating early = new Delegating();
+    early.failsBeforeTheHead = new HttpTimeoutException("request timed out");
     LoomClient other = builder(url()).httpClient(early).sessionProtection(untouched).build();
 
-    assertSame(before, assertThrows(IllegalStateException.class, () -> other.get("k")));
+    LoomException e = assertThrows(LoomException.class, () -> other.get("k"));
+    assertEquals("TIMEOUT", e.code());
     assertEquals(0, untouched.marks.get());
+  }
+
+  static Stream<Arguments> formsOfAnAnswerThatIsNotHttp() {
+    String line = "Invalid status line: \"the peer's own first line\"";
+    return Stream.of(
+        Arguments.of("the exception itself", new ProtocolException(line)),
+        Arguments.of(
+            "the cause of an I/O failure", new IOException(line, new ProtocolException(line))));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("formsOfAnAnswerThatIsNotHttp")
+  void anAnswerThatIsNotHttpIsWithheldInEitherForm(String name, IOException failure) {
+    RecordingStore store = new RecordingStore();
+    Delegating early = new Delegating();
+    early.failsBeforeTheHead = failure;
+    LoomClient client = builder(url()).httpClient(early).sessionProtection(store).build();
+
+    assertWithheld(() -> client.get("k"));
+    assertEquals(1, store.marks.get());
+    assertEquals(State.PROTECTED, store.state);
   }
 
   @Test
@@ -713,6 +891,7 @@ class SessionProtectionTest {
     int reads = store.reads.get();
 
     assertSuppressed(() -> parent.withRun("r").withAutomaticCapture().set("k", "v"));
+    assertSuppressed(() -> parent.withAutomaticCapture().withRun("r").set("k", "v"));
 
     assertEquals(1, seen.size());
     assertEquals(reads, store.reads.get());
@@ -731,6 +910,20 @@ class SessionProtectionTest {
 
     assertEquals(1, seen.size());
     assertEquals(reads, store.reads.get());
+  }
+
+  @Test
+  void aMarkThatThrowsStillStopsLaterAutomaticCapture() {
+    RecordingStore store = new RecordingStore();
+    store.markFails = new IllegalStateException("the store is down");
+    LoomClient client = withStore(store);
+    answers.add(json(200, MIRRORED));
+    assertWithheld(() -> client.get("k"));
+
+    assertSuppressed(() -> client.withAutomaticCapture().set("k", "v"));
+
+    assertEquals(1, seen.size());
+    assertEquals(0, store.reads.get());
   }
 
   @Test
@@ -765,6 +958,12 @@ class SessionProtectionTest {
     reader.start();
     assertTrue(store.insideMark.await(30, TimeUnit.SECONDS));
     capture.start();
+    // The mark is released only once the automatic call waits on the latch the mark holds.
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (!waitsOnTheLatch(capture) && System.nanoTime() < deadline) {
+      Thread.yield();
+    }
+    assertTrue(waitsOnTheLatch(capture));
     store.releaseMark.countDown();
     reader.join(30_000);
     capture.join(30_000);
