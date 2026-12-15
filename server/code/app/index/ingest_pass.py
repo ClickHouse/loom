@@ -63,8 +63,9 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
-        # Only when the pass ran to its end: a cancelled pass may have lost its lease. An
-        # entry the Postgres pass held a lease for recorded its own under it (`_give_up`).
+        # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
+        # Postgres mode a pass that is not a code.refresh recorded the tier health of each
+        # entry it held a lease for under that lease (`_give_up`).
         await _record_tier_health(result.tier_outcomes)
         log_pass_errors(logger, "code_ingest", result.errors)
         rec.outcome = pass_outcome(result)
@@ -149,10 +150,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
     are written per leg) → the repositories' Markdown files as documents
     (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
-    table counts), after the last leg, or in a polling pass in Postgres mode right
-    after each entry's own last unit (`_serve`). Each loop checks the pass budget before
-    starting a unit; past it the pass records where it stopped and returns a success with
-    `partial: true`."""
+    table counts), after the last leg, or in Postgres mode, in a pass that is not a
+    code.refresh, right after each entry's own last unit (`_serve`). Each loop checks the
+    pass budget before starting a unit; past it the pass records where it stopped and
+    returns a success with `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches
@@ -252,14 +253,14 @@ async def _serve(
     leased: dict[tuple[str, str], leases.Lease] | None,
 ) -> None:
     """The phases of `_run` over `entries`, given in the commit phase's order, each leg
-    starting at the entry `starts` names. With `leased` (the pass in Postgres mode), only
-    the entries whose refresh lease the pass holds, each unit of one fenced by it
-    (`entry_fenced`): once the lease is lost, the entry's writes fail and the pass goes on
-    with the others. Such an entry's post-steps run as soon as its last unit ends, and its
-    lease is given up then (`_give_up`), so a `code.refresh` of it waits for its own work
-    alone; the post-steps count against the legs' budget for that. Without `leased` no
-    refresh waits on this pass, so every entry's post-steps run after the last leg, outside
-    the legs' budget."""
+    starting at the entry `starts` names. With `leased` (in Postgres mode, a pass that is
+    not a code.refresh), only the entries whose refresh lease the pass holds, each unit of
+    one fenced by it (`entry_fenced`): once the lease is lost, the entry's writes fail and
+    the pass goes on with the others. Such an entry's post-steps run as soon as its last
+    unit ends, and its lease is given up then (`_give_up`), so a `code.refresh` of it waits
+    for its own work alone; the post-steps count against the legs' budget for that.
+    Without `leased` no refresh waits on this pass, so every entry's post-steps run after
+    the last leg, outside the legs' budget."""
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):

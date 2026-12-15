@@ -426,7 +426,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -1687,7 +1688,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -2910,7 +2912,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,
@@ -4205,7 +4208,8 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_redecide:run_pass"
-   }
+   },
+   "sharded": false
   },
   {
    "behind_interval_seconds": null,

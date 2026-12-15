@@ -467,7 +467,9 @@ class Lease:
 
 # A take whose snapshot holds a live row writes nothing: it draws no token and locks no
 # row. Otherwise ON CONFLICT decides a race with another take. `holder` is the snapshot's:
-# who keeps a live row, the previous holder of a row taken over, or None.
+# who keeps a live row, the previous holder of a row taken over, or None. A row it replaces
+# keeps its `acquired_at` when it was renewed within $5 seconds (`take_presence`; 0, which
+# no expired row meets, for every other take).
 ROW_TAKE = """
 WITH taken AS (
     INSERT INTO loom.leases AS l (name, holder, nonce, token, acquired_at, renewed_at, ttl_s)
@@ -478,8 +480,9 @@ WITH taken AS (
     )
     ON CONFLICT (name) DO UPDATE
     SET holder = excluded.holder, nonce = excluded.nonce, token = excluded.token,
-        acquired_at = excluded.acquired_at, renewed_at = excluded.renewed_at,
-        ttl_s = excluded.ttl_s
+        acquired_at = CASE WHEN l.renewed_at >= now() - make_interval(secs => $5)
+                           THEN l.acquired_at ELSE excluded.acquired_at END,
+        renewed_at = excluded.renewed_at, ttl_s = excluded.ttl_s
     WHERE l.renewed_at + make_interval(secs => l.ttl_s) < now()
     RETURNING token
 )
@@ -544,8 +547,8 @@ ROW_LIVE_NAMED = (
     "SELECT count(*) FROM loom.leases "
     "WHERE name = ANY($1::text[]) AND renewed_at + make_interval(secs => ttl_s) >= now()"
 )
-# The rows under a prefix renewed within a window, live or not, with how long each holder
-# has held its row: presence rows whose holder may have restarted (`rows_renewed_within`).
+# The rows under a prefix renewed within a window, live or not, with how long each has been
+# held, across the re-takes `take_presence` keeps: presence rows (`rows_renewed_within`).
 ROW_RENEWED_WITHIN = (
     "SELECT name, extract(epoch FROM now() - acquired_at)::float8 AS held_s "
     "FROM loom.leases "
@@ -585,16 +588,21 @@ class RowLease(Lease):
         holder: str | None = None,
         may_take_over: Callable[[str], Awaitable[bool]] | None = None,
         nonce: uuid.UUID | None = None,
+        keeps_within_s: float = 0.0,
     ) -> None:
         _storable([name])
         super().__init__(name, ttl_s=ttl_s, holder=holder, may_take_over=may_take_over)
         self.nonce = nonce or uuid.uuid4()
+        # A take of a row renewed within this many seconds keeps its `acquired_at`.
+        self.keeps_within_s = keeps_within_s
 
     async def _try_take(self) -> bool:
         if self.may_take_over is not None:
             return await self._take_asking(self.may_take_over)
         self._sent = True  # it may land even when its answer is lost
-        row = await pg.fetchrow(ROW_TAKE, self.name, self.holder, self.nonce, self.ttl_s)
+        row = await pg.fetchrow(
+            ROW_TAKE, self.name, self.holder, self.nonce, self.ttl_s, float(self.keeps_within_s)
+        )
         if row["token"] is None:
             self._sent = False
             self.blocker = row["holder"]
@@ -655,10 +663,11 @@ async def live_named(names: Sequence[str]) -> int:
 
 
 async def rows_renewed_within(prefix: str, within_s: float) -> dict[str, float]:
-    """Name -> seconds since its holder took it, for the names starting with `prefix` whose
-    row was renewed within `within_s` seconds on the Postgres clock, expired or not
-    (Postgres mode): the rows stay until the sweep, an hour past their expiry.
-    LeaseUnavailable when the store cannot answer."""
+    """Name -> seconds since it was taken (by a take that did not keep an earlier time,
+    `take_presence`), for the names starting with `prefix` whose row was renewed within
+    `within_s` seconds on the Postgres clock, expired or not (Postgres mode): the rows stay
+    until the sweep, an hour past their expiry. LeaseUnavailable when the store cannot
+    answer."""
     _storable([prefix])
     with _store_call(prefix):
         rows = await pg.fetch(ROW_RENEWED_WITHIN, prefix, float(within_s))
@@ -706,6 +715,25 @@ async def take(
         raise_busy=raise_busy,
         on_wait=on_wait,
         jitter=jitter,
+    )
+
+
+async def take_presence(name: str, *, ttl_s: float, keeps_within_s: float) -> Lease | None:
+    """A row lease on `name` kept renewed, in Postgres mode, for a holder's presence: a
+    take that replaces a row renewed within `keeps_within_s` seconds keeps its
+    `acquired_at`, so `rows_renewed_within` counts the presence from its start across the
+    holder's restarts. None while another holder keeps the row live. Raises
+    LeaseUnavailable when the store cannot answer."""
+    lease = RowLease(name, ttl_s=ttl_s, keeps_within_s=keeps_within_s)
+    return await _attempts(
+        lease,
+        wait_s=0.0,
+        poll_s=_POLL_S,
+        poll_max_s=_POLL_MAX_S,
+        renew=True,
+        raise_busy=False,
+        on_wait=None,
+        jitter=False,
     )
 
 
@@ -1640,4 +1668,5 @@ __all__ = [
     "take",
     "take_one_of_each",
     "take_ordered",
+    "take_presence",
 ]

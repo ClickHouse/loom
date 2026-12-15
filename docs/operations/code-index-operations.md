@@ -583,11 +583,15 @@ keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a memb
 that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a rollout within
 the grace moves no entry, and the entries of a pod gone for longer go to the others. A cell
 with no member (every pod stopped for longer than the grace, a restore, a scale from zero)
-forms instead: each pod that starts within five minutes of the first one joins at once, and
-none of them clones or runs an entry until those five minutes have passed, so each clones
-only its share among them. A pod that starts later joins once it has cloned its share, as a
-pod added to a running cell does, and the earlier pods hold its entries until then. A pod
-standing aside for a drifted configuration or a shut cell gate gives up its row at once.
+forms instead: each pod that starts within `LOOM_CODE_SHARD_FORMING_S` (300 s) of the first
+one joins at once, and none of them clones or runs an entry until that time has passed, so
+each clones only its share among them. A pod that starts later joins once it has cloned its
+share, as a pod added to a running cell does, and the earlier pods hold its entries until
+then. Raise the setting when the pods of a cell can start further apart (nodes added for
+them), and set it to 0 for a single workers pod, which then clones before it runs. A
+restart within the grace keeps the time its pod joined, so a cell whose pods all restarted
+is not forming. A pod standing aside for a drifted configuration or a shut cell gate gives
+up its row at once.
 
 A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
 clones only those, and the mirror sweep removes the ones it has neither kept nor run for the

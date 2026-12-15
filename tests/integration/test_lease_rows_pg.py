@@ -2,15 +2,15 @@
 racing for a free name one wins; a take refused by a live row draws no token and locks
 nothing; a taker after the expiry gets the name with a larger token while the first
 holder's renewal and release find nothing of theirs; the holder reads see a live row
-only; the rows of a prefix renewed within a window are read, expired ones too; a takeover
-that asked `may_take_over` replaces only the expired row it read; a wave
-lands every name or none, and its release deletes only its own rows; the refusal fences
-and the ordered take hold rows; a release by holder name deletes only that holder's row;
-two processes contending for a lease, a claim or the provider configuration lock hold it
-one after the other, and a fresh database holds that lock once its migrations applied;
-the sweep deletes a dead holder's row; and the restore step empties the table and moves
-the token sequence above every token drawn before the restore (server/core/leases.py,
-`RowLease`)."""
+only; the rows of a prefix renewed within a window are read, expired ones too, and a
+presence take keeps the join time of a row renewed within its window; a takeover that
+asked `may_take_over` replaces only the expired row it read; a wave lands every name or
+none, and its release deletes only its own rows; the refusal fences and the ordered take
+hold rows; a release by holder name deletes only that holder's row; two processes
+contending for a lease, a claim or the provider configuration lock hold it one after the
+other, and a fresh database holds that lock once its migrations applied; the sweep
+deletes a dead holder's row; and the restore step empties the table and moves the token
+sequence above every token drawn before the restore (server/core/leases.py, `RowLease`)."""
 
 from __future__ import annotations
 
@@ -140,6 +140,30 @@ async def test_the_rows_renewed_within_a_window_are_read_expired_ones_too(dsn: s
     assert sorted(rows) == ["code_shard/expired", "code_shard/live"]
     assert rows["code_shard/live"] == pytest.approx(400, abs=5)
     assert rows["code_shard/expired"] == pytest.approx(120, abs=5)
+
+
+async def test_a_presence_take_keeps_the_join_time_of_a_row_renewed_within_its_window(
+    dsn: str,
+) -> None:
+    """A restarted holder's presence still counts from when it began; a row renewed longer
+    ago starts over, and so does every other take of an expired row."""
+    await _seed("code_shard/restarted", "a:1", idle_s=120, held_s=900)
+    await _seed("code_shard/returned", "b:1", idle_s=700, held_s=900)
+    await _seed("plain", "c:1", idle_s=120, held_s=900)
+    taken = [
+        await leases.take_presence("code_shard/restarted", ttl_s=60, keeps_within_s=600),
+        await leases.take_presence("code_shard/returned", ttl_s=60, keeps_within_s=600),
+        await leases.take("plain", ttl_s=60),
+    ]
+    assert all(lease is not None for lease in taken)
+    rows = await leases.rows_renewed_within("code_shard/", 600)
+    assert rows["code_shard/restarted"] == pytest.approx(900, abs=5)
+    assert rows["code_shard/returned"] == pytest.approx(0, abs=5)
+    plain = await _row("plain")
+    assert plain["acquired_at"] == plain["renewed_at"]
+    for lease in taken:
+        assert lease is not None
+        await lease.release()
 
 
 @pytest.mark.parametrize("meanwhile", ["replaced", "renewed", "unchanged"])

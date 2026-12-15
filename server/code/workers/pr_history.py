@@ -7,9 +7,9 @@ deterministic RMT upserts), then walks GitHub entries back through
 `code_pr_backfill_months` from `pr_backfill_date`, a day at a time. A rate limit
 or 5xx leaves the cursor it hit unmoved.
 
-In Postgres mode every workers pod runs the pass: each fills the open-PR heads and
-resolves the pending run links of the entries its shard owns from their mirrors, and the
-holder of the workers lease alone syncs and walks every entry (`_reads_lists`).
+In Postgres mode every workers pod runs the pass over the entries its shard owns, whose
+mirrors the head fill and the link resolution read after the sync, and the holder of the
+workers lease alone walks every GitHub entry back (`_walks`).
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from server.workers.status import log_pass_errors, record_pass
 
 logger = logging.getLogger("loom.workers.code_pr_history")
@@ -37,7 +37,7 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 _warned_no_token = False
 _BUDGET_FRACTION = 0.75
 # The history walk's state, this process's: the walk runs under the workers lease
-# (`_reads_lists`), so a restart or a lease handover can spend one more hour's share once.
+# (`_walks`), so a restart or a lease handover can spend one more hour's share once.
 _walked: list[tuple[float, int]] = []  # (when, PRs read)
 _searched: dict[str, float] = {}  # token -> when its last search request went out
 _HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
@@ -109,13 +109,10 @@ async def _run(result: CodePrHistoryResult) -> None:
     # An org that is not active on this cell waits; a shut cell gate takes no entry.
     refused = await org_registry.work_refused()
     configured = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
-    # In Postgres mode every workers pod runs this pass for the head fill and the link
-    # resolution of the entries its shard owns, which read their mirrors (`shards.owned`);
-    # the legs that read GitHub alone stay with the workers lease (`_reads_lists`).
-    fills = {(c.org, c.namespace) for c in await shards.owned(configured)}
-    if not _reads_lists():
-        configured = [c for c in configured if (c.org, c.namespace) in fills]
-    repos = rotate_to(configured, pass_context.resume_cursor())
+    # A workers pod in Postgres mode syncs the entries its shard owns: it holds their
+    # mirrors, which the head fill and the link resolution read after the sync.
+    owned = await shards.owned(configured)
+    repos = rotate_to(owned, pass_context.resume_cursor())
     walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):
         if budget.exhausted():
@@ -132,7 +129,7 @@ async def _run(result: CodePrHistoryResult) -> None:
         # A pass cancelled inside this entry resumes at the next one, so one
         # entry that outlasts the deadline does not stall the rest; a pass that
         # finishes leaves the configured order's first entry.
-        nxt = repos[i + 1] if i + 1 < len(repos) else configured[0]
+        nxt = repos[i + 1] if i + 1 < len(repos) else owned[0]
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
         if not cfg.pr_source:
@@ -142,34 +139,28 @@ async def _run(result: CodePrHistoryResult) -> None:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            lists = _reads_lists()  # asked per entry: the lease may go during the pass
-            mine = (cfg.org, cfg.namespace) in fills
-            if lists and await _sync_repo(cfg, repo, result):
+            if await _sync_repo(cfg, repo, result):
                 walkable.append(cfg)
             if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                if lists:
-                    await _sync_items(cfg, repo, result)
-                if mine:
-                    await _fill_pr_heads(cfg, repo, result)
-            if mine:
-                # After the ledger and the PR heads are current; the trunk entry's alone. It
-                # reads the mirror, as the head fill does.
-                await run_links.resolve_pending(cfg, repo, result)
+                await _sync_items(cfg, repo, result)
+                await _fill_pr_heads(cfg, repo, result)
+            # After the ledger and the PR heads are current; the trunk entry's alone.
+            await run_links.resolve_pending(cfg, repo, result)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
+    if leader.runs_shards():
+        # The walk's hourly share is one process's: the lease holder walks every entry,
+        # synced on this pod or not, and the other pods walk none.
+        walkable = configured if _walks() else []
     await _backfill_windows(walkable, repo, budget, result)
 
 
-def _reads_lists() -> bool:
-    """Whether this process runs the legs that read GitHub alone (the sync, the items and
-    the history walk) for every entry. Their budgets are this process's (`_walked`,
-    `_searched`), and an entry with no token of its own spends the deployment's, so on a
-    workers pod in Postgres mode only the holder of a fresh workers lease runs them; the
-    other pods fill their own entries' PR heads alone. Elsewhere always."""
-    from server.workers import leader
-
+def _walks() -> bool:
+    """Whether this process runs the history walk. Its hourly share and search pacing are
+    this process's (`_walked`, `_searched`), so on a workers pod in Postgres mode only the
+    holder of a fresh workers lease walks; elsewhere always."""
     if not leader.runs_shards():
         return True
     lease = leader.current()
@@ -180,7 +171,8 @@ async def _backfill_windows(
     repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
 ) -> None:
     """A bounded step of each GitHub entry's walk back through `code_pr_backfill_months`,
-    in order, after the syncs, for each entry whose sync answered. GitHub's sync reads
+    in order, after the syncs, for each entry whose sync answered (on a workers pod, the
+    lease holder's walk takes every entry, whichever pod syncs it). GitHub's sync reads
     the newest PRs since its cursor, so without the walk a repository's ledger starts on
     the day of its first pass; Forgejo's sync starts at the window's oldest day and
     needs none. The walk spends what is left of `code_pr_backfill_prs_per_hour` over the
@@ -193,14 +185,14 @@ async def _backfill_windows(
         result.prs_backfilled += n
 
     def stop() -> bool:
-        return budget.exhausted() or not _reads_lists()
+        return budget.exhausted() or not _walks()
 
     limited: set[str] = set()
     for cfg in repos:
         left = _hour_left()
         if left <= 0 or stop():
             return
-        if not await _walkable(cfg, limited):
+        if not await _walkable(cfg, repo, limited):
             continue
         pass_context.set_namespace(cfg.namespace)
         try:
@@ -239,16 +231,21 @@ def _hour_left() -> int:
     return settings.code_pr_backfill_prs_per_hour - sum(n for _, n in _walked)
 
 
-async def _walkable(cfg: Any, limited: set[str]) -> bool:
+async def _walkable(cfg: Any, repo: Any, limited: set[str]) -> bool:
     """A GitHub entry with a token this pass has not seen rate limited, whose walk has
-    not failed in the last hour, and that no erasure is purging."""
+    not failed in the last hour, that no erasure is purging and that has its first index."""
     from server.code.app.index import erasing
+    from server.code.app.index.bootstrap import awaits_first_index
 
     if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
         return False  # the anonymous 60 requests an hour belong to the sync
     if (cfg.org, cfg.namespace) in _walk_failed:
         return False  # a day GitHub fails is read again an hour later, not every pass
-    return not await erasing.being_erased(cfg.org, cfg.namespace)
+    if await erasing.being_erased(cfg.org, cfg.namespace):
+        return False
+    # Elsewhere the entry's sync in this pass asked already; a lease holder also walks
+    # entries another pod syncs.
+    return not (leader.runs_shards() and await awaits_first_index(cfg, repo))
 
 
 @dataclass

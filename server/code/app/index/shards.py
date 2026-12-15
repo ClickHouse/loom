@@ -11,11 +11,12 @@ pod that joins or leaves moves only the entries it wins or won.
 A member is a host whose presence row `code_shard/<host>` in `loom.leases` was renewed
 within `code_shard_grace_s`. A pod takes its row once its mirror warm-up has cloned the
 mirrors it would own (`warmed`, `start_presence`), or before its warm-up while the cell is
-forming: no member took its row more than `_FORMING_S` ago, as when every pod of a cell
+forming: no member has been one for `code_shard_forming_s`, as when every pod of a cell
 starts within a few minutes of the first, where each would otherwise keep every entry
 (`join_cold_cell`). It gives the row up while it stands aside for a drifted configuration
 or a shut cell gate, and keeps it through a shutdown: a restart within the grace moves no
-entry, since the row the host's last process renewed still counts. A pass reads the
+entry, since the row the host's last process renewed still counts, and the take that
+replaces it keeps the time the host joined (`leases.take_presence`). A pass reads the
 members once (`owned`). Each run still takes its entry's lease without waiting, or writes
 what a second run repeats harmlessly, as two pods whose reads of the members differ may
 both start one.
@@ -54,9 +55,6 @@ MEMBER_PREFIX = "code_shard/"
 _PRESENCE_TTL_S = 60.0  # not a setting: only how soon a restarted process takes its row
 # How often the presence loop checks its row and whether the pod stands aside.
 _PRESENCE_CHECK_S = _PRESENCE_TTL_S / 6
-# How long after the first pod of a forming cell joins the pods starting with it still join
-# before their warm-up (`join_cold_cell`).
-_FORMING_S = 300.0  # not a setting: a staggered start's spread (scheduling, image pulls)
 
 # Mirror key -> when (monotonic) this pod first found it did not keep that mirror.
 _unkept_since: dict[str, float] = {}
@@ -88,8 +86,8 @@ def owner(key: str, members: Iterable[str]) -> str | None:
 
 
 async def _member_rows() -> dict[str, float]:
-    """Host -> seconds since it took its presence row, for each member. LeaseUnavailable
-    when Postgres cannot answer."""
+    """Host -> seconds it has been a member, across its restarts within the grace, for each
+    member. LeaseUnavailable when Postgres cannot answer."""
     rows = await leases.rows_renewed_within(MEMBER_PREFIX, settings.code_shard_grace_s)
     return {name.removeprefix(MEMBER_PREFIX): held for name, held in rows.items()}
 
@@ -199,22 +197,23 @@ def warmed() -> None:
 
 
 async def join_cold_cell() -> None:
-    """On a workers pod that is not a member, of a forming cell (no member took its row
-    more than `_FORMING_S` ago: a cell with no member after a full stop longer than the
+    """On a workers pod that is not a member, of a forming cell (no member has been one
+    for `code_shard_forming_s`: a cell with no member after a full stop longer than the
     grace, a restore or a scale from zero, and then the pods starting with its first),
     join before the warm-up rather than after it, and wait, running no entry, until
-    `_FORMING_S` after the first member joined. The pods that start by then are all
-    members, so each warm-up clones its share among them, and no pod runs another's
+    `code_shard_forming_s` after the first member joined. The pods that start by then are
+    all members, so each warm-up clones its share among them, and no pod runs another's
     entries meanwhile. A pod that starts later joins after its warm-up, like one added to
     a running cell. Nothing on a member (a restart within the grace), on a cell with an
-    older member, or elsewhere."""
+    older member, with `code_shard_forming_s` 0, or elsewhere."""
     global _forming_until
-    if not leader.runs_shards():
+    forming = float(settings.code_shard_forming_s)
+    if not leader.runs_shards() or forming <= 0:
         return
     found = await _member_rows()
-    if host() in found or any(held >= _FORMING_S for held in found.values()):
+    if host() in found or any(held >= forming for held in found.values()):
         return
-    wait = _FORMING_S - max(found.values(), default=0.0)
+    wait = forming - max(found.values(), default=0.0)
     logger.info("code shards: the cell is forming; joining, and warming up in %.0f s", wait)
     _forming_until = time.monotonic() + wait
     warmed()
@@ -246,8 +245,11 @@ async def _keep_presence() -> None:
                     await lease.release()
                     lease = None
             elif lease is None or lease.lost:
-                # A row this host's last process left is taken once it expires.
-                lease = await leases.take(name, ttl_s=_PRESENCE_TTL_S, renew=True)
+                # A row this host's last process left is taken once it expires, and keeps
+                # the time the host joined while it was renewed within the grace.
+                lease = await leases.take_presence(
+                    name, ttl_s=_PRESENCE_TTL_S, keeps_within_s=settings.code_shard_grace_s
+                )
         except Exception as e:  # noqa: BLE001 — the pod's membership must outlive a failed take
             logger.warning("code shard presence %s: %s", name, e.__cause__ or e)
         await asyncio.sleep(_PRESENCE_CHECK_S)

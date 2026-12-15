@@ -448,11 +448,13 @@ class FakeLeaseRows:
     def _answer(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
         if sql == leases.ROW_TAKE:
             self.sent.append("take")
-            name, holder, nonce, ttl = args
-            before = self.holder(name)
+            name, holder, nonce, ttl, keeps_within = args
+            before, old = self.holder(name), self.rows.get(name)
             if self.live(name):
                 return [{"token": None, "holder": before}]
             token = self._write(name, holder, nonce, ttl)
+            if old is not None and old["renewed"] >= self.now() - keeps_within:
+                self.rows[name]["acquired"] = old["acquired"]
             return [{**self._landed(token)[0], "holder": before}]
         if sql == leases.ROW_STATE:
             self.sent.append("state")

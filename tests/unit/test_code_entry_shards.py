@@ -4,8 +4,8 @@ whose presence row was renewed within `code_shard_grace_s`. A pod that does not 
 starts only those workers, which run while it does not stand aside, whatever the workers
 lease says, and resume at its own cursor. A pod keeps only its shard's mirrors, and those
 of an entry a run here still works on. The pods of a forming cell join before their
-warm-ups. Of the PR history pass, each pod fills its own entries' heads and only the
-leader reads GitHub's lists.
+warm-ups. Of the PR history pass, each pod syncs its own entries and only the leader
+walks history.
 ClickHouse-only, and an operator command in a workers pod, run every entry and send no
 statement for it (server/code/app/index/shards.py)."""
 
@@ -39,12 +39,14 @@ from tests.unit.test_code_tier_round_robin import _ingest_plans, _StateRepo
 
 PODS = ("loom-workers-0", "loom-workers-1", "loom-workers-2")
 GRACE_S = 600
+FORMING_S = 300
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     shards._reset_for_tests()
     monkeypatch.setattr(settings, "code_shard_grace_s", GRACE_S)
+    monkeypatch.setattr(settings, "code_shard_forming_s", FORMING_S)
     yield
     shards._reset_for_tests()
 
@@ -654,11 +656,13 @@ async def _starts(monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows, pod: st
     return wait
 
 
+@pytest.mark.parametrize(("forming_s", "joins_first"), [(0.05, True), (0, False)])
 @pytest.mark.asyncio
 async def test_on_a_cell_with_no_member_a_pod_joins_before_its_warm_up_clones(
-    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows, forming_s: float, joins_first: bool
 ) -> None:
-    monkeypatch.setattr(shards, "_FORMING_S", 0.0)
+    """With `code_shard_forming_s` 0 (a single workers pod) it clones first instead."""
+    monkeypatch.setattr(settings, "code_shard_forming_s", forming_s)
     for pod in PODS:
         table.age(shards.MEMBER_PREFIX + pod, GRACE_S + 1)
     joined_first: list[bool] = []
@@ -669,7 +673,7 @@ async def test_on_a_cell_with_no_member_a_pod_joins_before_its_warm_up_clones(
 
     monkeypatch.setattr(mirrors, "_clone_candidates", candidates)
     await mirrors.warm_up()
-    assert joined_first == [True]
+    assert joined_first == [joins_first]
 
 
 @pytest.mark.asyncio
@@ -677,9 +681,9 @@ async def test_the_pods_starting_within_the_forming_window_split_a_cold_cells_wa
     monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
 ) -> None:
     """The cell has no member and its pods start minutes apart. Each that starts within
-    `_FORMING_S` of the first joins before its warm-up and waits until then, so every
-    warm-up places its mirrors among all of them; one that starts later joins after its
-    warm-up, as one added to a running cell does."""
+    `code_shard_forming_s` of the first joins before its warm-up and waits until then, so
+    every warm-up places its mirrors among all of them; one that starts later joins after
+    its warm-up, as one added to a running cell does."""
     for pod in PODS:
         table.age(shards.MEMBER_PREFIX + pod, GRACE_S + 1)
     first = await _starts(monkeypatch, table, PODS[0])
@@ -687,9 +691,9 @@ async def test_the_pods_starting_within_the_forming_window_split_a_cold_cells_wa
     second = await _starts(monkeypatch, table, PODS[1])
     table.advance(200)
     third = await _starts(monkeypatch, table, PODS[2])
-    assert first == pytest.approx(shards._FORMING_S, abs=1)
-    assert second == pytest.approx(shards._FORMING_S - 40, abs=1)
-    assert third == pytest.approx(shards._FORMING_S - 240, abs=1)
+    assert first == pytest.approx(FORMING_S, abs=1)
+    assert second == pytest.approx(FORMING_S - 40, abs=1)
+    assert third == pytest.approx(FORMING_S - 240, abs=1)
     table.advance(100)
     assert await _starts(monkeypatch, table, "loom-workers-3") is None
     entries = _repos(30, 1)
@@ -725,7 +729,27 @@ async def test_with_an_older_member_or_its_own_row_a_pod_joins_after_its_warm_up
     assert await _starts(monkeypatch, table, PODS[0]) is None
     # A pod added to a running cell, whose members took their rows long ago.
     for pod in PODS:
-        table.seed(shards.MEMBER_PREFIX + pod, f"{pod}:1", held_s=shards._FORMING_S)
+        table.seed(shards.MEMBER_PREFIX + pod, f"{pod}:1", held_s=FORMING_S)
+    assert await _starts(monkeypatch, table, "loom-workers-3") is None
+    assert not shards._warm.is_set()
+
+
+@pytest.mark.asyncio
+async def test_members_that_all_restarted_keep_their_join_time_and_the_cell_is_not_forming(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    """A rolling restart, or a Postgres outage past the presence TTL: each member's next
+    process takes its expired row again, which keeps the time the host joined, so a pod
+    added then joins after its warm-up rather than into a cell it takes for forming."""
+    for pod in PODS:
+        table.seed(shards.MEMBER_PREFIX + pod, f"{pod}:1", held_s=FORMING_S + 100)
+        table.age(shards.MEMBER_PREFIX + pod, shards._PRESENCE_TTL_S + 1)
+    for pod in PODS:
+        lease = await leases.take_presence(
+            shards.MEMBER_PREFIX + pod, ttl_s=shards._PRESENCE_TTL_S, keeps_within_s=GRACE_S
+        )
+        assert lease is not None
+        lease.let_expire()  # stops its renewal task; the row stays
     assert await _starts(monkeypatch, table, "loom-workers-3") is None
     assert not shards._warm.is_set()
 
@@ -836,29 +860,19 @@ async def _pr_history_legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, s
 
 
 @pytest.mark.asyncio
-async def test_a_workers_pod_fills_its_shards_pr_heads_and_reads_github_only_as_leader(
+async def test_a_workers_pod_syncs_its_shards_entries_in_order_and_walks_only_as_leader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The head fill and the link resolution read the mirror, so each pod runs them for its
-    own entries; the sync, the items and the walk spend one process's GitHub budgets, so
-    only the holder of the workers lease runs them, for every entry."""
+    """The head fill and the link resolution read the mirror after the entry's sync and
+    items, so each pod runs all four for its own entries, one after another; the walk
+    spends one process's hourly share, so only the holder of the workers lease walks, every
+    entry."""
     _mine(monkeypatch, "code-b")
+    own = [("sync", "code-b"), ("items", "code-b"), ("heads", "code-b"), ("links", "code-b")]
     monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
-    assert await _pr_history_legs(monkeypatch) == [
-        ("heads", "code-b"),
-        ("links", "code-b"),
-        ("walk", ""),
-    ]
+    assert await _pr_history_legs(monkeypatch) == [*own, ("walk", "")]
     monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: True))
-    assert await _pr_history_legs(monkeypatch) == [
-        ("sync", "code-a"),
-        ("items", "code-a"),
-        ("sync", "code-b"),
-        ("items", "code-b"),
-        ("heads", "code-b"),
-        ("links", "code-b"),
-        ("walk", "code-a,code-b"),
-    ]
+    assert await _pr_history_legs(monkeypatch) == [*own, ("walk", "code-a,code-b")]
 
 
 @pytest.mark.asyncio
@@ -891,7 +905,7 @@ async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
     monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: fresh[0]))
     stops: list[bool] = []
 
-    async def walkable(cfg: Any, limited: set[str]) -> bool:
+    async def walkable(cfg: Any, repo: Any, limited: set[str]) -> bool:
         return True
 
     async def walk(cfg: Any, repo: Any, *, stop: Callable[[], bool], **_k: Any) -> Any:
@@ -907,6 +921,37 @@ async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
     entries = [repo_config(namespace=n) for n in ("code-a", "code-b")]
     await pr_history._backfill_windows(entries, object(), budget, pr_history.CodePrHistoryResult())
     assert stops == [False, True], "the walk stops, and the next entry's is not started"
+
+
+@pytest.mark.parametrize("sharded", [True, False])
+@pytest.mark.asyncio
+async def test_a_leaders_walk_skips_an_entry_that_awaits_its_first_index(
+    monkeypatch: pytest.MonkeyPatch, sharded: bool
+) -> None:
+    """On a workers pod the leader walks entries another pod syncs, so the walk asks each
+    for its first index; elsewhere the entry's own sync asked, and the walk does not."""
+    from server.code.app.index import bootstrap, erasing
+    from server.code.workers import pr_history
+
+    asked: list[str] = []
+
+    async def awaits(cfg: Any, repo: Any) -> bool:
+        asked.append(cfg.namespace)
+        return cfg.namespace == "code-a"
+
+    async def not_erased(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(leader, "runs_shards", lambda: sharded)
+    monkeypatch.setattr(bootstrap, "awaits_first_index", awaits)
+    monkeypatch.setattr(erasing, "being_erased", not_erased)
+    entries = [
+        repo_config(namespace=n, git_remote="https://github.com/Org/Repo.git", github_token="t")
+        for n in ("code-a", "code-b")
+    ]
+    walked = [await pr_history._walkable(c, object(), set()) for c in entries]
+    assert walked == ([False, True] if sharded else [True, True])
+    assert asked == (["code-a", "code-b"] if sharded else [])
 
 
 # ---------------------------------------------------------------------------
