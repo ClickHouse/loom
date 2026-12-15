@@ -1,0 +1,133 @@
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RunGetResponse, RunIntent, RunRow } from "../../api";
+import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { COULD_NOT_LOAD, Compare } from "./Compare";
+
+// Compare reads each run with run.get in its own namespace and draws them side by side: the
+// paths each edited or declared, its checks, its commits and pull requests, how it ended.
+
+vi.mock("../../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api")>();
+  return { ...actual, listMine: vi.fn(async () => []), isAuthDisabled: () => true, getRun: vi.fn() };
+});
+import { ApiError, getRun } from "../../api";
+
+const intent = (path: string, source: RunIntent["source"] = "edited", kind: RunIntent["kind"] = "path") =>
+  ({ kind, path, symbol: "", source }) as RunIntent;
+
+const detail = (runId: string, over: Partial<RunGetResponse> = {}): RunGetResponse => ({
+  found: true,
+  run: { run_id: runId, status: "active", started_at: "2026-12-15T11:00:00Z" } as RunRow,
+  recalled: 0,
+  recalled_keys: [],
+  memories_written: [],
+  observations: 0,
+  turns: 0,
+  cost_usd: 0,
+  unpriced_turns: 0,
+  elapsed_seconds: 0,
+  over_budget: [],
+  ...over,
+});
+
+const RUNS = [
+  { namespace: "team", runId: "cc-1" },
+  { namespace: "ops", runId: "cx-2" },
+];
+
+describe("Compare", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useStore.setState({ authed: true, identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null });
+  });
+
+  // Fails when a run is read in the selected namespace rather than its own.
+  it("reads each run in its own namespace and draws its paths in one table", async () => {
+    vi.mocked(getRun).mockImplementation(async (_id, runId) =>
+      runId === "cc-1"
+        ? detail(runId, {
+            intents: [
+              intent("src/billing.py"),
+              intent("src/tax.py", "declared"),
+              intent("src/far.py", "edited", "radius"),
+            ],
+            code: { commits: [{ sha: "a" }, { sha: "b" }], prs: [{ pr_number: 812 }] } as RunGetResponse["code"],
+          })
+        : detail(runId, { intents: [intent("src/billing.py", "declared")] }),
+    );
+    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
+    expect(vi.mocked(getRun).mock.calls.map(([id, runId]) => [id.org, id.namespace, runId])).toEqual([
+      ["dev", "team", "cc-1"],
+      ["dev", "ops", "cx-2"],
+    ]);
+    const table = await within(dialog).findByRole("table", { name: "Files" });
+    // Each cell carries its column's label for the stacked layout: what follows it is the value.
+    const labels = ["Path", "A", "B", "Only in"];
+    const rows = within(table).getAllByRole("row").slice(1);
+    const values = rows.map((r) =>
+      within(r)
+        .getAllByRole("cell")
+        .map((c, i) => (c.textContent ?? "").slice(labels[i].length)),
+    );
+    expect(values).toEqual([
+      ["src/billing.py", "edited", "declared", ""],
+      ["src/tax.py", "declared", "", "only in A"],
+    ]);
+    expect(within(dialog).getByText("2 commits · PR #812")).toBeInTheDocument();
+    expect(within(dialog).getByText("No commits linked yet")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("No checks reported")).toHaveLength(2);
+  });
+
+  // Fails when one refused run blanks the comparison of the others.
+  it("says which run could not load, and draws the others", async () => {
+    vi.mocked(getRun).mockImplementation(async (_id, runId) => {
+      if (runId === "cx-2") throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "" });
+      return detail(runId, { intents: [intent("src/billing.py")] });
+    });
+    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
+    await waitFor(() =>
+      expect(within(dialog).getAllByText(COULD_NOT_LOAD, { exact: false }).length).toBeGreaterThan(0),
+    );
+    expect(within(dialog).getByText("src/billing.py")).toBeInTheDocument();
+  });
+
+  it("names the task's runs it left out, and closes", async () => {
+    vi.mocked(getRun).mockImplementation(async (_id, runId) => detail(runId));
+    const onOpenChange = vi.fn();
+    render(<Compare open onOpenChange={onOpenChange} runs={RUNS} taskNote="Showing 4 of 6 runs of this task" />);
+    const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
+    expect(within(dialog).getByText("Showing 4 of 6 runs of this task")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // Fails when a long run's paths all render at once.
+  it("draws the first 200 paths and the rest on Show more", async () => {
+    const many = Array.from({ length: 230 }, (_, i) => intent(`src/f${String(i).padStart(3, "0")}.py`));
+    vi.mocked(getRun).mockImplementation(async (_id, runId) =>
+      detail(runId, { intents: runId === "cc-1" ? many : [] }),
+    );
+    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    const table = await screen.findByRole("table", { name: "Files" });
+    expect(within(table).getAllByRole("row")).toHaveLength(201);
+    await userEvent.click(screen.getByRole("button", { name: /Show/ }));
+    expect(within(table).getAllByRole("row")).toHaveLength(231);
+  });
+
+  it("has no axe violations", async () => {
+    vi.mocked(getRun).mockImplementation(async (_id, runId) => detail(runId, { intents: [intent("src/a.py")] }));
+    render(<Compare open onOpenChange={() => {}} runs={RUNS} />);
+    const dialog = await screen.findByRole("dialog", { name: "Compare runs" });
+    await within(dialog).findByRole("table", { name: "Files" });
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+});

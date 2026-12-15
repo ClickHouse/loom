@@ -52,10 +52,17 @@ vi.mock("../api/skillDrafts", async (importOriginal) => ({
 vi.mock("../api/upstreamProbe", () => ({
   readUpstreamProbe: vi.fn(async () => ({ flagged: 0, lowerBound: false, edges: false })),
 }));
+// The Runs badge's read: no run needs the viewer unless a test says so.
+vi.mock("../api/runsNeedYou", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/runsNeedYou")>()),
+  runsNeedingYou: vi.fn(async () => 0),
+}));
 import { getBudgetStatus, countNewAgents, countReview, listMine } from "../api";
 import { readUpstreamProbe } from "../api/upstreamProbe";
 import { hasAutoResolved } from "../api/audit";
 import { countSkillDrafts } from "../api/skillDrafts";
+import { runsNeedingYou } from "../api/runsNeedYou";
+import { ApiError } from "../lib/errors";
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
@@ -831,5 +838,70 @@ describe("Sidebar collapsed rail", () => {
     expect(docs).toHaveAttribute("href", DOCS_URL);
     expect(docs).toHaveAttribute("target", "_blank");
     expect(docs).toHaveAttribute("rel", "noreferrer");
+  });
+});
+
+describe("the Runs rail badge", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionStorage.clear();
+  });
+  afterEach(() => {
+    useStore.setState({
+      whoami: null,
+      myNamespaces: null,
+      identity: null,
+      runsNeedYou: null,
+      membershipSettled: false,
+    });
+  });
+
+  // Fails when the badge counts one namespace, or draws a bare number with no name.
+  it("counts the viewer's runs that need them in every namespace they read", async () => {
+    vi.mocked(runsNeedingYou).mockResolvedValueOnce(2);
+    seed(viewer, [row("team-a", "viewer"), row("ops", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(runsNeedingYou).toHaveBeenCalledWith("dev", ["team-a", "ops"]);
+    const entry = screen.getByRole("link", { name: /^Runs/ });
+    expect(within(entry).getByRole("img", { name: "2 runs need you" })).toHaveTextContent("2");
+    expect(entry).toHaveAccessibleDescription(/History lists the namespace picked above/);
+  });
+
+  it("names the count in the collapsed rail's entry", async () => {
+    vi.mocked(runsNeedingYou).mockResolvedValueOnce(1);
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ sidebarCollapsed: true });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: "Runs, 1 run needs you" })).toBeInTheDocument();
+  });
+
+  // Fails when a count of none, or a server without the op, draws a badge.
+  it.each([
+    ["no run needs the viewer", async () => 0],
+    ["the server does not filter by person", async () => null],
+    ["the server has no run.active", async () => Promise.reject(new ApiError({ status: 404, code: "", message: "" }))],
+  ])("draws no badge when %s", async (_case, answer) => {
+    vi.mocked(runsNeedingYou).mockImplementationOnce(answer as () => Promise<number | null>);
+    seed(viewer, [row("team-a", "viewer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(runsNeedingYou).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: "Runs" })).not.toHaveTextContent(/\d/);
+  });
+
+  // Fails when the badge reads before the membership read settles, or for a role-less user.
+  it("reads nothing before the membership list is known, or when it holds no namespace", async () => {
+    seed(viewer, null);
+    const { unmount } = render(<Sidebar />);
+    await painted();
+    expect(runsNeedingYou).not.toHaveBeenCalled();
+    unmount();
+    seed(viewer, []);
+    useStore.setState({ membershipSettled: true });
+    render(<Sidebar />);
+    await painted();
+    expect(runsNeedingYou).not.toHaveBeenCalled();
   });
 });

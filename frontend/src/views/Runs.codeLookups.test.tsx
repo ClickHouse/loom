@@ -71,7 +71,7 @@ const answer = (run: RunRow | null): RunGetResponse => ({
 const LINK = "Code lookups in this session";
 
 function show(runId: string) {
-  window.history.replaceState(null, "", `/runs?namespace=ns&run=${runId}`);
+  window.history.replaceState(null, "", `/runs?namespace=ns&tab=history&run=${runId}`);
   return render(<Runs />);
 }
 

@@ -160,7 +160,7 @@ async function sideways(page: Page): Promise<number> {
 }
 
 const TABLES: [string, string][] = [
-  ["/runs", "Runs"],
+  ["/runs?tab=history", "Runs"],
   ["/admin/users", "Users"],
   ["/admin/activity", "Audit events"],
   ["/admin/review_queue", "Conflicts"],
@@ -172,7 +172,7 @@ for (const width of [1400, 375]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
     // Under 769 px the runs are list rows, not a table: see runs.spec.ts.
-    for (const [path, name] of TABLES.filter(([p]) => width > 768 || p !== "/runs")) {
+    for (const [path, name] of TABLES.filter(([p]) => width > 768 || !p.startsWith("/runs"))) {
       test(`${path} is a table with rows, axe clean and no sideways scroll`, async ({ page }) => {
         await withRows(page);
         await open(page, path);
@@ -215,7 +215,7 @@ test.describe("1280 px with the assistant docked", () => {
 
 test("runs page on the server and count its total", async ({ page }) => {
   await withRows(page);
-  await open(page, "/runs");
+  await open(page, "/runs?tab=history");
   const table = page.getByRole("table", { name: "Runs", exact: true });
   await expect(table.locator("tbody tr")).toHaveCount(50);
   const bar = page.getByRole("search", { name: "Search and filters" });

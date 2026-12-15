@@ -8,6 +8,7 @@ import type {
   CheckResult,
   CheckSummary,
   LinkSource,
+  Overlap,
   PendingCause,
   QuestionStatus,
   RunStateName,
@@ -324,3 +325,17 @@ export function questionFor(addressedTo: string, subject: string): string {
   return `For ${actorName(addressedTo)}`;
 }
 export const DETAILS_LOADING = "Loading the run's details";
+
+/** An overlap of a run with another on the board: "Overlap: billing.models.Invoice with alice
+ *  (codex, feat/invoice-rename)", or for a run the viewer may not see, "Overlap:
+ *  billing/models.py with another run (details hidden)". Its name is the symbol, else the
+ *  file. */
+export function overlapSentence(
+  o: Pick<Overlap, "path" | "symbol" | "hidden" | "actor" | "client" | "branch" | "own">,
+): string {
+  const name = o.symbol || o.path;
+  if (o.hidden) return `Overlap: ${name} with another run (details hidden)`;
+  const who = o.own ? "your other run" : whoName(whoOf(o.actor ?? "", false));
+  const about = [o.client, o.branch].filter(Boolean).join(", ");
+  return `Overlap: ${name} with ${who}${about ? ` (${about})` : ""}`;
+}

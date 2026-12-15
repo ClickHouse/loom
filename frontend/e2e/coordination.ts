@@ -21,6 +21,12 @@ export interface CoordinationScenario {
   taskCounts?: Record<string, unknown>[];
   /** The viewer's actor, which `for_me` and `task.counts` match `addressed_to` against. */
   viewer?: string;
+  /** The runs `run.active` holds (ActiveRun rows, `activeRunSeeds`). A call keeps those its
+   *  `mine`, `states`, `actors`, `clients`, `repos`, `task_id` and `pr_number` match, and a
+   *  closed one only with `closed_within_seconds`, as the server does. */
+  activeRuns?: Record<string, unknown>[];
+  /** What else `run.active` answers: `repos_read`, `presence_scope`, `truncated`. */
+  activeAnswer?: Record<string, unknown>;
 }
 
 export interface QuestionSeed {
@@ -52,8 +58,38 @@ export async function installCoordination(page: Page, scenario: CoordinationScen
     (calls[op] ??= []).push(body);
   };
   const bodyOf = (raw: unknown): Record<string, unknown> => (isRecord(raw) ? raw : {});
-  const { runDetails, questions } = scenario;
+  const { runDetails, questions, activeRuns } = scenario;
   if (questions) await routeQuestions(page, scenario, questions, record);
+  if (activeRuns) {
+    await page.route("**/v1/run.active", async (route) => {
+      const body = bodyOf(route.request().postDataJSON());
+      record("run.active", body);
+      const list = (key: string) => (Array.isArray(body[key]) ? (body[key] as unknown[]).map(String) : null);
+      const [states, actors, clients, repos] = ["states", "actors", "clients", "repos"].map(list);
+      const runs = activeRuns.filter(
+        (r) =>
+          (!body.mine || r.own === true) &&
+          (!states || states.includes(String(r.state))) &&
+          (!actors || actors.some((a) => a.toLowerCase() === String(r.actor).toLowerCase())) &&
+          (!clients || clients.includes(String(r.client))) &&
+          (!repos || repos.includes(String(r.repo_id)) || repos.includes(String(r.repo))) &&
+          (!body.task_id || r.task_id === body.task_id) &&
+          (!body.pr_number || (Array.isArray(r.pr_numbers) && r.pr_numbers.includes(body.pr_number))) &&
+          (!r.closed_at || Number(body.closed_within_seconds ?? 0) > 0),
+      );
+      await route.fulfill({
+        json: {
+          runs,
+          truncated: false,
+          namespaces_read: Array.isArray(body.namespaces) ? body.namespaces : [body.namespace],
+          repos_read: [],
+          presence_scope: "maintainers",
+          generated_at: new Date().toISOString(),
+          ...scenario.activeAnswer,
+        },
+      });
+    });
+  }
   if (runDetails) {
     await page.route("**/v1/run.get", async (route) => {
       const body = bodyOf(route.request().postDataJSON());
@@ -437,5 +473,174 @@ export function runDetailSeed(now: number, runId = "cc-detail"): Record<string, 
         },
       },
     ],
+  };
+}
+
+/** The runs of the Active board: two of the viewer's in acme/api (one waiting on two
+ *  questions, one stuck), one in acme/web, another person's run in acme/api whose file
+ *  overlaps the viewer's, a presence row from a namespace the viewer does not read, and a
+ *  run closed twenty minutes ago. Two of the viewer's runs work on task T-12. */
+export function activeRunSeeds(now: number): Record<string, unknown>[] {
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const base = {
+    namespace: NAMESPACE,
+    agent: "claude-code",
+    client: "claude-code",
+    actor: "human:e2e@example.com",
+    user_id: "-",
+    session_id: "s-board",
+    repo: "acme/api",
+    repo_id: "0123456789",
+    branch: "feat/invoice-rename",
+    head_sha: "",
+    task_id: "",
+    reason: "",
+    state_since: at(30),
+    last_activity_at: at(2),
+    started_at: at(90),
+    closed_at: "",
+    checks: [],
+    presence_only: false,
+    open_questions: 0,
+    own: true,
+  };
+  const overlap = (path: string, other: Record<string, unknown>) => ({
+    kind: "same_path",
+    direction: "",
+    path,
+    symbol: "",
+    hidden: false,
+    presence_only: false,
+    run_id: other.run_id,
+    namespace: NAMESPACE,
+    agent: other.agent,
+    client: other.client,
+    actor: other.actor,
+    branch: other.branch,
+    last_activity_at: other.last_activity_at,
+    their_paths: [path],
+    own: other.own,
+  });
+  const theirs = {
+    ...base,
+    run_id: "cx-board-3",
+    own: false,
+    actor: "human:sam@example.com",
+    client: "codex",
+    branch: "fix/tax",
+    goal: "Split the tax helper",
+    state: "working",
+    doing: "Moving rounding into tax.py",
+    last_activity_at: at(1),
+  };
+  const waiting = {
+    ...base,
+    run_id: "cc-board-1",
+    goal: "Rename Invoice.total to amount",
+    state: "waiting_on_person",
+    reason: "question",
+    state_since: at(12),
+    doing: "Asked how to round",
+    cwd: "/home/e2e/src/api",
+    task_id: "T-12",
+    open_questions: 2,
+    oldest_question: { question_id: "q-board", inbox: `questions-${NAMESPACE}`, namespace: NAMESPACE },
+    checks: [{ name: "pytest", latest: "fail", streak: 1, failures: 1, last_ran_at: at(5) }],
+    pr_numbers: [812],
+    visible_to: [{ kind: "namespace_readers", name: NAMESPACE }],
+  };
+  return [
+    {
+      ...waiting,
+      intents: {
+        paths: 2,
+        sample: ["billing/invoice.py", "billing/tax.py"],
+        overlaps: [overlap("billing/invoice.py", theirs)],
+      },
+    },
+    {
+      ...base,
+      run_id: "cc-board-4",
+      goal: "Migrate the ledger table",
+      branch: "feat/ledger",
+      state: "stuck",
+      reason: "repeated_failure",
+      cwd: "/home/e2e/src/api-2",
+      checks: [{ name: "pytest", latest: "fail", streak: 3, failures: 3, last_ran_at: at(3) }],
+      intents: { paths: 0, sample: [], overlaps: [] },
+    },
+    {
+      ...base,
+      run_id: "cc-board-2",
+      repo: "acme/web",
+      repo_id: "1111111111",
+      branch: "fix/footer",
+      goal: "Fix the footer links",
+      state: "working",
+      doing: "Running the tests",
+      cwd: "/home/e2e/src/web",
+      task_id: "T-12",
+      intents: { paths: 1, sample: ["web/footer.tsx"], overlaps: [] },
+    },
+    {
+      ...theirs,
+      intents: { paths: 1, sample: ["billing/invoice.py"], overlaps: [overlap("billing/invoice.py", waiting)] },
+    },
+    {
+      run_id: "cx-board-5",
+      namespace: "platform",
+      agent: "codex",
+      client: "codex",
+      actor: "human:ana@example.com",
+      repo: "acme/api",
+      repo_id: "0123456789",
+      branch: "feat/parser",
+      state: "working",
+      reason: "",
+      state_since: at(40),
+      last_activity_at: at(4),
+      started_at: at(60),
+      checks: [],
+      presence_only: true,
+      open_questions: 0,
+      own: false,
+      intents: { paths: 1, sample: ["billing/parser.py"], overlaps: [] },
+    },
+    {
+      ...base,
+      run_id: "cc-board-6",
+      goal: "Ship the release notes",
+      branch: "docs/notes",
+      state: "completed",
+      reason: "completed",
+      closed_at: at(20),
+      last_activity_at: at(20),
+    },
+  ];
+}
+
+/** run.get's answer for a board run Compare reads: its row, its state and the paths it
+ *  edited or declared. */
+export function compareSeed(
+  now: number,
+  runId: string,
+  paths: { path: string; source: "edited" | "declared" }[],
+): Record<string, unknown> {
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const detail = runDetailSeed(now, runId);
+  return {
+    ...detail,
+    run: { ...(detail.run as Record<string, unknown>), status: "active", completed_at: "" },
+    state: { ...(detail.state as Record<string, unknown>), state: "working", reason: "", turn_open: true },
+    intents: paths.map((p) => ({
+      repo_id: "0123456789",
+      path: p.path,
+      symbol: "",
+      source: p.source,
+      kind: "path",
+      first_seen: at(60),
+      last_seen: at(5),
+    })),
+    intents_expired: false,
   };
 }

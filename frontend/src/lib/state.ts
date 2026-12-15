@@ -202,8 +202,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?run_namespace=`), starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, keeps the runs that were served one memory, document or skill
   // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
-  // served (`?request=`).
-  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request"],
+  // served (`?request=`). `?tab=history` opens the list rather than the board of active runs.
+  runs: ["run", "run_namespace", "agent", "served_key", "served_kind", "request", "tab"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
@@ -650,6 +650,9 @@ export interface AppState {
   /** The sidebar's latest badge answer for the current namespace, which it writes; the
    *  phone's More sheet reads it too. */
   adminBadges: AdminBadges | null;
+  /** How many of the viewer's own runs need them (the Runs rail badge, `useRunsBadge`); null
+   *  while not known, or when the server cannot count them. */
+  runsNeedYou: number | null;
   /** Review queue decisions made in this tab; the sidebar reads its badges again on each. */
   reviewDecisions: number;
   inspect: (
@@ -858,6 +861,7 @@ export const useStore = create<AppState>((set, get) => ({
   namespacePickerOpen: false,
   openNamespacePicker: (namespacePickerOpen) => set({ namespacePickerOpen }),
   adminBadges: null,
+  runsNeedYou: null,
   reviewDecisions: 0,
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();

@@ -1,24 +1,25 @@
-"""The dashboard keeps within each op's input bounds: its pagers offer no page that starts
-past the largest `offset` an op serves, its Runs search is cut to the longest `q`, its quote
+"""The dashboard keeps within each op's input bounds: its pagers offer no page that starts past
+the largest `offset` an op serves, its Runs search is cut to the longest `q`, its quote
 check refuses a quote outside the lengths a citation takes, its Agent use windows are days
-code.agent_use reports, its session list, timeline pages, timeline window and session
-ids are what code.agent_sessions and code.session_timeline take, its worklist card lists a
-kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
-windows are days namespace.findings_history answers, its bulk label takes as many tags as
-memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
-and knowledge.corrections.list take, a request id is cut to what run.reliance takes, a
-served key is one run.list takes, its Served revisions panel asks for no more revisions
-than run.revision_runs lists, a hit it names in a report's search reference has a key
-knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
-knowledge.search takes, its add dialog sends a document date only inside the range a write
-stores, its Curator tab asks for the most findings curator.status lists a section, its
-confirms keep to the note and entry bounds of knowledge.update_metadata, a skill's note
-and cited entries are within what skill.save takes, its Fetches windows are days
-skill.usage reports, and a question's own answer and note are what question.answer takes.
-Each constant in frontend/src/api, the session id pattern in frontend/src/lib/sessionId.ts,
-the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
-frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is
-a 422."""
+code.agent_use reports, its session list, timeline pages, timeline window and session ids
+are what code.agent_sessions and code.session_timeline take, its worklist card lists a kind
+in full at the largest `limit` namespace.worklist takes, its audit card's Over time windows
+are days namespace.findings_history answers, its bulk label takes as many tags as
+memory.apply, a report's reason and a report id are cut to what knowledge.reports.update and
+knowledge.corrections.list take, a request id is cut to what run.reliance takes, its Active
+board and Runs badge keep to run.active's bounds, a served key is one run.list takes, its
+Served revisions panel asks for no more revisions than run.revision_runs lists, a hit it
+names in a report's search reference has a key knowledge.reports.submit takes, its passage
+search's folder is one `uri_prefix` entry knowledge.search takes, its add dialog sends a
+document date only inside the range a write stores, its Curator tab asks for the most
+findings curator.status lists a section, its confirms keep to the note and entry bounds of
+knowledge.update_metadata, a skill's note and cited entries are within what skill.save
+takes, its Fetches windows are days skill.usage reports, and a question's own answer and
+note are what question.answer takes. Each constant in frontend/src/api, the fleet's limit in
+frontend/src/lib/fleet.ts, the session id pattern in frontend/src/lib/sessionId.ts, the
+folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
+frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is a
+422."""
 
 from __future__ import annotations
 
@@ -52,9 +53,10 @@ from server.memory.api.models_apply import ApplyLabel
 from server.memory.api.models_curator import CuratorStatusInput
 from server.tasks.api.models_question import QuestionAnswerInput
 from server.tasks.api.models_revision import RunRevisionRunsInput
-from server.tasks.api.models_run import RunListInput, RunRelianceInput
+from server.tasks.api.models_run import RunActiveInput, RunListInput, RunRelianceInput
 
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
+FRONTEND_FLEET = Path(__file__).resolve().parents[2] / "frontend/src/lib/fleet.ts"
 
 
 def _bound(model: type, field: str, bound: str) -> int:
@@ -93,6 +95,25 @@ def test_a_request_id_and_a_served_key_are_within_the_ops_bounds() -> None:
     assert _constant("runs.ts", "RUN_LIST_MAX_SERVED_KEY") == _bound(
         RunListInput, "served_key", "max_length"
     )
+
+
+def test_the_active_runs_reads_are_within_run_active_bounds() -> None:
+    # Pydantic applies every max_length a field carries: the smallest is the bound.
+    names = min(
+        int(m.max_length)
+        for m in RunActiveInput.model_fields["namespaces"].metadata
+        if hasattr(m, "max_length")
+    )
+    fleet = re.search(r"export const FLEET_LIMIT = ([0-9_]+);", FRONTEND_FLEET.read_text())
+    assert fleet, "FLEET_LIMIT not found in frontend/src/lib/fleet.ts"
+    assert int(fleet.group(1)) == names
+    assert _constant("runsNeedYou.ts", "RUN_ACTIVE_MAX_LIMIT") == _bound(
+        RunActiveInput, "limit", "le"
+    )
+    assert _constant("runs.ts", "RUN_ACTIVE_MAX_CLOSED_WITHIN") == _bound(
+        RunActiveInput, "closed_within_seconds", "le"
+    )
+    assert _constant("runs.ts", "PR_NUMBER_MAX") == _bound(RunActiveInput, "pr_number", "le")
 
 
 def test_the_served_revisions_limit_is_run_revision_runs_limit_le() -> None:

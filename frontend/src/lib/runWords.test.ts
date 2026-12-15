@@ -12,6 +12,7 @@ import {
   LINK_SOURCE_WORDS,
   linkedTo,
   linkSourceWords,
+  overlapSentence,
   PENDING_CAUSE_WORDS,
   PLUGIN_CLIENTS,
   questionFor,
@@ -307,5 +308,33 @@ describe("the detail's lines", () => {
     expect(linkSourceWords("trailer")).toBe("by trailer");
     expect(linkSourceWords("carrier_pigeon")).toBe("");
     expect(linkedTo(812, "carrier_pigeon")).toBe("PR #812");
+  });
+});
+
+describe("overlapSentence", () => {
+  const overlap = { path: "billing/models.py", symbol: "", hidden: false };
+  // Fails when the board's overlap badge names the other run where it may not, or not at all.
+  it("names the other run, or only the viewer's own code when it is hidden", () => {
+    expect(
+      overlapSentence({
+        ...overlap,
+        symbol: "billing.models.Invoice",
+        actor: "human:alice",
+        client: "codex",
+        branch: "feat/invoice-rename",
+      }),
+    ).toBe("Overlap: billing.models.Invoice with alice (codex, feat/invoice-rename)");
+    expect(overlapSentence({ ...overlap, hidden: true })).toBe(
+      "Overlap: billing/models.py with another run (details hidden)",
+    );
+  });
+
+  it("names the viewer's other run and a service's run, and leaves out what is not known", () => {
+    expect(overlapSentence({ ...overlap, own: true, actor: "human:maya", client: "claude-code", branch: "main" })).toBe(
+      "Overlap: billing/models.py with your other run (claude-code, main)",
+    );
+    expect(overlapSentence({ ...overlap, actor: "process:sa:factory", client: "sdk-python", branch: "" })).toBe(
+      "Overlap: billing/models.py with a service run (sdk-python)",
+    );
   });
 });

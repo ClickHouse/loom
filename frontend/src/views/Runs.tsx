@@ -9,6 +9,7 @@ import type { IconName } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhouse/click-ui/Table";
+import { Tabs } from "@clickhouse/click-ui/Tabs";
 import {
   ApiError,
   getRun,
@@ -66,6 +67,8 @@ import { RunGrade } from "../flows/RunGrade";
 import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { DETAILS_LOADING, NO_RUN_HERE } from "../lib/runWords";
 import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
+import { ActiveBoard, BOARD_LIST_ID } from "./runs/ActiveBoard";
+import { TabTrigger } from "../components/ui/TabTrigger";
 import { canWrite, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -88,7 +91,12 @@ export const RUNS_FIELDS = [
 /**
  * Runs — the ledger of agent executions.
  *
- * One row per run: what the agent set out to do, how it ended, which
+ * The page opens on the Active tab, the board of runs in progress in every namespace the
+ * viewer reads (`runs/ActiveBoard.tsx`); `?tab=history` opens the History tab, the list
+ * described below, as does a link to one agent's runs, to the runs that read an item or to
+ * a request. The run detail dialog opens over either.
+ *
+ * History has one row per run: what the agent set out to do, how it ended, which
  * memories it RELIED on (its own report), what it wrote (derived from
  * loom.memory.run_id), and — in the replay — what it recalled, observed
  * and cost. Everything except goal / status / memories_used is derived at
@@ -117,14 +125,15 @@ export const RUNS_FIELDS = [
  * UI's stacked table cards. On a phone the sort, the grouping and the hidden runs fold into
  * one View menu beside the filters, so the first run starts within the chrome budget.
  *
- * The open run is the page's address (`?run=<id>`), so a link, a reload and Back open it.
- * A run the address names is read by its id, on the list's page or not, and nothing of the
- * address is drawn before the server answers with the run.
+ * The open run is the page's address (`?run=<id>`, in `?run_namespace=` when a board row
+ * opened a run of another namespace), so a link, a reload and Back open it. A run the
+ * address names is read by its id, on the list's page or not, and nothing of the address is
+ * drawn before the server answers with the run.
  */
 
 type Filter = "" | RunStatus;
 
-const RUN_FILTERS: readonly Filter[] = ["", "active", "completed", "failed", "cancelled"];
+const RUN_FILTERS: readonly Filter[] = ["", "completed", "failed", "cancelled"];
 
 // Every agent filter, and every status on a phone; "" is not a value the Select can hold.
 const ALL_AGENTS = "*";
@@ -634,11 +643,17 @@ function ranAt(run: RunRow): string {
   return done && done.getTime() > 0 ? run.completed_at : run.started_at;
 }
 
-export function Runs() {
+interface RunHistoryProps {
+  /** Opens a row's run over the page. */
+  onOpen: (r: RunRow) => void;
+  /** A run is open over the list: the keys are the dialog's. */
+  dialogOpen: boolean;
+}
+
+/** The History tab: the runs of the namespace picked, paged, searched and filtered. */
+function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
   const identity = useIdentity();
-  const roleRead = useNamespaceRoleRead(identity.namespace);
-  const roleHere = roleRead.role;
-  const whoami = useStore((s) => s.whoami);
+  const roleHere = useNamespaceRoleRead(identity.namespace).role;
   // Below Tailwind's sm breakpoint the toolbar holds the search alone; below Click UI's
   // table breakpoint the runs are list rows.
   const phone = useMedia(PHONE_QUERY);
@@ -672,51 +687,6 @@ export function Runs() {
   const [local, setLocal] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("runs");
-  const openRecallForRun = useStore((s) => s.openRecallForRun);
-  const navigate = useStore((s) => s.navigate);
-  // The session's code lookups, on the Repositories page from the run's start; Back reopens
-  // this run from the address.
-  const openCodeSession = (r: RunRow) =>
-    navigate("code", {
-      query: { session: r.session_id, hours: String(hoursSince(r.started_at)) },
-      back: `run ${truncate(goalText(r) || r.run_id, 40)}`,
-    });
-  const [opened, setOpened] = useState<Opened | null>(() => linkedRun(identity.namespace));
-  const [detail, setDetail] = useState<RunGetResponse | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState("");
-  const [detailRetry, setDetailRetry] = useState(0);
-  // The id the address named that this namespace holds no run for.
-  const [missing, setMissing] = useState<string | null>(null);
-  // The goal button (or row) that opened the replay — refocused on close,
-  // since a triggerless Radix dialog restores nothing on its own.
-  const openerRef = useRef<HTMLElement | null>(null);
-  // Opening and closing a run writes and drops `?run=` in the entry: not a navigation.
-  // A row is a run of the page's namespace.
-  const openRun = (r: RunRow) => {
-    const el = document.activeElement;
-    openerRef.current = el instanceof HTMLElement ? el : null;
-    setOpened({ id: r.run_id, namespace: identity.namespace, row: r });
-    setViewParam("run", r.run_id);
-    setViewParam("run_namespace", null);
-  };
-  const closeRun = () => {
-    setOpened(null);
-    setDetail(null);
-    setViewParam("run", null);
-    setViewParam("run_namespace", null);
-  };
-  // Back or Forward to an entry of this page: the run it names, or none (`useUrlParam` below
-  // draws the page again, so the list is the one the entry's `served_key` names).
-  useEffect(() => {
-    const sync = () => {
-      openerRef.current = null;
-      setOpened((current) => linkedRun(useStore.getState().identity?.namespace ?? "", current));
-    };
-    window.addEventListener("popstate", sync);
-    return () => window.removeEventListener("popstate", sync);
-  }, []);
-
   // Every change of what the list holds starts again from its first page.
   const refilter =
     <T,>(set: (v: T) => void) =>
@@ -761,7 +731,6 @@ export function Runs() {
     setAgent(linkedAgent);
     setPage(0);
     setHideConn(!linkedAgent && !linkedKey);
-    setOpened((current) => linkedRun(identity.namespace, current));
   }
 
   // The request the address names (`?request=`): what it served is drawn over the list, which
@@ -807,8 +776,6 @@ export function Runs() {
     setAgent(urlParam("agent") ?? "");
     setServedKey(urlParam("served_key") ?? "");
     setServedKind(linkedKind());
-    setOpened(linkedRun(identity.namespace));
-    setDetail(null);
   }
   // What the list holds (a change starts it again from page 1), and what one read asked for.
   const filterKey = [scope, filter, agent, servedKey, servedKind, hideConn, q, order].join("\n");
@@ -905,41 +872,6 @@ export function Runs() {
     retry,
   ]);
 
-  // Opening run Y after X drops X's run.get answer instead of showing it in Y's drawer.
-  // For a run the address named, the answer is also what opens it: the replay waits for
-  // the run, and a run its namespace does not hold, or the viewer may not read, opens a
-  // notice instead. The run is read in its own namespace, the page's unless the address
-  // names another.
-  useEffect(() => {
-    if (!opened) return;
-    const linked = opened.row === null;
-    let live = true;
-    setDetail(null);
-    setDetailError("");
-    setMissing(null);
-    setDetailLoading(true);
-    getRun({ org: identity.org, namespace: opened.namespace }, opened.id)
-      .then((d) => {
-        if (!live) return;
-        if (linked && !d.run) setMissing(opened.id);
-        else setDetail(d);
-      })
-      .catch((e: unknown) => {
-        if (!live) return;
-        setDetail(null);
-        if (!linked) setDetailError(errorLine(e, { read: true }));
-        else if (refused(e)) setMissing(opened.id);
-        // The address keeps the run, so a reload asks again.
-        else toastError("Couldn't open the run", e, { read: true });
-      })
-      .finally(() => {
-        if (live) setDetailLoading(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [opened, identity.org, detailRetry]);
-
   // Against a server that does not page: its newest runs, searched, sorted and paged here.
   const localRows = useMemo(
     () => (local && shown ? sortRuns(searchRuns(shown.runs, q), order) : null),
@@ -968,26 +900,6 @@ export function Runs() {
       ? localRows.slice(page * pageSize, (page + 1) * pageSize)
       : (shown?.runs ?? []);
   const busy = loading && shown !== null;
-  // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
-  // A run.get answer for the run opened before is not this one's.
-  const fetched = detail?.run && detail.run.run_id === opened?.id ? detail.run : null;
-  // The run the replay draws: the list's row, or what run.get answered for the address's.
-  const open = opened?.row ?? fetched;
-  const replayed = fetched ?? open;
-  // The memories written under the run: run.get's live read, else the list row's.
-  const written = detail?.memories_written || open?.memories_written || [];
-  const notFound = opened?.row === null && missing === opened.id;
-  // The namespace that holds the open run: its reads, its grade and its memories are there.
-  const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
-  const elsewhere = runScope.namespace !== identity.namespace;
-  // Grading stays in view for a role that cannot grade, with the role it needs on the run's
-  // namespace.
-  const gradeReason = callReason(
-    "run.grade",
-    elsewhere ? { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, runScope.namespace) } : roleRead,
-    whoami,
-    runScope.namespace,
-  );
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
   // page size it pages from the page asked for.
@@ -1037,7 +949,7 @@ export function Runs() {
       : undefined;
   const groups = groupBy ? bySession(rows) : [];
   // One tab stop for every run on the page, grouped by session or not (lib/useRowNav).
-  const nav = useRowNav({ enabled: open === null && rows.length > 0 });
+  const nav = useRowNav({ enabled: !dialogOpen && rows.length > 0 });
   const clearFilters = () => {
     setSearchBox((n) => n + 1);
     setQ("");
@@ -1130,23 +1042,7 @@ export function Runs() {
   );
 
   return (
-    <PageContainer>
-      <PageHeader
-        title="Runs"
-        description={ABOUT}
-        actions={
-          <IconButton
-            icon="info-in-circle"
-            size="sm"
-            label="About runs"
-            tooltip={phone ? `${ABOUT} ${ABOUT_MORE}` : ABOUT_MORE}
-          />
-        }
-      >
-        <span className="hidden sm:contents">
-          <ScopeBadge kind="namespace" value={identity.namespace} />
-        </span>
-      </PageHeader>
+    <>
       <ListToolbar label="Search and filters" count={count}>
         <ListToolbarSearch>
           <DraftSearch
@@ -1228,22 +1124,6 @@ export function Runs() {
         </div>
       )}
 
-      {/* One state for a run that is not there and a run the caller may not read, and
-          nothing of the address in it. */}
-      {notFound && (
-        <Alert
-          role="status"
-          state="info"
-          text={NO_RUN_HERE}
-          className="mb-3"
-          dismissible
-          onDismiss={() => {
-            closeRun();
-            // The button pressed leaves with the notice.
-            focusList();
-          }}
-        />
-      )}
       {error !== null && <ListState kind="error" things="runs" error={error} onRetry={() => setRetry((n) => n + 1)} />}
       {error === null &&
         shown === null &&
@@ -1351,6 +1231,233 @@ export function Runs() {
           topId={LIST_ID}
         />
       )}
+    </>
+  );
+}
+
+type RunsTab = "active" | "history";
+const RUNS_TABS = ["active", "history"] as const;
+
+/** Whether the address names what only the list shows: one agent's runs, the runs that read
+ *  an item, or a request. */
+function historyLinked(): boolean {
+  return Boolean(urlParam("agent") || urlParam("served_key") || urlParam("request"));
+}
+
+/** The tab the address opens (`?tab=`): the list for a link to what only it shows, else the
+ *  board of active runs. */
+function linkedTab(): RunsTab {
+  return oneOf(RUNS_TABS, urlParam("tab")) ?? (historyLinked() ? "history" : "active");
+}
+
+const ABOUT_ACTIVE =
+  "The runs in progress in every namespace you read, yours first: what each is doing, what it waits on and what it touches.";
+
+/** The Runs page: the board of active runs and the namespace's history, under one header, and
+ *  the run detail dialog, which opens over either tab. */
+export function Runs() {
+  const identity = useIdentity();
+  const roleRead = useNamespaceRoleRead(identity.namespace);
+  const whoami = useStore((s) => s.whoami);
+  const phone = useMedia(PHONE_QUERY);
+  const [tab, setTab] = useState<RunsTab>(linkedTab);
+  const openRecallForRun = useStore((s) => s.openRecallForRun);
+  const navigate = useStore((s) => s.navigate);
+  // The session's code lookups, on the Repositories page from the run's start; Back reopens
+  // this run from the address.
+  const openCodeSession = (r: RunRow) =>
+    navigate("code", {
+      query: { session: r.session_id, hours: String(hoursSince(r.started_at)) },
+      back: `run ${truncate(goalText(r) || r.run_id, 40)}`,
+    });
+  const [opened, setOpened] = useState<Opened | null>(() => linkedRun(identity.namespace));
+  const [detail, setDetail] = useState<RunGetResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [detailRetry, setDetailRetry] = useState(0);
+  // The id the address named that this namespace holds no run for.
+  const [missing, setMissing] = useState<string | null>(null);
+  // The goal button (or row) that opened the replay — refocused on close,
+  // since a triggerless Radix dialog restores nothing on its own.
+  const openerRef = useRef<HTMLElement | null>(null);
+  // Opening and closing a run writes and drops `?run=` in the entry: not a navigation.
+  // A row is a run of the page's namespace.
+  const openRun = (r: RunRow) => {
+    const el = document.activeElement;
+    openerRef.current = el instanceof HTMLElement ? el : null;
+    setOpened({ id: r.run_id, namespace: identity.namespace, row: r });
+    setViewParam("run", r.run_id);
+    setViewParam("run_namespace", null);
+  };
+  const closeRun = () => {
+    setOpened(null);
+    setDetail(null);
+    setViewParam("run", null);
+    setViewParam("run_namespace", null);
+  };
+  // Back or Forward to an entry of this page: its tab and the run it names, or none (the
+  // list's `useUrlParam` draws it again as the entry's `served_key` names it).
+  useEffect(() => {
+    const sync = () => {
+      openerRef.current = null;
+      setTab(linkedTab());
+      setOpened((current) => linkedRun(useStore.getState().identity?.namespace ?? "", current));
+    };
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+  // A board row is a run of its own namespace, opened from the address once run.get answers.
+  const openActive = (namespace: string, runId: string) => {
+    const el = document.activeElement;
+    openerRef.current = el instanceof HTMLElement ? el : null;
+    setOpened({ id: runId, namespace, row: null });
+    setViewParam("run", runId);
+    setViewParam("run_namespace", namespace === identity.namespace ? null : namespace);
+  };
+  // A tab choice is no navigation: it writes `?tab=` in the entry. Active is the page's
+  // default, written only where the address names what only the list shows.
+  const selectTab = (v: string) => {
+    const next: RunsTab = v === "history" ? "history" : "active";
+    setTab(next);
+    setViewParam("tab", next === "history" ? "history" : historyLinked() ? "active" : null);
+  };
+  // A navigation to this page (a memory's "Runs that read this" chosen over it) opens what
+  // its address names: its tab and its run, or none.
+  const navSeq = useStore((s) => s.navSeq);
+  const [navFor, setNavFor] = useState(navSeq);
+  if (navFor !== navSeq) {
+    setNavFor(navSeq);
+    setTab(linkedTab());
+    setOpened((current) => linkedRun(identity.namespace, current));
+  }
+  // Settings, the Review queue, Repositories and a skill's page own `tab` too, and a
+  // navigation carries it between pages: a value that names no tab here leaves the address.
+  useEffect(() => {
+    const drop = () => {
+      if (urlParam("tab") !== null && !oneOf(RUNS_TABS, urlParam("tab"))) setViewParam("tab", null);
+    };
+    drop();
+    window.addEventListener("popstate", drop);
+    return () => window.removeEventListener("popstate", drop);
+  }, [navSeq]);
+  // Another namespace: the open run is the address's, which the switch emptied, so the run
+  // of the namespace left is never asked of this one.
+  const scope = `${identity.org}\n${identity.namespace}`;
+  const [shownFor, setShownFor] = useState(scope);
+  if (shownFor !== scope) {
+    setShownFor(scope);
+    setOpened(linkedRun(identity.namespace));
+    setDetail(null);
+  }
+
+  // Opening run Y after X drops X's run.get answer instead of showing it in Y's drawer.
+  // For a run the address named, the answer is also what opens it: the replay waits for
+  // the run, and a run its namespace does not hold, or the viewer may not read, opens a
+  // notice instead. The run is read in its own namespace, the page's unless the address
+  // names another.
+  useEffect(() => {
+    if (!opened) return;
+    const linked = opened.row === null;
+    let live = true;
+    setDetail(null);
+    setDetailError("");
+    setMissing(null);
+    setDetailLoading(true);
+    getRun({ org: identity.org, namespace: opened.namespace }, opened.id)
+      .then((d) => {
+        if (!live) return;
+        if (linked && !d.run) setMissing(opened.id);
+        else setDetail(d);
+      })
+      .catch((e: unknown) => {
+        if (!live) return;
+        setDetail(null);
+        if (!linked) setDetailError(errorLine(e, { read: true }));
+        else if (refused(e)) setMissing(opened.id);
+        // The address keeps the run, so a reload asks again.
+        else toastError("Couldn't open the run", e, { read: true });
+      })
+      .finally(() => {
+        if (live) setDetailLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [opened, identity.org, detailRetry]);
+
+  // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
+  // A run.get answer for the run opened before is not this one's.
+  const fetched = detail?.run && detail.run.run_id === opened?.id ? detail.run : null;
+  // The run the replay draws: the list's row, or what run.get answered for the address's.
+  const open = opened?.row ?? fetched;
+  const replayed = fetched ?? open;
+  // The memories written under the run: run.get's live read, else the list row's.
+  const written = detail?.memories_written || open?.memories_written || [];
+  const notFound = opened?.row === null && missing === opened.id;
+  // The namespace that holds the open run: its reads, its grade and its memories are there.
+  const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
+  const elsewhere = runScope.namespace !== identity.namespace;
+  // Grading stays in view for a role that cannot grade, with the role it needs on the run's
+  // namespace.
+  const gradeReason = callReason(
+    "run.grade",
+    elsewhere ? { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, runScope.namespace) } : roleRead,
+    whoami,
+    runScope.namespace,
+  );
+
+  return (
+    <PageContainer>
+      <PageHeader
+        title="Runs"
+        tab={tab === "history" ? "History" : "Active"}
+        description={tab === "history" ? ABOUT : ABOUT_ACTIVE}
+        actions={
+          <IconButton
+            icon="info-in-circle"
+            size="sm"
+            label="About runs"
+            tooltip={phone ? `${ABOUT} ${ABOUT_MORE}` : ABOUT_MORE}
+          />
+        }
+      >
+        {/* The board reads every namespace the viewer reads; History, the one picked. */}
+        {tab === "history" && (
+          <span className="hidden sm:contents">
+            <ScopeBadge kind="namespace" value={identity.namespace} />
+          </span>
+        )}
+      </PageHeader>
+      {/* One state for a run that is not there and a run the caller may not read, and
+          nothing of the address in it. */}
+      {notFound && (
+        <Alert
+          role="status"
+          state="info"
+          text={NO_RUN_HERE}
+          className="mb-3"
+          dismissible
+          onDismiss={() => {
+            closeRun();
+            // The button pressed leaves with the notice.
+            focusList();
+          }}
+        />
+      )}
+      <Tabs value={tab} onValueChange={selectTab}>
+        <Tabs.TriggersList className="mb-4" aria-label="Runs">
+          <TabTrigger value="active">Active</TabTrigger>
+          <TabTrigger value="history">History</TabTrigger>
+        </Tabs.TriggersList>
+        <Tabs.Content value="active">
+          {tab === "active" && (
+            <ActiveBoard onOpenRun={openActive} onShowHistory={() => selectTab("history")} dialogOpen={open !== null} />
+          )}
+        </Tabs.Content>
+        <Tabs.Content value="history">
+          {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null} />}
+        </Tabs.Content>
+      </Tabs>
 
       {/* Replay dialog: the stored row plus what run.get derives live. */}
       <Modal
@@ -1599,10 +1706,11 @@ export function Runs() {
 const UNFOLD_ID = "runs-show-unfolded";
 const LIST_ID = "runs-list";
 
-/** Where the focus goes when what closes has no row to hand it back to. The list is this
- *  page's own, so a replay that closes because the page was left moves no focus. */
+/** Where the focus goes when what closes has no row to hand it back to: the list of the tab
+ *  drawn. Both lists are this page's own, so a replay that closes because the page was left
+ *  moves no focus. */
 function focusList(): void {
-  document.getElementById(LIST_ID)?.focus({ preventScroll: true });
+  (document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID))?.focus({ preventScroll: true });
 }
 
 /** After the empty state's unfold: the toolbar's toggle, else the page's heading. */

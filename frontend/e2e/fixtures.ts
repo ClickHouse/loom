@@ -2671,6 +2671,7 @@ export const ROUTES = [
   "/spaces",
   "/profile",
   "/runs",
+  "/runs?tab=history",
   "/tasks",
   "/admin/review_queue",
   "/admin/health",

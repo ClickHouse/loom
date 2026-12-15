@@ -48,8 +48,9 @@ export function mobileMoreItems(
   namespace: string,
   badges: AdminBadges | null,
   review: ReviewEntry,
+  runsNeedYou: number | null = null,
 ): MoreGroup[] {
-  const groups: MoreGroup[] = railGroups(review, badges).map(({ label, items }) => ({
+  const groups: MoreGroup[] = railGroups(review, badges, runsNeedYou).map(({ label, items }) => ({
     group: label,
     items: items.filter(({ id }) => !PRIMARY_IDS.includes(id)),
   }));
@@ -69,10 +70,11 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   // The sidebar stays mounted below md and reads the badges; the sheet shows its latest answer.
   const badges = useStore((s) => s.adminBadges);
+  const runsNeedYou = useStore((s) => s.runsNeedYou);
   const roleRead = useNamespaceRoleRead(namespace || undefined);
   const role = roleRead.role;
   const review = reviewEntry(whoami, roleRead, namespace, roleRead.rows);
-  const groups = mobileMoreItems(whoami, myNamespaces, namespace, badges, review);
+  const groups = mobileMoreItems(whoami, myNamespaces, namespace, badges, review, runsNeedYou);
   const libraryElsewhere = useStore((s) => s.libraryElsewhere);
   // The same rules as the header's New: a read-only role, or no namespace picked, sees both
   // unavailable with the reason, and Document goes while the Library shows a collection (its
@@ -140,7 +142,9 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                   {/* The accent icon marks the current tile, as the accent bar marks the rail's row: hover lifts a tile's fill too. */}
                   <Icon name={m.icon} size="md" color={active ? "var(--color-accent)" : undefined} aria-hidden="true" />
                   <span className="min-w-0 text-xs font-medium">{m.label}</span>
-                  {!!m.badge && <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} />}
+                  {!!m.badge && (
+                    <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} label={m.badgeLabel} />
+                  )}
                   {m.dot && <NavDot label={m.dot} collapsed={false} />}
                 </a>
               );

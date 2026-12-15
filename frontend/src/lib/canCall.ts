@@ -100,6 +100,9 @@ export const OP_MIN_ROLE = {
   "namespace.guide_set": WRITER,
   // The header bell polls `task.counts` only for a known role.
   "task.counts": VIEWER,
+  // The Runs rail badge and the Runs page's board read the fleet's runs (`fleetView`), each
+  // namespace of which the viewer reads.
+  "run.active": VIEWER,
 } as const satisfies Record<string, OpGate>;
 
 export type GatedOp = keyof typeof OP_MIN_ROLE;

@@ -341,7 +341,8 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe(
       "/repositories?namespace=team&repo=code-app&tab=agent-use&session=s&compare=t&hours=48",
     );
-    expect(navigationHref("runs")).toBe("/runs?namespace=team");
+    // Settings, the Review queue, Skills and Runs own `tab` too: each drops a value it does not know.
+    expect(navigationHref("tasks")).toBe("/tasks?namespace=team");
   });
 
   // Fails when boot drops the two times: a reload of a read of the past would show today.

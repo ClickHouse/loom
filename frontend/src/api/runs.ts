@@ -241,6 +241,140 @@ export interface RunGetResponse {
   degraded?: string[];
 }
 
+// The fleet of runs, as run.active lists them (RunActiveInput, RunActiveOutput in
+// server/tasks/api/models_run.py). Keys the server leaves out (None) are absent, never null.
+
+/** The longest window of closed runs a read lists, with a task or a pull request
+ *  (`closed_within_seconds`' le). */
+export const RUN_ACTIVE_MAX_CLOSED_WITHIN = 2_592_000;
+/** The largest pull request number a read takes (`pr_number`'s le). */
+export const PR_NUMBER_MAX = 2_147_483_647;
+
+/** Another active run on the same code. A hidden one names only the viewer's own `path` or
+ *  `symbol`; a presence one carries no `summary`. */
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction: "" | "calls" | "called_by";
+  path: string;
+  symbol: string;
+  hidden: boolean;
+  presence_only: boolean;
+  run_id?: string;
+  namespace?: string;
+  agent?: string;
+  client?: string;
+  actor?: string;
+  branch?: string;
+  last_activity_at?: string;
+  their_paths?: string[];
+  summary?: string;
+  own?: boolean;
+}
+
+/** IntentSummary: what a listed run reports changing, with its overlaps. */
+export interface ActiveRunIntents {
+  paths: number;
+  sample: string[];
+  overlaps: Overlap[];
+}
+
+/** QuestionRef: an open question, by what answering it needs. */
+export interface QuestionRef {
+  question_id: string;
+  inbox: string;
+  namespace: string;
+}
+
+/** One run run.active lists. A presence row (`presence_only`) carries no goal, doing, last
+ *  action, cwd or visible_to. */
+export interface ActiveRun {
+  run_id: string;
+  namespace: string;
+  agent: string;
+  client: string;
+  actor: string;
+  repo: string;
+  repo_id: string;
+  branch: string;
+  state: RunStateName;
+  reason: string;
+  state_since: string | null;
+  last_activity_at: string | null;
+  started_at: string;
+  checks: CheckSummary[];
+  presence_only: boolean;
+  open_questions: number;
+  intents?: ActiveRunIntents;
+  user_id?: string;
+  session_id?: string;
+  head_sha?: string;
+  task_id?: string;
+  goal?: string;
+  doing?: string;
+  last_action?: string;
+  closed_at?: string | null;
+  own?: boolean;
+  cwd?: string;
+  pr_numbers?: number[];
+  visible_to?: VisibleTo[];
+  oldest_question?: QuestionRef | null;
+}
+
+/** RepoRead: a repository presence was asked for, the viewer's audience on it, and why no
+ *  presence was read. */
+export interface RepoRead {
+  repo: string;
+  repo_id: string;
+  audience: "maintainer" | "reader" | "none";
+  cause: string;
+}
+
+/** What a read asks. `namespaces[0]` is the call's own namespace; every field left out is no
+ *  filter, and a field a server a release behind does not know is named in `ignored_args`. */
+export interface RunActiveRequest {
+  namespaces: string[];
+  repos?: string[];
+  my_repos?: boolean;
+  with_intents?: boolean;
+  states?: RunStateName[];
+  mine?: boolean;
+  actors?: string[];
+  clients?: string[];
+  task_id?: string;
+  pr_number?: number;
+  closed_within_seconds?: number;
+  limit?: number;
+}
+
+export interface RunActiveResponse {
+  runs: ActiveRun[];
+  truncated: boolean;
+  namespaces_read: string[];
+  repos_read: RepoRead[];
+  presence_scope: string;
+  generated_at: string;
+  ignored_args: string[];
+}
+
+/** The runs of the namespaces `req` names, with presence of others' runs in the repositories
+ *  it asks for. The request is sent as built: a caller adds a filter only when it is set. */
+export async function activeRuns(org: string, req: RunActiveRequest, signal?: AbortSignal): Promise<RunActiveResponse> {
+  const out = await post<Partial<RunActiveResponse>>(
+    "/v1/run.active",
+    { org, namespace: req.namespaces[0], ...req },
+    signal,
+  );
+  return {
+    runs: out.runs ?? [],
+    truncated: out.truncated === true,
+    namespaces_read: out.namespaces_read ?? [],
+    repos_read: out.repos_read ?? [],
+    presence_scope: out.presence_scope ?? "",
+    generated_at: out.generated_at ?? "",
+    ignored_args: out.ignored_args ?? [],
+  };
+}
+
 export type RunOrder =
   | "started_desc"
   | "started_asc"
