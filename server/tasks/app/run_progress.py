@@ -89,14 +89,16 @@ from server.tasks.domain.run_states import (
     state_of,
     state_writer_ok,
     touched,
+    waits_of,
 )
 from server.tasks.domain.run_text import clean
 from server.tasks.domain.session_runs import is_reserved_run_id
+from server.tasks.store import questions as question_store
 from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks as checks_store
 from server.tasks.store import run_intents as intent_store
 from server.tasks.store import run_state as state_store
-from server.tasks.store.rows import RunCheckRow, RunLedgerRow, RunStateRow
+from server.tasks.store.rows import OpenCountRow, RunCheckRow, RunLedgerRow, RunStateRow
 
 log = logging.getLogger(__name__)
 
@@ -564,6 +566,53 @@ async def task_inbox_of(org: str, task_id: str) -> str:
         return ""
 
 
+# The live-state columns `run_waits` reads of a row.
+WAIT_KEYS = ("namespace", "run_id", "task_inbox", "task_id")
+
+
+class RunWaits(NamedTuple):
+    """What a run waits on, and the rows of its open questions it was summed from: one a
+    namespace they wait in."""
+
+    waits: Waits
+    questions: Sequence[OpenCountRow]
+
+
+async def run_waits(
+    ch: Any, org: str, rows: Sequence[Mapping[str, Any]], *, concurrency: int = 1
+) -> dict[tuple[str, str], RunWaits]:
+    """What each run of `rows` (live-state rows) waits on, by `(namespace, run_id)`: its
+    open questions wherever they wait, and the task its row names when that task is
+    blocked on a person. A task is read by the inbox the row holds (`task_inbox_of`), so a
+    row with none has no task wait. The two reads run side by side, `concurrency` slices
+    of each at once."""
+    if not rows:
+        return {}
+    # Each run's task as `task_waits` answers it: its inbox and its id spelled canonically.
+    tasks = {
+        (str(r["namespace"]), str(r["run_id"])): (
+            str(r.get("task_inbox") or ""),
+            task_repo.canonical_task_id(r.get("task_id")),
+        )
+        for r in rows
+    }
+    asked, blocked = await asyncio.gather(
+        question_store.open_counts_by_run(
+            org, [run_id for _, run_id in tasks], concurrency=concurrency, ch=ch
+        ),
+        task_repo.task_waits(org, list(tasks.values()), concurrency=concurrency, ch=ch),
+    )
+    by_run: dict[tuple[str, str], list[OpenCountRow]] = {}
+    for q in asked:
+        by_run.setdefault((str(q["run_ns"]), str(q["rid"])), []).append(q)
+    since = {(str(t["inbox"]), str(t["tid"])): t["updated_at"] for t in blocked}
+    out: dict[tuple[str, str], RunWaits] = {}
+    for pair, task in tasks.items():
+        questions = by_run.get(pair, ())
+        out[pair] = RunWaits(waits_of(questions, since.get(task)), questions)
+    return out
+
+
 async def write_begin_state(
     ch: Any, input: RunBeginInput, row: RunLedgerRow, existing: RunLedgerRow | None
 ) -> None:
@@ -693,15 +742,15 @@ def _closed(stored: RunStateRow, status: str, *, idle: bool) -> dict[str, Any]:
 
 
 def _view(
-    existing: RunLedgerRow, stored: RunStateRow, summaries: list[CheckSummary]
+    existing: RunLedgerRow, stored: RunStateRow, summaries: list[CheckSummary], waits: Waits
 ) -> RunStateView:
     """The live state `run.get` shows for the run `existing` from its state row `stored`
     (`{}` for none: the view then reads from the run row alone), computed with the
-    `summaries` of the run's checks."""
+    `summaries` of the run's checks and what it `waits` on."""
     label, reason, since = state_of(
         state_facts(existing, stored),
         summaries,
-        Waits(),
+        waits,
         naive_utc_now_ms(),
         idle_s=settings.run_stuck_idle_seconds,
         streak_n=settings.run_stuck_fail_streak,
@@ -882,20 +931,22 @@ _NO_LIVE: _LiveParts = (None, False, None, None)
 
 
 async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _LiveParts:
-    """The live state of the run `run`, computed with its `checks` once they are read,
-    whether it is the caller's own, its intents, from one read of the state: those in
-    the repository the state names, else (no state, or one with no repository) those in
-    any repository, and, on the caller's own run, who sees it. An MCP session's run and a
-    curator's have no live state and record no intents: None for both. Intents that could
-    not be read are None too."""
+    """The live state of the run `run`, computed with its `checks` once they are read and
+    what it waits on while its run row is active, whether it is the caller's own, its
+    intents, from one read of the state: those in the repository the state names, else
+    (no state, or one with no repository) those in any repository, and, on the caller's
+    own run, who sees it. An MCP session's run and a curator's have no live state and
+    record no intents: None for both. Intents that could not be read are None too, and
+    waits that could not be read leave the state computed without them."""
     if is_reserved_run_id(str(run["run_id"])):
         return _NO_LIVE
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
     stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
-    repo_id = str(stored.get("repo_id") or "")
-    own, intents = await asyncio.gather(
+    row = {**stored, "namespace": ns, "run_id": run_id}
+    own, intents, waits = await asyncio.gather(
         RunCaller(org).owns(str(stored.get("actor") or "")),
-        _optional("intents", _intents(ch, run, repo_id), None),
+        _optional("intents", _intents(ch, run, str(stored.get("repo_id") or "")), None),
+        _optional("waits", run_waits(ch, org, [row] if run["status"] == "active" else []), {}),
     )
     visible = (
         _VISIBLE.validate_python(
@@ -904,7 +955,9 @@ async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _Li
         if own
         else None
     )
-    return _view(run, stored, (await checks).summaries), own, intents, visible
+    found = waits.get((ns, run_id))
+    view = _view(run, stored, (await checks).summaries, found.waits if found else Waits())
+    return view, own, intents, visible
 
 
 async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]:

@@ -9,6 +9,7 @@ labels it reads the query log by, on clickhouse-local."""
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,7 +20,9 @@ import pytest
 from bench import run_coordination_seed as seed
 from bench.run_coordination_seed import (
     _LEDGER_SHARED,
+    brief_rows,
     check_rows,
+    decision_record_rows,
     intent_rows,
     ledger_rows,
     link_rows,
@@ -113,13 +116,17 @@ def test_every_link_row_carries_every_column_and_each_commit_is_resolved() -> No
     assert all(NOW - r["recorded_at"] < timedelta(days=365) for r in rows)
 
 
-def _ledger_columns() -> set[str]:
+def _columns(table: str) -> set[str]:
     schema = (Path(__file__).resolve().parents[2] / "schemas/schema.sql").read_text()
     body = re.search(
-        r"CREATE TABLE IF NOT EXISTS loom\.code_pr_history\s*\((.*?)\n\)\nENGINE", schema, re.S
+        rf"CREATE TABLE IF NOT EXISTS loom\.{table}\s*\((.*?)\n\)\nENGINE", schema, re.S
     )
     assert body is not None
     return set(re.findall(r"^\s+`([^`]+)` ", body.group(1), re.M))
+
+
+def _ledger_columns() -> set[str]:
+    return _columns("code_pr_history")
 
 
 def test_every_ledger_row_carries_every_column_and_merges_into_its_namespaces_branch() -> None:
@@ -218,3 +225,36 @@ async def test_each_statement_of_a_board_call_is_labelled_by_its_kind(tmp_path: 
             "path_counts",
         ]
     )
+
+
+def test_a_brief_is_stored_for_each_trunk_pr_with_a_headline_and_called_definitions() -> None:
+    ledger = ledger_rows("o", 40, 2, now=NOW, days=30)
+    rows = brief_rows("o", ledger, "ns-0")
+    trunk = [r for r in ledger if r["namespace"] == "ns-0"]
+    assert [r["pr_number"] for r in rows] == [r["pr_number"] for r in trunk]
+    assert all(set(r) == _columns("code_review_briefs") for r in rows)
+    symbols = json.loads(rows[0]["payload"])["sections"]["symbols"]
+    files = len(trunk[0]["files"])
+    assert symbols["note"] == f"{files} functions changed in {files} files"
+    assert [s["path"] for s in symbols["rows"]] == trunk[0]["files"]
+    assert any(
+        s["fan_in"] > 0
+        for r in rows
+        for s in json.loads(r["payload"])["sections"]["symbols"]["rows"]
+    )
+
+
+def test_decision_records_copy_the_handlers_record_under_keys_and_runs_of_their_own() -> None:
+    record = {"run_id": "run-1", "scenario": "s", "outcome": "o", "category": "c"}
+    template = {
+        "schema_id": "6f0e2c1e-0000-4000-8000-000000000000",
+        "schema_name": "decision",
+        "record_json": json.dumps(record),
+    }
+    rows = decision_record_rows("o", "team-0", 50, template, now=NOW)
+    assert all(set(r) == _columns("memory_records") for r in rows)
+    assert len({r["memory_key"] for r in rows}) == 50 and {r["status"] for r in rows} == {"active"}
+    bodies = [json.loads(r["record_json"]) for r in rows]
+    assert {b["category"] for b in bodies} == {"c"}
+    assert len({b["run_id"] for b in bodies}) == 10 and "run-1" not in {b["run_id"] for b in bodies}
+    assert all(timedelta(0) <= NOW - r["created_at"] < timedelta(days=90) for r in rows)

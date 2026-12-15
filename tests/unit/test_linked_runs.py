@@ -168,10 +168,13 @@ async def test_the_caps_apply_after_the_readability_filter_in_key_order(
     # Six unreadable runs on PR 1 never push its readable ones out.
     assert [v["run_id"] for v in first.by_pr[1]] == ["r0", "r"]  # by start
     assert [v["run_id"] for v in first.by_pr[2]] == ["x0", "x1"]
-    assert first.hidden == 6
+    # Of six readable runs, the bound in all leaves out two of PR 2, and nothing is unread.
+    assert (first.hidden, first.left_out, first.causes) == (6, {2: 2}, ())
     again = await views_for_links("o", list(reversed(links)), per_pr=5, most=4)
     assert again.by_pr == first.by_pr
     assert reads.head_pairs == [("seen", "r"), ("seen", "r0"), ("seen", "x0"), ("seen", "x1")]
+    # the bound a pull request counts too
+    assert (await views_for_links("o", links, per_pr=1, most=20)).left_out == {1: 1, 2: 3}
 
 
 @pytest.mark.asyncio

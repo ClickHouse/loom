@@ -71,6 +71,8 @@ ACTIONS: dict[str, list[str]] = {
         "List the runs linked to merged pull requests",
         "Review an open pull request with its runs' evidence",
         "Why a line exists",
+        "Catch up on an area",
+        "Mark an area as caught up",
     ],
 }
 BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
@@ -83,7 +85,7 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Runs of a PR by number",
         "Across people: overlaps with a teammate's run in a namespace you do not read",
     ],
-    "history": ["Reading order of a review brief", "Why a line exists"],
+    "history": ["Reading order of a review brief", "Why a line exists", "Catch up on an area"],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {
@@ -95,6 +97,14 @@ PY_CLASSES = {
 # The sentences the pages quote, each printed by a surface as one literal.
 SURFACE_SENTENCES = (
     "No run you can read is linked. Runs are shared through a team namespace or a grant.",
+    "No run you can read has this id.",
+    "Couldn't read this run's live state.",
+    "Written when the run ends.",
+    "Not recorded: conversation recording is off for this session.",
+    "No summary recorded.",
+    "Couldn't read this run's checks, or which requirements they cover.",
+    "Edited paths are kept for 30 days.",
+    "It waits on a question in an inbox you do not read.",
 )
 # Where a surface prints them: the Python SDK's commands, the dashboard and the plugin.
 _SURFACE_SOURCES = (

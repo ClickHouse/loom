@@ -3763,6 +3763,13 @@
           "type": "integer",
           "description": "Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work."
         },
+        "knowledge_document_purge_behind_interval_seconds": {
+          "default": 30,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600)."
+        },
         "knowledge_gaps_enabled": {
           "default": false,
           "type": "boolean",
@@ -5539,7 +5546,7 @@
           "default": 300,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds a failed namespace-health lookup is remembered (never longer than namespace_health_ttl_seconds), so the context pack does not re-run failing reads on every call."
+          "description": "Seconds after which a failed namespace-health lookup is retried (never later than namespace_health_ttl_seconds), so the context pack does not re-run failing reads on every call. Meanwhile the pack serves the health it was to replace, if there was one."
         },
         "memory_namespace_retrieval_defaults_ttl_s": {
           "default": 60.0,
@@ -5899,7 +5906,7 @@
             "off"
           ],
           "type": "string",
-          "description": "Key-embedding axis on the fact leg: \"on\" scores least(value_dist, key_dist) and reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace); \"off\" reads the value vector only; \"auto\" turns it on per namespace when its key-reuse share is at or above memory_search_key_axis_auto_reuse_share (cached for memory_search_key_axis_auto_ttl_seconds; a failed probe reads as off). A per-request `key_axis` wins."
+          "description": "Key-embedding axis on the fact leg: \"on\" scores least(value_dist, key_dist) and reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace); \"off\" reads the value vector only; \"auto\" turns it on per namespace when its key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in the background once memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off). A per-request `key_axis` wins."
         },
         "memory_search_key_axis_auto_reuse_share": {
           "default": 0.05,
@@ -5912,7 +5919,7 @@
           "default": 600,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds a namespace's \"auto\" key-axis probe result is cached before it is re-read."
+          "description": "Seconds after which a namespace's \"auto\" key-axis probe is re-read in the background; the cached result decides searches until the new one lands."
         },
         "memory_search_key_match_boost_scale": {
           "default": 0.03,
@@ -6433,7 +6440,7 @@
         "namespace_health_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a namespace's health summary is cached per process (a failed lookup at most `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack section."
+          "description": "Seconds after which a namespace's health summary is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section."
         },
         "namespace_ontology_cardinality_ttl_s": {
           "default": 60.0,

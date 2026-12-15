@@ -242,6 +242,21 @@ type CatalogColumn = wire.CatalogColumn
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
 
+// CatchUpCaller is a model used by Loom operations.
+type CatchUpCaller = wire.CatchUpCaller
+
+// CatchUpChecks is a model used by Loom operations.
+type CatchUpChecks = wire.CatchUpChecks
+
+// CatchUpCoverage is a model used by Loom operations.
+type CatchUpCoverage = wire.CatchUpCoverage
+
+// CatchUpGroup is a model used by Loom operations.
+type CatchUpGroup = wire.CatchUpGroup
+
+// CatchUpPr is a model used by Loom operations.
+type CatchUpPr = wire.CatchUpPr
+
 // CategoryEntry is a model used by Loom operations.
 type CategoryEntry = wire.CategoryEntry
 
@@ -400,6 +415,12 @@ type CodeCandidateSiteWire = wire.CodeCandidateSiteWire
 
 // CodeCandidateSitesWire is a model used by Loom operations.
 type CodeCandidateSitesWire = wire.CodeCandidateSitesWire
+
+// CodeCatchUpInput is the request to code.catch_up.
+type CodeCatchUpInput = wire.CodeCatchUpInput
+
+// CodeCatchUpOutput is the response from code.catch_up.
+type CodeCatchUpOutput = wire.CodeCatchUpOutput
 
 // CodeChangedPathsInput is the request to code.changed_paths.
 type CodeChangedPathsInput = wire.CodeChangedPathsInput
@@ -4277,6 +4298,9 @@ type QuestionOption = wire.QuestionOption
 // QuestionPrecedent is a model used by Loom operations.
 type QuestionPrecedent = wire.QuestionPrecedent
 
+// QuestionRef is a model used by Loom operations.
+type QuestionRef = wire.QuestionRef
+
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
 
@@ -6003,6 +6027,22 @@ func (s CodeService) Callers(ctx context.Context, opts ...Option[CodeCallersInpu
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeCallersOutput](s.client, ctx, "code.callers", in)
+}
+
+// CatchUp calls code.catch_up.
+// Use WithInput to supply additional request fields.
+func (s CodeService) CatchUp(ctx context.Context, opts ...Option[CodeCatchUpInput]) (*CodeCatchUpOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeCatchUpOutput](s.client, ctx, "code.catch_up", in)
 }
 
 // ChangedPaths calls code.changed_paths.
@@ -12859,6 +12899,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.calibrate":                         {idempotent: false, readOnly: false},
 	"code.callees":                           {idempotent: true, readOnly: true},
 	"code.callers":                           {idempotent: true, readOnly: true},
+	"code.catch_up":                          {idempotent: true, readOnly: true},
 	"code.changed_paths":                     {idempotent: true, readOnly: true},
 	"code.context_pack":                      {idempotent: true, readOnly: true},
 	"code.context_packs":                     {idempotent: true, readOnly: true},

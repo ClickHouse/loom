@@ -528,6 +528,7 @@ python scripts/codegen/docs_reference.py
 | `loom runs` | List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served). |  |
 | `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |
 | `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). |  |
+| `loom catch-up` | Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

@@ -30,13 +30,24 @@ class SingleFlight[K: Hashable, T]:
 
         Every caller, the first included, waits through `shield`: a caller that stops waiting
         (a request whose deadline passed) does not cancel the task the others share."""
+        return await asyncio.shield(self.start(key, make, context=context))
+
+    def start(
+        self,
+        key: K,
+        make: Callable[[], Coroutine[Any, Any, T]],
+        *,
+        context: Context | None = None,
+    ) -> asyncio.Future[T]:
+        """The task running for `key`, else `make()` started now as one in `context`; for a
+        caller that does not wait for the answer (a refresh behind a cached one)."""
         loop = asyncio.get_running_loop()
         running = self._running.get(key)
         if running is None or running.done() or running.get_loop() is not loop:
             running = loop.create_task(make(), context=context)
             self._running[key] = running
             running.add_done_callback(functools.partial(self._finished, key))
-        return await asyncio.shield(running)
+        return running
 
     def _finished(self, key: K, task: asyncio.Future[T]) -> None:
         if self._running.get(key) is task:

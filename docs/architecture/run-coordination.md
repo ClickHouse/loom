@@ -17,11 +17,12 @@ lists the runs of one pull request from them. This page describes the tables, th
 version rule every live-state write follows, how a call names its run, how the state is
 computed, how checks are summed up and cover requirements, how one read lists the runs
 of several namespaces, how commits are linked to pull requests and a pull request's runs
-are found, how `code.why` reads a line back to the runs behind it, how a decision records
-the way its answer came and whom it was for, how intents meet, who sees a run, the
-erasure of the rows and how two builds serve the tables side by side. What a caller
-sends and reads is in [live state](../features/runs.md#live-state),
-[checks](../features/runs.md#checks), [active runs](../features/runs.md#active-runs),
+are found, how `code.why` reads a line back to the runs behind it, how `code.catch_up`
+lists what merged in an area with those runs, how a decision records the way its answer
+came and whom it was for, how intents meet, who sees a run, the erasure of the rows and
+how two builds serve the tables side by side. What a caller sends and reads is in
+[live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
+[active runs](../features/runs.md#active-runs),
 [intents and overlaps](../features/runs.md#intents-and-overlaps),
 [who sees a run](../features/runs.md#who-sees-a-run) and
 [commits and pull requests](../features/runs.md#commits-and-pull-requests).
@@ -301,7 +302,7 @@ since when, at read time; it is never stored. The first rule that holds wins:
 | ---------------------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------- |
 | the run row is `completed`, `failed` or `cancelled`                                | that status, twice                  | the close                                |
 | the run has an open question                                                       | `waiting_on_person`, `question`     | the oldest open question                 |
-| the run's task is blocked on a person                                              | `waiting_on_person`, `task_blocked` | when it was blocked                      |
+| the run's task is blocked on a person                                              | `waiting_on_person`, `task_blocked` | the task's last change                   |
 | `waiting` is `permission` or `asked_in_session`                                    | `waiting_on_person`, that wait      | when the wait started                    |
 | the run never reported (`live_signal_at` null)                                     | `unknown`, `no_live_signal`         | the run's start                          |
 | one check name's latest `settings.run_stuck_fail_streak` results failed or errored | `stuck`, `repeated_failure`         | that streak's first failure              |
@@ -309,11 +310,31 @@ since when, at read time; it is never stored. The first rule that holds wins:
 | `turn_open` is true and nothing was reported for `settings.run_stuck_idle_seconds` | `stuck`, `idle`                     | when that window passed                  |
 | otherwise                                                                          | `working`, `''`                     | the last turn change or the first report |
 
-`run.get` (`run_story`) and `run.active` pass the run's check summaries and no waits,
-so the question and blocked task rules never match there. A null `turn_open` (a client that cannot
-tell when a turn ends) never reads `turn_ended` or `idle`, and a run that never reported
-reads `unknown` however old it is, never `stuck`. Either setting at 0 turns its rule off.
-The flag is advisory: Loom never stops, reassigns or messages a run.
+`run.get` (`run_story`) and `run.active` pass the run's check summaries and, for a run
+whose row is active, what it waits on (`Waits`, read by `run_waits` in
+`server/tasks/app/run_progress.py`):
+
+- **Open questions.** `open_counts_by_run` in `server/tasks/store/questions.py` reads one
+  row per asking run and question namespace: the count, the oldest `created_at`, and that
+  question's id and inbox (one tuple `argMin`, ties broken by id). A question asked with
+  `to` waits in its inbox owner's namespace, so a run has a row for each namespace its
+  questions wait in. `waits_of` sums the count and takes the oldest time over every row:
+  waiting is a fact of the run, the same for every reader of its namespace, so a routed
+  question counts whether or not the reader reads the namespace it waits in. Rows are
+  matched to runs by `(q_run_namespace, q_run_id)`, never by the run id alone.
+- **The run's task.** `task_waits` in `server/tasks/store/repo.py` reads the task the row
+  names by the `tasks` key `(inbox, task_id)`, with the inbox `task_inbox_of` stored when
+  the run named the task, and keeps it when it is blocked on `human`. A row with no
+  `task_inbox` (a task id that is no Loom task, or a task the writer could not read) has
+  no task wait. As for a question, the wait counts for every reader of the run's
+  namespace, whether or not the reader reads the task's. Never by `task_id` alone: it
+  sits past `inbox` in the key and has no skip index, so that read would scan every task
+  of the org on each poll.
+
+A null `turn_open` (a client that cannot tell when a turn ends) never reads `turn_ended`
+or `idle`, and a run that never reported reads `unknown` however old it is, never
+`stuck`. Either setting at 0 turns its rule off. The flag is advisory: Loom never stops,
+reassigns or messages a run.
 
 ## Checks and coverage
 
@@ -393,7 +414,7 @@ the same name failed or errored. `recent` reads the run's newest 200 checks for
 
 `run.active` (`handle_run_active` in `server/tasks/app/run_active.py`) lists the runs of
 the caller's namespace and of each named namespace that `readable_subset` admits, a name
-it does not admit left out rather than refused. Three statements answer it, none of
+it does not admit left out rather than refused. Five statements answer it, none of
 which reads `loom.agent_events`:
 
 1. `namespace_states` in `server/tasks/store/run_state.py` reads `loom.run_state FINAL`
@@ -420,6 +441,17 @@ which reads `loom.agent_events`:
    pairs whose state or row needs them: those that reported live state and those
    whose live-state row is closed. An active run that never reported reads `unknown`
    whatever its checks.
+4. `open_counts_by_run` and `task_waits` read, alongside, what every candidate row waits
+   on ([states](#states)), each a slice at a time, four slices at once: the run ids
+   through the `q_run_id` bloom index, with `use_skip_indexes_if_final_exact_mode = 0`
+   (every version of a question carries the same `q_` columns, so the bloom skips no
+   granule that holds a version of a matched key), and the task pairs by the sort key. A
+   run shown as presence is read by its whole live-state row's pair, kept apart
+   (`WAIT_KEYS`) before its presence facts drop its task.
+   The live-state status does not narrow this read: the run row decides which runs are
+   active. A closed live-state row, a candidate only for a call with a closed window or a
+   pull request, is active by its run row alone when a build that predates live state
+   began the run again.
 
 Python then computes each state with `state_of`, keeps the runs that are active by
 their run row or closed within the call's window, applies the `states` filter, and
@@ -431,7 +463,7 @@ answers. Only own rows carry `cwd` and `visible_to`. `mine` with no spelling, or
 for at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's or one pull request's.
 
 With `repos`, or `my_repos` (the repositories of the caller's own active rows, the
-`MY_REPOS` most recently active), and `run_presence_scope` not `off`, a fourth
+`MY_REPOS` most recently active), and `run_presence_scope` not `off`, another
 statement reads the runs of other namespaces in the repositories whose presence the
 caller may see ([who sees a run](#who-sees-a-run)): `repo_states` reads
 `loom.run_state FINAL` with `org` and the namespaces already read excluded in
@@ -448,6 +480,18 @@ runs linked to that pull request, and `repos_read` says `pr_filter`. A call filt
 `task_filter`. Neither, nor scope `off`, asks a grant. `repos_read` answers each
 repository asked for, with the caller's audience and why no presence was read. The scope
 is read once per call, so the tiers, the causes and `presence_scope` of one answer agree.
+
+A listed run answers `open_questions`, the count its state was computed from, and
+`oldest_question` from its rows whose namespace the caller reads: the call's namespaces,
+and the other question namespaces checked once, together, with `readable_subset` (a
+namespace whose check cannot run is not read). A listed run's own namespace is checked
+with them when it is outside the call's, as for a pull request's run. A reader of a
+run's namespace therefore sees that the run waits on a question routed into a namespace
+the reader does not read, and since when, and nothing that names that question: its id,
+inbox and namespace stay out of the answer, as `run.get`'s `questions` leaves it out. A
+run shown as presence answers `open_questions` and the state its waits give, read from
+its whole live-state row before its presence facts drop its task, and never
+`oldest_question`: the namespaces of its questions are not checked.
 
 With `with_intents`, the runs the cut keeps carry their intents (`board_intents` in
 `server/tasks/app/run_board.py`). `path_counts` counts each listed run's files in its
@@ -690,11 +734,12 @@ repository. A token narrowed below the namespace is refused at admission
 2. `ledger_horizon` reads the PR ledger's oldest live merge
    (`PrHistoryMixin.ledger_horizon_row`), of the namespace and, for a release-branch
    namespace, of the trunk the caller reads, and takes the merge's first parent from the
-   mirror as the blame window's start. It runs beside step 1. The answer is kept ten
-   minutes per org and set of ledgers read, each a `(namespace, branch)` (`TtlCache`
-   `code.why_horizon`), so a caller who cannot read the trunk never gets a horizon a
-   trunk reader left; a ledger with no merge and a parent the mirror cannot name are not
-   kept.
+   mirror as the blame window's start (the merge itself while the mirror cannot name the
+   parent). It runs beside step 1. The oldest merge is kept ten minutes per org and set
+   of ledgers read, each a `(namespace, branch)` (`TtlCache` `code.why_horizon`), so a
+   caller who cannot read the trunk never gets a horizon a trunk reader left. Its first
+   parent is asked of the mirror until the mirror names it, then kept with it; a ledger
+   with no merge is not kept.
 3. `handle_code_blame_range` runs in process with `stage: "last_touched"`, no reviews and
    `lines_only`, which reads no tracker facts and no release points and writes no trace
    row of its own. A blame that failed or answered `unknown` ends the answer: no pull
@@ -709,6 +754,42 @@ A linked run in a namespace the caller cannot read is left out before it is coun
 the answer equals the answer for a pull request with no link; `hidden` reaches only the
 metric `loom.code_why.verdict` (`record_code_why_verdict`, label `hidden_linked`). The
 call's one trace row names the pull requests, never a run.
+
+## Catch up on an area
+
+`code.catch_up` (`handle_code_catch_up` in `server/code/app/catch_up.py`) lists the
+merged pull requests that changed an area after a person's position, with the runs behind
+each. It is gated in the handler as `code.why` is: `readable_repository` answers None for
+an unknown repository, an unread registry and a code namespace the caller cannot read,
+and the answer then names nothing, reads no position and keeps none. A token narrowed
+below the namespace is refused at admission.
+
+1. Three reads run at once: the start, the end and the files of the scope. The start is
+   the caller's position (`catch_up_watermark` in `server/memory/app/read_receipts.py`),
+   a date, a `next_since` token, or a commit's time on the mirror; a symbol's files come
+   from `_resolve_symbols`, at most 20.
+2. `prs_merged_after` (`server/code/store/index/pr_history.py`) reads the ledger after
+   the pair `(merged_at, pr_number)`, inside the indexed head and the namespace's branch,
+   one row more than `limit`, and returns each pull request's files inside the scope
+   only (`arrayFilter`), never its whole list. The pair, not the time, decides the start,
+   so a page that ends between two pull requests merged in one second loses neither
+   (`server/code/domain/catch_up.py`).
+3. The optional reads run at once, each bounded by what is left of the op's budget and
+   each allowed to fail alone: `review_brief_heads` (`server/code/store/index/reviews.py`)
+   reads the newest stored merged brief of each pull request and builds none;
+   `run_links.linked_runs` reads the linked runs with their checks and the newest
+   decisions of the first 40; `decisions_for_paths` reads the trunk's decisions of the 20
+   files the most listed pull requests changed; `ledger_start` reads the history's first
+   day: the oldest merge's day, from the read `ledger_horizon` keeps, without the mirror.
+4. With `remember`, `note_catch_up` writes the newest listed pull request as the
+   caller's position: one receipt row, waited on, its `actor` the token's subject and its
+   run `-` ([catch-up cursors](read-receipts.md#catch-up-cursors)).
+
+The runs are listed by goal, their checks and decisions summed up at the pull request,
+at most 5 a pull request and 200 in all; `LinkedViews.left_out` counts, by pull request,
+the readable runs those bounds leave out (`runs_left_out`). A linked run in a namespace
+the caller cannot read is left out before it is counted. The call's one trace row names
+the pull requests, never a run.
 
 ## Answer provenance
 
@@ -1040,9 +1121,10 @@ text reaches a caller outside the namespace:
 | goal, `doing`, last action, task, user and session, an intent summary | yes           | no                                | no                                     |
 | `cwd`, `visible_to`                                                   | own runs only | no                                | no                                     |
 
-`ACTIVE_PRESENCE_KEYS` also names `open_questions` and `pr_numbers`, which `ActiveRun`
-does not carry: the projection keeps a key only when the row has it, and the disclosure
-names both. A run read by repository is tiered as soon as it is read, and one shown as
+`ACTIVE_PRESENCE_KEYS` also names `open_questions`, the count a presence row's state was
+computed from, and `pr_numbers`: the projection keeps a key only when the row has it, and
+the disclosure names both. A presence row never carries `oldest_question`, which names a
+question. A run read by repository is tiered as soon as it is read, and one shown as
 presence keeps only its `PRESENCE_STATE_COLUMNS` (`server/tasks/store/run_state.py`)
 from then on, so no handler holds its free text. An overlap with a PRESENCE run keeps
 `PRESENCE_OVERLAP_KEYS`: the run's naming fields without its summary. A board's overlaps
@@ -1145,6 +1227,7 @@ by answerer would need a user predicate over decision records that no step has y
 - [`code.why` is served by N only](rolling-upgrades.md#the-rules)
 - [Questions are served by N only](rolling-upgrades.md#the-rules)
 - [Presence is served by N only](rolling-upgrades.md#the-rules)
+- [Catch-up is served by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -1160,6 +1243,15 @@ by answerer would need a user predicate over decision records that no step has y
   namespace, once per request, and any check that cannot be verified shows nothing.
 - A run in a namespace the caller cannot read, outside a narrowed token's scope, or
   opened by the server itself answers as missing (404), never 403.
+- A run's open-question count, its waiting state and that state's `state_since` include
+  every open question the run asked, one routed with `to` into a namespace the reader
+  cannot read included, and nothing in `run.active` or `run.get` names such a question:
+  `oldest_question` comes only from a namespace the reader reads.
+- A run whose task is blocked on a person reads `task_blocked`, with `state_since` the
+  task's last change, for every reader of the run's namespace, one who cannot read the
+  task's namespace included, and only for a task the run's writer could read when it
+  named it (`task_inbox_of`). Waiting is a fact of the run, as for a question, and no
+  answer names the task's inbox.
 - Every `run_state` write reads the row it builds on under `own_write_reads()` and takes
   its version by the version rule; no write takes the column's default.
 - No run coordination statement reads `loom.agent_events`.
@@ -1220,9 +1312,9 @@ by answerer would need a user predicate over decision records that no step has y
   `repo_states`, `insert_state`.
 - `server/tasks/domain/run_states.py` — `state_of`, `STATE_ORDER`, `merge_progress`,
   `signal_gap`, `state_writer_ok`, `touched`, `check_ran_at`, `derived_check_id`,
-  `check_summaries`, `coverage`.
+  `check_summaries`, `coverage`, `waits_of`, `oldest_question`.
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
-  `write_close_state`, `state_facts`, `task_inbox_of`, `check_drafts`,
+  `write_close_state`, `state_facts`, `task_inbox_of`, `run_waits`, `check_drafts`,
   `admit_checks`, `check_rows`, `close_checks`, `run_story`.
 - `server/tasks/app/run_active.py` — `handle_run_active`, the fleet read and its
   presence rows, and `_linked_rows`, the runs of a pull request;
@@ -1244,9 +1336,13 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`.
 - `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
-- `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `_place`;
-  `server/code/app/repo_scope.py` — `readable_repository`;
+- `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `ledger_start`,
+  `_place`; `server/code/app/repo_scope.py` — `readable_repository`;
   `server/code/store/index/pr_history.py` — `ledger_horizon_row`.
+- `server/code/app/catch_up.py` — `handle_code_catch_up`;
+  `server/code/domain/catch_up.py` — `encode_cursor`, `parse_since`, `module_of`;
+  `server/code/store/index/pr_history.py` — `prs_merged_after`;
+  `server/code/store/index/reviews.py` — `review_brief_heads`.
 - `server/tasks/app/run_progress.py` — `record_links`, `record_close_links`.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.
@@ -1273,8 +1369,8 @@ by answerer would need a user predicate over decision records that no step has y
   `settles`.
 - `server/tasks/app/questions.py` — `handle_question_ask`, `handle_question_answer`,
   `answer_view`, `open_questions_for`, `questions_for_run`.
-- `server/tasks/store/questions.py` — `open_for_run`, `for_run`, `open_for_namespace`,
-  `question_counts`.
+- `server/tasks/store/questions.py` — `open_for_run`, `for_run`, `open_counts_by_run`,
+  `open_for_namespace`, `question_counts`; `server/tasks/store/repo.py` — `task_waits`.
 - `server/memory/app/decision.py` — `decision_versions`;
   `server/memory/store/records.py` — `decision_record_versions`.
 

@@ -580,7 +580,7 @@ async def lane_pass(*, outage: bool = False, lane: int = 0) -> LanePass:
 
 # The longest a lane's sweep waits on the replicas, so that one that hangs holds up the
 # pass no longer.
-# not a setting: a marker it leaves waits for the next pass, so a short wait loses nothing
+# not a setting: a bound on one sweep; a marker left waits for the next pass
 _SWEEP_S = 2.0
 
 

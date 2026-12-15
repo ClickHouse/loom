@@ -495,7 +495,7 @@ Fetch a single document by source_uri.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when no document matched; every other field except `source_uri` and `replaced_by` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
+| `found` | `bool` | False when no document matched; every other field except `source_uri`, `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held as a draft has them) is then None (and, on a read with `known_as_of` or `revision`… |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
 | `description` | `str \| None` | The document's description; '' when it has none. |
@@ -1153,7 +1153,9 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `restored` | `bool` | True when the document and its chunks were made live again. |
-| `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
+| `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout or erasure; "" otherwise. |
+| `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |

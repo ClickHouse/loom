@@ -34,13 +34,14 @@ A namespace's turn, by its `build` row:
   the build again once it is gone. A stamp older than ten minutes goes back to the
   catch-up walk before the row says `ready` again. Otherwise the pass reads the
   parts, runs one candidate read, which keeps the graph loaded, and writes the row
-  again. Hourly it also audits: a purge request newer than the build's start begins
-  the build again, rows the index lacks are copied and counted, and dead rows past
-  the plane's bound start the build again.
+  again. Hourly it also audits: a purge request newer than the build's start, or a
+  windowed one whose `due_at` has passed, begins the build again, rows the index lacks
+  are copied and counted, and dead rows past the plane's bound start the build again.
 - `failed`: for the recall check, nothing, until a newer reset. For the cache, the
   build takes its checks again in a pass that has budget for them: the room other
   indexes take can come back. Either way a purge request newer than the build's
-  start begins the build again once the build is an audit period old.
+  start, or a windowed one whose `due_at` has passed, begins the build again once the
+  build is an audit period old.
 
 A reset whose partition drop is still to come belongs to an erasure: the build waits
 for the erasure's second reset.
@@ -446,9 +447,7 @@ async def advance(state: IndexState, env: Pass) -> str:
         return await turn.begin(state.reset_reason or vi.RESET_SET)
     if state.build == vi.FAILED:
         started_ms = state.ages_ms.get(vi.STARTED_AT)
-        if state.purged_since_start() and (
-            started_ms is None or started_ms >= vi.AUDIT_SECONDS * 1000
-        ):
+        if _purge_due(state) and (started_ms is None or started_ms >= vi.AUDIT_SECONDS * 1000):
             # A failed index is never audited, but writers still copy rows into it:
             # a purge request is answered within an audit period, as a ready one's is.
             return await turn.begin(vi.BEGAN_PURGE)
@@ -708,17 +707,24 @@ async def _audited(turn: _Turn) -> str:
     return await turn.write(vi.READY, vi.AUDITED_AT)
 
 
+def _purge_due(state: IndexState) -> bool:
+    """A purge request newer than the build's start, or a windowed one whose window has
+    closed: the index may hold copies of vectors whose source rows were deleted."""
+    return state.purged_since_start() or state.purge_due_since_start()
+
+
 async def _verify(turn: _Turn) -> str:
     """Vouch for a ready index again: read its parts, run one candidate read with a
     stored vector, audit it when an hour has passed, and write the row. That write is
     the stamp a search checks. An audit that finds a purge request newer than the
-    build's start begins the build again, which answers every request before its own
-    start, so a namespace rebuilds for purges at most once an audit period. The start
-    and not the drop: a write may copy a vector between the drop and its stamp."""
+    build's start, or a windowed one whose window closed, begins the build again, which
+    answers every request before its own start, so a namespace rebuilds for purges at
+    most once an audit period. The start and not the drop: a write may copy a vector
+    between the drop and its stamp."""
     d = turn.detail
     audited_ms = turn.state.ages_ms.get(vi.AUDITED_AT)
     due = _CURSOR in d or audited_ms is None or audited_ms >= vi.AUDIT_SECONDS * 1000
-    if due and turn.state.purged_since_start():
+    if due and _purge_due(turn.state):
         return await turn.begin(vi.BEGAN_PURGE)
     await _look(turn)
     if due:

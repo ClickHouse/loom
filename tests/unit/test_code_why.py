@@ -288,12 +288,19 @@ async def test_blame_reads_from_the_horizon_parent_in_blame_order_once_cached(wi
     assert wired.repo.reads == [(TRUNK, "main")]  # the horizon came from the cache
 
 
-async def test_a_horizon_whose_parent_the_mirror_lacks_is_the_merge_and_not_kept(wired) -> None:
+async def test_a_horizon_whose_parent_the_mirror_lacks_is_the_merge_until_it_names_it(
+    wired,
+) -> None:
     wired.parent = ""
     await why.handle_code_why(_input())
     assert wired.blame_inputs[0].from_sha == MERGE
+    # the oldest merge is kept and its parent asked again, then kept once named
+    wired.parent = PARENT
     await why.handle_code_why(_input())
-    assert len(wired.repo.reads) == 2
+    wired.parent = ""
+    await why.handle_code_why(_input())
+    assert [b.from_sha for b in wired.blame_inputs[1:]] == [PARENT, PARENT]
+    assert len(wired.repo.reads) == 1
 
 
 async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_trunks(

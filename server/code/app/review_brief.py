@@ -22,7 +22,6 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from server.code.api.models_common import CodeDecisionRef
 from server.code.api.models_conventions import CodeConventionsInput, CodeSettingFactsInput
 from server.code.api.models_history import CodeBlameRangeInput, CodeSymbolHistoryInput
 from server.code.api.models_review import CodeReviewBriefOutput
@@ -349,30 +348,12 @@ async def _linked_runs(org: str, ns: str, pr_number: int) -> list[LinkedRun]:
 def _run_rows(
     runs: list[LinkedRun], path_rows: list[dict[str, Any]], trunk: str
 ) -> list[dict[str, Any]]:
-    """The decisions of the linked runs as `CodeDecisionRef` dumps (`via: run`), runs in
-    their order and each run's newest first, leaving out a (namespace, key) the served path
-    rows (of the trunk code namespace) or an earlier run row already cite, at most
-    `code_review_brief_rationale_rows` of them. The rationale's verdict does not read them:
-    the records plane does not hold a decision's files, so no token check applies."""
+    """The decisions of the linked runs (`run_links.run_decision_refs`) a served path row
+    of the trunk code namespace does not already cite, at most
+    `code_review_brief_rationale_rows` of them. The rationale's verdict does not read
+    them: the records plane does not hold a decision's files, so no token check applies."""
     seen = {(trunk, str(r["memory_key"])) for r in path_rows}
-    out: list[dict[str, Any]] = []
-    for run in runs:
-        for d in run.decisions or ():
-            if (run.namespace, d.memory_key) in seen:
-                continue
-            seen.add((run.namespace, d.memory_key))
-            line = f"{d.scenario} -> {d.outcome}" if d.outcome else d.scenario
-            ref = CodeDecisionRef(
-                memory_key=d.memory_key,
-                namespace=run.namespace,
-                line=line[:300],
-                via="run",
-                run_id=run.run_id,
-            )
-            out.append(ref.model_dump())
-            if len(out) >= settings.code_review_brief_rationale_rows:
-                return out
-    return out
+    return run_links.run_decision_refs(runs, seen, settings.code_review_brief_rationale_rows)
 
 
 def _check_input(pr_number: int, merge_sha: str, is_open: bool, history_at_merge: bool) -> None:
