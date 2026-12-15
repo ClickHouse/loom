@@ -186,15 +186,14 @@ full stop covers it.
    (`seed_cursor`, `seed_from`, `seed_carried_from`, `chunk_id_seed`) once, and makes a document
    from it for a namespace that has none (`seed_state.load_earlier`, a strict create): a branch
    published from a base keeps its seed, and a build in flight is given up and the branch takes
-   the full build. An add asks the fleet nothing, but the copy does: it runs only while every
-   live replica carries migration 252 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the
-   first build that refuses a read of a namespace being seeded (`gates.refuse_unpublished`), and
-   drops the answer of a read that a seed started, went on or ended under
-   (`gates.serve_published`, by the `rev` of the seed document). A build without it never sees
-   copied rows, because none are copied while it serves; where the fleet is below the migration
-   the branch takes the full build, and where it is at it the branch seeds from the base the view
-   names. The check runs at the copy and before every later step a resume can start at, finish
-   included, so a rollback during a seed discards the copy at the next step (`seed._give_up`).
+   the full build. A read of a namespace being seeded is refused (`gates.refuse_unpublished`),
+   and the answer of a read that a seed started, went on or ended under is dropped
+   (`gates.serve_published`, by the `rev` of the seed document); this is the first build that
+   refuses such reads, and the full stop from 1.4 puts no earlier build beside it
+   ([upgrades](../operations/upgrades.md#the-full-stop-from-14)). The copy and its heal run
+   only while the base may still seed the branch (`seed._access_refusal`); the check runs at the
+   copy and before every later step a resume can start at, finish included, so a base that stops
+   qualifying during a seed discards the copy at the next step (`seed._give_up`).
    The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1

@@ -31,24 +31,6 @@ def _same_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(seed, "access_refusal", same)
 
 
-class _Fleet:
-    """The lowest schema version a live replica runs, as `machines.fleet_at` reads it."""
-
-    def __init__(self) -> None:
-        self.version = seed.SEED_GATE_MIGRATION
-
-    async def at(self, ch: Any, migration: int) -> bool:
-        return self.version >= migration
-
-
-@pytest.fixture(autouse=True)
-def _fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
-    """Every live replica gates unpublished namespaces, unless a test lowers it."""
-    fleet = _Fleet()
-    monkeypatch.setattr("server.auth.machines.fleet_at", fleet.at)
-    return fleet
-
-
 _ORG = "o"
 
 
@@ -1249,79 +1231,6 @@ async def test_readers_that_change_between_the_choice_and_the_copy_give_up_befor
     assert _doc()["phase"] == "done"
 
 
-def _resume(phase: str) -> _Repo:
-    _hold(phase, base="code-main")
-    return _Repo()
-
-
-async def test_nothing_is_copied_while_a_replica_that_does_not_gate_is_serving(
-    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
-) -> None:
-    """A read on the previous build could return the base's rows before the branch has
-    reconciled them: with one replica below the migration the copy does not run, and the
-    branch takes the full build. With every replica at it, the copy runs."""
-    repos = importlib.import_module("server.code.domain.index.repos")
-    copied: list[str] = []
-
-    async def choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str:
-        await seed_state.advance(
-            cfg.org, cfg.namespace, seed.COPY, expect=(seed.CHOOSE,), base="code-main"
-        )
-        return "code-main"
-
-    async def copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any]:
-        copied.append(base_ns)
-        return {"done": 0, "total": 0, "stage": "indexing"}
-
-    def choosing() -> _Repo:
-        _hold(seed.CHOOSE, candidates=["code-main"])
-        return _Repo()
-
-    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
-    monkeypatch.setattr(seed, "_choose", choose)
-    monkeypatch.setattr(seed, "_copy_phase", copy_phase)
-
-    _fleet.version = seed.SEED_GATE_MIGRATION - 1
-    repo = choosing()
-    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
-    assert copied == []
-    assert _doc()["phase"] == "done" and "does not gate" in _doc()["full"]
-
-    _fleet.version = seed.SEED_GATE_MIGRATION
-    assert await seed.build_step(_cfg(), choosing(), "b" * 40, result=None) is not None
-    assert copied == ["code-main"]
-
-
-async def test_a_fleet_that_drops_below_the_migration_after_the_copy_discards_it(
-    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
-) -> None:
-    """A rollback during a seed: the step after it gives the build up, and what the copy
-    left is discarded before anything more is written or published."""
-    repos = importlib.import_module("server.code.domain.index.repos")
-    healed: list[str] = []
-
-    async def heal(repo: Any, cfg: Any, head: str, *args: Any) -> list[str]:
-        healed.append(head)
-        return ["src/a.py"]
-
-    async def progress(repo: Any, cfg: Any, phase: str, base_ns: str, **kw: Any) -> dict[str, Any]:
-        return {"done": 0, "total": 1, "stage": "indexing"}
-
-    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
-    monkeypatch.setattr(seed, "_heal_phase", heal)
-    monkeypatch.setattr(seed, "_progress", progress)
-    repo = _resume(seed.HEAL)
-
-    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is not None
-    assert healed == ["b" * 40] and repo.discarded == []
-
-    _fleet.version = seed.SEED_GATE_MIGRATION - 1  # an N-1 replica is back in the fleet
-    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
-    assert healed == ["b" * 40]
-    assert repo.discarded == ["code-feat"]
-    assert _doc()["phase"] == "done"
-
-
 async def test_a_resume_at_finish_after_the_branch_moved_heals_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1377,25 +1286,6 @@ async def test_the_finish_phase_keeps_the_head_the_heal_reconciled(seed_control:
     assert intent[2]["head"] == "c" * 40 and intent[2]["base"] == "code-main"
     assert _doc()["phase"] == "done" and _doc()["built_from"] == "code-main"
     assert "carried_from" not in _doc(), "the completion releases the carried state"
-
-
-async def test_a_resume_at_finish_publishes_nothing_while_a_replica_does_not_gate(
-    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
-) -> None:
-    repos = importlib.import_module("server.code.domain.index.repos")
-    finished: list[str] = []
-
-    async def finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
-        finished.append(head)
-        return {}
-
-    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
-    monkeypatch.setattr(seed, "_finish", finish)
-    _fleet.version = seed.SEED_GATE_MIGRATION - 1
-    repo = _resume(seed.FINISH)
-    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
-    assert finished == [] and repo.discarded == ["code-feat"]
-    assert not [w for w in repo.written if w[1] == "git_head"]
 
 
 @pytest.mark.parametrize("cursor", ["heal", "giving_up", "finish"])
@@ -1489,11 +1379,11 @@ async def test_a_give_up_during_the_copy_keeps_the_namespace_refused_and_starts_
 
 
 async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_call(
-    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet, seed_control: Any
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
 ) -> None:
     """A write fails between the discard and the document's end. The phase stays at
     `giving_up`, not at the one it left: the next call runs the give-up again, discards
-    again, and returns None for the full build, whatever the fleet and the readers say by
+    again, and returns None for the full build, whatever the base and the readers say by
     then; a resume at the old phase would have walked the empty branch and published it."""
     repos = importlib.import_module("server.code.domain.index.repos")
     healed: list[str] = []
@@ -1502,11 +1392,14 @@ async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_c
         healed.append(head)
         return 0
 
+    async def refused(base: Any, cfg: Any) -> str:
+        return "the base is being erased"
+
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "_heal_phase", heal)
+    monkeypatch.setattr(seed, "access_refusal", refused)
     _hold(seed.HEAL, base="code-main")
     repo = _Watched({}, monkeypatch)
-    _fleet.version = seed.SEED_GATE_MIGRATION - 1
     repo.fail_after_discard = True
     with pytest.raises(RuntimeError):
         await seed.build_step(_cfg(), repo, "b" * 40, result=None)
@@ -1515,11 +1408,10 @@ async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_c
     assert repo.discarded == ["code-feat"]
     assert _doc()["phase"] == "giving_up"
 
-    _fleet.version = seed.SEED_GATE_MIGRATION
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert healed == []
     assert repo.discarded == ["code-feat", "code-feat"]
-    assert _doc()["phase"] == "done" and "does not gate" in _doc()["full"]
+    assert _doc()["phase"] == "done" and "erased" in _doc()["full"]
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert repo.discarded == ["code-feat", "code-feat"]
 
@@ -1608,7 +1500,7 @@ async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_finish` releases the marker in the completion, after the state is the namespace's
-    own, not before: a resume at `finish` that gives up (the fleet fell below the gate, or a
+    own, not before: a resume at `finish` that gives up (the base no longer qualifies, or a
     reader was added) drops the base's owed state only while the marker is there. Every write
     of the finish, the completion included, is a stop point."""
     from server.code.app.index import seed_state
@@ -1636,7 +1528,7 @@ async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up(
         assert _doc()["carried_from"] == "code-main", stop_at
 
         repo.stop_at = -1
-        await seed._give_up(repo, _cfg(), "a replica that does not gate is serving")
+        await seed._give_up(repo, _cfg(), "the base is being erased")
         assert _inherited(repo) == [], stop_at
 
 

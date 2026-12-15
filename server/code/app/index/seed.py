@@ -87,11 +87,6 @@ _RETIRED = "retired"
 # The base is between a commit's slices and its `git_head` write (`pass_stream.SLICE_KEY`):
 # a copy taken now would take one commit's rows under another's head.
 MID_COMMIT = "it is mid-commit"
-# The first schema version whose builds refuse a read of a namespace being seeded
-# (`gates.refuse_unpublished`); tests/unit/test_code_seed_gate_migration.py ties it to
-# the file. The copy lands in the live tables, so it runs only while every live replica
-# is at or past it (rolling-upgrades rule 4).
-SEED_GATE_MIGRATION = 252
 
 
 def _value(state: Any, key: str) -> str:
@@ -242,8 +237,7 @@ async def _build_step(
         phase, detail = COPY, {"base": base}
     base_ns = str(detail.get("base") or "")
     # Before the copy and before every step a resume can start at, finish included: the
-    # readers may have changed since the choice or the copy, and a replica may have joined
-    # or rolled back that does not hold the rows back.
+    # base may have stopped qualifying to seed the branch since the choice or the copy.
     if why := await _barred(cfg, base_ns):
         await _give_up(repo, cfg, why)
         return None
@@ -278,14 +272,8 @@ async def _build_step(
 
 
 async def _barred(cfg: Any, base_ns: str) -> str:
-    """Why the build may not hold copied rows now; '' when it may. Either a live replica
-    is below `SEED_GATE_MIGRATION`: it would serve the copied rows before they are
-    reconciled; or the base no longer may seed the branch (`_access_refusal`)."""
-    from server.auth import machines
-    from server.core.ch import get_client
-
-    if not await machines.fleet_at(get_client(), SEED_GATE_MIGRATION):
-        return "a replica that does not gate unpublished namespaces is serving"
+    """Why the build may not hold copied rows now; '' when it may: the base no longer may
+    seed the branch (`_access_refusal`)."""
     return await _access_refusal(cfg, base_ns)
 
 

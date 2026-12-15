@@ -87,9 +87,8 @@ async def refresh(repo: Any) -> None:
     builds the branch in full under the namespace's own name and ends none — so its seed state
     goes here, where the read already is (`seed.clear`, one write): left armed over those rows
     it would send the next ingest of every file it touches into the base's namespace
-    (rolling-upgrades rule 4). The copy and its heal run only while every live replica gates
-    unpublished namespaces (`seed.SEED_GATE_MIGRATION`); a build below the gate gives up
-    rather than copy, and this refresh clears the seed state a non-seed build left.
+    (rolling-upgrades rule 4). The copy and its heal run only while the base may still seed
+    the branch (`seed._access_refusal`).
 
     A phase of `finish` is the seed's own build publishing only when the head was written
     by that build (`seed.publishing`): the document completes and its seed stays. An older
