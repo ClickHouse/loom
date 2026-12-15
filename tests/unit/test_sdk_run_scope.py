@@ -202,6 +202,8 @@ async def test_a_brief_save_names_the_scope_run_unless_it_names_one(agent: Agent
         assert t.payload("/v1/session.brief_save")["run_id"] == "run-1"
         await agent.briefs.save("b", run_id="run-9")
         assert t.payload("/v1/session.brief_save")["run_id"] == "run-9"
+        await agent.briefs.save("b", run_id="-")
+        assert t.payload("/v1/session.brief_save")["run_id"] == "-"
         await agent.client.session.brief_save({"brief_key": "b"})
         assert t.payload("/v1/session.brief_save")["run_id"] == "run-1"
     await agent.briefs.save("b")
