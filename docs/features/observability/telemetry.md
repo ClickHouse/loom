@@ -323,7 +323,10 @@ all see it there. A call that names no org and is refused before the gate is rec
 under the token's org (`-` for an org-wide token or with auth off), so `cost.summary`,
 the connected-agents view and `subject_last_seen` count it in that org too. A refused call
 in a deleting or deleted org names no org, so its deletion finds no row of it ([deleting an
-org](../../architecture/cells.md#deleting-an-org)).
+org](../../architecture/cells.md#deleting-an-org)). The row of a call that did not succeed
+takes an identity field or `memory_key` only as a string within the field's bound, and a row
+that does not take an identity field the call sent holds no `memory_key` and no argument of
+the call ([after the handler](../../architecture/system-overview.md#http)).
 
 What counts against the server:
 

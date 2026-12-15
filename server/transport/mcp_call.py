@@ -57,6 +57,7 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
     bind_request,
+    ledger_arguments,
     ledger_identity,
     sli_columns,
     validation_note,
@@ -516,7 +517,7 @@ async def _call_tool(
             # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
             identity=ledger_identity(arguments, failed=True),
             request_id=request_id,
-            run_id=run_id_of(arguments, op.input_model.model_fields),
+            run_id=run_id_of(ledger_arguments(arguments, failed=True), op.input_model.model_fields),
             **sli_columns(op.name, "mcp"),
         ):
             # Timed from the request's start, so the gates before the handler count.
@@ -1098,11 +1099,15 @@ def _validated_input(
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here. A call whose unread argument names cannot all be
-    listed ends here and names no key (`named_argument_error`)."""
+    listed ends here and names no key (`named_argument_error`); an op that retains no
+    payload files that refusal with no argument."""
     refused = named_argument_error(op, arguments)
     if refused is not None:
         _emit_refused(
-            op.name, arguments, error_code=refused.error_detail()["code"], request_id=request_id
+            op.name,
+            refused.ledger_body(arguments),
+            error_code=refused.error_detail()["code"],
+            request_id=request_id,
         )
         return _ok(req_id, refused_result(op, refused.error_detail()))
 

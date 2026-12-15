@@ -316,11 +316,11 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
-  the keys the op has no field for cannot all be listed: one is not valid UTF-8,
-  or together they pass 2,048 bytes, each counted as the longer of its JSON and
-  its header form plus two. The refusal names no key. So `ignored_args` and the
-  header always name every key the op did not read. About a hundred names of
-  16 characters fit.
+  the keys the op has no field for cannot all be listed: one is empty or not
+  valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
+  its JSON and its header form plus two. The refusal names no key. So
+  `ignored_args` and the header always name every key the op did not read. About
+  a hundred names of 16 characters fit.
 - The nested objects of `memory.apply` (`target`, `target.filter`,
   `target.search`, each entry of `target.rows` and the `expire`, `lock`, `label`
   and `demote` blocks) refuse

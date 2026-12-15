@@ -98,12 +98,14 @@ def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
     return sorted(_unknown(model, args))
 
 
-# The bytes of names an answer lists. A response head then fits one 4,096-byte page: at most
-# 2,046 of unread names, 1,202 of an op's own unapplied fields and about 300 of other headers.
+# The bytes of names an answer lists. A response head then fits one 4,096-byte page for an
+# answer that lists 2,046 bytes of unread names after 900 of the op's own unapplied fields:
+# measured with the headers the app and the ASGI server set on every answer and the
+# transport's own at their largest (`tests/unit/test_argument_names_listed.py`).
 _LISTED_NAME_BYTES = 2048
 UNLISTED_NAMES_ERROR = (
-    "The call holds argument names the operation does not read that are not valid UTF-8 "
-    "or too long to list; nothing ran"
+    "The call holds argument names the operation does not read that are empty, not valid "
+    "UTF-8 or too long to list; nothing ran"
 )
 
 
@@ -124,12 +126,13 @@ _NAME_SEPARATOR_BYTES = 2
 
 
 def names_fit(names: Iterable[str]) -> bool:
-    """Whether `names` can be listed: each encodes as UTF-8, and together they stay within
-    `_LISTED_NAME_BYTES`, a name counted as the longer of its escaped JSON form and its
-    percent-encoded header form. It reads no name after the first that does not fit."""
+    """Whether `names` can be listed: none is empty, each encodes as UTF-8, and together
+    they stay within `_LISTED_NAME_BYTES`, a name counted as the longer of its escaped JSON
+    form and its percent-encoded header form. An empty name has no header form: a header
+    of it alone is no header. It reads no name after the first that does not fit."""
     budget = _LISTED_NAME_BYTES
     for name in names:
-        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
+        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES) if name else None
         if size is None:
             return False
         size = max(size, len(quote(name, safe="")))
@@ -278,11 +281,18 @@ class ArgumentRefused:
     names that cannot all be listed, a time field the op cannot honour, a write's
     close-match unknown key), raised by the transports as a 422."""
 
-    def __init__(self, detail: dict[str, Any]) -> None:
+    def __init__(self, detail: dict[str, Any], *, bodiless: bool = False) -> None:
         self._detail = detail
+        self._bodiless = bodiless
 
     def error_detail(self) -> dict[str, Any]:
         return dict(self._detail)
+
+    def ledger_body(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The body the refusal's row is filed with: `body`, or none when an op that
+        retains no payload refuses names that cannot be listed. That row names the
+        token's org and nothing the body sent."""
+        return {} if self._bodiless else body
 
 
 # The fields that ask for an answer at another time. An op without one of them would
@@ -331,17 +341,16 @@ def nesting_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     return None
 
 
-def named_argument_error(op: Any, args: Any) -> Any:
+def named_argument_error(op: Any, args: Any) -> ArgumentRefused | None:
     """The 422 a call must answer before validation, or None: an argument nested too
     deep, unread argument names that cannot all be listed, a time field the op cannot
     honour, or a write's misspelled argument. Every builder after the second reads names
-    that can be listed."""
-    refused = (
-        nesting_refusal(op, args)
-        or unlisted_names_refusal(op, args)
-        or past_time_refusal(op, args)
-        or refusal(op, ignored_block(op, args))
-    )
+    that can be listed. The second is filed with no body by an op that retains no
+    payload (`ArgumentRefused.ledger_body`)."""
+    refused = nesting_refusal(op, args)
+    if refused is None and (refused := unlisted_names_refusal(op, args)) is not None:
+        return ArgumentRefused(refused, bodiless=op.retains_no_payload)
+    refused = refused or past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
     return ArgumentRefused(refused) if refused is not None else None
 
 

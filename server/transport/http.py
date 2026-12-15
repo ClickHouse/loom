@@ -81,11 +81,11 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     bind_request,
+    ledger_arguments,
     ledger_identity,
     op_audit_actor,
     request_id_from,
     request_identity,
-    row_takes,
     sli_columns,
     validation_errors,
     validation_note,
@@ -321,7 +321,8 @@ def _checked_body(
     validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
     ledgered with an empty body before any gate after the early charge reads the identity,
     and a field removed from the wire is a named 422. A call whose unread argument names
-    cannot all be listed is a 422 that names no key (`named_argument_error`)."""
+    cannot all be listed is a 422 that names no key (`named_argument_error`), ledgered
+    with an empty body by an op that retains no payload."""
     if not isinstance(parsed, dict):
         # Every op's input is an object, so the model refuses it; the ledger
         # and identity readers here and below read the body as a dict.
@@ -339,7 +340,7 @@ def _checked_body(
         _emit_event(
             op,
             request_id,
-            _refused_body(raw_body, auth),
+            refused.ledger_body(_refused_body(raw_body, auth)),
             0,
             success=False,
             error_code=refused.error_detail()["code"],
@@ -982,7 +983,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                 # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
                 identity=ledger_identity(raw_body, failed=True),
                 request_id=request_id,
-                run_id=run_id_of(raw_body, op.input_model.model_fields),
+                run_id=run_id_of(
+                    ledger_arguments(raw_body, failed=True), op.input_model.model_fields
+                ),
                 impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
                 **sli_columns(op.name, "http"),
             ):
@@ -1073,12 +1076,11 @@ def _emit_event(
     answered: BaseException | None = None,
 ) -> None:
     identity = ledger_identity(raw_body, failed=not success)
+    # What the row holds of the call beside its identity (`ledger_arguments`).
+    filed = ledger_arguments(raw_body, failed=not success)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty for ops
-    # without one, for a value that is not a string, and on the row of a call that did
-    # not succeed for a string past its bound.
-    memory_key = raw_body.get("memory_key")
-    if not isinstance(memory_key, str) or not (success or row_takes("memory_key", memory_key)):
-        memory_key = ""
+    # without one and for a key the row does not take.
+    memory_key = filed.get("memory_key", "")
     from server.auth.context import current_auth as _current_auth
 
     auth = _current_auth()
@@ -1092,7 +1094,7 @@ def _emit_event(
         error_code=error_code,
         memory_key=memory_key,
         impersonated_by=impersonated_by,
-        raw_args=raw_body,
+        raw_args=filed,
         result=result,
         error=error,
         answered=answered,

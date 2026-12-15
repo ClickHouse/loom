@@ -9,11 +9,12 @@ import dataclasses
 import json
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import pytest
 from pydantic import BaseModel
 
+from server.core import request_work
 from server.core.errors import ValidationError, register_exception_handler
 from server.operations import registry
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -23,15 +24,41 @@ from tests.unit.nesting_transports import IDENT, probe, wire
 _SERVER = Path(__file__).resolve().parents[2] / "server"
 _SEARCH = OPERATIONS_BY_NAME["memory.search"]
 
-# Arguments no probe op reads whose names cannot all be listed: a name UTF-8 cannot
-# encode, alone and as a close match of the field `text`, one name past the bound, and
-# many short names that pass it together.
+# Arguments no probe op reads whose names cannot all be listed: an empty name, a name
+# UTF-8 cannot encode, alone and as a close match of the field `text`, one name past the
+# bound, and many short names that pass it together.
 _UNLISTED: dict[str, dict[str, Any]] = {
+    "empty": {"": 1},
     "lone-surrogate": {"\ud800zzzz": 1},
     "lone-surrogate-near-a-field": {"text\ud800": 1},
     "long": {"n" * 200_000: 1},
     "many": {f"unread_argument_{i:04d}": 1 for i in range(300)},
 }
+# The bytes one name alone may take in its longer form: the bound less the two a name adds.
+_ONE_NAME = 2046
+# Characters a name may hold, by what each costs in the two forms.
+_CHARACTERS: dict[str, str] = {
+    "quote": '"',
+    "backslash": "\\",
+    "percent": "%",
+    "comma": ",",
+    "cr": "\r",
+    "lf": "\n",
+    "control": "\x01",
+    "two-byte": "é",
+    "four-byte": "😀",
+}
+
+
+def _most(character: str) -> int:
+    """How many of `character` the longest name that can be listed holds, by the rule:
+    the longer of its JSON form (each character escaped, inside two quotes) and its
+    percent-encoded form is at most `_ONE_NAME` bytes."""
+    as_json = len(json.dumps(character, ensure_ascii=True)) - 2
+    as_header = len(quote(character, safe=""))
+    return min((_ONE_NAME - 2) // as_json, _ONE_NAME // as_header)
+
+
 # The longest lists that fit, by what a name costs: an identifier its JSON form, a space
 # and non-ASCII text their percent-encoded form.
 _AT_THE_BOUND: dict[str, list[str]] = {
@@ -39,12 +66,14 @@ _AT_THE_BOUND: dict[str, list[str]] = {
     "names-of-16": [f"unread_name_{i:04d}" for i in range(102)],
     "spaces": [" " * 682],
     "non-ascii": ["東" * 227],
+    **{shape: [character * _most(character)] for shape, character in _CHARACTERS.items()},
 }
 _PAST_THE_BOUND: dict[str, list[str]] = {
     "identifier": ["a" * 2045],
     "names-of-16": [f"unread_name_{i:04d}" for i in range(103)],
     "spaces": [" " * 683],
     "non-ascii": ["東" * 228],
+    **{shape: [character * (_most(character) + 1)] for shape, character in _CHARACTERS.items()},
 }
 
 
@@ -71,11 +100,15 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     ran: list[str] = []
     rows: list[Any] = []
     searched = [name for name in _SEARCH.input_model.model_fields if name not in IDENT]
+    # What a test has each call's handler leave in the request's work bag.
+    work: dict[str, Any] = {}
 
-    def _handler(name: str, unapplied: tuple[str, ...] = ()) -> Any:
+    def _handler(name: str, unapplied: list[str] | None = None) -> Any:
         async def _run(_inp: Any) -> _Out:
             ran.append(name)
-            return _Out(ignored_args=list(unapplied))
+            for counter, value in work.items():
+                setattr(request_work.current(), counter, value)
+            return _Out(ignored_args=list(unapplied or ()))
 
         return _run
 
@@ -83,12 +116,12 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "read": probe("test.names_read", _In, _Out, _handler("read"), writes=False),
         "write": probe("test.names_write", _In, _Out, _handler("write")),
         "apply": probe("test.names_apply", MemoryApplyInput, _Out, _handler("apply")),
-        # `memory.search`'s input, answered with every field of it left unapplied.
+        # `memory.search`'s input, answered with the fields in `searched` left unapplied.
         "search": probe(
             "test.names_search",
             _SEARCH.input_model,
             _Out,
-            _handler("search", tuple(searched)),
+            _handler("search", searched),
             writes=False,
         ),
     }
@@ -97,7 +130,14 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     for op in ops.values():
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
     monkeypatch.setattr(arg_check, "_NOTED", set())
-    return {"ops": ops, "ran": ran, "rows": rows, "wired": wired, "searched": searched}
+    return {
+        "ops": ops,
+        "ran": ran,
+        "rows": rows,
+        "wired": wired,
+        "searched": searched,
+        "work": work,
+    }
 
 
 def _bytes(body: dict[str, Any]) -> bytes:
@@ -204,20 +244,120 @@ def test_names_at_the_bound_are_listed_whole_and_one_step_past_it_is_refused(
     assert env["ran"] == ["read", "read"]
 
 
-def test_the_response_head_of_a_call_at_the_bound_fits_one_page(env: dict[str, Any]) -> None:
-    """Fails when the bound, or the fields of `memory.search`, grow until an answer that
-    lists every field of the op as unapplied and unread names at the bound has a
-    response head of 4,096 bytes or more."""
-    op, wired = env["ops"]["search"], env["wired"]
-    (name,) = _AT_THE_BOUND["spaces"]
-    served = wired.post(op, {**IDENT, "query": "q", name: 1})
+def test_a_call_with_no_unread_name_is_served_with_no_list(env: dict[str, Any]) -> None:
+    """Fails when a call whose every argument the op reads is refused, or answered with
+    an unread name in its body or with the header, on either transport."""
+    op, wired = env["ops"]["write"], env["wired"]
+    served = wired.post(op, {**IDENT, "text": "t"})
     assert served.status_code == 200, served.text
-    header = served.headers["X-Loom-Ignored-Args"]
-    assert header == ",".join([*env["searched"], "%20" * 682])
-    head = b"HTTP/1.1 200 OK\r\n" + b"".join(
-        key + b": " + value + b"\r\n" for key, value in served.headers.raw
+    assert served.json() == {"ran": True, "ignored_args": []}
+    assert "X-Loom-Ignored-Args" not in served.headers
+    over_mcp = wired.call(op, {**IDENT, "text": "t"})
+    assert over_mcp["isError"] is False
+    assert not over_mcp["structuredContent"].get("ignored_args")
+    assert env["ran"] == ["write", "write"]
+
+
+def _deployed_head(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, unread: str
+) -> tuple[Any, bytes]:
+    """The answer of the `memory.search`-shaped probe to a call that sends the unread
+    name `unread`, and its response head as a client of the deployed app receives it:
+    the headers the app sets on every answer (`server.main._response_headers`, a
+    draining process's among them), the two lines the ASGI server adds, and the
+    transport's own headers at their largest: the caller's 64-character request id, a
+    trace id, the rate-limit headers of the widest shipped bucket, the longest hint and
+    hint code, and the five parts of `Server-Timing` for a call of 99,999 ms that ran
+    999 statements on each store."""
+    from email.utils import formatdate
+
+    import uvicorn
+
+    from server import main
+    from server.core import ratelimit
+    from server.insights.app import mentor, mentor_rules
+    from server.transport import gates, http
+
+    op, wired = env["ops"]["search"], env["wired"]
+    monkeypatch.setattr(main._readiness, "draining", lambda: True)
+    wired.app.middleware("http")(main._response_headers)
+    monkeypatch.setattr(http, "current_trace_id", lambda: "f" * 32)
+    shipped = [*ratelimit.DEFAULT_LIMITS.values(), *ratelimit.DEFAULT_ORG_LIMITS.values()]
+    widest = max(limit.capacity for limit in shipped)
+    # Half full, so the headers show this bucket and not the early charge's.
+    bucket = ratelimit.CheckResult(
+        allowed=True,
+        retry_after_s=0.0,
+        limit=widest,
+        remaining=widest / 2,
+        reset_s=max(limit.capacity / limit.rate for limit in shipped),
     )
-    assert len(head + b"\r\n") < 4096
+    monkeypatch.setattr(gates, "rate_limit", lambda *_a, **_k: bucket)
+    hint = (max(mentor_rules.CALL_HINT_OPS, key=len), "h" * mentor_rules.HINT_CHARS)
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: hint)
+    monkeypatch.setattr(request_work, "ms_since", lambda _began: 99_999)
+    env["work"].update(
+        provider_wait_ms=99_999.0,
+        ch_statements=999,
+        ch_read_bytes=999_900_000,
+        ch_elapsed_ms=99_999.0,
+        pg_statements=999,
+        pg_elapsed_ms=99_999.0,
+    )
+    served = wired.http.post(
+        f"/v1/{op.name}",
+        json={**IDENT, "query": "q", unread: 1},
+        headers={"Authorization": "Bearer alice", "X-Request-Id": "r" * 64},
+    )
+    assert served.status_code == 200, served.text
+    carried = {
+        "X-Request-Id": "r" * 64,
+        "X-Trace-Id": "f" * 32,
+        "X-RateLimit-Limit": str(int(widest)),
+        "X-Loom-Hint-Code": hint[0],
+        "X-Loom-Hint": hint[1],
+        "X-Content-Type-Options": "nosniff",
+        "Connection": "close",
+    }
+    assert {name: served.headers.get(name) for name in carried} == carried
+    assert "Strict-Transport-Security" in served.headers
+    timing = served.headers["Server-Timing"]
+    assert [
+        part for part in ("app", "handler", "provider", "ch", "pg") if part + ";dur=9" in timing
+    ]
+    assert timing.count(";dur=9") == 5
+    config = uvicorn.Config(wired.app, log_config=None, lifespan="off")
+    config.load()
+    lines = [
+        *served.headers.raw,
+        (b"date", formatdate(usegmt=True).encode()),
+        *config.encoded_headers,
+    ]
+    head = b"HTTP/1.1 200 OK\r\n" + b"".join(k + b": " + v + b"\r\n" for k, v in lines)
+    return served, head + b"\r\n"
+
+
+# The bytes of an op's own unapplied fields the head has room for beside unread names at
+# the bound.
+_OWN_FIELD_BYTES = 900
+
+
+def test_the_response_head_of_a_call_at_the_bound_fits_one_page(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the bound or the headers an answer carries grow until the response head
+    a client of the deployed app receives is 4,096 bytes or more, for an answer that
+    lists unread names at the bound after 900 bytes of fields the op itself did not
+    apply."""
+    own = env["searched"]
+    while len(",".join(own)) > _OWN_FIELD_BYTES:
+        own.pop()
+    (name,) = _AT_THE_BOUND["spaces"]
+    served, head = _deployed_head(env, monkeypatch, name)
+    header = served.headers["X-Loom-Ignored-Args"]
+    assert header == ",".join([*own, "%20" * 682])
+    # Counted as if the fields left unapplied took all 900 bytes.
+    assert len(head) + _OWN_FIELD_BYTES - len(",".join(own)) < 4096
 
 
 @pytest.mark.parametrize("kind", ["read", "write"])
@@ -238,20 +378,24 @@ def test_the_ledger_row_of_a_refused_call_holds_no_unread_name(
     for row in rows:
         assert (row.org, row.namespace, row.agent) == ("o", "n", "a")
         held = _strings(dataclasses.asdict(row))
-        assert not [text for text in held if any(name in text for name in unread)]
+        # An empty name has no text a row could hold.
+        assert not [text for text in held if any(name and name in text for name in unread)]
         for text in held:
             text.encode("utf-8")
 
 
-def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_only_its_identity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the row of `knowledge.source.live`'s refusal is filed outside the
-    call's org and namespace, or holds an argument's name or value: its `memory_key`
-    column is empty on both transports."""
+def _live_refusal_rows(
+    monkeypatch: pytest.MonkeyPatch, unread: dict[str, Any]
+) -> tuple[Any, Any, list[Any]]:
+    """`knowledge.source.live`, an op that retains no payload, refused before validation
+    on each transport for a body that names the token's org and holds `unread`: HTTP's
+    error, MCP's answer and the two rows."""
     from fastapi import HTTPException
 
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
     from server.observability import ledger
+    from server.operations.base import Role
     from server.transport import http, mcp_call
 
     rows: list[Any] = []
@@ -259,24 +403,77 @@ def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_only_its_identit
     op = OPERATIONS_BY_NAME["knowledge.source.live"]
     arguments = {
         "org": "test-org",
-        "namespace": "docs",
+        "namespace": "docs-canary",
+        "agent": "agent-canary",
+        "user_id": "user-canary",
+        "session_id": "session-canary",
         "name": "test",
         "resource_id": "mcp://example/test",
         "memory_key": "key-canary",
-        "\ud800name-canary": True,
+        **unread,
     }
-    with pytest.raises(HTTPException) as refused:
-        http._checked_body(op, "r", dict(arguments), None)
-    assert refused.value.status_code == 422
-    assert refused.value.detail == _refusal()
-    over_mcp = mcp_call._validated_input(1, op, dict(arguments), "r")
-    assert over_mcp["result"]["structuredContent"] == {**_refusal(), "op": op.name}  # type: ignore[index]
+    auth = AuthInfo(
+        subject="alice",
+        org="test-org",
+        namespaces=("docs-canary",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+    bound = current_auth_var.set(auth)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            http._checked_body(op, "r", dict(arguments), auth)
+        over_mcp = mcp_call._validated_input(1, op, dict(arguments), "r")
+    finally:
+        current_auth_var.reset(bound)
+    return refused.value, over_mcp, rows
+
+
+_ROW_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
+
+
+def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_nothing_of_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of `knowledge.source.live`'s refusal holds a name or a value
+    the body sent, an identity field among them: on both transports it is filed under
+    the token's org with no namespace, agent, user, session or `memory_key`."""
+    refused, over_mcp, rows = _live_refusal_rows(monkeypatch, {"\ud800name-canary": True})
+    assert refused.status_code == 422
+    assert refused.detail == _refusal()
+    live = "knowledge.source.live"
+    assert over_mcp["result"]["structuredContent"] == {**_refusal(), "op": live}
     assert len(rows) == 2
     for row in rows:
         assert (row.success, row.error_code) == (False, "VALIDATION_FAILED")
-        assert (row.org, row.namespace) == ("test-org", "docs")
+        filed = {column: getattr(row, column) for column in _ROW_IDENTITY}
+        assert filed == {"org": "test-org", **dict.fromkeys(_ROW_IDENTITY[1:], "-")}
         assert row.memory_key == ""
         assert not [text for text in _strings(dataclasses.asdict(row)) if "canary" in text]
+
+
+def test_another_refusal_of_an_op_that_retains_no_payload_is_filed_under_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a refusal of `knowledge.source.live` other than the one for names that
+    cannot be listed stops naming the call's identity: the refusal of a time field the
+    op cannot honour is filed under the body's namespace, agent, user and session, with
+    no argument."""
+    refused, over_mcp, rows = _live_refusal_rows(monkeypatch, {"as_of": "2026-01-01"})
+    assert refused.detail["code"] == "PAST_TIME_UNSUPPORTED"
+    assert over_mcp["result"]["structuredContent"]["code"] == "PAST_TIME_UNSUPPORTED"
+    assert len(rows) == 2
+    for row in rows:
+        assert (row.success, row.error_code) == (False, "PAST_TIME_UNSUPPORTED")
+        assert [getattr(row, column) for column in _ROW_IDENTITY] == [
+            "test-org",
+            "docs-canary",
+            "agent-canary",
+            "user-canary",
+            "session-canary",
+        ]
+        assert row.memory_key == ""
+        assert not [text for text in _strings(row.args) if "canary" in text]
 
 
 def test_no_close_match_is_looked_up_for_names_that_cannot_be_listed(
@@ -310,16 +507,40 @@ def test_no_close_match_is_looked_up_for_names_that_cannot_be_listed(
         (["a"] * 410, False),
         (["\ud800"], False),
         (["fits", "\ud800"], False),
+        ([""], False),
+        (["fits", ""], False),
+        *[([c * _most(c)], True) for c in _CHARACTERS.values()],
+        *[([c * (_most(c) + 1)], False) for c in _CHARACTERS.values()],
     ],
 )
 def test_names_fit_counts_the_longer_of_a_names_json_and_header_forms(
     names: list[str], fit: bool
 ) -> None:
     """Fails when a name is counted by one form only (an identifier is longest as JSON, a
-    space percent-encoded, a control character as a JSON escape), when the two bytes a
-    name adds are not counted, or when a name UTF-8 cannot encode is accepted."""
+    space, a quote, a backslash, a percent sign, a comma, a CR or an LF percent-encoded,
+    a control character and a 2-byte or 4-byte character as a JSON escape), when the two
+    bytes a name adds are not counted, or when an empty name or one UTF-8 cannot encode
+    is accepted."""
     assert arg_check.names_fit(names) is fit
     assert arg_check.names_fit(name for name in names) is fit
+
+
+def test_the_longest_name_of_each_character_is_counted_by_its_longer_form() -> None:
+    """Fails when the figures the cases above are built from stop following the rule: a
+    name of one character repeated holds 682 of a character that is three bytes
+    percent-encoded, 340 of one that is six bytes escaped in JSON, and 170 of one that
+    is twelve."""
+    assert {shape: _most(character) for shape, character in _CHARACTERS.items()} == {
+        "quote": 2046 // 3,
+        "backslash": 2046 // 3,
+        "percent": 2046 // 3,
+        "comma": 2046 // 3,
+        "cr": 2046 // 3,
+        "lf": 2046 // 3,
+        "control": 2044 // 6,
+        "two-byte": 2044 // 6,
+        "four-byte": 2044 // 12,
+    }
 
 
 def test_a_nested_objects_unknown_keys_are_listed_whole_or_left_out(
@@ -345,7 +566,7 @@ def test_a_nested_objects_unknown_keys_are_listed_whole_or_left_out(
     assert env["ran"] == []
 
 
-@pytest.mark.parametrize("names", ["lone-surrogate", "long", "many"])
+@pytest.mark.parametrize("names", ["empty", "lone-surrogate", "long", "many"])
 def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
     """Fails, naming the op, when an op's input keeps or forbids extra keys, so its
     unread names are not the ones this bound reads: decide then how that op's names are
