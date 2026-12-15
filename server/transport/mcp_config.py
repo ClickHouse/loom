@@ -1,6 +1,6 @@
 """MCP transport — constants and JSON-RPC envelope helpers.
 
-Leaf module: pure constants + tiny envelope helpers, no imports back into
+Pure constants + tiny envelope helpers, no imports back into
 ``server.transport.mcp``. The dispatch loop and helper modules import from
 here.
 """
@@ -132,7 +132,9 @@ MAX_BATCH_ENTRIES = 64  # not a setting: a protocol bound, not a deployment's ca
 
 # Id of a transport-level error frame when the request carried none, or one no answer
 # can return (`mcp_op.invalid_request_id`). MCP narrows `JSONRPCError.id` to
-# string | number, so `null` is never an option.
+# string | number, so `null` is never an option. The id is the transport's own: the id
+# rule refuses a request that uses it, so an answer under it is paired with its request
+# by position (a batch's answers keep request order), never with another request's id.
 _TRANSPORT_ERROR_ID = "loom-transport"
 
 

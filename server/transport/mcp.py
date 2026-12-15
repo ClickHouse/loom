@@ -210,8 +210,8 @@ async def _gate_and_observe(
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
 ) -> dict[str, Any] | None:
-    """Refuse an unsupported protocol version first, then dispatch; a
-    `tools/call` runs in its own call span."""
+    """Refuse an id no answer can return first, then an unsupported protocol
+    version, then dispatch; a `tools/call` runs in its own call span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A notification gets no answer, and a read nobody receives is not run.

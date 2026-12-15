@@ -382,17 +382,15 @@ def _echo_request_id(payload: Any) -> str | int:
     MCP narrows `JSONRPCError.id` to string | number, so the reference
     TypeScript SDK's `JSONRPCMessageSchema.parse` rejects an `id: null` frame
     with a zod union error and the client never shows our message. Echo the
-    first id the payload carried; fall back to a fixed string when it had none
-    (a notification, or a body that isn't JSON-RPC at all) or one no answer can
-    return (`invalid_request_id`).
+    first id of the payload an answer can return (`invalid_request_id`); fall
+    back to the transport's own when it holds none (a notification, a body that
+    isn't JSON-RPC at all, or ids the rule refuses).
     """
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        if not isinstance(req, dict):
-            continue
-        rid = req.get("id")
-        if isinstance(rid, (str, int)) and not isinstance(rid, bool):
-            return _TRANSPORT_ERROR_ID if invalid_request_id(req) else rid
+        if isinstance(req, dict) and "id" in req and not invalid_request_id(req):
+            rid: str | int = req["id"]
+            return rid
     return _TRANSPORT_ERROR_ID
 
 

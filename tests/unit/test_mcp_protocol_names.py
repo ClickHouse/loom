@@ -2,12 +2,14 @@
 repeats a method, tool, op, prompt, resource or version name whole, only when the name can
 be listed.
 
-An id is a string of at most 4,096 bytes as JSON that is valid UTF-8, or an integer of at
-most 128 bits; a request with any other id answers invalid request under the transport's
-own id and runs nothing. A name that is empty, no string, not valid UTF-8 or past the
-bound of a listed name reads `(name not shown)` or leaves its field out. The early refusal
-of a call to a tool no op answers to is ledgered under the call's label, and a validation
-refusal carries its retry example only when the example is valid UTF-8."""
+An id is a string of valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII
+character escaped, or an integer of at most 128 bits; a request with any other id, the
+transport's own among them, answers invalid request under the transport's own id and runs
+nothing, and a batch's answers keep request order. A name that is empty, no string, not
+valid UTF-8 or past the bound of a listed name reads `(name not shown)` or leaves its field
+out, and a `loom_op` help query past that bound is refused and matched against nothing. The
+early refusal of a call to a tool no op answers to is ledgered under the call's label, and a
+validation refusal carries its retry example only when the example is valid UTF-8."""
 
 from __future__ import annotations
 
@@ -54,16 +56,22 @@ _UNRETURNED_IDS: dict[str, Any] = {
     "fraction": 1.5,
     "whole-fraction": 1.0,
     "long-integer": 2**128,
+    "long-negative-integer": -(2**128),
+    # 683 three-byte characters are 2,049 bytes of UTF-8 and 4,100 bytes escaped.
+    "past-three-byte": "文" * 683,
+    "the-transports-own": _TRANSPORT_ERROR_ID,
 }
 _RETURNED_IDS: dict[str, Any] = {
     "integer": 7,
     "negative": -5,
     "widest-integer": 2**128 - 1,
+    "widest-negative-integer": -(2**128 - 1),
     "string": "abc",
     "uuid": str(uuid.UUID(int=7)),
     "non-ascii": "文書📄",
     "empty": "",
     "longest-string": "x" * 4094,
+    "longest-three-byte": "文" * 682,
 }
 # What a request can hold as a name that no answer repeats.
 _UNSHOWN: dict[str, Any] = {"lone-surrogate": _LONE, "long": _LONG, "object": {"canary": _LONG}}
@@ -194,12 +202,67 @@ def test_a_call_whose_id_cannot_be_returned_is_refused_and_runs_nothing(
     assert [(row.operation, row.success) for row in env["rows"]] == [(env["write"].name, True)]
 
 
-def test_a_whole_number_written_with_a_fraction_or_an_exponent_is_no_id(
+@pytest.mark.parametrize(
+    "written",
+    [b"1.0", b"1e2", b"NaN", b"Infinity", b"-Infinity", b"1e400"],
+    ids=["fraction", "exponent", "nan", "infinity", "negative-infinity", "past-a-float"],
+)
+def test_a_number_the_body_parser_reads_as_no_integer_is_no_id(
+    env: dict[str, Any], written: bytes
+) -> None:
+    body = b'{"jsonrpc": "2.0", "id": ' + written + b', "method": "ping"}'
+    answer = _post(env["client"], body)
+    assert answer.status_code == 200
+    _refused_id(answer.json())
+
+
+def test_of_an_id_given_twice_the_last_one_decides(env: dict[str, Any]) -> None:
+    served = b'{"jsonrpc": "2.0", "id": null, "method": "ping", "id": 7}'
+    assert _post(env["client"], served).json() == {"jsonrpc": "2.0", "id": 7, "result": {}}
+    refused = b'{"jsonrpc": "2.0", "id": 7, "method": "ping", "id": null}'
+    _refused_id(_post(env["client"], refused).json())
+
+
+def test_the_refusals_sentence_states_the_rule_it_applies() -> None:
+    assert mcp_op.REQUEST_ID_ERROR == (
+        "The request id must be a string of valid UTF-8 and at most 4,096 bytes of escaped "
+        "JSON, other than 'loom-transport', or an integer of at most 128 bits written without "
+        "a fraction or an exponent"
+    )
+
+
+def test_a_request_under_the_transports_own_id_shares_no_answer_with_a_refusal(
     env: dict[str, Any],
 ) -> None:
-    for written in (b"1.0", b"1e2"):
-        body = b'{"jsonrpc": "2.0", "id": ' + written + b', "method": "ping"}'
-        _refused_id(_post(env["client"], body).json())
+    reserved = _write(env, "reserved", _TRANSPORT_ERROR_ID)
+    answers = _post(env["client"], [reserved, _write(env, "outside", None)]).json()
+    assert len(answers) == 2
+    for frame in answers:
+        _refused_id(frame)
+    # An entry that is no object is answered under the same id, in its place.
+    refused, no_object = _post(env["client"], [reserved, 3]).json()
+    _refused_id(refused)
+    assert (no_object["id"], no_object["error"]["code"]) == (_TRANSPORT_ERROR_ID, INVALID_REQUEST)
+    assert no_object["error"]["message"] == "Request must be a JSON object"
+    assert (env["ran"], env["charged"], env["rows"]) == ([], [], [])
+
+
+def test_a_batchs_refusals_sit_where_their_requests_sat(env: dict[str, Any]) -> None:
+    batch = [
+        _write(env, "first", None),
+        _write(env, "second", 5),
+        _write(env, "third", 1.5),
+        _PING,
+        _write(env, "fifth", _TRANSPORT_ERROR_ID),
+        _write(env, "sixth", 6),
+    ]
+    answer = _post(env["client"], batch)
+    assert answer.status_code == 200
+    first, second, third, pong, fifth, sixth = answer.json()
+    for refused in (first, third, fifth):
+        _refused_id(refused)
+    assert [(a["id"], a["result"]["isError"]) for a in (second, sixth)] == [(5, False), (6, False)]
+    assert pong == _PONG and env["ran"] == ["second", "sixth"]
 
 
 @pytest.mark.parametrize("req_id", _UNRETURNED_IDS.values(), ids=list(_UNRETURNED_IDS))
@@ -220,34 +283,22 @@ def test_an_answer_made_before_dispatch_carries_the_transports_id(
     assert mcp_auth._echo_request_id(ping) == _TRANSPORT_ERROR_ID
 
 
-@pytest.mark.parametrize(
-    "first, echoed",
-    [
-        (_LONE, _TRANSPORT_ERROR_ID),
-        (_LONG, _TRANSPORT_ERROR_ID),
-        (2**128, _TRANSPORT_ERROR_ID),
-        (None, 7),
-        (True, 7),
-        (1.5, 7),
-        (["canary"], 7),
-        ({"canary": 1}, 7),
-    ],
-    ids=[
-        "lone-surrogate",
-        "long-string",
-        "long-integer",
-        "null",
-        "boolean",
-        "fraction",
-        "array",
-        "object",
-    ],
-)
-def test_a_batchs_first_string_or_integer_id_decides_the_id_before_dispatch(
-    first: Any, echoed: Any
+@pytest.mark.parametrize("first", _UNRETURNED_IDS.values(), ids=list(_UNRETURNED_IDS))
+def test_a_batchs_first_id_an_answer_can_return_decides_the_id_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, first: Any
 ) -> None:
-    batch = [_rpc("ping", req_id=first), _rpc("ping", req_id=7)]
-    assert mcp_auth._echo_request_id(batch) == echoed
+    refused = _rpc("ping", req_id=first)
+    no_id = {"jsonrpc": "2.0", "method": "ping"}
+    assert mcp_auth._echo_request_id([refused, 3, no_id, _rpc("ping", req_id=7), _PING]) == 7
+    assert mcp_auth._echo_request_id([refused, 3, no_id, refused]) == _TRANSPORT_ERROR_ID
+
+    client = _client(monkeypatch, auth=True)
+    returned = _post(client, [refused, _rpc("ping", req_id=7)])
+    every_id_refused = _post(client, [refused, _rpc("ping", req_id=None)])
+    for answer, echoed in ((returned, 7), (every_id_refused, _TRANSPORT_ERROR_ID)):
+        assert answer.status_code == 401
+        assert answer.json()["id"] == echoed
+        _no_caller_text(answer)
 
 
 @pytest.mark.parametrize("req_id", _RETURNED_IDS.values(), ids=list(_RETURNED_IDS))
@@ -316,9 +367,8 @@ def test_an_empty_or_missing_method_is_not_shown_and_a_short_one_is_named(
     assert listed == "tools/cal 'params' must be an object"
 
 
-def test_a_batch_entrys_span_holds_a_method_only_when_it_can_be_listed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _batch_spans(monkeypatch: pytest.MonkeyPatch, batch: list[Any]) -> Any:
+    """The spans a batch records when each entry it dispatches is answered at once."""
     from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -332,16 +382,31 @@ def test_a_batch_entrys_span_holds_a_method_only_when_it_can_be_listed(
     async def _dispatch(req: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
 
-    methods = ["x" * 50_000, _LONE, {"canary": "x" * 9_000}, "tools/call"]
-    batch = [_rpc(method, {}, i) for i, method in enumerate(methods)]
     observed = partial(mcp._gate_and_observe, headers={}, dispatch=_dispatch, auth=None)
     asyncio.run(mcp._dispatch_batch(batch, observed))
+    return exporter.get_finished_spans()
+
+
+def test_a_batch_entrys_span_holds_a_method_only_when_it_can_be_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    methods = ["x" * 50_000, _LONE, {"canary": "x" * 9_000}, "tools/call"]
+    batch = [_rpc(method, {}, i) for i, method in enumerate(methods)]
     held = {
         span.attributes["batch_index"]: span.attributes["rpc_method"]
-        for span in exporter.get_finished_spans()
+        for span in _batch_spans(monkeypatch, batch)
         if span.name == "mcp.batch.entry"
     }
     assert held == {0: "", 1: "", 2: "", 3: "tools/call"}
+
+
+def test_a_tools_call_whose_id_is_refused_records_its_entry_span_and_no_call_span(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spans = _batch_spans(monkeypatch, [_call("loom_search", req_id=None), _call("loom_search")])
+    entries = sorted(s.attributes["batch_index"] for s in spans if s.name == "mcp.batch.entry")
+    assert entries == [0, 1]
+    assert len([s for s in spans if s.attributes.get("loom.call.root")]) == 1
 
 
 # ---------------------------------------------------------------- the tool name
@@ -470,6 +535,66 @@ def test_loom_op_names_and_searches_a_name_that_can_be_listed(
     assert near["structuredContent"]["did_you_mean"] and near["structuredContent"]["ops"]
     number = _post(client, _call("loom_op", {"op": 5})).json()["result"]
     assert number["structuredContent"]["error"] == "no op '5' reachable here"
+
+
+# ---------------------------------------------------------------- loom_op help's query
+
+_UNMATCHED: dict[str, Any] = {
+    "many-words": "canary " * 300,
+    "one-letter-words": "a " * 100_000,
+    "past": "x" * 2045,
+    "lone-surrogate": _LONE,
+    "list": ["canary"] * 400,
+}
+
+
+@pytest.mark.parametrize("query", _UNMATCHED.values(), ids=list(_UNMATCHED))
+def test_loom_op_help_neither_matches_nor_repeats_a_query_that_cannot_be_listed(
+    monkeypatch: pytest.MonkeyPatch, query: Any
+) -> None:
+    def _matched(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AssertionError("the word match ran on a query that cannot be listed")
+
+    monkeypatch.setattr(mcp_op, "catalog", _matched)
+    request = _call("loom_op", {"op": "help", "query": query})
+    for body in (request, [request, _PING]):
+        answer = _post(_client(monkeypatch, auth=False), body)
+        assert answer.status_code == 200
+        frames = answer.json() if isinstance(body, list) else [answer.json()]
+        result = frames[0]["result"]
+        refusal = result["structuredContent"]
+        assert result["isError"] is True and refusal["code"] == "VALIDATION_FAILED"
+        assert refusal["error"] == mcp_op.HELP_QUERY_ERROR
+        assert "'query'" in refusal["error"] and "2,046 bytes" in refusal["error"]
+        assert refusal["hint"] == 'call {"op": "help", "query": "<words>"}'
+        assert "ops" not in refusal and "matched" not in refusal
+        assert frames[1:] == [_PONG][: len(frames) - 1]
+        _no_caller_text(answer, 1024)
+        assert "a a" not in answer.text
+
+
+@pytest.mark.parametrize(
+    "arguments, matches",
+    [
+        ({"op": "help", "query": "memory set"}, True),
+        ({"op": "help", "query": "x" * 2044}, False),
+        ({"op": "help", "query": ""}, True),
+        ({"op": "help", "query": None}, True),
+        ({"op": "help"}, True),
+        ({"op": "help", "query": ["memory", "set"]}, True),
+    ],
+    ids=["words", "longest", "empty", "null", "missing", "list"],
+)
+def test_loom_op_help_matches_a_query_that_can_be_listed(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any], matches: bool
+) -> None:
+    answer = _post(_client(monkeypatch, auth=False), _call("loom_op", arguments)).json()
+    result = answer["result"]
+    listed = result["structuredContent"]
+    assert result["isError"] is False
+    assert listed == mcp_op.catalog(str(arguments.get("query") or ""), toolset=None)
+    assert result["content"] == [{"type": "text", "text": json.dumps(listed)}]
+    assert (listed["matched"] > 0, bool(listed["ops"])) == (matches, matches)
 
 
 # ---------------------------------------------------------------- prompt, resource, skill
