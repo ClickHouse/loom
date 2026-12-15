@@ -537,7 +537,11 @@ table. Requirements, as the module meets them:
   batch whose runs stopped three times before they ended fails too. The batch's bytes are
   capped by `code_scip_max_batch_bytes`. `code_pg_retention_sweep` deletes the jobs 30 days
   after their enqueue, as the batches' TTL does under the ClickHouse authority, which keeps
-  its tables.
+  its tables. The first boot under the Postgres authority carries the batches a ClickHouse-only
+  build left pending, and those that failed in the last 7 days, into jobs with their
+  creation time (`scip_boot.py`, a one-time step). The carry reads no payload, so their hash
+  rows have no size, and their apply sums those parts' bytes in ClickHouse before reading
+  any and fails a batch past the cap.
 
 `memory_code_link_queue` is not merged: in Postgres mode the journal already orders
 every write, so from wave 2 the code-link worker reads the journal from its
@@ -2106,6 +2110,10 @@ reaches a signing key, which holds no tenant data, and `loom signing-key` and
 rows already deleted, so the keyring cannot be copied again from them: it is what the
 restored Postgres holds. From then on the table is read and written in Postgres alone;
 ClickHouse-only keeps its table and paths.
+
+The step that carries the compiler-tier batches (`server/code/app/scip_boot.py`) empties
+neither of its tables: its jobs read their parts from `code_scip_parts`, and
+`code_scip_batches` is not read again and expires by its TTL.
 
 ### Restores
 
