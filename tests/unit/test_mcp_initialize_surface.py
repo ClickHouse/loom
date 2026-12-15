@@ -152,7 +152,7 @@ def test_initialize_instructions_gate_profile_on_auth(monkeypatch: pytest.Monkey
     def _rules(toolset: Any, defaults: Any) -> str:
         return "PRIMER"
 
-    async def _profile(auth: Any, defaults: Any) -> str:
+    async def _profile(auth: Any, defaults: Any, **_k: Any) -> str:
         seen.append(auth)
         return "\n\nPROFILE"
 

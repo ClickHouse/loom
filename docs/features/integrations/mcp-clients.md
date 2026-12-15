@@ -31,7 +31,10 @@ rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in th
 
 A plain MCP entry does not install session hooks or the code shunt. The session primer
 arrives in the `initialize` instructions where the client reads them, and `loom_activate`
-returns it on demand. The primer is the Loom rules and the caller's profile; it holds no
+returns it on demand. The primer is the Loom rules and the caller's profile. On a toolset
+with no `coding` part, the `initialize` instructions then list up to five of the default
+namespace's pinned and newest memories, so the first turn can start from them;
+`loom_activate` does not repeat them. It holds no
 [namespace guide](../namespaces-and-sharing.md#a-namespaces-guide), which a session reads
 in a pack (`loom_context_pack`, its `namespace_guide` section) or with
 `namespace.guide_get`. Loom still records an implicit run per MCP session and names the
