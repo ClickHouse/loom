@@ -11219,6 +11219,16 @@ export interface UserCorrectionWeek {
   per_session?: number | null;
 }
 
+export interface MemoryHealthIdentity {
+  pass_state: "pending" | "swept" | "not_needed";
+  healed?: number | null;
+  variant_groups?: number | null;
+  repaired_rows?: number | null;
+  not_rederived?: number | null;
+  residue_rows?: number | null;
+  swept_at?: string | null;
+}
+
 export interface MemoryHealthOutput {
   live: number;
   recalled_ever: number;
@@ -11235,6 +11245,7 @@ export interface MemoryHealthOutput {
   conflicted?: number | null;
   store_writes?: MemoryHealthStoreWrites | null;
   user_corrections?: UserCorrectionRate | null;
+  identity?: MemoryHealthIdentity | null;
 }
 
 export interface MemoryHistoryInput {

@@ -22538,6 +22538,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     conflicted: NotRequired[Optional[int]]
     store_writes: NotRequired[Optional["MemoryHealthStoreWrites"]]
     user_corrections: NotRequired[Optional["UserCorrectionRate"]]
+    identity: NotRequired[Optional["MemoryHealthIdentity"]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -22625,6 +22626,18 @@ class UserCorrectionWeek(TypedDict, total=False):
     corrections: Required[int]
     per_100_turns: NotRequired[Optional[float]]
     per_session: NotRequired[Optional[float]]
+
+
+class MemoryHealthIdentity(TypedDict, total=False):
+    "Where the one-time identity pass stands in the namespace, and what it changed."
+
+    pass_state: Required[Literal["pending", "swept", "not_needed"]]
+    healed: NotRequired[Optional[int]]
+    variant_groups: NotRequired[Optional[int]]
+    repaired_rows: NotRequired[Optional[int]]
+    not_rederived: NotRequired[Optional[int]]
+    residue_rows: NotRequired[Optional[int]]
+    swept_at: NotRequired[Optional[str]]
 
 
 class MemoryHistoryInput(TypedDict, total=False):

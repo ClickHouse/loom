@@ -14,9 +14,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Final
+from typing import Final, Literal
 
-from server.memory.domain.graph_quality import identifier_mismatch
+from server.memory.domain.graph_quality import identifier_kind, identifier_mismatch
 
 # The decisions a person makes; `upgrade_separated` and `pass_summary` rows are the
 # one-time pass's and change no read.
@@ -25,6 +25,25 @@ PERSON_KINDS: Final = ("same", "different", "not_entity")
 HOPS: Final = 3
 # not a setting: the names one read binds for a name's cluster (the entity_filter contract)
 READABLE_CAP: Final = 256
+
+# Why the identifier gate keeps two names apart.
+GateReason = Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]
+_GATE_REASONS: Final[dict[str, GateReason]] = {
+    "file": "file_paths",
+    "url": "urls",
+    "error": "error_names",
+    "commit": "identifiers",
+    "version": "identifiers",
+}
+
+
+def gate_reason(mention: str, canonical: str) -> GateReason | None:
+    """Why `identifier_mismatch` refuses the pair: the kind of identifier they name two of,
+    or `digit_runs` for two plain names whose digit runs differ; None when it allows it."""
+    if not identifier_mismatch(mention, canonical):
+        return None
+    kind = identifier_kind(mention) or identifier_kind(canonical)
+    return _GATE_REASONS[kind] if kind else "digit_runs"
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,11 +123,12 @@ class Cluster:
         return tuple(n for n in self.names if n not in self.hidden)[:cap]
 
 
-def _walk(facts: Facts, name: str, hops: int) -> list[str]:
-    """The names a walk from `name` passes: it follows forward rows, at most `hops` of
-    them, and stops before a row the identifier gate refuses. A walk that meets a name
-    already on it ends at the smallest name of that cycle, cut back to that name's place,
-    so every name of a cycle a race left reads one head."""
+def _walk(facts: Facts, name: str, hops: int) -> tuple[list[str], bool]:
+    """The names a walk from `name` passes, and whether a cycle ended it: it follows
+    forward rows, at most `hops` of them, and stops before a row the identifier gate
+    refuses. A walk that meets a name already on it ends at the smallest name of that
+    cycle, cut back to that name's place, so every name of a cycle a race left reads one
+    head."""
     path = [name]
     for _ in range(hops):
         here = path[-1]
@@ -117,9 +137,16 @@ def _walk(facts: Facts, name: str, hops: int) -> list[str]:
             break
         if row.canonical in path:
             smallest = min(path[path.index(row.canonical) :])
-            return path[: path.index(smallest) + 1]
+            return path[: path.index(smallest) + 1], True
         path.append(row.canonical)
-    return path
+    return path, False
+
+
+def walk_end(facts: Facts, name: str, hops: int = HOPS) -> tuple[str, bool]:
+    """The last name of the walk `star` folds back, and whether a cycle ended it (the
+    last name is then the cycle's smallest)."""
+    path, cycle = _walk(facts, name, hops)
+    return path[-1], cycle
 
 
 def star(facts: Facts, name: str, hops: int = HOPS) -> str:
@@ -127,7 +154,7 @@ def star(facts: Facts, name: str, hops: int = HOPS) -> str:
     keeps the head of the name it points at unless the identifier gate refuses that pair,
     and is then its own head. For a walk that ends within `hops`, `star(x)` is `x` or
     `star(next(x))`, so `star(star(x)) == star(x)`."""
-    path = _walk(facts, name, hops)
+    path, _cycle = _walk(facts, name, hops)
     head = path[-1]
     for earlier in reversed(path[:-1]):
         if identifier_mismatch(earlier, head):

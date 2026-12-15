@@ -3677,6 +3677,11 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.health:user_corrections"
     );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:identity"
+    );
 }
 #[test]
 fn memory_reindex() {

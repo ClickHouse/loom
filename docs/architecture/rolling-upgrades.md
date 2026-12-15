@@ -5664,6 +5664,19 @@ full stop covers it.
      runs N: that reaches a namespace's keys, not the keys of the names whose rows N-1
      already removed. A rollback leaves the table, which N-1 ignores, and the names N
      stored as written, which N-1 reads through the identity as N does.
+291. **The one-time identity pass** (the `entity_redecide` worker; no migration): gated
+     on rule 290's migration. Its walk starts only once every live replica, in every
+     deployment, runs migration 240 or later (`fleet_at`), so no process that maps a name
+     without keys or stores a canonical name writes beside it, and the walk sees every row
+     N-1 wrote. Two N processes may both run it during a lease handover: every row it
+     writes is keyed by its content or a fixed id, a resumed pass starts from the
+     furthest cursor either left, and a second runner's delete waits behind the first's
+     unfinished mutation. `memory.health` answers `identity` on N; N-1 does not send the
+     field, which a client reads as null. A rollback leaves what the pass wrote. A build of
+     rule 290 or later reads the flattened and variant map rows and the re-derived links
+     as N does, and every build reads past the `upgrade_separated` entries; an older build
+     can re-point a map row the pass healed, and the pass, which runs once, does not heal
+     it again.
 
 ## What checks them
 

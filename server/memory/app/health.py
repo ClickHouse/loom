@@ -28,13 +28,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Final
 
-from server.core.ch import get_client
+from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_admin import (
+    MemoryHealthIdentity,
     MemoryHealthInput,
     MemoryHealthOutput,
     MemoryHealthStoreWrites,
@@ -45,10 +47,20 @@ from server.memory.app.event_ref_reads import event_staleness
 from server.memory.app.health_store_writes import store_write_health
 from server.memory.app.upstream_worklist import count_upstream_flagged
 from server.memory.app.user_corrections_ops import user_corrections_rate
+from server.memory.domain.entity_redecide import WORKER as IDENTITY_PASS
+from server.memory.domain.entity_redecide import Cursor, Summary, furthest
 from server.memory.domain.request_repo import current_request_repo
+from server.memory.store import entity_identity
 from server.observability import degradations
+from server.settings import settings
+from server.workers import status_store
 
 log = logging.getLogger(__name__)
+
+# The share of the op's budget the identity pass's state may take, scaled as op budgets
+# are.
+# not a setting: a slice of the op's own budget
+HEALTH_IDENTITY_S: Final = 0.05
 
 _LIVE = """
     SELECT m.memory_id AS memory_id, m.memory_key AS memory_key,
@@ -276,10 +288,37 @@ async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
     return found._asdict()
 
 
+async def _identity(org: str, namespace: str) -> MemoryHealthIdentity | None:
+    """The one-time identity pass in the namespace: its summary row when it wrote one,
+    else whether its cursor may still reach the namespace. None, noted as
+    `identity_unread`, when either read fails or runs past `HEALTH_IDENTITY_S`."""
+    loop = asyncio.get_running_loop()
+    try:
+        async with asyncio.timeout(HEALTH_IDENTITY_S * settings.latency_budget_multiplier) as cut:
+            left = (cut.when() or 0.0) - loop.time()
+            with statement_timeout(left):
+                row = await entity_identity.pass_summary(get_client(), org=org, namespace=namespace)
+            if row is not None:
+                counts = Summary.parse(row.reason)
+                return MemoryHealthIdentity(
+                    pass_state="swept" if counts.swept_at else "pending", **asdict(counts)
+                )
+            left = max((cut.when() or 0.0) - loop.time(), 0.001)
+            texts = await status_store.read_resume_cursors(IDENTITY_PASS, timeout_s=left)
+    except Exception as e:  # noqa: BLE001 — the pass state is one part of the report
+        degradations.partial("memory.health", "identity_unread", e)
+        log.debug("identity pass state unread: %s", e)
+        return None
+    visits = Cursor.parse(furthest(texts)).may_visit(org)
+    return MemoryHealthIdentity(pass_state="pending" if visits else "not_needed")
+
+
 async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
+    # Never raises, and is cut at its slice.
+    identity = asyncio.ensure_future(_identity(input.org, input.namespace))
     rows, events, conflicted, store_writes, corrections, upstream = await asyncio.gather(
         _live_rows(input, since),
         _event_fields(input.org, input.namespace),
@@ -296,5 +335,9 @@ async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
         upstream_edges=upstream.edges,
     )
     return MemoryHealthOutput(
-        **report, conflicted=conflicted, store_writes=store_writes, user_corrections=corrections
+        **report,
+        conflicted=conflicted,
+        store_writes=store_writes,
+        user_corrections=corrections,
+        identity=await identity,
     )

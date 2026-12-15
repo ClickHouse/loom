@@ -484,6 +484,16 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         first_pass_due="first_pass_due",
     ),
+    # Always on: the one-time identity pass keys every stored name, repairs the graph
+    # rows of reversed joins and sweeps the alias map, a namespace at a time; after its
+    # walk, a pass a minute catches up the orgs it stepped past.
+    _Worker(
+        "entity_redecide",
+        "server.memory.workers.entity_redecide",
+        None,
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -1153,6 +1163,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.conflict_resolver._resolve_one",
     ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
+    "entity_redecide": _picks(
+        "server.memory.store.entity_identity.next_namespace",
+        "server.memory.app.entity_redecide._Pass",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",

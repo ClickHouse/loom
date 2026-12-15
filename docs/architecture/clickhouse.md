@@ -2298,6 +2298,18 @@ bundle and older versions.
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
 
+- **The one-time identity pass** (`entity_redecide`) deletes the link rows of
+  `loom.entity_edge_rows` and `loom.entity_triple_rows` whose endpoint it re-derived
+  under another name, after it inserted their replacements
+  (`server/memory/store/entity_repair.py`). The same full mutation as a pair-link drop,
+  for the same projection, waited for on every replica: the pass saves its cursor only
+  once every statement returns. Each names its rows by `cityHash64` of (org, namespace,
+  memory id, content hash, endpoint), batched across namespaces up to one bound
+  parameter, at most one batch per table per pass, each statement bounded by the
+  smaller of `LOOM_CH_TIMEOUT_DDL_S` and half the pass. A pass that finds an unfinished
+  mutation on either table waits and names a failing one's reason in its outcome; it
+  never kills one.
+
 - **The `entity_communities` pass** removes a namespace's rows of
   `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds
   no pair a live row names (`server/memory/app/entity_communities.py`): a pass with no

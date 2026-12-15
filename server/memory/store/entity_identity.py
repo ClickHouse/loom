@@ -17,12 +17,13 @@ inserted asynchronously and waited for: the table is not partitioned by org."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
+from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient
 from server.memory.domain.entity_blocking import WINDOW_KINDS, name_keys
 from server.memory.domain.entity_identity import PERSON_KINDS, Decision, MapRow
@@ -253,6 +254,86 @@ async def map_rows(
         params={"org": org, "ns": namespace, "names": list(names)},
     )
     return _map_rows(rows)
+
+
+async def map_page(
+    ch: _CHClient, *, org: str, namespace: str, after: str, limit: int
+) -> list[MapRow]:
+    """The namespace's next `limit` newest map rows past the mention `after`, in mention
+    order: the one-time pass's page."""
+    rows = await ch.query_all(
+        f"""
+        SELECT {_MAP_COLUMNS}
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text > {{after:String}} AND tombstoned_at IS NULL
+        ORDER BY mention_text
+        LIMIT {{limit:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "after": after, "limit": limit},
+    )
+    return list(_map_rows(rows).values())
+
+
+async def next_namespace(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespace: str,
+    refused: Collection[str],
+    within_org: bool = False,
+) -> tuple[str, str] | None:
+    """The first (org, namespace) after (`org`, `namespace`) that holds a map row, leaving
+    out the orgs `refused` lists; with `within_org`, the next namespace of `org` alone.
+    None past the last."""
+    where = (
+        "org = {org:String} AND namespace > {ns:String}"
+        if within_org
+        else "(org > {org:String} OR (org = {org:String} AND namespace > {ns:String}))"
+    )
+    row = await ch.query_one(
+        f"""
+        SELECT org, namespace FROM {MAP}
+        WHERE {where} AND org NOT IN {{refused:Array(String)}}
+        ORDER BY org, namespace
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace, "refused": sorted(refused)},
+    )
+    return (str(row["org"]), str(row["namespace"])) if row else None
+
+
+async def namespace_count(ch: _CHClient) -> int:
+    """How many namespaces hold a map row, in every org."""
+    row = await ch.query_one(f"SELECT uniqExact(org, namespace) AS n FROM {MAP}")
+    return int((row or {}).get("n") or 0)
+
+
+def map_row(
+    org: str,
+    namespace: str,
+    mention: str,
+    canonical: str,
+    *,
+    strategy: str,
+    confidence: float = 1.0,
+    created_at: datetime | None = None,
+) -> dict[str, Any]:
+    """One `loom.entity_canonical_map` row: `mention` points at `canonical` (itself for a
+    self row). `created_at` keeps when the mention was first mapped; now for none."""
+    now = naive_utc_now()
+    return {
+        "org": org,
+        "namespace": namespace,
+        "mention_text": mention,
+        "canonical_text": canonical,
+        "confidence": confidence,
+        "strategy": strategy,
+        "evidence_count": 1,
+        "created_at": created_at or now,
+        "updated_at": now,
+        "tombstoned_at": None,
+    }
 
 
 async def namespace_joins(ch: _CHClient, *, org: str, namespace: str) -> dict[str, MapRow]:

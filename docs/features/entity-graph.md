@@ -561,6 +561,30 @@ since a retry would rerun the whole walk and the walk's clean passes would reset
 every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
 `LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
 
+### The one-time identity pass
+
+Graph links an older build wrote can hold the name a join gave them rather than the name their memory's text names.
+The `entity_redecide` worker runs once over every namespace, after every replica runs the build that keys names
+(`loom.entity_name_keys`), in three steps across the deployment:
+
+1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate.
+2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text
+   names. The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text
+   does not name it and names exactly one other name of its group is re-derived to that name, with its aggregate and
+   type rows, and the old link row is deleted. An endpoint whose text names no single other name of its group stays
+   and is counted as not re-derived.
+3. **Sweep.** Chains in the alias map become one hop, a cycle ends at its smallest name, and a join the identifier
+   gate refuses becomes a self row with an `upgrade_separated` entry naming the pair, which a person can undo with
+   `same`. Then names whose own row is a self row and that share a compact form (`github actions`, `github-actions`)
+   join the one with the largest star, unless a person decision names a name of one of their stars or the gate refuses
+   two of them, or a member of a smaller one against the largest.
+
+Reads answer the same before and after the flatten; only the variant joins change what they serve. The pass waits
+while an erasure may reach the namespace in hand, while a link-table mutation is unfinished and, in the repair, until
+the `graph_relink` worker has keyed the namespace's links. An org that is suspended or deleting, or whose registry row
+changed while the pass walked, is stepped past and caught up once it takes work again. `memory.health` reports the
+pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it has swept it.
+
 ## Settings
 
 | Setting                                      | Section                                                                                                                      |
@@ -614,6 +638,13 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
   ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)). An erasure of a user
   retires that user's rows with no insert and runs no settle: a relation whose current value only the erased user
   stated reads empty until the next write that touches it.
+- **The one-time pass leaves some old counts.** Rows search still serves whose entities hold a joined name their
+  text does not name are counted (`residue_rows`) and not rewritten. A join reversed before the pass whose version a
+  merge removed leaves no trace, so its links are neither repaired nor counted. The old name's aggregate rows, type
+  votes and vectors stay: its co-occurrence and degree still count the moved links, and are not served once their
+  link rows are gone. A repair page the pass reads twice (after a crash or a cancel before its delete, or by two
+  runners) adds its re-derived links' co-occurrence and type votes again; no fact is lost or served under a wrong
+  name.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

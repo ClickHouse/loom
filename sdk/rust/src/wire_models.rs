@@ -55017,6 +55017,35 @@ pub struct UserCorrectionRate {
     pub weeks: Vec<UserCorrectionWeek>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryHealthIdentityPassState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "swept")]
+    Swept,
+    #[serde(rename = "not_needed")]
+    NotNeeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryHealthIdentity {
+    pub pass_state: MemoryHealthIdentityPassState,
+    #[serde(default = "default_memory_health_identity_healed")]
+    pub healed: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_variant_groups")]
+    pub variant_groups: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_repaired_rows")]
+    pub repaired_rows: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_not_rederived")]
+    pub not_rederived: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_residue_rows")]
+    pub residue_rows: Option<Integer>,
+    #[serde(default = "default_memory_health_identity_swept_at")]
+    pub swept_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryHealthOutput {
@@ -55043,6 +55072,8 @@ pub struct MemoryHealthOutput {
     pub store_writes: Option<MemoryHealthStoreWrites>,
     #[serde(default = "default_memory_health_output_user_corrections")]
     pub user_corrections: Option<UserCorrectionRate>,
+    #[serde(default = "default_memory_health_output_identity")]
+    pub identity: Option<MemoryHealthIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98018,6 +98049,27 @@ fn default_user_correction_rate_weeks() -> Vec<UserCorrectionWeek> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_health_output_user_corrections() -> Option<UserCorrectionRate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_healed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_variant_groups() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_repaired_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_not_rederived() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_residue_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_identity_swept_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_output_identity() -> Option<MemoryHealthIdentity> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_history_row_version_text() -> String {
