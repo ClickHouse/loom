@@ -37,10 +37,10 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 5,300 chars and 87 lines (about 1,330 tokens), of which the section
+  // is about 5,350 chars and 87 lines (about 1,340 tokens), of which the section
   // on other runs is about 1,130 chars and the rows for code.why, review briefs
-  // and catch-up about 430. Keep the short form short.
-  assert.ok(skill.length <= 5300, `SKILL.md is ${skill.length} chars`);
+  // and catch-up about 490. Keep the short form short.
+  assert.ok(skill.length <= 5350, `SKILL.md is ${skill.length} chars`);
   assert.ok(skill.split("\n").length <= 88, "SKILL.md is over 88 lines");
   for (const tool of [
     "loom_code_symbol",
@@ -61,7 +61,10 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
 
 test("the loom-code skill routes why a line exists, PR review evidence and catch-up through loom_op", () => {
   const row = (op) => skill.split("\n").find((line) => line.includes(`| \`${op}\` through \`loom_op\``)) ?? "";
-  assert.match(row("code.why"), /`path`, `start_line`, `end_line`/);
+  // The checkout's line numbers are read at the newest commit of HEAD the default
+  // branch holds, which the server places at the indexed head.
+  assert.match(row("code.why"), /^\| why this line or code exists \|/);
+  assert.match(row("code.why"), /`path`, `start_line`, `end_line`, `at_commit`: `git merge-base HEAD origin\/HEAD`/);
   // An answer with no run names none the caller can read, not that none exists.
   assert.match(row("code.why"), /no run you can read is linked, not that none exists/);
   assert.match(row("code.review_brief"), /`pr_number`; `open: true` while open/);
@@ -74,15 +77,24 @@ test("the loom-code skill routes why a line exists, PR review evidence and catch
   for (const op of ["code.why", "code.review_brief", "code.catch_up"]) {
     assert.ok(referenceRow(op), `reference.md has a row for ${op}`);
   }
+  assert.match(
+    referenceRow("code.why"),
+    /`at_commit`: the newest commit of HEAD that the default branch holds \(`git merge-base HEAD origin\/HEAD`\)/,
+  );
+  // The index has not reached that commit yet: the lines are read at the head, and the answer says so.
+  assert.match(referenceRow("code.why"), /On `outside_indexed_head` call again without it/);
   // Marking the area as read ends at the read's list, so a PR merged after it stays unread.
-  assert.match(referenceRow("code.catch_up"), /`until` set to the read's `until_at`, and `remember: true`/);
+  assert.match(
+    referenceRow("code.catch_up"),
+    /repeat the read's call \(same scope and `since`\) with `until: <the read's until_at>` and `remember: true`/,
+  );
 });
 
 test("every plugin skill's SKILL.md stays under the size a host reads whole; long ones carry a reference.md", () => {
   // Codex loads a skill by reading SKILL.md in full: a long loom-mentor skill
   // costs ~4,000 tokens on a single duplicate-check question.
   const caps = {
-    "loom-code": 5300,
+    "loom-code": 5350,
     "loom-mentor": 4800,
     "loom-memory": 5900,
     "loom-status": 4400,
