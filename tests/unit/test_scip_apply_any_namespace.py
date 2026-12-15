@@ -30,6 +30,7 @@ class _Repo:
         self.polls: list[dict] = []
         self.upserts: list[tuple[str, str, str]] = []
         self.states: list[tuple[str, str, str]] = []
+        self.states_at: list[tuple[str, object]] = []
         self.fail_mark: set[str] = set()
 
     async def pending_scip_batches(self, **kw):
@@ -47,7 +48,7 @@ class _Repo:
 
     async def set_state(self, org, ns, key, value, detail="", at=None):
         self.states.append((ns, key, value))
-        self.states_at = getattr(self, "states_at", []) + [(key, at)]
+        self.states_at.append((key, at))
 
 
 def _patch(monkeypatch, repo, *, apply=None) -> None:

@@ -6099,9 +6099,11 @@ full stop covers it.
      The harness reads the failed batch from `code.scip_status` and exits nonzero, so
      the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
      applies the failed batch once N runs the workers, as long as no later JVM batch has
-     applied. N-1 neither reads nor writes `scip_commit_jvm`, `scip_stale:jvm:` marks or
-     the `tier_health:jvm` record, and its status lists no JVM tier. The mixed-version
-     gate does not check this rule.
+     applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
+     It still reports a failing `tier_health:jvm` record, which
+     `loom code entry-lock --tier jvm` on N writes, in `code_tier_failing` with a lag
+     of -1, but its status and gauges list no JVM tier, and it neither writes nor
+     forgets the record. The mixed-version gate does not check this rule.
 
 ## What checks them
 

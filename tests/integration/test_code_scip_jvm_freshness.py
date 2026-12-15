@@ -93,8 +93,10 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
     )
     result = await _upload_and_apply(org, ns, delta)
     assert (result.batches_applied, result.errors) == (1, [])
-    mark = (await repo.all_state(org, ns))["scip_commit_jvm"]
+    state = await repo.all_state(org, ns)
+    mark = state["scip_commit_jvm"]
     assert (mark["value"], mark["updated_at"]) == (A, reached_a)
+    assert "scip_commit" not in state  # JVM-only: .java and .scala read their own watermark
 
     assert await repo.scip_stale_paths(org, ns, [OLD, SAME, CHANGED]) == {CHANGED}
 

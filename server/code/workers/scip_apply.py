@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -35,6 +36,12 @@ class CodeScipApplyResult:
     errors: list[str] = field(default_factory=list)
 
 
+# The JVM producers: `scip-jvm` (the harness) and scip-java, alone or before a
+# version (`scip-java 0.10`, `scip-java@0.10`), never a name that only starts so
+# (`scip-javascript`).
+_JVM_PRODUCER = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
+
+
 def watermark_key_for(producer: str) -> str:
     """scip_commit stays the C++ key (freshness gauge + delta worker read
     it); every other producer advances its own — see the comment at the call
@@ -46,7 +53,7 @@ def watermark_key_for(producer: str) -> str:
         return "scip_commit_ts"
     if low in ("go", "scip-go") or low.startswith("scip-go"):
         return "scip_commit_go"
-    if low in ("jvm", "scip-jvm") or low.startswith(("scip-jvm", "scip-java")):
+    if _JVM_PRODUCER.match(low):
         return "scip_commit_jvm"
     return "scip_commit"
 
