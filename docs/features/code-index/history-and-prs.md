@@ -24,12 +24,13 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
 clients that report commits or a pull request number to `run.progress` or `run.complete`,
-such as a CI job or an SDK run, and from a `Loom-Run:` trailer in a merged pull request's
-body or in the commit that landed it
-([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). No coding plugin reports
-commits or a pull request ([client coverage](../runs.md#client-coverage)). A run is
-listed only to a reader of its namespace, and only where the code namespace read has its
-repository configured.
+such as the Claude Code and Codex plugins
+([commits and pull requests](../runs.md#commits-and-pull-requests),
+[client coverage](../runs.md#client-coverage)), a CI job or an SDK run, and from a
+`Loom-Run:` trailer in a merged pull request's body or in the commit that landed it
+([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). A run is listed only to a
+reader of its namespace, and only where the code namespace read has its repository
+configured.
 
 ## The PR plane
 
