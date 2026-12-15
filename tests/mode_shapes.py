@@ -546,6 +546,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_rules",
             ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
+            *_seq("erasure.store.steps_discussion_turns._user_keys", "discussion_turns"),
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",

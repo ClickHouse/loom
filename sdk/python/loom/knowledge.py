@@ -408,6 +408,8 @@ class KnowledgeClient:
         known_as_of: datetime | str | None = None,
         revision: int | None = None,
         include_hidden: bool = False,
+        include_turns: bool = False,
+        turns_cursor: str | None = None,
         draft: Literal["mine"] | None = None,
         draft_id: str | None = None,
     ) -> dict[str, Any] | None:
@@ -430,6 +432,15 @@ class KnowledgeClient:
         `include_hidden` also returns the passages the original file hid (a person's
         token over HTTP only; anyone else gets a 403).
 
+        A meeting or chat document answers `discussion`: its kind, item time, time
+        precision and participants. `include_turns=True` adds a page of 200 turns to
+        `discussion.turns` with `discussion.next_turns_cursor`; pass it back as
+        `turns_cursor`. The server refuses `include_turns` or `turns_cursor` with
+        `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the
+        document is now) and with `lines` (turn ranges count the whole text), and
+        `turns_cursor` without `include_turns`. Raises `NotAppliedError` when the server
+        that answered does not know `include_turns`.
+
         `draft="mine"` also returns your open draft of the document with its text, in the
         answer's `draft`. `draft_id` (36 characters, from the answer's `your_draft` or
         `drafts`, or from `list`) returns that draft with its text to a writer of the
@@ -450,6 +461,10 @@ class KnowledgeClient:
             payload["revision"] = revision
         if include_hidden:
             payload["include_hidden"] = True
+        if include_turns:
+            payload["include_turns"] = True
+        if turns_cursor is not None:
+            payload["turns_cursor"] = turns_cursor
         if draft is not None:
             payload["draft"] = draft
         if draft_id is not None:

@@ -7472,7 +7472,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
-    "knowledge.get": {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""},
+    "knowledge.get": {
+        "draft": "",
+        "draft_id": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "lines": "",
+        "turns_cursor": "",
+    },
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
@@ -16565,6 +16572,8 @@ class KnowledgeGetInput(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
     include_hidden: NotRequired[bool]
+    include_turns: NotRequired[bool]
+    turns_cursor: NotRequired[Optional[str]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
 
@@ -16587,6 +16596,8 @@ class KnowledgeGetBody(TypedDict, total=False):
     revision: NotRequired[Optional[int]]
     lines: NotRequired[Optional["LineRange"]]
     include_hidden: NotRequired[bool]
+    include_turns: NotRequired[bool]
+    turns_cursor: NotRequired[Optional[str]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
 
@@ -16637,6 +16648,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
 
@@ -16673,6 +16685,53 @@ class HiddenPassageOut(TypedDict, total=False):
     start: Required[int]
     end: Required[int]
     excluded: Required[bool]
+
+
+class DiscussionDocument(TypedDict, total=False):
+    "A meeting's or chat's fields on a document read."
+
+    kind: Required[Literal["meeting", "chat"]]
+    title: NotRequired[str]
+    topic: NotRequired[str]
+    item_time: NotRequired[Optional[str]]
+    recording_link: NotRequired[Optional[str]]
+    recording_files: NotRequired[int]
+    time_precision: Required[Literal["turn", "marker", "section"]]
+    confidence_available: NotRequired[bool]
+    low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    participants: NotRequired[list["DiscussionParticipant"]]
+    turns: NotRequired[list["Turn"]]
+    next_turns_cursor: NotRequired[Optional[str]]
+
+
+class LowConfidenceSpan(TypedDict, total=False):
+    "Words a transcript's vendor heard with low confidence."
+
+    char_start: Required[int]
+    char_end: Required[int]
+    asr_confidence: Required[float]
+    offset_ms: NotRequired[int]
+
+
+class DiscussionParticipant(TypedDict, total=False):
+    "A person who took part in a meeting or chat."
+
+    name: Required[str]
+    email: NotRequired[Optional[str]]
+
+
+class Turn(TypedDict, total=False):
+    "One turn of a meeting or chat: one speaker's contiguous speech, or one message."
+
+    turn_id: Required[int]
+    speaker: NotRequired[str]
+    offset_start_ms: NotRequired[Optional[int]]
+    offset_end_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
+    said_at: NotRequired[Optional[str]]
+    permalink: NotRequired[str]
+    char_start: Required[int]
+    char_end: Required[int]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):

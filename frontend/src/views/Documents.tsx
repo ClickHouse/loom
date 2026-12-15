@@ -81,6 +81,7 @@ import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
 import { ExternalLink } from "../components/ui/ExternalLink";
+import { DiscussionTurns } from "../components/DiscussionTurns";
 import { displayLink } from "../lib/displayLink";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
@@ -3096,6 +3097,16 @@ export function Documents() {
           )}
         </div>
         <JumpList marks={previewMarks} onJump={(m) => jumpToCallout(m, () => setShowText(true))} />
+        {previewEntry && previewDoc?.found && previewDoc.discussion && !pastPanel && (
+          // Keyed by the document and its revision: a rewrite reads its turns from the start.
+          <DiscussionTurns
+            key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}@${previewDoc.revision ?? 0}`}
+            place={placeOf(previewEntry)}
+            sourceUri={previewEntry.source_uri}
+            discussion={previewDoc.discussion}
+            sourceLink={previewDoc.source_link}
+          />
+        )}
         <div hidden={pastPanel} className="mt-4 border-t border-border">
           {previewEntry && previewDoc?.found && !pastPanel && (
             <HiddenTextBanner

@@ -4875,6 +4875,91 @@ pub struct HiddenPassageOut {
     pub excluded: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DiscussionDocumentKind {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DiscussionDocumentTimePrecision {
+    #[serde(rename = "turn")]
+    Turn,
+    #[serde(rename = "marker")]
+    Marker,
+    #[serde(rename = "section")]
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LowConfidenceSpan {
+    pub char_start: Integer,
+    pub char_end: Integer,
+    pub asr_confidence: f64,
+    #[serde(default = "default_low_confidence_span_offset_ms")]
+    pub offset_ms: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DiscussionParticipant {
+    pub name: String,
+    #[serde(default = "default_discussion_participant_email")]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Turn {
+    pub turn_id: Integer,
+    #[serde(default = "default_turn_speaker")]
+    pub speaker: String,
+    #[serde(default = "default_turn_offset_start_ms")]
+    pub offset_start_ms: Option<Integer>,
+    #[serde(default = "default_turn_offset_end_ms")]
+    pub offset_end_ms: Option<Integer>,
+    #[serde(default = "default_turn_recording_file")]
+    pub recording_file: Integer,
+    #[serde(default = "default_turn_said_at")]
+    pub said_at: Option<String>,
+    #[serde(default = "default_turn_permalink")]
+    pub permalink: String,
+    pub char_start: Integer,
+    pub char_end: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DiscussionDocument {
+    pub kind: DiscussionDocumentKind,
+    #[serde(default = "default_discussion_document_title")]
+    pub title: String,
+    #[serde(default = "default_discussion_document_topic")]
+    pub topic: String,
+    #[serde(default = "default_discussion_document_item_time")]
+    pub item_time: Option<String>,
+    #[serde(default = "default_discussion_document_recording_link")]
+    pub recording_link: Option<String>,
+    #[serde(default = "default_discussion_document_recording_files")]
+    pub recording_files: Integer,
+    pub time_precision: DiscussionDocumentTimePrecision,
+    #[serde(default = "default_discussion_document_confidence_available")]
+    pub confidence_available: bool,
+    #[serde(default = "default_discussion_document_low_confidence_spans")]
+    pub low_confidence_spans: Vec<LowConfidenceSpan>,
+    #[serde(default = "default_discussion_document_participants")]
+    pub participants: Vec<DiscussionParticipant>,
+    #[serde(default = "default_discussion_document_turns")]
+    pub turns: Vec<Turn>,
+    #[serde(default = "default_discussion_document_next_turns_cursor")]
+    pub next_turns_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeGetOutput {
@@ -4966,6 +5051,8 @@ pub struct KnowledgeGetOutput {
     pub hidden_note: String,
     #[serde(default = "default_knowledge_get_output_hidden_passages")]
     pub hidden_passages: Vec<HiddenPassageOut>,
+    #[serde(default = "default_knowledge_get_output_discussion")]
+    pub discussion: Option<DiscussionDocument>,
     #[serde(default = "default_knowledge_get_output_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_get_output_hold_ids")]
@@ -5043,6 +5130,18 @@ pub struct KnowledgeGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_turns: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub turns_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub draft: Option<Option<KnowledgeGetInputDraft>>,
@@ -5064,6 +5163,8 @@ impl KnowledgeGetInput {
             revision: None,
             lines: None,
             include_hidden: None,
+            include_turns: None,
+            turns_cursor: None,
             draft: None,
             draft_id: None,
         }
@@ -5106,6 +5207,18 @@ impl KnowledgeGetInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn include_turns(mut self, include_turns: bool) -> Self {
+        self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn turns_cursor(mut self, turns_cursor: impl Into<String>) -> Self {
+        self.turns_cursor = Some(Some(turns_cursor.into()));
+        self
+    }
+    pub fn turns_cursor_null(mut self) -> Self {
+        self.turns_cursor = Some(None);
         self
     }
     pub fn draft(mut self, draft: KnowledgeGetInputDraft) -> Self {
@@ -92712,6 +92825,63 @@ fn default_knowledge_get_output_hidden_note() -> String {
 }
 fn default_knowledge_get_output_hidden_passages() -> Vec<HiddenPassageOut> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_discussion_document_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_discussion_document_topic() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_discussion_document_item_time() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_discussion_document_recording_link() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_discussion_document_recording_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_discussion_document_confidence_available() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_low_confidence_span_offset_ms() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_discussion_document_low_confidence_spans() -> Vec<LowConfidenceSpan> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_discussion_participant_email() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_discussion_document_participants() -> Vec<DiscussionParticipant> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_turn_speaker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_turn_offset_start_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_turn_offset_end_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_turn_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_turn_said_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_turn_permalink() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_discussion_document_turns() -> Vec<Turn> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_discussion_document_next_turns_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_discussion() -> Option<DiscussionDocument> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_on_hold() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")

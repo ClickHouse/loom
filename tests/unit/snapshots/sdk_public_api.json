@@ -3409,6 +3409,8 @@
           "known_as_of",
           "revision",
           "include_hidden",
+          "include_turns",
+          "turns_cursor",
           "draft",
           "draft_id"
         ],

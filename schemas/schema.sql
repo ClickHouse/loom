@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 253 tables + 6 views + 26 materialized views.
+-- Counts: 254 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (253)
+-- Tables (254)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1998,6 +1998,51 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, subject, predicate, category)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.discussion_turns
+CREATE TABLE IF NOT EXISTS loom.discussion_turns
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `source_uri` String,
+    `revision` UInt64,
+    `doc_id` UUID,
+    `kind` LowCardinality(String),
+    `item_type` LowCardinality(String),
+    `item_time` Nullable(DateTime64(3, 'UTC')),
+    `time_precision` LowCardinality(String),
+    `recording_start` Nullable(DateTime64(3, 'UTC')),
+    `recording_link` String DEFAULT '',
+    `recording_files` UInt16 DEFAULT 0,
+    `topic` String DEFAULT '',
+    `participants` String DEFAULT '[]',
+    `participant_emails` Array(String) DEFAULT [],
+    `speaker_keys` Array(String) DEFAULT [],
+    `confidence_available` UInt8 DEFAULT 0,
+    `turn_speaker` Array(String),
+    `turn_speaker_ref` Array(Int32),
+    `turn_start_ms` Array(Int64),
+    `turn_end_ms` Array(Int64),
+    `turn_file` Array(UInt16),
+    `turn_said_at` Array(Nullable(DateTime64(3, 'UTC'))),
+    `turn_char_start` Array(UInt32),
+    `turn_char_end` Array(UInt32),
+    `turn_permalink` Array(String),
+    `turn_confidence` Array(Float32),
+    `low_confidence` Array(Tuple(
+        UInt32,
+        UInt32,
+        Float32,
+        Int64)),
+    `version` UInt64,
+    INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, revision)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
 
 -- loom.document_anchors
 CREATE TABLE IF NOT EXISTS loom.document_anchors

@@ -65,6 +65,7 @@ from server.knowledge.app import (
     chunk_writes,
     client_channel,
     datasets,
+    discussion_writes,
     document_effects,
     document_gate,
     document_rules,
@@ -111,6 +112,7 @@ log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.store.chunks import ChunkInsertRow
     from server.knowledge.store.documents import DocumentInsertRow, DocumentRow
 
@@ -924,6 +926,7 @@ async def commit_text(
     *,
     read_version: int | None = None,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+    turn_map: TurnMap | None = None,
 ) -> CommitResult | write_outcome.Settled | drafts.DraftStored:
     """What a text write does inside its source's claim, which its caller holds (this
     takes none): it reads the source's head again, refuses a head that is not
@@ -936,7 +939,10 @@ async def commit_text(
     any other stores the chunks and the document row over that head, so the write lands
     above it with the next revision number. A guarded write whose Postgres commit is
     refused (HeadMoved) is a `conflict`. A draft's publish (`p.publish`) records the
-    person as its publisher and anchors and closes as the draft's dry run did."""
+    person as its publisher and anchors and closes as the draft's dry run did. Once the
+    row is in, `turn_map` is written at the revision it landed as; without one, a write
+    of a discussion head's own text carries the head's map
+    (`discussion_writes.carried_maps`)."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -984,12 +990,18 @@ async def commit_text(
         marks=_marks(p.hidden, head, body.content),
         published_by=p.publish.published_by if p.publish is not None else "",
     )
+    if turn_map is None:  # the same text at the next revision keeps the head's turns
+        turn_map = (await discussion_writes.carried_maps([(head, doc_row)])).get(uri)
     try:
         await _store_text(p, p.admission, doc_row, chunk_rows, head, commit_guard)
     except HeadMoved:  # `_store_text` dropped its chunks
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri)
+    except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
+        await discussion_writes.record_turn_map(doc_row, turn_map)
+        raise
+    await discussion_writes.record_turn_map(doc_row, turn_map)
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, head.hidden_visible if head else ())
     anchors = await document_effects.after_publish(_stored_context(p, doc_row, head))
@@ -1124,6 +1136,7 @@ async def _commit_or_rebuild(
     review_route: str = "",
     read_version: int | None = None,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+    turn_map: TurnMap | None = None,
 ) -> CommitResult | write_outcome.Settled | _Rebuilt | drafts.DraftStored:
     """`commit_text` under the source's claim, and a write that settles `unchanged` with
     links rebuilt there, judged as `review_route` ('': `route`); any other settled write
@@ -1134,7 +1147,9 @@ async def _commit_or_rebuild(
         r = (
             p
             if isinstance(p, write_outcome.Settled)
-            else await commit_text(p, read_version=read_version, commit_guard=commit_guard)
+            else await commit_text(
+                p, read_version=read_version, commit_guard=commit_guard, turn_map=turn_map
+            )
         )
         if links is not None and _rebuilds(r, links):
             return await _rebuild(
@@ -1225,6 +1240,7 @@ async def handle_knowledge_upsert(
     duplicate_hints: bool = True,
     review_route: str = "",
     hidden: hidden_text.HiddenMarks | None = None,
+    turn_map: TurnMap | None = None,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1268,6 +1284,10 @@ async def handle_knowledge_upsert(
     `hidden`: the hidden passages an extraction marked in `input.content`, for the source
     sync and an instance import to pass, counted once stored; None keeps the head's when
     the text is the same. Never a field of the op.
+
+    `turn_map`: the turn map of a meeting or chat item the source sync writes
+    (`discussion_writes.write_item`), stored after the row at the revision it lands as;
+    None carries the head's when the text is the same. Never a field of the op.
     """
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
@@ -1303,6 +1323,7 @@ async def handle_knowledge_upsert(
         review_route=review_route,
         read_version=read_version,
         commit_guard=commit_guard,
+        turn_map=turn_map,
     )
     if isinstance(r, drafts.DraftStored):
         return await _drafted(KnowledgeUpsertOutput, input, r, chunks_superseded=0)
@@ -2589,7 +2610,11 @@ async def _store_bulk_under_claim(
         for entry, text in writing
         if entry.source_uri not in b.outcomes
     ]
-    committed = await _insert_bulk(b, stored)
+    # the heads whose own text an entry stores again keep their turns
+    carried = await discussion_writes.carried_maps(
+        [(heads.rows[s.entry.source_uri], s.doc_row) for s in stored]
+    )
+    committed = await _insert_bulk(b, stored, carried)
     published = [
         WriteContext.stored(
             s.doc_row,
@@ -2613,12 +2638,15 @@ async def _store_bulk_under_claim(
     return committed
 
 
-async def _insert_bulk(b: _Bulk, stored: list[_BulkStored]) -> list[_BulkStored]:
-    """The chunks first, then the document rows in one commit (`_commit_bulk_rows`); the
-    entries committed. A commit that answers PUBLICATION_PENDING is published by the
-    delivery worker, which publishes the document rows alone. The chunks of rows that did
-    not land go before the error answers, but for an entry the commit left out, whose
-    chunks went already."""
+async def _insert_bulk(
+    b: _Bulk, stored: list[_BulkStored], carried: Mapping[str, TurnMap]
+) -> list[_BulkStored]:
+    """The chunks first, then the document rows in one commit (`_commit_bulk_rows`), then
+    the turn maps `carried` (by source_uri) of the rows that are in; the entries
+    committed. A commit that answers PUBLICATION_PENDING is published by the delivery
+    worker, which publishes the document rows alone. The chunks of rows that did not land
+    go before the error answers, but for an entry the commit left out, whose chunks went
+    already."""
     if not stored:
         return []
     pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
@@ -2626,8 +2654,9 @@ async def _insert_bulk(b: _Bulk, stored: list[_BulkStored]) -> list[_BulkStored]
         # Inside the cleanup: a chunk insert that timed out may land later.
         await chunk_writes.insert_chunks([r for s in pending for r in s.chunk_rows])
         await _commit_bulk_rows(b, pending)
-        return pending
     except BaseException as e:  # re-raised: the chunks of a write that did not land go first
+        if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
+            await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
         if not published_anyway(e):
             own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
             await asyncio.shield(
@@ -2636,6 +2665,17 @@ async def _insert_bulk(b: _Bulk, stored: list[_BulkStored]) -> list[_BulkStored]
                 )
             )
         raise
+    # After the try: the rows are in, so nothing past here takes their chunks back.
+    await discussion_writes.record_turn_maps(_carried_pairs(pending, carried))
+    return pending
+
+
+def _carried_pairs(
+    pending: list[_BulkStored], carried: Mapping[str, TurnMap]
+) -> list[tuple[DocumentInsertRow, TurnMap]]:
+    return [
+        (s.doc_row, carried[s.entry.source_uri]) for s in pending if s.entry.source_uri in carried
+    ]
 
 
 async def _commit_bulk_rows(b: _Bulk, pending: list[_BulkStored]) -> None:
