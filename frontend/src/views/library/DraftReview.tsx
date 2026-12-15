@@ -4,7 +4,6 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   ageSince,
   authorLabel,
-  createsDocument,
   decideDraft,
   getDraft,
   type DecideResult,
@@ -44,6 +43,13 @@ const markLine = (m: MarkRef) =>
 /** Whether the publish of `d` wrote its `published_revision`: one that applied the links of
  *  a draft of the live text alone records the revision it linked, its base. */
 const wroteRevision = (d: Draft) => (d.published_revision ?? 0) > d.base_revision;
+
+/** Who wrote the draft and what it builds on: a code draft names Loom and the person who
+ *  asked for it; a new document's draft builds on no revision. */
+function bylineKey(d: Draft): DocsTextKey {
+  if (d.drafted_from === "code") return d.creates ? "ui.review.byline_code_new" : "ui.review.byline_code";
+  return d.creates ? "ui.review.byline_new" : "ui.review.byline";
+}
 
 /** What became of a decided or outdated draft: who decided it and their note, or the
  *  revision `live` published after it. */
@@ -103,7 +109,7 @@ function Consequences({ draft, namespace }: { draft: Draft; namespace: string })
   const unrecorded = review.ends_derived_from ?? [];
   return (
     <div className="flex flex-col gap-2 text-sm">
-      {createsDocument(draft) && <p className="m-0">{docsText("ui.review.creates", { uri: draft.source_uri })}</p>}
+      {draft.creates && <p className="m-0">{docsText("ui.review.creates", { uri: draft.source_uri })}</p>}
       {review.writes_revision === false && (
         <p className="m-0">{docsText("ui.review.links_only", { revision: String(review.live_revision) })}</p>
       )}
@@ -296,8 +302,8 @@ export function DraftReview({
         </section>
       )}
       <p className="m-0 text-xs text-text-muted">
-        {docsText(createsDocument(draft) ? "ui.review.byline_new" : "ui.review.byline", {
-          author: authorLabel(draft.author, draft.author_kind),
+        {docsText(bylineKey(draft), {
+          author: authorLabel(draft.author, draft.drafted_from === "code" ? "" : draft.author_kind),
           age: ageSince(draft.created_at),
           base: String(draft.base_revision),
         })}

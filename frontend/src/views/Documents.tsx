@@ -88,6 +88,8 @@ import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
 import { isRepositoryDocument, LockBadge } from "../components/docs/LockBadge";
 import { DraftList } from "./library/DraftList";
+import { NewDocuments } from "./library/NewDocuments";
+import { newDocuments, type DocumentWithDrafts } from "../api/documentDrafts";
 import { setDocumentProtection } from "../api/documentRules";
 import { Modal } from "../components/ui/Modal";
 import {
@@ -502,6 +504,8 @@ export function Documents() {
   const pendingDocSourceUri = useStore((s) => s.pendingDocSourceUri);
   const clearPendingDoc = useStore((s) => s.clearPendingDoc);
   const [rows, setRows] = useState<KnowledgeEntry[] | null>(null);
+  // Under Has draft, the new documents whose first draft waits: no row lists them.
+  const [newDocs, setNewDocs] = useState<DocumentWithDrafts[]>([]);
   const [addOpen, setAddOpen] = useState(false);
   const [initialDrop, setInitialDrop] = useState<ReturnType<typeof captureFileDrop> | undefined>();
   useEffect(() => {
@@ -579,7 +583,7 @@ export function Documents() {
     setProtectedOnly(false);
     toast(docsText("ui.review.protected_ignored"), "info");
   };
-  // The Has draft filter: only documents with an agent's draft waiting for review (a writer's
+  // The Has draft filter: only documents with a draft waiting for review (a writer's
   // list). A link may set it (`?has_draft=1`); a server a release behind ignores it as it
   // does Protected. A known viewer of the place shown has no draft listed, so neither the
   // filter nor its button applies; All documents spans places the person may write.
@@ -741,6 +745,12 @@ export function Documents() {
     // The address moved without a navigation: the page reads it again.
     setDraftMoves((n) => n + 1);
   };
+  // A new document's draft opens its review alone, at the address no document holds yet.
+  const openNewDraft = (doc: DocumentWithDrafts, id: string) => {
+    setNewDraftAt({ namespace: doc.namespace, uri: doc.source_uri });
+    setViewParam("doc", doc.source_uri);
+    setDraft(id);
+  };
   // A preview closed, or a document a link named that did not open, takes its draft with it.
   useEffect(() => {
     if (draftId && !docParam && !previewEntry) setViewParam("draft", null);
@@ -818,6 +828,7 @@ export function Documents() {
     if (resolving || noPlace || (across && placesWaiting)) {
       shownScope.current = "";
       setRows(null);
+      setNewDocs([]);
       setChecked([]);
       setLoadError(null);
       return;
@@ -830,6 +841,7 @@ export function Documents() {
     if (shownScope.current !== scope) {
       shownScope.current = scope;
       setRows(null);
+      setNewDocs([]);
       setChecked([]);
       // The last place's failure is not this one's, nor its earlier load on another visit.
       setLoadError(null);
@@ -847,6 +859,7 @@ export function Documents() {
     // No place to read: nothing is asked, and the page says why.
     if (places.length === 0) {
       setRows([]);
+      setNewDocs([]);
       setRowsScope(scope);
       setRowsFor(stamp);
       setReadOf({ key: scope, read: [], failed: [], oneAtATime: false });
@@ -895,6 +908,7 @@ export function Documents() {
           if (draftOnly && r.draftIgnored) dropIgnoredDraft();
           setLoadError(null);
           setRows(ignored.length ? [] : r.rows);
+          setNewDocs(draftOnly && !r.draftIgnored && !ignored.length ? newDocuments(r.drafts) : []);
           setRowsScope(scope);
           setReadOf({ key: scope, read: r.read, failed: r.failed, oneAtATime: r.oneAtATime });
           // A read of one place says nothing of the others' refusals.
@@ -921,6 +935,7 @@ export function Documents() {
         setLoadError(refused ? null : e);
         setLoadErrorFor(places.length === 1 ? places[0] : "");
         setRows([]);
+        setNewDocs([]);
         setChecked([]);
         setRowsScope(scope);
         setRowsFor(stamp);
@@ -1852,6 +1867,28 @@ export function Documents() {
   }, [rows]);
 
   const failed = !!loadError;
+  // The new documents whose title or address holds the words. The server lists a new
+  // document's drafts under no other filter, which an address no document holds cannot meet.
+  const matchedNewDocs = useMemo(
+    () =>
+      newDocs.filter((d) => {
+        const haystack = `${d.title} ${d.source_uri}`.toLowerCase();
+        return freeText.every((t) => haystack.includes(t));
+      }),
+    [newDocs, freeText],
+  );
+  // Shown above the rows only beside the rows of the read that found them.
+  const newDocsShown =
+    draftOnly &&
+    queryTags.length === 0 &&
+    !protectedOnly &&
+    !hiddenOnly &&
+    !ranged &&
+    !livingOn &&
+    rows !== null &&
+    !failed &&
+    rowsFor === readStamp &&
+    matchedNewDocs.length > 0;
   // The server refused the range itself (it ends before it starts).
   const rangeRefused = refusedSearchControl(loadError) === "range";
   const timeShown = datesOpen || !!then;
@@ -2818,7 +2855,8 @@ export function Documents() {
         rowsFor === readStamp &&
         tagKey === serverTags &&
         readRange === rangeKey &&
-        visibleRows?.length === 0 && (
+        visibleRows?.length === 0 &&
+        !newDocsShown && (
           <ListState
             kind="filtered"
             things="documents"
@@ -2838,6 +2876,8 @@ export function Documents() {
             }}
           />
         )}
+
+      {newDocsShown && <NewDocuments docs={matchedNewDocs} onOpen={openNewDraft} />}
 
       {rows !== null && rows.length > 0 && shownRows && shownRows.length > 0 && (
         <div ref={listRef} className="space-y-2" aria-busy={reading || undefined}>

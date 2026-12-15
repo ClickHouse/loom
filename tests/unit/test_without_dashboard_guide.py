@@ -55,11 +55,9 @@ _NO_VIEW = {
     "instructions": "renders a checkout's instruction file; it calls no operation",
     "git-hook": "installs a hook in a checkout; it calls no operation",
     "rename-plan": "its operation has no dashboard control",
-    "why": "its operation has no dashboard control",
-    "catch-up": "its operation has no dashboard control",
 }
 # The operation of each family whose reason is that it has no dashboard control.
-_NO_VIEW_OPS = {"rename-plan": "code.rename_plan", "why": "code.why", "catch-up": "code.catch_up"}
+_NO_VIEW_OPS = {"rename-plan": "code.rename_plan"}
 
 
 def _text(page: Path) -> str:

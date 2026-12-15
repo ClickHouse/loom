@@ -983,6 +983,7 @@ call a minute that the header's task bell and the Tasks page share.
 - **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
   recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
   read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  With the run read, the linked pull request's number opens its review brief in the asking run's repository.
   A closed question shows the option chosen and, when the person can read the decision, its own words, its
   reasoning and who answered.
 - **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept

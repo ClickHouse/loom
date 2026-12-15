@@ -47,6 +47,8 @@ export interface BoardRowProps {
   onCompareTask: (taskId: string) => void;
   /** The runs of this row's task are being read for Compare. */
   taskReading: boolean;
+  /** Opens a PR's review brief by its repository; without it a PR number is text. */
+  onOpenPr?: (repo: string, pr: number) => void;
 }
 
 export const BoardRow = memo(function BoardRow({
@@ -58,6 +60,7 @@ export const BoardRow = memo(function BoardRow({
   onOpen,
   onCompareTask,
   taskReading,
+  onOpenPr,
 }: BoardRowProps) {
   const hiddenId = useId();
   const key = boardKey(run);
@@ -195,9 +198,22 @@ export const BoardRow = memo(function BoardRow({
               {questionsLabel(n, false)}
             </TipTarget>
           ))}
-        {(run.pr_numbers ?? []).map((pr) => (
-          <span key={pr}>{prLabel(pr)}</span>
-        ))}
+        {(run.pr_numbers ?? []).map((pr) =>
+          onOpenPr && run.repo ? (
+            <Link
+              key={pr}
+              component="button"
+              type="button"
+              size="sm"
+              className="list-row-control"
+              onClick={() => onOpenPr(run.repo, pr)}
+            >
+              {prLabel(pr)}
+            </Link>
+          ) : (
+            <span key={pr}>{prLabel(pr)}</span>
+          ),
+        )}
         {run.task_id && (
           <Link
             component="button"

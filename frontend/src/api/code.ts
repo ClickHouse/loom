@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, post } from "../api";
-import type { CodeId, RequestOpts } from "../api";
+import type { CheckSummary, CodeId, RequestOpts, RunDecision, RunSummaryWire } from "../api";
 import type { TierHealth } from "../lib/tierHealth";
 
 // ---------------------------------------------------------------------------
@@ -76,6 +76,8 @@ export interface CodeRepoSummary {
   searchable?: boolean;
   /** The namespace the repository's documents live in (its trunk branch's). */
   docs_namespace?: string;
+  /** The repository's trunk code namespace, the same on every branch row of it. */
+  primary_namespace?: string;
   /** The trackers this branch links, primary first ([] = none), on a row the caller
    *  maintains; null/absent for a reader. */
   bound_trackers?: string[] | null;
@@ -670,4 +672,217 @@ export async function codeContextPack(
     pr_number,
     token_budget,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Catch up, why a line exists and the review brief, as the Repositories page reads them
+// (server/code/api/models_history.py, models_review.py; LinkedRun in
+// server/tasks/api/models_run.py). Keys the server leaves out (None) are absent, never
+// null; a field a server a release behind does not send is optional and reads as no value.
+// ---------------------------------------------------------------------------
+
+/** `code.catch_up`'s largest `limit`: one page of pull requests. */
+export const CATCH_UP_MAX_LIMIT = 200;
+/** The most lines `code.why` reads from `start_line`; a wider range is cut there. */
+export const CODE_WHY_MAX_LINES = 400;
+
+/** CodeDecisionRef: a decision or constraint a code answer cites, linked to a file (`path`)
+ *  or recorded by a linked run (`run`). */
+export interface CodeDecisionRef {
+  memory_key: string;
+  namespace: string;
+  kind: "decision" | "constraint";
+  line: string;
+  via: "path" | "run";
+  run_id: string;
+}
+
+/** LinkedRequirement: a linked run's requirement; `text` only on a run the caller reads. */
+export interface LinkedRequirement {
+  id: string;
+  covered: boolean;
+  text?: string;
+}
+
+/** LinkedRun: a run linked to a pull request or a direct push. A presence-only run (in a
+ *  namespace the caller does not read) carries its person, client, start, outcome, link,
+ *  checks and requirement coverage, and never its agent, goal, summary, requirement text or
+ *  decisions. */
+export interface LinkedRun {
+  run_id: string;
+  namespace: string;
+  pr_number?: number;
+  agent?: string;
+  client: string;
+  started_by: string;
+  started_at: string;
+  outcome: string;
+  presence_only: boolean;
+  link_source: string;
+  goal?: string;
+  summary?: RunSummaryWire;
+  requirements?: LinkedRequirement[];
+  checks?: CheckSummary[];
+  decisions?: RunDecision[];
+}
+
+export interface CatchUpPR {
+  pr_number: number;
+  title: string;
+  author: string;
+  merged_at: string;
+  url: string;
+  headline: string;
+  brief_stored: boolean;
+  callers_changed: { symbol: string; path: string; fan_in: number }[];
+  runs: LinkedRun[];
+  runs_left_out?: number;
+  decisions: CodeDecisionRef[];
+  checks: { passed: number; failed: number; names: string[] };
+}
+
+export type CatchUpRememberCause =
+  | ""
+  | "not_requested"
+  | "receipts_off"
+  | "replicas_behind"
+  | "nothing_returned"
+  | "already_past"
+  | "write_failed";
+
+export interface CatchUpResponse {
+  since_resolved: "receipt" | "date" | "commit" | "default";
+  since_at: string;
+  until_at: string;
+  coverage: { pr_history: "on" | "off"; indexed: boolean; pr_history_from: string; receipts?: "on" | "off" };
+  groups: { module: string; prs: CatchUpPR[] }[];
+  truncated: boolean;
+  next_since: string;
+  remembered: boolean;
+  remember_cause: CatchUpRememberCause;
+  causes?: string[];
+}
+
+/** What a catch-up reads: a file (`path`), a folder (`prefix`, with its trailing `/`) or the
+ *  files that define a symbol. */
+export type CatchUpScope = { kind: "path" | "prefix" | "symbol"; value: string };
+
+/** POST /v1/code.catch_up. A read moves no position: only `remember: true` keeps the newest
+ *  pull request listed as the caller's position on the scope. */
+export async function codeCatchUp(
+  id: CodeId,
+  q: { scope: CatchUpScope; since: string; until?: string; remember?: boolean; limit?: number },
+  signal?: AbortSignal,
+): Promise<CatchUpResponse> {
+  return post<CatchUpResponse>(
+    "/v1/code.catch_up",
+    {
+      ...id,
+      [q.scope.kind]: q.scope.value,
+      since: q.since,
+      until: q.until ?? "",
+      remember: q.remember ?? false,
+      limit: q.limit ?? CATCH_UP_MAX_LIMIT,
+    },
+    signal,
+  );
+}
+
+export interface CodeWhyPr {
+  pr_number: number;
+  title: string;
+  author: string;
+  merged_at: string;
+  url: string;
+  lines_blamed: number;
+  merge_sha: string;
+}
+
+export interface CodeWhyResponse {
+  verdict: "found" | "no_readable_run" | "unknown";
+  causes: string[];
+  prs: CodeWhyPr[];
+  runs: LinkedRun[];
+  related_decisions: CodeDecisionRef[];
+  /** Where the lines are at the indexed head when the head moved them; `{}` otherwise. */
+  mapped?: { from_commit?: string; to_commit?: string; path?: string; start_line?: number; end_line?: number };
+  pr_history_from?: string;
+}
+
+/** POST /v1/code.why: the merged pull requests that last changed the lines, the runs that
+ *  made them and the decisions linked to the file. A range past `CODE_WHY_MAX_LINES` is cut
+ *  here, as the server would cut it. */
+export async function codeWhy(
+  id: CodeId,
+  q: { path: string; startLine: number; endLine: number; atCommit?: string },
+  signal?: AbortSignal,
+): Promise<CodeWhyResponse> {
+  return post<CodeWhyResponse>(
+    "/v1/code.why",
+    {
+      ...id,
+      path: q.path,
+      start_line: q.startLine,
+      end_line: Math.min(Math.max(q.endLine, q.startLine), q.startLine + CODE_WHY_MAX_LINES - 1),
+      at_commit: q.atCommit ?? "",
+    },
+    signal,
+  );
+}
+
+/** One step of a review brief in reading order (`sections.symbols.steps`). `end_line` 0 is
+ *  not known; a test file's step has no name and no line. */
+export interface ReadingStep {
+  step: number;
+  kind: "symbol" | "test";
+  qualified_name: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  role: "entry" | "callee" | "test";
+  depth: number;
+  called_by: string[];
+  decisions: CodeDecisionRef[];
+  conventions: { rule: string; verdict: string; line: string }[];
+}
+
+export interface ReviewBriefSection {
+  rows?: Record<string, unknown>[];
+  order?: "stored" | "reading";
+  steps?: ReadingStep[];
+  reading_causes?: string[];
+}
+
+export interface ReviewBriefResponse {
+  verdict: string;
+  verdict_causes: string[];
+  pr_number: number;
+  merge_sha: string;
+  source: "precomputed" | "built" | "built_from_mirror" | "missing";
+  overlay?: boolean;
+  overlay_note?: string;
+  overlay_head_sha?: string;
+  order?: "stored" | "reading";
+  sections: Record<string, ReviewBriefSection>;
+  runs?: LinkedRun[];
+  ignored_args?: string[];
+  /** `<part>: <cause>` for each part the answer could not read (`code.review_brief:
+   *  runs_unread` when the linked runs are not listed). */
+  degraded?: string[];
+}
+
+/** POST /v1/code.review_brief for a person reading a pull request: its paths and symbols, the
+ *  symbols in reading order, and the runs linked to it. The op is gated on the body's code
+ *  namespace, so the target is the namespace and never a repository. */
+export async function reviewBrief(
+  org: string,
+  target: { namespace: string },
+  q: { prNumber: number; open: boolean },
+  signal?: AbortSignal,
+): Promise<ReviewBriefResponse> {
+  return post<ReviewBriefResponse>(
+    "/v1/code.review_brief",
+    { org, ...target, pr_number: q.prNumber, open: q.open, order: "reading", tier: "trivial" },
+    signal,
+  );
 }
