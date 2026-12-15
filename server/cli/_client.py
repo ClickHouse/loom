@@ -529,8 +529,8 @@ def print_notes(*answers: object) -> None:
 # config file, and `loom login` reads the environment alone. A token is never printed,
 # and a printed command resolves its token as any run does: none carries `--token` but a
 # `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. The rules are
-# `loom.cli_output`'s, written here because this package installs without the SDK; a
-# test holds the two equal.
+# `loom.cli_output`'s, and the address rule `loom._address`'s, written here because
+# this package installs without the SDK; a test holds the two equal.
 
 # The options a printed command of this package repeats, with the name each has on the
 # parsed arguments.
