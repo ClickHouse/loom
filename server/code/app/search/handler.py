@@ -138,7 +138,6 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
 
     embedder, embedding_model = _search_embedder(input)
-
     recent_dirs: list[str] = []
     # The transport's read-scope gate pins user_id to a narrowed token's user.
     if input.user_id and input.user_id != "-":

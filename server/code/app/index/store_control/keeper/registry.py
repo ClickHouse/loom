@@ -76,9 +76,11 @@ class _RepoKeys:
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         written = await self._repo.create_store_key(key, body)
-        if written is False and self._fence is not None:
-            self._fence.write_not_landed()
-        return written
+        if written is False:
+            if self._fence is not None:
+                self._fence.write_not_landed()
+            return False
+        return int(written)
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         landed = bool(await self._repo.cas_store_key(key, rev, gen, body))
