@@ -1,16 +1,20 @@
-"""In Postgres mode every workers pod runs the code ingest pass and the compiler tiers over
-the code entries it owns: the rendezvous winner of an entry's mirror among the pods whose
-presence row was renewed within `code_shard_grace_s`. A pod that does not lead starts only
-those workers, which run while it does not stand aside, whatever the workers lease says.
-A pod keeps only its shard's mirrors. ClickHouse-only runs every entry on the leader and
-sends no statement for it (server/code/app/index/shards.py)."""
+"""In Postgres mode every workers pod runs the code workers that read an entry's mirror
+over the code entries it owns: the rendezvous winner of an entry's mirror among the pods
+whose presence row was renewed within `code_shard_grace_s`. A pod that does not lead
+starts only those workers, which run while it does not stand aside, whatever the workers
+lease says, and resume at its own cursor. A pod keeps only its shard's mirrors, and those
+of an entry a run here still works on. A cell with no member joins before its warm-up.
+ClickHouse-only, and an operator command in a workers pod, run every entry and send no
+statement for it (server/code/app/index/shards.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -133,26 +137,36 @@ async def test_clickhouse_only_owns_every_entry_and_sends_no_statement(
     rows = install_lease_rows(monkeypatch)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     _workers_pod(monkeypatch)
+    leader.serve_shards()
     entries = _repos(3)
     assert not leader.runs_shards()
     assert await shards.owned(entries) == entries
+    assert await shards.owned_namespaces([("o", "code-r0-b0")]) == [("o", "code-r0-b0")]
     assert await shards.kept(entries) == entries
     assert await shards.long_unkept(entries) == []
     assert await shards.heirs(entries) is None
+    with shards.running(entries):
+        assert not shards._running
     assert shards.start_presence() is None
     assert rows.sent == []
 
 
 def _workers_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(leader, "_SHARDS", False)  # restored after the test
     monkeypatch.setattr(settings, "serves_traffic", False)
     monkeypatch.setattr(settings, "deployment", True)
     monkeypatch.setattr(settings, "background_workers", "auto")
     monkeypatch.setattr(settings, "workers_process", "inline")
 
 
-def test_only_a_postgres_workers_pod_runs_shards(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_the_lifespan_of_a_postgres_workers_pod_runs_shards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _workers_pod(monkeypatch)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # An operator command in the pod inherits its environment and runs no lifespan.
+    assert not leader.runs_shards()
+    leader.serve_shards()
     assert leader.runs_shards()
     for name, value in (
         ("serves_traffic", True),
@@ -161,9 +175,43 @@ def test_only_a_postgres_workers_pod_runs_shards(monkeypatch: pytest.MonkeyPatch
     ):
         with monkeypatch.context() as m:
             m.setattr(settings, name, value)
+            leader.serve_shards()
             assert not leader.runs_shards(), name
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    leader.serve_shards()
     assert not leader.runs_shards()
+
+
+@pytest.mark.asyncio
+async def test_an_operator_tier_run_in_a_workers_pod_runs_every_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`kubectl exec sts/loom-workers -- loom code scip-delta` runs no lifespan, so its
+    pass is not limited to the pod's shard and asks Postgres for no member."""
+    rows = install_lease_rows(monkeypatch)
+    _workers_pod(monkeypatch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    entries = _repos(3)
+    assert await shards.owned(entries) == entries
+    assert rows.sent == []
+
+
+def test_the_code_workers_that_read_an_entrys_mirror_are_sharded() -> None:
+    from server.workers.registry import _WORKERS
+
+    assert {w.name for w in _WORKERS if w.sharded} == {
+        "code_ingest",
+        "code_scip_delta",
+        "code_scip_ts_delta",
+        "code_scip_py_delta",
+        "code_scip_go_delta",
+        "code_scip_full",
+        "memory_code_links",
+        "code_doc_anchors",
+        "code_pr_history",
+        "code_backport_gaps",
+        "code_coverage_notify",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -172,11 +220,12 @@ def test_only_a_postgres_workers_pod_runs_shards(monkeypatch: pytest.MonkeyPatch
 
 
 def _mine(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
-    """This pod owns `namespaces` alone."""
+    """This workers pod owns `namespaces` alone."""
 
     async def owned(entries: list[Any]) -> list[Any]:
         return [c for c in entries if c.namespace in namespaces]
 
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
     monkeypatch.setattr(shards, "owned", owned)
 
 
@@ -188,8 +237,12 @@ async def test_a_tier_pass_runs_only_its_shards_entries(monkeypatch: pytest.Monk
 
     async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
         ran.append(cfg.namespace)
+        assert dict(shards._running) == {shards.mirror_key(cfg): 1}, "the sweep keeps it"
 
-    entries = [repo_config(org="o", namespace=n) for n in ("code-a", "code-b", "code-c")]
+    entries = [
+        repo_config(org="o", namespace=n, git_dir=f"/repos/{n}.git")
+        for n in ("code-a", "code-b", "code-c")
+    ]
     pass_context.begin("code_scip_py_delta")
     try:
         with (
@@ -207,6 +260,7 @@ async def test_a_tier_pass_runs_only_its_shards_entries(monkeypatch: pytest.Monk
     finally:
         pass_context.clear()
     assert ran == ["code-b"]
+    assert not shards._running
 
 
 def test_an_ingest_pass_runs_only_its_shards_entries_and_a_refresh_any(
@@ -226,6 +280,37 @@ def test_an_ingest_pass_runs_only_its_shards_entries_and_a_refresh_any(
     order.clear()
     asyncio.run(ingest_worker.run_pass("o", "code-a"))
     assert [step for step in order if step.startswith("commits:")] == ["commits:code-a"]
+
+
+def test_a_postgres_ingest_pass_keeps_the_mirrors_it_serves_until_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b = _cfg("code-a", git_dir="/repos/a.git"), _cfg("code-b", git_dir="/repos/b.git")
+    _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
+    _mine(monkeypatch, "code-a", "code-b")
+    seen: list[dict[str, int]] = []
+    run_repo = ingest_worker._run_repo
+
+    async def commits(cfg: Any, result: Any, budget: Any = None) -> Any:
+        seen.append(dict(shards._running))
+        return await run_repo(cfg, result, budget)
+
+    class _Held:
+        name, held, lost = "code_refresh", True, False
+
+        async def release(self) -> None:
+            return None
+
+    @contextlib.asynccontextmanager
+    async def leased(repos: list[Any], result: Any) -> AsyncIterator[dict[Any, Any]]:
+        yield {(c.org, c.namespace): _Held() for c in repos}
+
+    monkeypatch.setattr(ingest_worker, "_run_repo", commits)
+    monkeypatch.setattr(ingest_worker, "_refresh_leases", leased)
+    monkeypatch.setattr(ingest_worker, "pg", SimpleNamespace(enabled=lambda: True))
+    asyncio.run(ingest_worker.run_pass())
+    assert seen == [{"/repos/a.git": 1, "/repos/b.git": 1}] * 2
+    assert not shards._running
 
 
 # ---------------------------------------------------------------------------
@@ -503,22 +588,218 @@ def _write_packs(git_dirs: Any, size: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_mirror_gauge_counts_pack_bytes_by_heir(
+async def test_the_mirror_gauge_shares_the_used_disk_out_by_heir(
     monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows, tmp_path: Any
 ) -> None:
+    """The used bytes count the checkouts and unswept mirrors too; a root no clone has
+    made yet is measured on the disk it will be on, its nearest directory's."""
     monkeypatch.setattr(metrics_gauges, "_code_mirror_bytes", {})
-    monkeypatch.setattr(metrics_gauges, "_code_mirror_disk", [])
-    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    monkeypatch.setattr(metrics_gauges, "_code_mirror_disk", None)
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path / "self"))
     entries = [
         repo_config(org="o", namespace=f"code-r{r}", git_dir=str(tmp_path / f"o__r{r}.git"))
-        for r in range(8)
+        for r in range(48)  # enough that this pod wins some, whatever `tmp_path` is
     ]
     _on(monkeypatch, PODS[0])
     heirs = await shards.heirs(entries)
     assert heirs and set(heirs.values()) <= set(PODS[1:])
     _write_packs(heirs, 100)
+    measured: list[str] = []
+
+    def disk_usage(path: str) -> Any:
+        measured.append(path)
+        return SimpleNamespace(total=10_000, used=4_000, free=6_000)
+
+    monkeypatch.setattr(mirrors.shutil, "disk_usage", disk_usage)
     await mirrors._publish_mirror_bytes(entries)
     by_heir, disk = metrics_gauges.code_mirror_bytes()
-    assert by_heir["all"] == 100 * len(heirs)
-    assert sum(v for k, v in by_heir.items() if k != "all") == 100 * len(heirs)
-    assert disk and disk[0] > 0
+    assert measured == [str(tmp_path)]
+    assert by_heir.pop("all") == 4_000 and disk == 10_000
+    counts = Counter(heirs.values())
+    assert by_heir == {heir: 4_000 * n // len(heirs) for heir, n in counts.items()}
+
+
+@pytest.mark.asyncio
+async def test_the_mirror_gauge_publishes_nothing_off_a_workers_pod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(metrics_gauges, "_code_mirror_bytes", {})
+    monkeypatch.setattr(metrics_gauges, "_code_mirror_disk", None)
+    await mirrors._publish_mirror_bytes(_repos(2))
+    assert metrics_gauges.code_mirror_bytes() == ({}, None)
+
+
+# ---------------------------------------------------------------------------
+# a cold cell, and a run in flight
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_on_a_cell_with_no_member_a_pod_joins_before_its_warm_up_clones(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    monkeypatch.setattr(shards, "_PRESENCE_TTL_S", 0.0)
+    for pod in PODS:
+        table.age(shards.MEMBER_PREFIX + pod, GRACE_S + 1)
+    joined_first: list[bool] = []
+
+    async def candidates() -> list[Any]:
+        joined_first.append(shards._warm.is_set())
+        return []
+
+    monkeypatch.setattr(mirrors, "_clone_candidates", candidates)
+    await mirrors.warm_up()
+    assert joined_first == [True]
+
+
+@pytest.mark.asyncio
+async def test_on_a_cell_with_members_a_pod_joins_after_its_warm_up(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    await shards.join_cold_cell()
+    assert not shards._warm.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_whose_entry_runs_here_stays_until_a_grace_after_the_run(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    """A pod joined and took an entry while a long compiler run on it went on here."""
+    entries = _repos(6, 1)
+    _on(monkeypatch, PODS[0])
+    mine = {c.namespace for c in await shards.kept(entries)}
+    moved = next(c for c in entries if c.namespace not in mine)
+    now = [1000.0]
+    monkeypatch.setattr(shards, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    with shards.running([moved]):
+        assert moved not in await shards.long_unkept(entries)
+        now[0] += 2 * GRACE_S
+        assert moved not in await shards.long_unkept(entries)
+    assert not shards._running
+    now[0] += GRACE_S - 1
+    assert moved not in await shards.long_unkept(entries)
+    now[0] += 1
+    assert moved in await shards.long_unkept(entries)
+
+
+# ---------------------------------------------------------------------------
+# the per-repository code workers run their shard
+# ---------------------------------------------------------------------------
+
+
+def _mine_namespaces(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
+    """This pod owns the repositories of `namespaces` alone."""
+
+    async def owned_namespaces(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [p for p in pairs if p[1] in namespaces]
+
+    monkeypatch.setattr(shards, "owned_namespaces", owned_namespaces)
+
+
+@pytest.mark.asyncio
+async def test_a_link_recheck_runs_only_the_repositories_of_its_shard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import code_link_pass, code_link_recheck
+    from server.memory.store import code_links as store
+
+    async def namespaces() -> list[tuple[str, str]]:
+        return [("o", "code-a"), ("o", "code-b")]
+
+    async def no_gap(org: str, cns: str, result: Any) -> bool:
+        return False
+
+    ran: list[str] = []
+
+    async def recheck(org: str, cns: str, budget: Any, result: Any) -> None:
+        ran.append(cns)
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(store, "code_namespaces", namespaces)
+    monkeypatch.setattr(code_link_recheck, "repo_for_namespace", lambda org, cns: object())
+    monkeypatch.setattr(code_link_recheck, "_no_mirror", no_gap)
+    monkeypatch.setattr(code_link_recheck, "_recheck_repository", recheck)
+    monkeypatch.setattr(code_link_pass.repository_locks, "lease", lease)
+    _mine_namespaces(monkeypatch, "code-b")
+    await code_link_recheck.recheck_all(code_link_pass.PassResult())
+    assert ran == ["code-b"]
+
+
+@pytest.mark.asyncio
+async def test_a_pr_history_pass_syncs_only_its_shards_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import bootstrap
+    from server.code.workers import pr_history
+
+    entries = [repo_config(org="o", namespace=n) for n in ("code-a", "code-b")]
+    synced: list[str] = []
+
+    async def sync(cfg: Any, repo: Any, result: Any) -> bool:
+        synced.append(cfg.namespace)
+        return False
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def not_first(cfg: Any, repo: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
+    monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
+    monkeypatch.setattr(pr_history, "_sync_repo", sync)
+    monkeypatch.setattr(pr_history, "_sync_items", nothing)
+    monkeypatch.setattr(pr_history, "_fill_pr_heads", nothing)
+    monkeypatch.setattr(pr_history, "_backfill_windows", nothing)
+    _mine(monkeypatch, "code-b")
+    await pr_history._run(pr_history.CodePrHistoryResult())
+    assert synced == ["code-b"]
+
+
+# ---------------------------------------------------------------------------
+# a sharded worker resumes at its own pod's cursor
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_sharded_worker_resumes_at_the_cursor_its_own_host_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, dict[str, str]]] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, str]) -> dict[str, str]:
+            asked.append((sql, params))
+            return {"cursor": "o/code-b"}
+
+    monkeypatch.setattr(status_store, "_stamps", lambda: {"instance": "loom-workers-1:42"})
+    assert await status_store.resume_cursor("code_ingest", this_host=True, ch=_CH()) == "o/code-b"
+    assert await status_store.resume_cursor("code_ingest", ch=_CH()) == "o/code-b"
+    assert asked == [
+        (status_store.HOST_RESUME_CURSOR_SQL, {"worker": "code_ingest", "host": "loom-workers-1:"}),
+        (status_store.RESUME_CURSOR_SQL, {"worker": "code_ingest"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_supervisor_reads_a_sharded_workers_cursor_by_host_on_a_workers_pod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, bool]] = []
+
+    async def resume_cursor(worker: str, *, this_host: bool = False) -> str:
+        asked.append((worker, this_host))
+        return ""
+
+    monkeypatch.setattr(sup, "first_pass_delay", lambda spec: 0.0)
+    monkeypatch.setattr(status_store, "resume_cursor", resume_cursor)
+    code, other = WorkerSpec("code", 1, AsyncMock(), sharded=True), WorkerSpec("o", 1, AsyncMock())
+    await sup._begin_loop(code)
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    await sup._begin_loop(code)
+    await sup._begin_loop(other)
+    assert asked == [("code", False), ("code", True), ("o", False)]

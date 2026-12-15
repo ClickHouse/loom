@@ -46,11 +46,12 @@ _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadl
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
 _code_tier_sweep_lock = threading.Lock()
-# A workers pod's mirrors in Postgres mode (`mirrors._publish_mirror_bytes`): heir -> the
-# pack bytes that member would take were this pod lost, `all` -> their total; and the size
-# of the disk they are on. Empty on every other process.
+# A workers pod's mirror disk in Postgres mode (`mirrors._publish_mirror_bytes`): heir ->
+# the used bytes that member would take were this pod lost, `all` -> the bytes used; and the
+# disk's size, None until measured. Empty on every other process.
 _code_mirror_bytes: dict[str, int] = {}
-_code_mirror_disk: list[int] = []
+_code_mirror_disk: int | None = None
+_code_mirror_lock = threading.Lock()
 
 
 class _TTLCache:
@@ -1049,23 +1050,24 @@ def _register_code_tier_gauges(meter: Any) -> None:
     def _mirror_bytes(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        with _worker_failure_lock:
+        with _code_mirror_lock:
             items = list(_code_mirror_bytes.items())
         return [Observation(b, attributes={"heir": heir}) for heir, b in items]
 
     def _mirror_disk(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        with _worker_failure_lock:
-            return [Observation(b) for b in _code_mirror_disk]
+        disk = _code_mirror_disk
+        return [] if disk is None else [Observation(disk)]
 
     meter.create_observable_gauge(
         name="loom.code.mirror_bytes",
         callbacks=[_mirror_bytes],
         description=(
-            "Pack bytes of the git mirrors a workers pod keeps in Postgres mode, by `heir`, "
-            "the pod that would take them were this one lost, and `all` for their total. "
-            "A pod's peak after a loss is its total plus the most one peer hands it"
+            "Bytes used on the disk a workers pod keeps its git mirrors on in Postgres mode: "
+            "`all` for the total, and by `heir` the share the pod that would take them were "
+            "this one lost would hold, split by mirror size so checkouts count too. A pod's "
+            "peak after a loss is its total plus the most one peer hands it"
         ),
         unit="By",
     )
@@ -1494,22 +1496,23 @@ def clear_code_tier_sweeps() -> None:
         _code_tier_sweeps.clear()
 
 
-def set_code_mirror_bytes(by_heir: dict[str, int], *, total: int, disk: int) -> None:
-    """Publish a workers pod's mirror bytes by heir and in total, and its disk's size.
-    Never raises."""
+def set_code_mirror_bytes(by_heir: dict[str, int], *, used: int, disk: int) -> None:
+    """Publish a workers pod's used mirror disk bytes by heir and in total, and the disk's
+    size. Never raises."""
+    global _code_mirror_disk
     try:
-        with _worker_failure_lock:
+        with _code_mirror_lock:
             _code_mirror_bytes.clear()
-            _code_mirror_bytes.update({**by_heir, "all": int(total)})
-            _code_mirror_disk[:] = [int(disk)]
+            _code_mirror_bytes.update({**by_heir, "all": int(used)})
+            _code_mirror_disk = int(disk)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 
-def code_mirror_bytes() -> tuple[dict[str, int], list[int]]:
+def code_mirror_bytes() -> tuple[dict[str, int], int | None]:
     """Snapshot of the mirror gauges (tests)."""
-    with _worker_failure_lock:
-        return dict(_code_mirror_bytes), list(_code_mirror_disk)
+    with _code_mirror_lock:
+        return dict(_code_mirror_bytes), _code_mirror_disk
 
 
 def code_tier_sweeps() -> dict[tuple[str, str], float]:

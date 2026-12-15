@@ -293,8 +293,9 @@ one process runs every entry: lower the tier's work with its `LOOM_CODE_SCIP_*` 
 
 ## LoomCodeMirrorClaimFilling
 
-A workers pod's git mirrors plus the most that one other workers pod would hand it, were
-that pod lost, pass 80% of the disk they are on, for 30 minutes.
+The bytes used on a workers pod's mirror disk plus the most that one other workers pod would
+hand it, were that pod lost, pass 80% of the disk, for 30 minutes. A peer's share counts the
+checkouts and build output that move with its mirrors.
 
 First step: grow the pod's claim ([the workers claims](kubernetes.md#the-workers-claims))
 or add workers pods, which take entries from every pod.

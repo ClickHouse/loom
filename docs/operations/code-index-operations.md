@@ -321,13 +321,15 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the host keeps no mirrors). The mirror is a cache of the remote ClickHouse
   records: every serving host clones the mirrors of indexed entries at boot
   (`LOOM_CODE_MIRROR_WARMUP`) and, every `LOOM_CODE_MIRROR_FETCH_INTERVAL_S`, fetches
-  the refs the leader's pass recorded in ClickHouse that it lacks (no `ls-remote`, and
+  the refs the ingest pass recorded in ClickHouse that it lacks (no `ls-remote`, and
   no network call when it is current). Until a host has the mirror, its history reads
   answer `no_git_mirror: cloning <entry>`; `/v1/health?include=mirrors` counts the host's
-  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N copies), and
-  an operator `git_dir` must be writable by the `loom` user. Network: a host with an
-  empty disk makes one full clone per indexed repository; keep `LOOM_CODE_REPOS_ROOT`
-  on a persistent volume so a rollout does not re-clone every mirror on every pod.
+  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
+  copies), but a workers pod in Postgres mode only its shard's
+  ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
+  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
+  on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
   embeds each file. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
@@ -564,30 +566,38 @@ Open pull requests are not indexed; the working tree stays the client's own.
 ### Entry shards
 
 Under the Postgres authority, with the workers on pods of their own
-([separate workers](kubernetes.md#separate-workers)), every workers pod runs `code_ingest`
-and the compiler tiers over the code entries it owns, whether or not it holds the workers
-lease; every other worker runs on the leader alone. An entry's owner is the
-rendezvous-hash winner of its mirror among the member pods, so the branches of one
-repository share a pod, and a pod that joins or leaves moves only the entries it wins or
-won. Each run still takes its entry's lease, so two pods whose reads of the members differ
-never run one entry at once.
+([separate workers](kubernetes.md#separate-workers)), every workers pod runs the code
+workers whose work is per entry and reads the entry's git mirror over the code entries it
+owns, whether or not it holds the workers lease: `code_ingest`, the compiler tiers and the
+per-repository code passes
+([which process runs the workers](../reference/workers.md#which-process-runs-the-workers)).
+Every other worker runs on the leader alone. An entry's owner is the rendezvous-hash winner
+of its mirror among the member pods, so the branches of one repository share a pod, and a
+pod that joins or leaves moves only the entries it wins or won. Two pods whose reads of the
+members differ may both start one entry: each run takes the entry's or the repository's
+lease, or writes what a second run repeats harmlessly. An operator command run in a workers
+pod (`kubectl exec`) runs every entry it is asked to.
 
-A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and
-then keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member
-while that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a
-rollout within the grace moves no entry, and the entries of a pod gone for longer go to
-the others. A pod standing aside for a drifted configuration or a shut cell gate gives
-up its row at once.
+A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
+keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
+that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a rollout within
+the grace moves no entry, and the entries of a pod gone for longer go to the others. On a
+cell with no member (every pod stopped for longer than the grace, a restore, a scale from
+zero) the pods join before the warm-up and then clone their shares, so no pod clones every
+mirror. A pod standing aside for a drifted configuration or a shut cell gate gives up its
+row at once.
 
 A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
-clones only those, and the mirror sweep removes the ones it has not kept for the grace.
-`loom.code.mirror_bytes` gives a pod's mirror bytes by `heir`, the pod that would take
-them were this one lost, and in total (`heir="all"`); `loom.code.mirror_disk_bytes` gives
-the size of its disk. [`LoomCodeMirrorClaimFilling`](alerts.md#loomcodemirrorclaimfilling)
-fires when a pod's mirrors plus the most one other pod would hand it pass 80% of its disk,
-and [`LoomCodeTierSweepHigh`](alerts.md#loomcodetiersweephigh) when one pod's active
-sweep of a tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))`
-workers pods.
+clones only those, and the mirror sweep removes the ones it has neither kept nor run for the
+grace, so an entry that moved during a long compiler run keeps its checkout until a grace
+after that run. `loom.code.mirror_bytes` gives the bytes used on a pod's mirror disk
+(`heir="all"`) and, by `heir`, the share of them that pod would take over were this one
+lost: the used bytes split by the size of the mirrors each heir would take, so the checkouts
+and build output that go with them count too. `loom.code.mirror_disk_bytes` gives the size
+of the disk. [`LoomCodeMirrorClaimFilling`](alerts.md#loomcodemirrorclaimfilling) fires when
+a pod's used bytes plus the most one other pod would hand it pass 80% of its disk, and
+[`LoomCodeTierSweepHigh`](alerts.md#loomcodetiersweephigh) when one pod's active sweep of a
+tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` workers pods.
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 

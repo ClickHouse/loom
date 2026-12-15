@@ -1176,7 +1176,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Repositories the follow pass checks at once, in the deployment's one worker process; raise it when workers.status shows repositories trailing for lack of time."
+          "description": "Repositories the follow pass checks at once in the process that runs it (in Postgres mode, each workers pod over the repositories it owns); raise it when workers.status shows repositories trailing for lack of time."
         },
         "code_doc_anchors_interval_seconds": {
           "default": 60,
@@ -1688,7 +1688,7 @@
         "code_mirror_fetch_interval_s": {
           "default": 300.0,
           "type": "number",
-          "description": "Seconds between this host's fetches of its mirrors and sweeps of the mirrors, checkouts and lock files no active entry names. A round fetches only the branch tips, open PR heads and ledger merges the leader's pass recorded in ClickHouse that the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep."
+          "description": "Seconds between this host's fetches of its mirrors and sweeps of the mirrors, checkouts and lock files no active entry names. A round fetches only the branch tips, open PR heads and ledger merges the ingest pass recorded in ClickHouse that the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep."
         },
         "code_mirror_gc_interval_h": {
           "default": 168.0,
@@ -2577,7 +2577,7 @@
           "maximum": 3600,
           "minimum": 60,
           "type": "integer",
-          "description": "Postgres mode, with workers pods: seconds a workers pod stays a member of the code entry shards after its last presence renewal, longer than a restart, so a restart moves no entry; a pod gone longer owns nothing and its entries move to the others, and a pod removes a mirror it has not kept for this long (60 to 3600)."
+          "description": "Postgres mode, with workers pods: seconds a workers pod stays a member of the code entry shards after its last presence renewal, longer than a restart, so a restart moves no entry; a pod gone longer owns nothing and its entries move to the others, and a pod removes a mirror it has neither kept nor run for this long (60 to 3600)."
         },
         "code_shell_chunk_target_chars": {
           "default": 2000,

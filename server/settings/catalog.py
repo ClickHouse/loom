@@ -1268,9 +1268,9 @@ class CodeSettings(BaseModel):
     # replicas starting together do not all clone from the remote at once.
     code_mirror_warmup_concurrency: int = 2
     # Seconds between this host's fetches of its mirrors and sweeps of the mirrors,
-    # checkouts and lock files no active entry names. A round fetches only the branch
-    # tips, open PR heads and ledger merges the leader's pass recorded in ClickHouse
-    # that the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep.
+    # checkouts and lock files no active entry names. A round fetches only the branch tips,
+    # open PR heads and ledger merges the ingest pass recorded in ClickHouse that the mirror
+    # lacks: nothing when it is current. 0 = no fetch loop and no sweep.
     code_mirror_fetch_interval_s: float = 300.0
     # Seconds one git command on a mirror may run (log, show, rev-parse).
     code_git_timeout_s: Annotated[float, LIVE] = Field(default=120.0, gt=0)
@@ -1627,7 +1627,7 @@ class CodeSettings(BaseModel):
     # Postgres mode, with workers pods: seconds a workers pod stays a member of the code
     # entry shards after its last presence renewal, longer than a restart, so a restart
     # moves no entry; a pod gone longer owns nothing and its entries move to the others,
-    # and a pod removes a mirror it has not kept for this long (60 to 3600).
+    # and a pod removes a mirror it has neither kept nor run for this long (60 to 3600).
     code_shard_grace_s: int = Field(default=600, ge=60, le=3600)
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
@@ -1841,8 +1841,9 @@ class CodeSettings(BaseModel):
     # Seconds a follow pass may run: following every repository with a new commit or new
     # anchors, then their owed baselines and catch-up.
     code_doc_anchors_max_pass_seconds: float = Field(default=120.0, gt=0)
-    # Repositories the follow pass checks at once, in the deployment's one worker process;
-    # raise it when workers.status shows repositories trailing for lack of time.
+    # Repositories the follow pass checks at once in the process that runs it (in Postgres
+    # mode, each workers pod over the repositories it owns); raise it when workers.status
+    # shows repositories trailing for lack of time.
     code_doc_anchors_follow_concurrency: int = Field(default=4, ge=1, le=32)
     # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
     # one core with the follow pass).

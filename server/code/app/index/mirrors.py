@@ -3,7 +3,7 @@
 Every serving process keeps the mirrors its history reads use; the mirrors are a
 cache of the remotes, rebuilt on any host from what ClickHouse names. `start_warmup`
 (boot) clones the configured, indexed entries' mirrors this host lacks, a few at a
-time after a random wait, then runs the host loop. The leader's pass does the
+time after a random wait, then runs the host loop. The ingest pass does the
 discovery (`ls-remote` of the branches and PR heads) and leaves what it fetched in
 ClickHouse: each entry's branch tip (`clone_head`), the open PRs' heads
 (`code_gh_items.head_sha`) and the ledger's merges. Each round of the host loop
@@ -306,7 +306,7 @@ async def _run() -> None:
 
 async def _clone_candidates() -> list[Any]:
     """One entry per mirror this host lacks and may clone, of entries already indexed
-    (an entry still building is the leader's to clone; nothing reads its history). A
+    (an entry still building is its ingest pass's to clone; nothing reads its history). A
     workers pod in Postgres mode clones only the mirrors of its shard (`shards.kept`)."""
     await repo_registry.refresh_db_repos()
     repo, out = code_store.CodeRepo(), []
@@ -322,7 +322,9 @@ async def _clone_candidates() -> list[Any]:
 
 async def warm_up() -> None:
     """Clone every mirror `_clone_candidates` names, `code_mirror_warmup_concurrency`
-    at a time, each after a random wait."""
+    at a time, each after a random wait. A workers pod of a cell with no member joins
+    first (`shards.join_cold_cell`)."""
+    await shards.join_cold_cell()
     todo = await _clone_candidates()
     _QUEUED.update(c.git_dir for c in todo)
     _LISTED.set()
@@ -348,12 +350,13 @@ async def host_round() -> None:
     fetch and gc each present mirror whose turn it is, then sweep."""
     room = max(1, int(settings.code_mirror_warmup_concurrency))
     with repos.derived_once():  # each entry is asked whether it is restricted
+        entries = repos.configured_repos()
         for cfg in await _clone_candidates():
             if room <= 0:
                 break
             room -= 1
             await mirror_job("clone", clone_and_pin, cfg, 0)
-        for git_dir, cfgs in _groups(repos.configured_repos()).items():
+        for git_dir, cfgs in _groups(entries).items():
             if not await asyncio.to_thread(os.path.isdir, git_dir):
                 continue
             for cfg in cfgs:
@@ -365,7 +368,7 @@ async def host_round() -> None:
                 if held:
                     await gc_if_due(git_dir)
     await sweep()  # derives the entries itself: it reads the errors of that derivation
-    await _publish_mirror_bytes(repos.configured_repos())
+    await _publish_mirror_bytes(entries)
 
 
 @contextlib.asynccontextmanager
@@ -392,9 +395,9 @@ def _touch(git_dir: str, mark: str) -> None:
 
 
 async def _fetch_round(git_dir: str, cfgs: list[Any]) -> None:
-    """Bring this mirror to what the leader's pass last fetched (see the module
-    docstring), then one page of each entry's ledger merges. Skipped when a process
-    of the host, the pass included, fetched it this interval."""
+    """Bring this mirror to what the ingest pass last fetched (see the module docstring),
+    then one page of each entry's ledger merges. Skipped when a process of the host, the
+    pass included, fetched it this interval."""
     cfgs = [c for c in cfgs if c.git_remote and not network_refusal(c)]
     interval = float(settings.code_mirror_fetch_interval_s)
     if not cfgs or _mark_age_s(git_dir, pass_fetch.FETCHED_MARK) < interval * 0.8:
@@ -424,7 +427,7 @@ async def _fetch_round(git_dir: str, cfgs: list[Any]) -> None:
 
 
 async def _published_refs(repo: Any, cfgs: list[Any]) -> tuple[dict[str, str], dict[int, str]]:
-    """(branch → tip, PR number → head) the leader's pass fetched for these entries."""
+    """(branch → tip, PR number → head) the ingest pass fetched for these entries."""
     branches: dict[str, str] = {}
     heads: dict[int, str] = {}
     for cfg in cfgs:
@@ -545,24 +548,37 @@ def _pack_bytes(git_dir: str) -> int:
     return total
 
 
+def _disk_of(path: str) -> Any:
+    """`shutil.disk_usage` of the disk `path` is on, or will be on once it is made: that
+    of its nearest directory that exists."""
+    path = os.path.abspath(path)
+    while not os.path.isdir(path):
+        path = os.path.dirname(path)
+    return shutil.disk_usage(path)
+
+
 async def _publish_mirror_bytes(cfgs: list[Any]) -> None:
-    """On a workers pod in Postgres mode, `loom.code.mirror_bytes`: the pack bytes of the
-    mirrors it keeps, by the member that would own each were this pod lost and in total,
-    and the size of the disk they are on. Nothing elsewhere."""
+    """On a workers pod in Postgres mode, `loom.code.mirror_bytes`: the bytes used on the
+    disk its mirrors are on, in total and by the member that would take each mirror were
+    this pod lost (the used bytes split by the pack bytes of the mirrors each would take, so
+    the checkouts and build output that go with them count too), and the size of that disk.
+    Nothing elsewhere."""
     heirs = await shards.heirs(cfgs)
     if heirs is None:
         return
 
-    def _measure() -> tuple[dict[str, int], int]:
+    def _measure() -> tuple[dict[str, int], Any]:
         sizes = {key: _pack_bytes(key) for key in heirs if os.path.isdir(key)}
-        return sizes, shutil.disk_usage(settings.code_repos_root).total
+        return sizes, _disk_of(settings.code_repos_root)
 
     sizes, disk = await asyncio.to_thread(_measure)
+    packs = max(1, sum(sizes.values()))
     by_heir: Counter[str] = Counter()
     for key, size in sizes.items():
         if heirs[key]:  # a mirror no other member would take is counted in the total only
             by_heir[heirs[key]] += size
-    metrics_gauges.set_code_mirror_bytes(dict(by_heir), total=sum(sizes.values()), disk=disk)
+    shares = {heir: disk.used * size // packs for heir, size in by_heir.items()}
+    metrics_gauges.set_code_mirror_bytes(shares, used=disk.used, disk=disk.total)
 
 
 # ---- the sweep ----------------------------------------------------------------

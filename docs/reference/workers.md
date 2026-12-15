@@ -99,10 +99,12 @@ each run one copy of every worker between them, not one per process. A leader
 that dies leaves its key to expire after `LOOM_SUPERVISOR_LEASE_TTL_S`.
 
 Under the Postgres authority, a process that serves no traffic, contends for the lease
-(`auto`) and runs its workers in process (a workers pod) also runs `code_ingest` and the
-five compiler tiers, leader or not, each over the code entries it owns
+(`auto`) and runs its workers in process (a workers pod) also runs the code workers whose
+work is per entry and reads the entry's git mirror, leader or not, each over the code
+entries it owns: `code_ingest`, the five compiler tiers, `memory_code_links`,
+`code_doc_anchors`, `code_pr_history`, `code_backport_gaps` and `code_coverage_notify`
 ([entry shards](../operations/code-index-operations.md#entry-shards)). Every other worker
-runs on the leader alone.
+runs on the leader alone. An operator command run in a workers pod is not sharded.
 
 The shipped compose files split the two roles into containers from one image.
 `dev/docker-compose.cloud.yml` runs the `loom` service (container

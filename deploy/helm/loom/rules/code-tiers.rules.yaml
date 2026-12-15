@@ -94,8 +94,8 @@ groups:
           summary: "One sweep of the {{ $labels.tier }} code-index tier takes {{ $value }} s on a workers pod"
           description: "The entries that ran in the last 7 days wait that long between runs of the tier. In Postgres mode, add workers pods (workers.replicaCount): each runs the entries it owns."
           runbook_url: __RUNBOOK_URL__#loomcodetiersweephigh
-      # A workers pod's mirrors plus the most one lost peer would hand it (`heir` is the
-      # pod's host, `instance` its host:pid), over the disk they are on.
+      # The bytes used on a workers pod's mirror disk plus the most one lost peer would hand
+      # it (`heir` is the pod's host, `instance` its host:pid), over the disk's size.
       - alert: LoomCodeMirrorClaimFilling
         expr: |
           (

@@ -983,8 +983,8 @@ async def _apply_retention_overrides(ch: Any) -> None:
 
 
 def start_mirror_loops() -> list[asyncio.Task[None]]:
-    """The mirror warm-up and host loop and, on a workers pod in Postgres mode, its code
-    shard presence, which joins once the warm-up is done: the ones this process runs."""
+    """Start this process's mirror loops: the warm-up and host loop, and on a workers pod
+    in Postgres mode its code shard presence, which joins once the warm-up is done."""
     from server.code.app.index import mirrors, shards
 
     return [t for t in (mirrors.start_warmup(), shards.start_presence()) if t is not None]

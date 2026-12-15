@@ -96,8 +96,10 @@ class WorkerSpec:
     # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
     # in bounded passes runs the next one soon instead of an interval later.
     behind_interval_seconds: float | None = None
-    # Runs on every workers pod over the code entries it owns, whether or not the pod
-    # leads, where `leader.runs_shards()`; elsewhere with the leader like any worker.
+    # A code worker whose work is per entry and reads the entry's mirror: it runs on every
+    # workers pod over the code entries the pod owns, whether or not it leads, where
+    # `leader.runs_shards()` (the mirrors follow the shard); elsewhere with the leader like
+    # any worker.
     sharded: bool = False
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
@@ -570,6 +572,9 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_code_links_interval_seconds",
         # a recheck of a big range writes as it goes and resumes; this bounds one pass
         max_pass_setting="memory_code_links_max_pass_seconds",
+        # Each repository's recheck reads its mirror, so in Postgres mode every workers pod
+        # rechecks the repositories it owns; one at a time reads the queue (its lease).
+        sharded=True,
     ),
     _Worker(
         "code_doc_anchors",
@@ -578,6 +583,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_doc_anchors_interval_seconds",
         # a follow of a big range writes as it goes and resumes from its cursors
         max_pass_setting="code_doc_anchors_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
     ),
     _Worker(
         "code_doc_anchors_reconcile",
@@ -716,6 +723,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.pr_history",
         "code_pr_history_enabled",
         "code_pr_history_interval_seconds",
+        # An entry's open-PR heads are read from its mirror: each workers pod syncs its own.
+        sharded=True,
     ),
     _Worker(
         "knowledge_source_sync",
@@ -945,6 +954,8 @@ _WORKERS: tuple[_Worker, ...] = (
         also_requires="code_pr_history_enabled",
         # Paced and budgeted inside the pass: the setting is the ceiling, not the plan
         max_pass_setting="code_backport_gaps_max_pass_seconds",
+        # A trunk's history leg reads its mirror: each workers pod reports its own.
+        sharded=True,
     ),
     _Worker(
         "code_coverage_notify",
@@ -953,6 +964,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_coverage_notify_interval_seconds",
         also_requires="code_intel_enabled",
         idle_interval="code_coverage_notify_idle_interval_seconds",
+        # A watch is judged against its entry's mirror: each workers pod delivers its own.
+        sharded=True,
     ),
     _Worker(
         "code_coverage_import",

@@ -91,6 +91,7 @@ async def run_pass() -> CodePrHistoryResult:
 
 
 async def _run(result: CodePrHistoryResult) -> None:
+    from server.code.app.index import shards
     from server.code.app.index.bootstrap import awaits_first_index
     from server.code.app.index.pass_budget import rotate_to
     from server.code.domain.index.repos import configured_repos
@@ -104,6 +105,8 @@ async def _run(result: CodePrHistoryResult) -> None:
     # An org that is not active on this cell waits; a shut cell gate takes no entry.
     refused = await org_registry.work_refused()
     configured = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
+    # A workers pod in Postgres mode syncs the entries its shard owns: it holds their mirrors.
+    configured = await shards.owned(configured)
     repos = rotate_to(configured, pass_context.resume_cursor())
     walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):

@@ -418,11 +418,13 @@ mustMatchChange:
 # one on (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
-  # One leader runs the workers; a second pod is a warm standby that takes the
-  # lease within seconds of a graceful stop (30 s after a crash) and gets a PDB.
-  # With 1, every rollout stops the workers while the only pod is replaced: run 2.
-  # Under the Postgres authority every workers pod also runs code_ingest and the
-  # compiler tiers over the code entries it owns: max(2, ceil(entries / 250)) pods.
+  # One leader runs the workers, and a second pod takes the lease within seconds of a
+  # graceful stop (30 s after a crash); with two or more the pods get a PDB. With 1, every
+  # rollout stops the workers while the only pod is replaced: run 2. ClickHouse-only, the
+  # second pod is a standby with warm mirrors. Under the Postgres authority every workers
+  # pod also runs the code workers that read the git mirrors (code_ingest, the compiler
+  # tiers and the per-repository code passes) over the entries it owns and keeps only their
+  # mirrors: max(2, ceil(entries / 250)) pods.
   replicaCount: 1
   # Sized for the C++ compiler tier: scip-clang runs `scipClangJobs` translation
   # units at once, a few GiB each on a large tree. Without a C++ entry 2 CPUs

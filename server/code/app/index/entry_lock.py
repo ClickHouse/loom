@@ -32,7 +32,7 @@ The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that 
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
-In Postgres mode the leader's other code passes hold an entry's lease the same way,
+In Postgres mode the other code passes hold an entry's lease the same way,
 without the host's file (`tier_lease`, `fenced`): the Python, TypeScript and Go tiers
 take `code_tier:<tier>:<org>/<namespace>`, and the ingest pass the lease `code.refresh`
 takes, `code_refresh:<org>/<namespace>`.

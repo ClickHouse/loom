@@ -209,9 +209,11 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
   `volumeBindingMode: WaitForFirstConsumer`, so each volume is made in its pod's zone,
   `reclaimPolicy: Delete`, so a deleted claim's disk goes with it, and
   `allowVolumeExpansion: true`, so a workers claim can grow.
-- **Workers pods.** Two, a leader and a warm standby, sized for every compiler tier at once
+- **Workers pods.** Two, sized for every compiler tier at once
   ([compiler tiers](#compiler-tiers)), each on a 1Ti gp3 claim
-  ([the workers' claims](#the-workers-claims)).
+  ([the workers' claims](#the-workers-claims)). One leads the workers, and under the
+  Postgres authority each runs the code entries it owns
+  ([entry shards](code-index-operations.md#entry-shards)).
 - **NetworkPolicy.** On, with ingress from the ALB's subnets only. Pods reach DNS,
   ClickHouse, the EKS Pod Identity agent and port 443 anywhere but the instance metadata
   service; the cluster needs a policy engine (the VPC CNI's network policy agent, Calico
@@ -684,18 +686,19 @@ certificate.
 ([the workers' claims](#the-workers-claims)). Its pods take no traffic and elect one leader
 among themselves. The web pods run no workers. Use it to run the
 [compiler tiers](#compiler-tiers) at all, when the workers need more memory than a web pod,
-or to scale them apart from it. With `replicaCount: 2` the second pod is a standby with warm
-mirrors, and a PodDisruptionBudget keeps one of the two through a drain. Under the Postgres
-authority every workers pod also runs `code_ingest` and the compiler tiers over the code
-entries it owns and keeps only their mirrors, so the code workers scale with the pods:
-`max(2, ceil(entries / 250))` ([entry shards](code-index-operations.md#entry-shards)).
+or to scale them apart from it. With `replicaCount: 2` or more a PodDisruptionBudget keeps
+all but one through a drain. ClickHouse-only, the second pod is a standby with warm mirrors.
+Under the Postgres authority every workers pod also runs the code workers that read the git
+mirrors over the code entries it owns and keeps only their mirrors, so those workers scale
+with the pods: `max(2, ceil(entries / 250))`
+([entry shards](code-index-operations.md#entry-shards)).
 
 The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each old
 pod before it starts the replacement, so a claim is never attached on two nodes. With
 `replicaCount: 1` (the chart's default; `values-eks.yaml` runs 2) every rollout, not only a
 publish, stops the workers: no pass runs for the old pod's termination (up to
 `terminationGracePeriodSeconds`, 95 s by default), the volume's detach and attach, and the
-new pod's boot. Run 2: the standby takes the lease while the other pod is replaced.
+new pod's boot. Run 2: the other pod takes the lease while one is replaced.
 
 ## Document extractor
 

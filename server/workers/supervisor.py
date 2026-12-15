@@ -441,7 +441,7 @@ _STALE_LEASE_RECHECK_SECONDS = 1.0
 
 def _runs_sharded(spec: WorkerSpec) -> bool:
     """A sharded worker on a workers pod: it runs whether or not this process leads."""
-    return spec.sharded and leader.runs_shards()
+    return leader.runs_shards() and spec.sharded
 
 
 def _lease_fresh(spec: WorkerSpec) -> bool:
@@ -564,7 +564,9 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         overdue = await _overdue_delay(spec, stagger)
         if overdue is not None:
             stagger, state.trigger = overdue, "overdue"
-    state.cursor = await status_store.resume_cursor(spec.name)
+    # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
+    # runs its own entries.
+    state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
     return stagger, state
 
 

@@ -1,23 +1,27 @@
 """Entry shards: which workers pod runs a code entry's passes, in Postgres mode.
 
-In Postgres mode every workers pod (`leader.runs_shards()`: it serves no traffic,
-contends for the workers lease and runs its workers in process) runs `code_ingest` and
-the compiler tiers over the code entries it owns, whether or not it leads. An entry's
-owner is the rendezvous-hash winner of its mirror key (`git_dir`, else `git_remote`)
-among the members, so the branches of one repository land on one pod, and a pod that
-joins or leaves moves only the entries it wins or won.
+In Postgres mode every workers pod (`leader.runs_shards()`: its lifespan found that it
+serves no traffic, contends for the workers lease and runs its workers in process) runs
+the sharded workers over the code entries it owns, whether or not it leads: the code
+workers whose work is per entry and reads the entry's mirror (`WorkerSpec.sharded`). An
+entry's owner is the rendezvous-hash winner of its mirror key (`git_dir`, else
+`git_remote`) among the members, so the branches of one repository land on one pod, and a
+pod that joins or leaves moves only the entries it wins or won.
 
 A member is a host whose presence row `code_shard/<host>` in `loom.leases` was renewed
 within `code_shard_grace_s`. A pod takes its row once its mirror warm-up has cloned the
-mirrors it would own (`warmed`, `start_presence`), gives it up while it stands aside for
-a drifted configuration or a shut cell gate, and keeps it through a shutdown: a restart
-within the grace moves no entry, since the row the host's last process renewed still
-counts. A pass reads the members once (`owned`). Each run still takes its entry's lease
-without waiting, which keeps two pods off one entry while their reads of the members
-differ.
+mirrors it would own (`warmed`, `start_presence`), or at once on a cell with no member,
+where every pod starts together and would otherwise each keep every entry
+(`join_cold_cell`). It gives the row up while it stands aside for a drifted configuration
+or a shut cell gate, and keeps it through a shutdown: a restart within the grace moves no
+entry, since the row the host's last process renewed still counts. A pass reads the
+members once (`owned`). Each run still takes its entry's lease without waiting, or writes
+what a second run repeats harmlessly, as two pods whose reads of the members differ may
+both start one.
 
 A pod keeps the mirrors it would own if it were a member (`kept`): the warm-up clones only
-those, and the mirror sweep removes one it has not kept for the grace (`long_unkept`).
+those, and the mirror sweep removes one it has not kept for the grace (`long_unkept`),
+counted from the end of the last run of its entries in this process (`running`).
 
 ClickHouse-only, and any process that is not a workers pod, owns every entry: `owned` and
 `kept` return their argument and send no statement.
@@ -26,11 +30,13 @@ ClickHouse-only, and any process that is not a workers pod, owns every entry: `o
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import socket
 import time
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 
 from server.core import leases, readiness
@@ -50,6 +56,8 @@ _PRESENCE_CHECK_S = _PRESENCE_TTL_S / 6
 
 # Mirror key -> when (monotonic) this pod first found it did not keep that mirror.
 _unkept_since: dict[str, float] = {}
+# Mirror key -> runs of its entries in flight in this process (`running`).
+_running: Counter[str] = Counter()
 # Set once the mirror warm-up has cloned what this pod would own.
 _warm = asyncio.Event()
 
@@ -80,23 +88,39 @@ async def members() -> list[str]:
     return [name.removeprefix(MEMBER_PREFIX) for name in names]
 
 
-async def owned[T](entries: Sequence[T]) -> list[T]:
-    """The entries this pod runs: on a workers pod the ones it wins among the members,
-    none while it is not one; elsewhere every entry, with no statement."""
+async def _won[T](entries: Sequence[T], key: Callable[[T], str], *, joined: bool) -> list[T]:
+    """The entries this pod wins among the members, as if it were one with `joined`;
+    every entry outside a workers pod, with no statement."""
     if not leader.runs_shards():
         return list(entries)
-    found, me = await members(), host()
-    return [cfg for cfg in entries if owner(mirror_key(cfg), found) == me]
+    me = host()
+    found = set(await members())
+    if joined:
+        found.add(me)
+    return [e for e in entries if owner(key(e), found) == me]
+
+
+async def owned[T](entries: Sequence[T], key: Callable[[T], str] = mirror_key) -> list[T]:
+    """The entries this pod runs, each placed by `key`: on a workers pod the ones it wins
+    among the members, none while it is not one; elsewhere every entry."""
+    return await _won(entries, key, joined=False)
+
+
+async def owned_namespaces(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`owned` for (org, code namespace) pairs: each is placed by the mirror of the entry
+    that indexes it, or by its name when none does."""
+    if not leader.runs_shards():
+        return list(pairs)
+    from server.code.domain.index.repos import configured_repos
+
+    keys = {(c.org, c.namespace): mirror_key(c) for c in configured_repos()}
+    return await owned(pairs, key=lambda p: keys.get(p) or "/".join(p))
 
 
 async def kept[T](entries: Sequence[T]) -> list[T]:
     """The entries whose mirror this pod keeps: the ones it would win were it a member;
-    elsewhere every entry, with no statement."""
-    if not leader.runs_shards():
-        return list(entries)
-    me = host()
-    found = {*await members(), me}
-    return [cfg for cfg in entries if owner(mirror_key(cfg), found) == me]
+    elsewhere every entry."""
+    return await _won(entries, mirror_key, joined=True)
 
 
 async def heirs(entries: Sequence[Any]) -> dict[str, str] | None:
@@ -106,20 +130,39 @@ async def heirs(entries: Sequence[Any]) -> dict[str, str] | None:
         return None
     me = host()
     others = set(await members()) - {me}
-    return {
-        mirror_key(cfg): owner(mirror_key(cfg), others) or ""
-        for cfg in entries
-        if owner(mirror_key(cfg), {*others, me}) == me
-    }
+    out: dict[str, str] = {}
+    for cfg in entries:
+        key = mirror_key(cfg)
+        heir = owner(key, others)
+        if heir is None or owner(key, (heir, me)) == me:
+            out[key] = heir or ""
+    return out
+
+
+@contextlib.contextmanager
+def running(entries: Iterable[Any]) -> Iterator[None]:
+    """Mark a run of `entries` in flight in this process for the block: the mirror sweep
+    keeps their mirrors and checkouts, and starts their grace again once it ends. Nothing
+    outside a workers pod."""
+    keys = [mirror_key(cfg) for cfg in entries] if leader.runs_shards() else []
+    _running.update(keys)
+    try:
+        yield
+    finally:
+        _running.subtract(keys)
+        for key in keys:
+            if _running[key] <= 0:
+                del _running[key]
+                _unkept_since[key] = time.monotonic()  # its grace starts now
 
 
 async def long_unkept[T](entries: Sequence[T]) -> list[T]:
     """The entries whose mirror this pod has not kept for `code_shard_grace_s`, counted in
-    this process: the mirror sweep removes their mirrors and checkouts. Nothing outside a
-    workers pod, with no statement."""
+    this process from the end of the last run of them here: the mirror sweep removes their
+    mirrors and checkouts. Nothing outside a workers pod, with no statement."""
     if not leader.runs_shards():
         return []
-    keep = {mirror_key(cfg) for cfg in await kept(entries)}
+    keep = {mirror_key(cfg) for cfg in await kept(entries)} | set(_running)
     now, grace = time.monotonic(), float(settings.code_shard_grace_s)
     out = []
     for cfg in entries:
@@ -138,6 +181,19 @@ def warmed() -> None:
     """The mirror warm-up has cloned the mirrors this pod would own (or has none to
     clone): the pod may join."""
     _warm.set()
+
+
+async def join_cold_cell() -> None:
+    """On a workers pod of a cell with no member (every presence row older than the grace:
+    a full stop longer than it, a restore, a scale from zero), join before the warm-up
+    rather than after it, and give the pods starting with this one a presence TTL to join
+    too, so the warm-up clones this pod's share among them, not every entry. Nothing on a
+    cell with members, or elsewhere."""
+    if not leader.runs_shards() or await members():
+        return
+    logger.info("code shards: no member; joining before the mirror warm-up")
+    warmed()
+    await asyncio.sleep(_PRESENCE_TTL_S)
 
 
 def start_presence() -> asyncio.Task[None] | None:
@@ -175,6 +231,7 @@ async def _keep_presence() -> None:
 def _reset_for_tests() -> None:
     global _warm
     _unkept_since.clear()
+    _running.clear()
     _warm = asyncio.Event()
 
 
@@ -182,12 +239,15 @@ __all__ = [
     "MEMBER_PREFIX",
     "heirs",
     "host",
+    "join_cold_cell",
     "kept",
     "long_unkept",
     "members",
     "mirror_key",
     "owned",
+    "owned_namespaces",
     "owner",
+    "running",
     "start_presence",
     "warmed",
 ]

@@ -291,6 +291,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     lease = await _leader.decide_supervisor(settings.workers_mode())
     supervisor = _workers_child.worker_runner(lease, retire_child=retire_reaped_process)
     _leader.set_current(lease)
+    _leader.serve_shards()
     # Apply per-table retention overrides from LOOM_RETENTION_*_DAYS, if set —
     # from the deployment's leader only, and only where the TTL differs.
     from server.core.model_work_gate import get_model_work_gate

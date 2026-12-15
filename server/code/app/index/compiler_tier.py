@@ -245,11 +245,13 @@ async def _visit[R: TierResult](
 ) -> None:
     """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
     other failure the entry's error. A run that applied a delta or failed is noted with
-    how long it took (`_note_run`)."""
+    how long it took (`_note_run`). The mirror sweep keeps the entry's mirror and checkout
+    while it runs (`shards.running`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
     try:
-        async with _entry_held(tier, cfg, entry_locked=entry_locked):
-            await run_entry(repo, cfg)
+        with shards.running([cfg]):
+            async with _entry_held(tier, cfg, entry_locked=entry_locked):
+                await run_entry(repo, cfg)
     except EntryLockHeld as held:
         reason = (
             f"{cfg.namespace}: entry lock held (full pass running)"
