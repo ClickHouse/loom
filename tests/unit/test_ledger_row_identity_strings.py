@@ -5,16 +5,23 @@ the call is answered as before."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any
 
 import pytest
+from fastapi import Request, Response
 from pydantic import BaseModel
 
+from server.core import request_work
 from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import register_exception_handler
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.observability import events
 from server.operations import registry
+from server.transport import http, mcp_call
 from server.transport._common import ROW_NAME_CHARS, ledger_identity, request_identity
+from server.transport.mcp_ledger import one_refusal_row_each
 from tests.unit.nesting_transports import IDENT, probe, wire
 
 _NOT_A_STRING: dict[str, Any] = {
@@ -49,6 +56,10 @@ class _Out(BaseModel):
     ran: bool = True
 
 
+class _Stopped(BaseException):
+    """Ends a call with no answer, as a cancelled request does."""
+
+
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     ran: list[str] = []
@@ -61,14 +72,27 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _fail(_inp: Any) -> _Out:
         raise RuntimeError("the handler failed")
 
+    async def _stop(_inp: Any) -> _Out:
+        assert request_work.mark_mirrored()
+        raise _Stopped
+
     op = probe("test.row_identity", _Keyed, _Out, _run)
     needs = probe("test.row_identity_needs", _Needs, _Out, _run)
     fails = probe("test.row_identity_fails", _Tenant, _Out, _fail)
-    wired = wire(monkeypatch, [op, needs, fails], rows)
+    stops = probe("test.row_identity_stops", _Tenant, _Out, _stop)
+    wired = wire(monkeypatch, [op, needs, fails, stops], rows)
     register_exception_handler(wired.app)
-    for served in (op, needs, fails):
+    for served in (op, needs, fails, stops):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, served.name, served)
-    return {"op": op, "needs": needs, "fails": fails, "ran": ran, "rows": rows, "wired": wired}
+    return {
+        "op": op,
+        "needs": needs,
+        "fails": fails,
+        "stops": stops,
+        "ran": ran,
+        "rows": rows,
+        "wired": wired,
+    }
 
 
 def _columns(row: Any) -> dict[str, str]:
@@ -284,6 +308,68 @@ def test_the_row_of_a_call_whose_handler_failed_is_filed_as_a_refusal_is(
     for row in rows:
         assert (row.success, row.error_code) == (False, "INTERNAL_ERROR")
         assert _columns(row) == {**_FILED, "memory_key": ""}
+
+
+async def _endpoint(op: Any, body: dict[str, Any]) -> Any:
+    """`POST /v1/{op}` as the router calls its endpoint, so what ends the call reaches
+    the test as it is."""
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": f"/v1/{op.name}",
+        "headers": [(b"authorization", b"Bearer alice"), (b"content-type", b"application/json")],
+        "query_string": b"",
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+    return await http._make_endpoint(op)(Request(scope, receive), Response())
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_the_row_of_an_interrupted_call_is_filed_as_a_refusal_is(
+    env: dict[str, Any], transport: str
+) -> None:
+    """Fails when the row of a marked call that ends with no answer stores the text of a
+    number, or a string of 100,000 characters, sent as an identity field the op does
+    not read: each such column is unset, on both transports."""
+    op, wired, rows = env["stops"], env["wired"], env["rows"]
+    call = {**IDENT, "user_id": 7, "session_id": _LONG}
+    with pytest.raises(_Stopped):
+        if transport == "http":
+            asyncio.run(_endpoint(op, call))
+        else:
+            wired.call(op, call)
+    (row,) = rows
+    assert (row.success, row.error_code) == (False, "REQUEST_INTERRUPTED")
+    assert row.transport == transport
+    assert _columns(row) == {**_FILED, "memory_key": ""}
+
+
+@pytest.mark.parametrize("unheld", [(_LONG, "y" * 100_000), (["text-canary"], {"b": 1}, 7)])
+def test_a_batch_writes_one_refusal_row_for_every_org_its_rows_are_filed_under(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, unheld: tuple[Any, ...]
+) -> None:
+    """Fails when a batch whose entries are refused with one code writes a row for each
+    `org` the row does not hold (a string past the bound, a list, an object, a number):
+    those rows are filed under one org, so the batch writes one of them, and it still
+    writes one row for each org an entry names within the bound."""
+    op, rows = env["op"], env["rows"]
+
+    class _Emitter:  # takes the count of rows not repeated, in place of the process's emitter
+        batch_repeats = 0
+
+    monkeypatch.setattr(events, "get_emitter", _Emitter)
+    with one_refusal_row_each():
+        wrote = [
+            mcp_call._emit_refused(
+                op.name, {**IDENT, "org": org}, error_code="VALIDATION_FAILED", request_id="r"
+            )
+            for org in (*unheld, "o1", "o2", "o1")
+        ]
+    assert wrote == [True, *[False] * (len(unheld) - 1), True, True, False]
+    assert [row.org for row in rows] == ["-", "o1", "o2"]
 
 
 @pytest.mark.parametrize(

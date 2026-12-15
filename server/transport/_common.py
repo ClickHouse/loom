@@ -84,10 +84,10 @@ def ledger_identity(args: dict[str, Any], *, failed: bool = False) -> dict[str, 
     a default is the tenant's row; one refused before that names the token's
     own org, unless the token is org-wide (`*`). Whatever stays absent is "-";
     a padded name is stripped. On the row of a call that `failed` (it did not succeed:
-    it was refused, or it ran and failed), a field the call sent is absent unless
-    `row_takes` it: the row holds no text of a list, an object or a number the call
-    sent in its place, and no string the call sent past the field's bound. An org or
-    namespace absent that way is filled as one the body left out."""
+    it was refused, it ran and failed, or it was interrupted), a field the call sent is
+    absent unless `row_takes` it: the row holds no text of a list, an object or a number
+    the call sent in its place, and no string the call sent past the field's bound. An
+    org or namespace absent that way is filled as one the body left out."""
     from server.core import request_work
     from server.core.naming import SENTINEL, present
 

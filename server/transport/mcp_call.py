@@ -513,7 +513,8 @@ async def _call_tool(
 
         with required_call_exit(
             op_name=op.name,
-            identity=ledger_identity(arguments),
+            # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
+            identity=ledger_identity(arguments, failed=True),
             request_id=request_id,
             run_id=run_id_of(arguments, op.input_model.model_fields),
             **sli_columns(op.name, "mcp"),
@@ -1220,7 +1221,8 @@ def _emit_refused(
     from server.observability.sli import row_status
     from server.transport._common import ledger_identity
 
-    org = ledger_identity(arguments)["org"]
+    # The org the row is filed under, which is not the call's when the row does not take it.
+    org = ledger_identity(arguments, failed=True)["org"]
     status = row_status(False, error_code, error, server_fault=answered_unverified())
     first = batch_allows_row(op_name, error_code, org, status)
     if first:

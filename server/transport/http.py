@@ -979,7 +979,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             with required_call_exit(
                 op_name=op.name,
-                identity=ledger_identity(raw_body),
+                # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
+                identity=ledger_identity(raw_body, failed=True),
                 request_id=request_id,
                 run_id=run_id_of(raw_body, op.input_model.model_fields),
                 impersonated_by=(auth.impersonated_by or "") if auth is not None else "",

@@ -181,7 +181,10 @@ call. It takes `memory_key` only as the string the call sent, and the row of a c
 did not succeed takes each identity field the same way: a list, an object or a number in one
 of them is filed as unset. That row also files as unset a string the call sent past its
 field's bound: 2,048 bytes for `org`, 128 characters for `namespace`, and 1,024 characters
-for `agent`, `user_id`, `session_id` and `memory_key`. Latency runs from the outermost ASGI
+for `agent`, `user_id`, `session_id` and `memory_key`. An `org` or `namespace` left unset
+that way is filled as for a call that named none: from the scope the gate admitted the call
+against, else `org` from the token's org. The row of a call the gate admitted therefore
+names the tenant it was admitted in. Latency runs from the outermost ASGI
 layer (`HTTPApplication`,
 whose entry stamps the
 request in `request_work.http_owner`) to the handler's return, so the middleware and the
