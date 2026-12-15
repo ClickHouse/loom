@@ -603,11 +603,14 @@ def _rule_file(args: argparse.Namespace) -> dict[str, Any]:
             f"{shown} lacks {_names(lacks)}: a rule file holds {_names(_REQUIRED)}, "
             f"and may hold {_names(_OPTIONAL)}"
         )
+    # Before any other key: a call sends the file's `org` and `namespace` over the ones
+    # its options name, so no file that holds either is pointed to `loom call`.
+    if held := [f"'{key}'" for key in ("org", "namespace") if key in body]:
+        raise _Usage(
+            f"{shown} holds {_names(held)}: the org and the namespace come from "
+            "--org and --namespace"
+        )
     for key in body:
-        if key in ("org", "namespace"):
-            raise _Usage(
-                f"{shown} holds '{key}': the org and the namespace come from --org and --namespace"
-            )
         if key not in _FILE_KEYS:
             # A key passed through would read as a field the op applies: a listed
             # rule's `revision` is no guard of the save.

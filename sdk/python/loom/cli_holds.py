@@ -25,7 +25,6 @@ import argparse
 import asyncio
 import contextlib
 import json
-import re
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -91,7 +90,6 @@ _STALE = (
     "Preview again with --dry-run."
 )
 _PARTIAL = "Restricted namespaces and collections you aren't a member of are not listed."
-_SHELL_PLAIN = re.compile(r"^[A-Za-z0-9_@%+=:,./-]+$")
 
 
 def cause_words(cause: str, kind: str = "") -> str:
@@ -228,44 +226,38 @@ def add_parser(sub: Any) -> None:
 # ---------------------------------------------------------------- rendering
 
 
-def _quoted(value: str) -> str:
-    """`value` as a shell reads it back: bare when plain, else double-quoted with `"`,
-    `\\`, `$` and the backtick escaped."""
-    if _SHELL_PLAIN.match(value):
-        return value
-    return '"' + re.sub(r'(["\\$`])', r"\\\1", value) + '"'
-
-
 def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None = None) -> str:
     """The command that applies a dry run: the arguments as given, in the order given,
     without --dry-run (and without a confirm or hash sent with it); with
-    `--confirm H-N --preview-sha256 <hash>` when the preview lets something run."""
+    `--confirm H-N --preview-sha256 <hash>` when the preview lets something run. The
+    hash is the answer's text: the printer quotes and escapes it as it does every word."""
     words = _typed(args, leave_out=("--dry-run", "--confirm", "--preview-sha256"))
     digest = str((would_run or {}).get("preview_sha256") or "")
+    after: list[str] = []
     if digest:
-        label = hold_label(args)
-        words.append(f"--confirm {label} --preview-sha256 {digest}")
-    return " ".join(words)
+        after += cli_output.option("--confirm", hold_label(args))
+        after += cli_output.option("--preview-sha256", digest)
+    return cli_output.printed_command(words, cli_output.session_words(args), after)
 
 
 def _next_page(args: argparse.Namespace, cursor: object) -> str:
     """The command that prints the next page: the arguments as given, with `cursor`."""
     words = _typed(args, leave_out=("--cursor",))
-    return " ".join([*words, f"--cursor {_quoted(str(cursor))}"])
+    after = cli_output.option("--cursor", str(cursor))
+    return cli_output.printed_command(words, cli_output.session_words(args), after)
 
 
 def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:
-    """The command as typed, in the order typed, without the flags of `leave_out`."""
+    """The words of the command as typed, in the order typed, without the flags of
+    `leave_out` and the session options, which the printer adds."""
     words = ["loom", "holds", args.holds_cmd]
     if getattr(args, "hold_id", None):
-        words.append(_quoted(args.hold_id))
+        words.append(args.hold_id)
     for flag, value in getattr(args, "given", None) or []:
         if flag in leave_out:
             continue
-        words.append(flag if value is None else f"{flag} {_quoted(value)}")
-    # The session options as every printed command repeats them: the server address
-    # holds no `user:password@`.
-    return words + [_quoted(word) for word in cli_output.session_words(args)]
+        words += [flag] if value is None else cli_output.option(flag, value)
+    return words
 
 
 def hold_label(args: argparse.Namespace) -> str:

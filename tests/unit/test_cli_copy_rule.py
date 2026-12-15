@@ -710,6 +710,27 @@ def test_the_call_a_refused_rule_file_names_carries_the_namespace_and_the_sessio
     assert wire.sent == []
 
 
+def test_a_rule_file_that_holds_the_org_or_the_namespace_is_given_no_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rule file that holds `org` or `namespace` after a key a save does not
+    take is pointed to `loom call memory.copy_rule.set`: run with that file, the call
+    writes where the file says, not to the `--namespace` and `--org` the line names."""
+    wire = _wired(monkeypatch, tmp_path, _Rules([RULE], {"rule": RULE, "revised": False}))
+    comes = "the org and the namespace come from --org and --namespace"
+    for more, held in (
+        ({"owner": "alice", "namespace": "other", "org": "elsewhere"}, "'org' and 'namespace'"),
+        ({"owner": "alice", "namespace": "other"}, "'namespace'"),
+        ({"revision": 3, "org": "elsewhere"}, "'org'"),
+    ):
+        path = _file(tmp_path, {**FILE, **more})
+        given = ("--server", "https://loom.example")
+        code, out, err = _copy_rule(capsys, "save", "--from", path, *given)
+        assert (code, out) == (2, ""), more
+        assert err == f"loom copy-rule save: {path} holds {held}: {comes}\n"
+    assert wire.sent == []
+
+
 _EVERY = "schedule: every 24h for revision 3, consented 2030-01-02T03:04:05, "
 
 

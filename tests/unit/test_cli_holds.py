@@ -16,6 +16,7 @@ import pytest
 from loom import cli, cli_holds
 
 from server.cli.login import SDK_COMMANDS
+from tests.unit.cli_commands import parsed
 from tests.unit.test_cli_curator import _wired
 
 HOLD = {
@@ -343,10 +344,83 @@ def test_apply_command_keeps_the_typed_order_and_quotes() -> None:
         server=None,
         profile=None,
     )
-    assert (
-        cli_holds.apply_command(args)
-        == 'loom holds update h-7 --namespace legal --remove-source "weekly planning"'
+    command = cli_holds.apply_command(args)
+    assert command == "loom holds update h-7 --namespace legal --remove-source 'weekly planning'"
+    assert parsed(command).remove_source == ["weekly planning"]
+
+
+@pytest.mark.parametrize(
+    "forged,word",
+    [("0; id", "0; id"), ("0\x1b[2J\n; id", "0\\x1b[2J\\n; id"), ("$(id)`id`", "$(id)`id`")],
+)
+def test_a_dry_run_prints_the_answers_hash_as_one_shell_word(
+    wired: Any, capsys: pytest.CaptureFixture[str], forged: str, word: str
+) -> None:
+    """Fails when a `preview_sha256` of the answer that holds a space, a `;`, a `$` or a
+    character that is not printable reaches the printed command as more than one shell
+    word, or unescaped: copied, the line runs a second command."""
+    wired((200, {"released": False, "would_run": {**WAITING, "preview_sha256": forged}}))
+    code, out, _ = _run(
+        capsys, "release", "H-7", "--namespace", "legal", "--dry-run", "--org", "acme"
     )
+    command = out.splitlines()[-1].strip()
+    assert code == 0 and command.isprintable()
+    typed = ["loom", "holds", "release", "H-7", "--namespace", "legal", "--org", "acme"]
+    assert shlex.split(command) == [*typed, "--confirm", "H-7", "--preview-sha256", word]
+    # In single quotes: a shell expands `$(...)` and a backtick inside double quotes.
+    assert command.endswith(f" --preview-sha256 '{word}'")
+    assert parsed(command).preview_sha256 == word
+
+
+def test_a_dry_run_prints_a_value_that_begins_with_a_dash_as_one_word(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a typed `--reason=-x`, or a hash of the answer that begins with `-`, is
+    printed as a word of its own: the parser reads it as an option and refuses the
+    printed command."""
+    forged = {"released": False, "would_run": {**WAITING, "preview_sha256": "--json"}}
+    wired((200, {"hold": HOLD}), (200, forged))
+    typed = ["--namespace", "legal", "--reason=-x", "--source", "weekly-planning"]
+    code, out, _ = _run(capsys, "place", *typed, "--dry-run")
+    command = out.splitlines()[-1].strip()
+    assert code == 0
+    assert command == "loom holds place --namespace legal --reason=-x --source weekly-planning"
+    assert parsed(command).reason == "-x"
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--dry-run")
+    command = out.splitlines()[-1].strip()
+    assert command == (
+        "loom holds release H-7 --namespace legal --confirm H-7 --preview-sha256=--json"
+    )
+    again = parsed(command)
+    assert (again.preview_sha256, again.json) == ("--json", False)
+
+
+@pytest.mark.parametrize(
+    "cursor,printed,word",
+    [
+        ("abc=\n", "--cursor 'abc=\\n'", "abc=\\n"),
+        ("a b\x1b[2J; id", "--cursor 'a b\\x1b[2J; id'", "a b\\x1b[2J; id"),
+        ("-x", "--cursor=-x", "-x"),
+    ],
+)
+def test_the_next_page_command_prints_the_answers_cursor_as_one_shell_word(
+    wired: Any, capsys: pytest.CaptureFixture[str], cursor: str, printed: str, word: str
+) -> None:
+    """Fails when a `next_cursor` of the answer that ends in a line feed, holds a space
+    or a control character, or begins with `-`, is printed bare: the line breaks in two,
+    drives the terminal, or reads as another option."""
+    wired(
+        (200, {"holds": [HOLD], "next_cursor": cursor, "placement": "not_in_release"}),
+        (200, {"hold": HOLD, "documents": [], "next_cursor": cursor}),
+    )
+    code, out, _ = _run(capsys, "list", "--namespace", "legal", "--org", "acme")
+    assert code == 0
+    assert out.splitlines()[-1] == f"More: loom holds list --namespace legal --org acme {printed}"
+    code, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal", "--documents")
+    assert code == 0
+    more = f"loom holds show H-7 --namespace legal --documents {printed}"
+    assert out.splitlines()[-1] == f"More: {more}"
+    assert parsed(more).cursor == word
 
 
 def test_apply_command_repeats_the_session_options_without_url_userinfo() -> None:

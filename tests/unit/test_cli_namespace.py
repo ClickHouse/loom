@@ -365,6 +365,20 @@ def test_a_row_that_reads_no_prints_the_take_up_line(
     assert out == [HEADER, "team       viewer  memory  yes", ""]
 
 
+def test_the_take_up_line_prints_a_served_name_as_one_shell_word(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a namespace of the answer that holds a space, a `;` or a line feed
+    reaches the take-up command as more than one shell word, or unescaped: copied, the
+    line runs a second command."""
+    _wired(monkeypatch, tmp_path, _Wire([_row("a b; id\n", False)]))
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    assert out[-2:] == [TAKE_UP + "'a b; id\\n' --org acme", ""]
+    command = shlex.split(out[-2].removeprefix("Take one up: "))
+    assert command == ["loom", "namespace", "take-up", "a b; id\\n", "--org", "acme"]
+
+
 def test_an_inherited_row_that_reads_no_names_the_creator(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -475,10 +475,9 @@ def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     missing = [r for r in served if r.get("in_sessions") is False]
     own = next((r for r in missing if not r.get("inherited")), None)
     if own is not None:
-        lines.append(
-            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}"
-            + cli_output.session_tail(session)
-        )
+        # The name is the answer's text: one quoted, escaped word, as the printer writes it.
+        take_up = ["loom", "namespace", "take-up", str(own.get("namespace"))]
+        lines.append(f"Take one up: {cli_output.printed_command(take_up, session)}")
     if any(r.get("inherited") for r in missing):
         lines.append(
             "A namespace this token inherits is taken up by the person who made the token."
