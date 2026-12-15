@@ -31,6 +31,7 @@ from server.identity.domain.read_scope import (
     honours_read_scope,
 )
 from server.memory.app.code_plane_reads import DecisionRows
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_run import LinkedRun
@@ -313,6 +314,17 @@ async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_tr
     wired.reach[TRUNK] = True
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.pr_history_from == "2025-11-03" and wired.repo.reads == []
+
+
+async def test_an_unread_trunk_grant_reads_the_branchs_ledger_and_names_it_in_degraded(
+    wired,
+) -> None:
+    wired.repo.horizon[RELEASE] = {"merge_sha": "c" * 40, "merged_at": datetime(2026, 3, 1)}
+    wired.reach[TRUNK] = None
+    degradations.begin()
+    out = await why.handle_code_why(_input(namespace=RELEASE))
+    assert out.pr_history_from == "2026-03-01" and wired.repo.reads == [(RELEASE, "26.3")]
+    assert "identity: why_trunk_unverified" in degradations.current()
 
 
 @pytest.mark.parametrize(

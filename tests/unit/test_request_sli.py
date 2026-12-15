@@ -1266,8 +1266,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     assert unmarked == {
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
-        # (the trunk ledger a release-branch namespace's `code.why` horizon reads beside its own)
-        ("server/code/app/why.py", "ledger_horizon", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
@@ -1275,6 +1273,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),
+        # (the trunk ledger a release-branch namespace's `code.why` horizon reads beside its
+        # own: `identity: why_trunk_unverified`)
+        ("server/code/app/why.py", "ledger_horizon", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
