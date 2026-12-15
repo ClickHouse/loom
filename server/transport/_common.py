@@ -396,17 +396,23 @@ def validation_errors(e: Any) -> list[dict[str, Any]]:
     a 500 for what is a 422. `e.json()` is the serialiser pydantic itself
     guarantees. It writes no `input`, so no value of the call is copied, and only
     the errors listed are decoded from its text. A list that cannot be written is
-    one error with a fixed message, never the exception's own text, which quotes
-    the call's values."""
+    one error with a fixed message (`_UNWRITTEN`), never the exception's own text,
+    which quotes the call's values."""
     try:
         text = e.json(include_url=False, include_input=False)
         return listed_errors(items_keeping_non_finite(text))
     except Exception:  # noqa: BLE001 — never let the error report itself fail
-        return [{"type": "validation_error", "msg": "Input validation failed"}]
+        return [dict(_UNWRITTEN)]
+
+
+# The one error that stands for a list that cannot be written. It names no field.
+_UNWRITTEN: dict[str, Any] = {"type": "validation_error", "msg": "Input validation failed"}
 
 
 def errors_more(e: Any, listed: list[dict[str, Any]]) -> int:
     """How many errors of `e` the refusal that lists `listed` leaves out; 0 for an `e`
-    that counts none."""
+    that counts none, and beside `_UNWRITTEN`, which stands for every error."""
     count = getattr(e, "error_count", None)
-    return max(0, count() - len(listed)) if callable(count) else 0
+    if not callable(count) or listed == [_UNWRITTEN]:
+        return 0
+    return max(0, int(count()) - len(listed))

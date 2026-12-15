@@ -322,7 +322,8 @@ def test_the_errors_listed_are_the_first_of_the_whole_list(count: int) -> None:
 
 def test_an_error_list_that_cannot_be_written_is_one_fixed_error() -> None:
     """Fails when a refusal whose errors cannot be serialised answers the validation's own
-    text, which quotes the call's values."""
+    text, which quotes the call's values, or counts errors beside the one error that
+    stands for them all."""
 
     class _Unwritable:
         def json(self, **_kw: Any) -> str:
@@ -331,9 +332,14 @@ def test_an_error_list_that_cannot_be_written_is_one_fixed_error() -> None:
         def __str__(self) -> str:
             return f"1 validation error [input_value={_CANARY!r}]"
 
-    listed = validation_errors(_Unwritable())
-    assert listed == [{"type": "validation_error", "msg": "Input validation failed"}]
-    assert errors_more(_Unwritable(), listed) == 0
+    class _Counted(_Unwritable):
+        def error_count(self) -> int:
+            return 3
+
+    for unwritable in (_Unwritable(), _Counted()):
+        listed = validation_errors(unwritable)
+        assert listed == [{"type": "validation_error", "msg": "Input validation failed"}]
+        assert errors_more(unwritable, listed) == 0
 
 
 def test_a_text_at_the_bound_is_whole_and_a_longer_one_is_cut_and_marked() -> None:
