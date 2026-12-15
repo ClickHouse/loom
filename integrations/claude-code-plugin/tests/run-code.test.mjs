@@ -1,0 +1,322 @@
+// The commits and pull requests of a session's run (lib/run-code.mjs): which
+// shell calls made them, what is read back from git, and the bodies that
+// carry them.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { repoIdentity } from "../lib/loom-client.mjs";
+import { OFF_PROGRESS_KEYS, offAllows } from "../lib/off-record-gate.mjs";
+import { codeFields, codeSignalOf, commitOf, commitsSince, gitCall, prNumberOf } from "../lib/run-code.mjs";
+import { completeBody } from "../lib/run-hook.mjs";
+import { lastActionOf, progressBody, progressDue, signalOf } from "../lib/run-progress.mjs";
+import { briefBody, journalEvents } from "../lib/session-brief.mjs";
+import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+
+const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/run-ledger-wire.json", import.meta.url), "utf8"));
+const ORIGIN = WIRE.repo.remote;
+const SCOPE = { repo: repoIdentity(ORIGIN) };
+// The fixture's commit: the same parent, tree, names and time make the same sha.
+const FIXED_AT = "2025-12-14T08:20:00Z";
+
+const WHO = {
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.com",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.com",
+};
+
+function tmpDir(t, prefix = "loom-run-code-") {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A checkout on `branch` whose origin is `origin`, with `commit(msg, at)`
+ *  making an empty commit at `at` (ISO, else now) and answering its sha. */
+function checkout(t, { branch = "fix/parser", origin = ORIGIN } = {}) {
+  const dir = tmpDir(t);
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
+  const g = (args, extra = {}) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...env, ...extra } }).trim();
+  g(["init", "-q", "-b", branch]);
+  g(["remote", "add", "origin", origin]);
+  const commit = (msg, at) => {
+    const when = at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {};
+    g(["commit", "-q", "--allow-empty", "-m", msg], { ...WHO, ...when });
+    return g(["rev-parse", "HEAD"]);
+  };
+  return { dir, g, commit };
+}
+
+const bash = (command, extra = {}) => ({ tool_name: "Bash", tool_input: { command }, ...extra });
+
+test("a git call's subcommand is read past git's own options, and its directory from -C", () => {
+  assert.deepEqual(gitCall("git commit -m 'x'"), { sub: "commit", dir: "" });
+  assert.deepEqual(gitCall("git -C ../api -c user.name=t --no-pager commit --amend"), { sub: "commit", dir: "../api" });
+  // A later relative -C is under the one before; an absolute one starts again.
+  assert.deepEqual(gitCall("git -C /work -C api push"), { sub: "push", dir: "/work/api" });
+  assert.deepEqual(gitCall("git -C /work -C /other push"), { sub: "push", dir: "/other" });
+  assert.deepEqual(gitCall("GIT_TRACE=1 /usr/bin/git -p log"), { sub: "log", dir: "" });
+  // The repository named apart from a directory, or no subcommand: not read.
+  assert.equal(gitCall("git --git-dir=/x/.git commit -m y"), null);
+  assert.equal(gitCall("git --work-tree /x commit"), null);
+  assert.equal(gitCall("git -C"), null);
+  assert.equal(gitCall("git --version"), null);
+  assert.equal(gitCall("gh pr create"), null);
+  assert.equal(gitCall("legit commit"), null);
+});
+
+test("a commit, a push and a pull request are read from the command, and only from a call that passed", () => {
+  const cwd = "/work/api";
+  const sig = (command, extra) => codeSignalOf(extra?.event ?? "PostToolUse", bash(command, { cwd, ...extra }));
+  assert.deepEqual(sig('git commit -m "fix && test"'), { commit: true, push: false, pr: false, dir: cwd });
+  assert.deepEqual(sig("git add -A && git commit -m x && git push -u origin HEAD && gh pr create --fill"), {
+    commit: true,
+    push: true,
+    pr: true,
+    dir: cwd,
+  });
+  assert.deepEqual(sig("gh pr new --fill"), { commit: false, push: false, pr: true, dir: cwd });
+  // The directory the call ran in: a `cd` before it, git's -C, Codex's workdir.
+  assert.equal(sig("cd ../web && git commit -m x").dir, "/work/web");
+  assert.equal(sig("git -C sub commit -m x").dir, "/work/api/sub");
+  assert.equal(
+    codeSignalOf("PostToolUse", {
+      tool_name: "shell",
+      tool_input: { command: ["bash", "-lc", "git commit -m x"], workdir: "pkg" },
+      cwd,
+    }).dir,
+    "/work/api/pkg",
+  );
+  // A directory the shell would expand is not followed.
+  assert.equal(sig('cd "$REPO" && git commit -m x'), null);
+  assert.equal(sig("cd ~/api && git push"), null);
+  // A call that failed, by its event or its exit status, made nothing.
+  assert.equal(sig("git commit -m x", { event: "PostToolUseFailure" }), null);
+  assert.equal(sig("git commit -m x", { tool_response: { exit_code: 1 } }), null);
+  assert.ok(sig("git commit -m x", { tool_response: { exit_code: 0 } }));
+  // Other git calls and other tools: nothing.
+  assert.equal(sig("git status && git log -1"), null);
+  assert.equal(sig("echo git commit"), null);
+  assert.equal(sig("gh pr view 12"), null);
+  assert.equal(codeSignalOf("PostToolUse", { tool_name: "Read", tool_input: { file_path: "x" }, cwd }), null);
+});
+
+test("a commit makes the call due a report at once, outside the minute", (t) => {
+  const tmp = tmpDir(t);
+  const sid = "s-code-due";
+  writeJsonFile(sessionStatePath("run-progress", sid, { tmp }), { at: 1e6, turn_open: true, waiting: "", seq: 1e6 });
+  const due = (payload) =>
+    progressDue("PostToolUse", { session_id: sid, ...payload }, { env: { LOOM_MODE: "both" }, tmp, now: 1e6 + 1 });
+  assert.equal(due(bash("git commit -m x", { cwd: "/w" })), true);
+  assert.equal(due(bash("gh pr create --fill", { cwd: "/w" })), true);
+  assert.equal(due(bash("git status", { cwd: "/w" })), false);
+  assert.deepEqual(signalOf("PostToolUse", bash("git push", { cwd: "/w" })).code.push, true);
+});
+
+test("HEAD is read back after a commit, an amend's new sha included", (t) => {
+  const repo = checkout(t);
+  assert.equal(commitOf(repo.dir), null, "no commit yet");
+  const sha = repo.commit("Fix the flaky parser test", FIXED_AT);
+  assert.deepEqual(commitOf(repo.dir), {
+    sha,
+    branch: "fix/parser",
+    subject: "Fix the flaky parser test",
+    committed_at: "2025-12-14T08:20:00.000Z",
+  });
+  repo.g(["commit", "-q", "--amend", "--allow-empty", "-m", "Fix it"], WHO);
+  const amended = repo.g(["rev-parse", "HEAD"]);
+  assert.notEqual(amended, sha);
+  const payload = bash("git commit --amend -m 'Fix it'", { cwd: repo.dir });
+  const fields = codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE });
+  assert.equal(fields.head_sha, amended);
+  assert.deepEqual(
+    fields.commits.map((c) => c.sha),
+    [amended],
+  );
+  // A detached HEAD is on no branch.
+  repo.g(["checkout", "-q", "--detach"]);
+  assert.equal(commitOf(repo.dir).branch, "");
+  assert.equal(commitOf(path.join(repo.dir, "missing")), null);
+});
+
+test("a subject is redacted, then cut to 200 characters", (t) => {
+  const repo = checkout(t);
+  const token = `ghp_${"a".repeat(36)}`;
+  repo.commit(`Use ${token} for the release ${"x".repeat(300)}`);
+  const { subject } = commitOf(repo.dir);
+  assert.ok(!subject.includes(token));
+  assert.ok(subject.includes("[redacted]"));
+  assert.equal(subject.length, 200);
+});
+
+test("a commit made before the run began is not the run's, which a failed Codex commit would send", (t) => {
+  const repo = checkout(t);
+  repo.commit("before the session", "2025-12-14T08:00:00Z");
+  const began = Date.parse("2025-12-14T09:00:00Z");
+  // Codex tells no exit status: a `git commit` that made nothing reads as passed.
+  const payload = {
+    tool_name: "shell",
+    tool_input: { command: "git commit -m x" },
+    tool_response: "nothing",
+    cwd: repo.dir,
+  };
+  assert.deepEqual(codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, began }), {});
+  // Made in the begin's second: the committer time counts whole seconds.
+  repo.commit("in the session", "2025-12-14T09:00:00Z");
+  const fields = codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, began: began + 700 });
+  assert.equal(fields.commits[0].subject, "in the session");
+});
+
+test("a push sends the commits since the run's start, and none without a start", (t) => {
+  const repo = checkout(t);
+  const start = repo.commit("base");
+  const a = repo.commit("one");
+  const b = repo.commit("two");
+  const payload = bash("git push -u origin HEAD", { cwd: repo.dir });
+  const pushed = (opts) => codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, ...opts });
+  assert.deepEqual(
+    pushed({ startHead: start }).commits.map((c) => [c.sha, c.branch]),
+    [
+      [b, "fix/parser"],
+      [a, "fix/parser"],
+    ],
+  );
+  // A push carries no HEAD: the branch and head come with a commit or a Stop.
+  assert.deepEqual(Object.keys(pushed({ startHead: start })), ["commits"]);
+  // A run begun by an older plugin kept no start; a session that went off the record sends no range.
+  assert.deepEqual(pushed({ startHead: "" }), {});
+  assert.deepEqual(commitsSince(repo.dir, ""), []);
+  assert.deepEqual(commitsSince(repo.dir, "HEAD~1"), []);
+  assert.deepEqual(pushed({ startHead: start, ranges: false }), {});
+  // A commit and a push in one call: HEAD once.
+  const both = codeFields("PostToolUse", bash("git commit -m two && git push", { cwd: repo.dir }), {
+    root: repo.dir,
+    scope: SCOPE,
+    startHead: start,
+  });
+  assert.deepEqual(
+    both.commits.map((c) => c.sha),
+    [b, a],
+  );
+  assert.equal(both.head_sha, b);
+  assert.equal(commitsSince(repo.dir, start, { max: 1 }).length, 1);
+});
+
+test("the range after a rebase still lists HEAD's commits, and leaves the trunk's out", (t) => {
+  const repo = checkout(t, { branch: "main" });
+  const base = repo.commit("base");
+  repo.g(["checkout", "-q", "-b", "fix/parser"]);
+  const start = repo.commit("work before the session");
+  repo.commit("one");
+  // Others' work lands on the trunk, and the session rebases onto it: `start` is
+  // no longer an ancestor of HEAD.
+  repo.g(["checkout", "-q", "main"]);
+  const theirs = repo.commit("their change");
+  repo.g(["update-ref", "refs/remotes/origin/main", theirs]);
+  repo.g(["checkout", "-q", "fix/parser"]);
+  repo.g(["rebase", "-q", "main"], WHO);
+  const head = repo.g(["rev-parse", "HEAD"]);
+  const subjects = () => commitsSince(repo.dir, start).map((c) => c.subject);
+  // No remote default branch: the whole range, the trunk's commit included.
+  assert.deepEqual(subjects(), ["one", "work before the session", "their change"]);
+  repo.g(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  assert.deepEqual(subjects(), ["one", "work before the session"]);
+  assert.equal(commitsSince(repo.dir, start)[0].sha, head);
+  assert.ok(!commitsSince(repo.dir, start).some((c) => c.sha === base));
+});
+
+test("a commit in a checkout of another repository adds nothing, one in a second checkout of this one does", (t) => {
+  const repo = checkout(t);
+  repo.commit("ours");
+  const other = checkout(t, { origin: "https://github.com/acme/web.git" });
+  other.commit("theirs");
+  const fields = (dir) =>
+    codeFields("PostToolUse", bash(`git -C ${dir} commit -m x`, { cwd: repo.dir }), { root: repo.dir, scope: SCOPE });
+  assert.deepEqual(fields(other.dir), {});
+  const clone = checkout(t, { origin: "git@github.com:Acme/API.git" });
+  clone.commit("ours elsewhere");
+  assert.equal(fields(clone.dir).commits[0].subject, "ours elsewhere");
+});
+
+test("the pull request is the last one gh printed, and only in the run's repository", () => {
+  const canonical = WIRE.repo.canonical;
+  const created =
+    "Creating pull request for fix/parser into main in acme/api\n\nhttps://github.com/acme/api/pull/812\n";
+  assert.equal(prNumberOf(created, canonical), 812);
+  assert.equal(prNumberOf("https://github.com/Acme/API/pull/9", canonical), 9);
+  // Opened on a fork's upstream: another repository.
+  assert.equal(prNumberOf("https://github.com/upstream/api/pull/77\n", canonical), 0);
+  // A pull request named in quoted text before the last line is not the one opened.
+  const quoted = `Body: "follows https://github.com/acme/api/pull/3"\nhttps://github.com/acme/api/pull/812`;
+  assert.equal(prNumberOf(quoted, canonical), 812);
+  assert.equal(prNumberOf("https://github.com/acme/api/issues/5", canonical), 0);
+  assert.equal(prNumberOf("https://github.com/acme/api/pull/3000000000", canonical), 0);
+  assert.equal(prNumberOf("", canonical), 0);
+  assert.equal(prNumberOf(created, ""), 0);
+});
+
+test("the bodies the wire fixture records for commits, a pull request, the close and a brief are the ones the plugin builds", (t) => {
+  const scope = { org: WIRE.scope.org, namespace: WIRE.scope.namespace };
+  const sid = WIRE.scope.session_id;
+  const r = WIRE.requests;
+  const repo = checkout(t);
+  const start = repo.commit("base", "2025-12-14T08:00:00Z");
+  repo.commit("Fix the flaky parser test", FIXED_AT);
+  const stamped = (body) => ({ at: 1, turn_open: body.turn_open, waiting: body.waiting, seq: body.signal_seq });
+  const report = (payload, body) => {
+    const fields = {
+      last_action: lastActionOf(payload),
+      ...codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE }),
+    };
+    return progressBody(scope, sid, fields, { marker: stamped(body), turns: true });
+  };
+  const commit = bash('git commit -m "Fix the flaky parser test"', { cwd: repo.dir });
+  assert.deepEqual(report(commit, r["run.progress.commit"]), r["run.progress.commit"]);
+  const pr = bash("gh pr create --fill", {
+    cwd: repo.dir,
+    tool_response: { stdout: "https://github.com/acme/api/pull/812\n", stderr: "Creating pull request\n" },
+  });
+  assert.deepEqual(report(pr, r["run.progress.pr"]), r["run.progress.pr"]);
+  // Off the record a report carries neither.
+  const off = progressBody(scope, sid, codeFields("PostToolUse", commit, { root: repo.dir, scope: SCOPE }), {
+    marker: stamped(r["run.progress.commit"]),
+    turns: true,
+    off: true,
+  });
+  assert.ok(Object.keys(off).every((k) => OFF_PROGRESS_KEYS.has(k)));
+  assert.equal(offAllows("run.progress", r["run.progress.commit"]), false);
+  // The close sends the commit again, from the range since the run's start.
+  const complete = r["run.complete"];
+  const commits = commitsSince(repo.dir, start);
+  assert.deepEqual(commits, r["run.progress.commit"].commits);
+  const payload = { session_id: sid, reason: "exit" };
+  assert.deepEqual(
+    completeBody(scope, payload, complete.final_response, {}, [], null, null, { checks: complete.checks, commits }),
+    complete,
+  );
+  assert.equal(offAllows("run.complete", complete), false);
+  // The brief names the session's run.
+  const brief = r["session.brief_save"];
+  const briefScope = { ...scope, agent: brief.agent, project: brief.project, repo: { slug: brief.repo } };
+  const events = journalEvents([
+    { role: "user", content: "Fix the flaky parser test", at: "2025-12-14T08:10:00.000Z" },
+    { role: "assistant", content: "Fixed the parser test.", at: "2025-12-14T08:21:00.000Z" },
+  ]);
+  const built = briefBody(briefScope, {
+    sessionId: sid,
+    runId: brief.run_id,
+    branch: brief.branch,
+    head: brief.head_sha,
+    trigger: brief.trigger,
+    events,
+    cursor: brief.event_cursor,
+    env: {},
+  });
+  assert.deepEqual(built, brief);
+});

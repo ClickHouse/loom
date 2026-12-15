@@ -262,7 +262,7 @@ const responseOf = (payload) =>
   payload.tool_response && typeof payload.tool_response === "object" ? payload.tool_response : {};
 
 /** The exit status the host gave in the call's result, null for none. */
-function exitCode(payload) {
+export function exitCode(payload) {
   const r = responseOf(payload);
   return r.exit_code ?? r.exitCode ?? null;
 }
