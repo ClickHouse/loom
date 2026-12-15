@@ -72,7 +72,7 @@ settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-
 marks (`graph_projections`: the projections in flight and each namespace's last graph
 write, kept in Postgres instead under the Postgres authority), the write keys
 (`namespace_write_keys`: when a namespace's identity decisions last changed, and on
-ClickHouse alone its last write) and, under ClickHouse-only, the supervisor lease are in
+ClickHouse alone its last write) and, on ClickHouse alone, the supervisor lease are in
 ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under the
 Postgres memory authority), and the document bucket while rows name objects in it, gets
 every feature back. On the filesystem: the code plane's git mirrors under
