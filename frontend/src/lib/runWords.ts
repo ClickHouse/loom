@@ -135,8 +135,12 @@ export function checkPhrase(c: Pick<CheckSummary, "name" | "latest" | "streak">)
   return c.streak > 1 ? `${c.name} failing, ${c.streak} in a row` : `${c.name} failing`;
 }
 
+/** Each check name's phrase, joined by "; "; a skipped name is left out. */
 export function checksLine(cs: readonly CheckSummary[]): string {
-  return cs.map(checkPhrase).join("; ");
+  return cs
+    .filter((c) => c.latest !== "skipped")
+    .map(checkPhrase)
+    .join("; ");
 }
 
 /** The failing check with the longest streak, the most recently run on a tie; null when

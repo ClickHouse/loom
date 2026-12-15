@@ -11,7 +11,7 @@ import json
 import os
 import sys
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import PurePath
@@ -103,6 +103,10 @@ TEXT: Mapping[str, str] = {
         "Could not reach Loom at {at}; showing the list from {last}; retrying in {wait} s"
     ),
     "token_refused": "Loom refused the token; run {login}",
+    "first_only": (
+        "The start of the id was matched against the first {n} runs read: pass the whole "
+        "id, or fewer namespaces with --namespace."
+    ),
     "interval_alone": "--interval goes with --watch",
     "no_run_here": "No active run of yours in {dir}.",
     "ambiguous": "Pass more characters of the id.",
@@ -174,13 +178,12 @@ class _Ask:
     states: tuple[str, ...] = ()
     pr: int = 0
 
-    def body(self, fleet: Fleet) -> dict[str, Any]:
-        """The keywords of `RunClient.active` for the listing of `fleet`. A closed state
-        lists the runs closed in the last hour, and a pull request those of 30 days."""
+    def body(self) -> dict[str, Any]:
+        """The keywords of `RunClient.active` besides the namespaces. A closed state lists
+        the runs closed in the last hour, and a pull request those of 30 days."""
         closed = any(state in CLOSED_STATES for state in self.states)
         within = PR_WINDOW_S if self.pr else CLOSED_WINDOW_S if closed else 0
         return {
-            "namespaces": list(fleet.namespaces),
             "repos": [self.repo] if self.repo else None,
             "states": list(self.states) or None,
             "pr_number": self.pr,
@@ -189,33 +192,59 @@ class _Ask:
         }
 
 
+async def runs_fleet(
+    agent: Agent,
+    only: Sequence[str],
+    *,
+    transient: Callable[[LoomError], bool] | None = None,
+) -> Fleet:
+    """The fleet `run.active` reads (`only`, `--namespace`, names it instead; `transient`
+    as `read_fleet` takes it). `run.active` reads its body's namespace beside
+    `namespaces`, so the agent's namespace is made one of the fleet: the token's when the
+    fleet holds it, else the fleet's first."""
+    fleet = await read_fleet(agent, agent.namespace, only=only, transient=transient)
+    if fleet.namespaces and agent.namespace not in fleet.namespaces:
+        agent.namespace = fleet.namespaces[0]
+    return fleet
+
+
+async def _active(agent: Agent, fleet: Fleet, **body: Any) -> dict[str, Any]:
+    """`run.active` over `fleet`. The transport refuses the call for a body namespace the
+    caller does not read, where `namespaces` leaves such a name out: each name of the
+    fleet is the body's in turn, the agent's first, until one is not refused, and that
+    one stays the agent's for the next call. Raises the last refusal when each is."""
+    names = list(fleet.namespaces)
+    first = agent.namespace
+    *before, last = [first, *(ns for ns in names if ns != first)]
+    for namespace in before:
+        agent.namespace = namespace
+        try:
+            return await agent.run.active(namespaces=names, **body)
+        except AuthInsufficient:
+            continue
+    agent.namespace = last
+    return await agent.run.active(namespaces=names, **body)
+
+
 @dataclass(slots=True)
 class _Poll:
     """One listing, read as often as a watch asks. `start` checks that the server serves
-    `run.active` and reads the fleet (`only`, `--namespace`, names it instead) once. A
-    server that does not apply `my_repos` (one without presence) is asked without it
-    from then on."""
+    `run.active` and reads the fleet (`only`, `--namespace`, names it instead) once."""
 
     agent: Agent
     ask: _Ask
     only: Sequence[str] = ()
     fleet: Fleet | None = field(default=None, init=False)
-    my_repos: bool = field(init=False)
 
-    def __post_init__(self) -> None:
-        # A pull request's runs carry no presence.
-        self.my_repos = not self.ask.pr
-
-    async def start(self) -> int | None:
+    async def start(self, *, again: bool = False) -> int | None:
         """2, said, when the server does not serve `run.active`; else None, the fleet
-        read. Raises when the server could not be asked."""
+        read. Raises when the server could not be asked and, with `again` (a watch, which
+        asks again), when the membership read failed in a way that can pass: the token's
+        namespace alone, read in its place, would hold for the watch's whole life."""
         if (code := await require_op(self.agent, CMD, OP)) is not None:
             return code
-        self.fleet = await read_fleet(self.agent, self.agent.namespace, only=self.only)
-        if self.fleet.namespaces:
-            # `run.active` reads its body's namespace beside `namespaces`: the fleet's
-            # first, so it reads the fleet and no other.
-            self.agent.namespace = self.fleet.namespaces[0]
+        transient = _passing if again else None
+        self.fleet = await runs_fleet(self.agent, self.only, transient=transient)
         return None
 
     async def read(self) -> dict[str, Any]:
@@ -223,15 +252,18 @@ class _Poll:
         if fleet is None or not fleet.namespaces:
             # No namespace the rule keeps: nothing is read.
             return {"runs": [], "truncated": False, "namespaces_read": []}
-        body = self.ask.body(fleet)
-        if self.my_repos:
-            try:
-                return await self.agent.run.active(**body, my_repos=True)
-            except NotAppliedError as e:
-                if "my_repos" not in e.fields:
-                    raise
-                self.my_repos = False
-        return await self.agent.run.active(**body)
+        body = self.ask.body()
+        if self.ask.pr:
+            # A pull request's runs carry no presence.
+            return await _active(self.agent, fleet, **body)
+        try:
+            return await _active(self.agent, fleet, **body, my_repos=True)
+        except NotAppliedError as e:
+            if "my_repos" not in e.fields:
+                raise
+        # A server without presence, such as an older replica during a rolling upgrade:
+        # this read goes without it, and the next asks for it again.
+        return await _active(self.agent, fleet, **body)
 
 
 def _clock() -> datetime:
@@ -431,9 +463,12 @@ def _footers(others: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _passing(err: LoomError) -> bool:
-    """Whether a poll's failure can pass by itself: no answer, a timeout, a 429 or a
-    5xx. A refusal a retry cannot fix ends the watch."""
-    return isinstance(err, BackendUnavailable) or err.status in (408, 429) or err.status >= 500
+    """Whether a poll's failure can pass by itself: no answer, a timeout, a 429, a 5xx,
+    or a refusal the server calls retryable, such as a role check that could not run. A
+    refusal a retry cannot fix ends the watch."""
+    if isinstance(err, BackendUnavailable) or err.status in (408, 429) or err.status >= 500:
+        return True
+    return err.retryable
 
 
 async def _watch(args: argparse.Namespace, poll: _Poll) -> int:
@@ -446,7 +481,7 @@ async def _watch(args: argparse.Namespace, poll: _Poll) -> int:
     while True:
         at = _clock()
         try:
-            if poll.fleet is None and (code := await poll.start()) is not None:
+            if poll.fleet is None and (code := await poll.start(again=True)) is not None:
                 return code
             answer = await poll.read()
         except NotAppliedError as e:
@@ -461,14 +496,15 @@ async def _watch(args: argparse.Namespace, poll: _Poll) -> int:
             fleet = poll.fleet or Fleet((), 0)
             kept = render(answer, fleet, args, now=at.timestamp(), width=terminal_width())
             kept_at = f"{at:%H:%M:%S}"
-            _frame(args, answer, kept, at, interval)
+            _frame(args, answer, kept, at, interval, _unread(answer, fleet))
         sys.stdout.flush()
         await _sleep(wait)
 
 
 def _watch_refused(args: argparse.Namespace, err: LoomError) -> int:
-    """End a watch on a refusal a retry cannot fix; 2."""
-    if isinstance(err, (AuthInvalid, AuthInsufficient)) or err.status in (401, 403):
+    """End a watch on a refusal a retry cannot fix; 2. A refused token says to sign in
+    again; any other refusal, a role the token lacks included, is the server's."""
+    if isinstance(err, AuthInvalid) or err.status == 401:
         login = printed_command(["loom", "login"], login_words(args))
         print(f"loom {CMD}: {TEXT['token_refused'].format(login=login)}", file=sys.stderr)
         return EXIT_FAILED
@@ -476,11 +512,17 @@ def _watch_refused(args: argparse.Namespace, err: LoomError) -> int:
 
 
 def _frame(
-    args: argparse.Namespace, answer: Mapping[str, Any], lines: list[str], at: datetime, every: int
+    args: argparse.Namespace,
+    answer: Mapping[str, Any],
+    lines: list[str],
+    at: datetime,
+    every: int,
+    unread: list[str],
 ) -> None:
     """One listing: with `--json` the answer on one line; on a terminal drawn in place
     under the status line; piped, after a line with its time. Then, on standard error,
-    what the server did not apply or could not read."""
+    the `unread` namespaces and what the server did not apply or could not read: a
+    terminal's next frame clears them, so each frame says them again."""
     if args.json:
         print(json.dumps(answer, separators=(",", ":"), default=str))
         return
@@ -492,6 +534,7 @@ def _frame(
     for text in lines:
         print(line(text))
     sys.stdout.flush()
+    print_note_lines(unread)
     print_notes(answer)
 
 
@@ -528,25 +571,52 @@ def _failed_frame(
 
 async def resolve_run(
     agent: Agent, fleet: Fleet, ref: str, order: Sequence[str]
-) -> tuple[str, dict[str, Any]] | None:
-    """The namespace and the `run.get` answer of the run `ref` names; None when no run
-    the caller reads has that id. `.` or a directory names your active run there; a
-    value of SHORTEST_ID characters or more, the one run of the fleet, active or closed
-    in the last day, whose id starts with it; any other value, the run with that id in
-    the first namespace of `order` that holds one. Raises `Stop` after saying why there is
-    none: 1 for no run of yours in the directory, 2 for a start that names several or a
-    server that does not serve `run.active` for a directory."""
+) -> tuple[str, dict[str, Any]]:
+    """The namespace and the `run.get` answer of the run `ref` names. `.` or a directory
+    names your active run there; a value of SHORTEST_ID characters or more, the one run
+    of the fleet, active or closed in the last day, whose id starts with it; any other
+    value, the run with that id in the first namespace of `order` that holds one. Raises
+    `Stop` after saying why there is none: 1 for no run the caller reads with that id or
+    no run of yours in the directory, 2 for a start that names several or a server that
+    does not serve `run.active` for a directory."""
     served = (await agent.capabilities()).has(OP)
     if (directory := directory_of(ref)) is not None:
         if not served:
             print(_escaped(PERSON_TEXT["not_served"].format(cmd=CMD, op=OP)), file=sys.stderr)
             raise Stop(EXIT_FAILED)
-        return await _get(agent, *await _run_here(agent, fleet, directory))
+        return _opened(await _get(agent, *await _run_here(agent, fleet, directory)))
+    hit, cut = None, False
     if len(ref) >= SHORTEST_ID and served and fleet.namespaces:
-        if (hit := await _starting(agent, fleet, ref)) is not None:
-            return await _get(agent, *hit)
+        hit, cut = await _starting(agent, fleet, ref)
+    if hit is None:
+        return _opened(await _whole_id(agent, ref, order), cut=cut)
+    if cut:
+        # Another run, past the ones read, may start with it too.
+        print(TEXT["first_only"].format(n=LISTED), file=sys.stderr)
+    return _opened(await _get(agent, *hit))
+
+
+def _opened(
+    found: tuple[str, dict[str, Any]] | None, *, cut: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """`found`. For none, `Stop(1)` after saying that no run the caller reads has the id,
+    the same for an id that never existed and for a run of a namespace the caller does
+    not read; with `cut`, also that the start of the id met only the first runs."""
+    if found is not None:
+        return found
+    print(PERSON_TEXT["no_such_run"], file=sys.stderr)
+    if cut:
+        print(TEXT["first_only"].format(n=LISTED), file=sys.stderr)
+    raise Stop(EXIT_NEGATIVE)
+
+
+async def _whole_id(
+    agent: Agent, run_id: str, order: Sequence[str]
+) -> tuple[str, dict[str, Any]] | None:
+    """The run `run_id` in the first namespace of `order` that holds it, read
+    READ_AT_ONCE namespaces at a time; None when none does."""
     for at in range(0, len(order), READ_AT_ONCE):
-        reads = [_get(agent, ns, ref, missing=True) for ns in order[at : at + READ_AT_ONCE]]
+        reads = [_get(agent, ns, run_id, missing=True) for ns in order[at : at + READ_AT_ONCE]]
         if found := next((hit for hit in await asyncio.gather(*reads) if hit), None):
             return found
     return None
@@ -579,7 +649,7 @@ def directory_of(ref: str) -> PurePath | None:
 async def _run_here(agent: Agent, fleet: Fleet, directory: PurePath) -> tuple[str, str]:
     """The namespace and id of your active run whose worktree is `directory` or the
     nearest directory above it. `Stop(1)` for none."""
-    answer = await agent.run.active(namespaces=list(fleet.namespaces), mine=True, limit=LISTED)
+    answer = await _active(agent, fleet, mine=True, limit=LISTED)
     found = run_at([r for r in answer.get("runs") or [] if isinstance(r, Mapping)], directory)
     if found is None:
         print(_escaped(TEXT["no_run_here"].format(dir=short_home(str(directory)))), file=sys.stderr)
@@ -606,27 +676,35 @@ def run_at(rows: Sequence[Mapping[str, Any]], directory: PurePath) -> tuple[str,
     return None if best is None else best[1]
 
 
-async def _starting(agent: Agent, fleet: Fleet, ref: str) -> tuple[str, str] | None:
+async def _starting(agent: Agent, fleet: Fleet, ref: str) -> tuple[tuple[str, str] | None, bool]:
     """The namespace and id of the one run of the fleet, active or closed in the last day,
-    whose id is `ref` or starts with it; None for none. Runs you see only the presence of
-    are left out: they cannot be opened. `Stop(2)` after naming them when several match."""
-    answer = await agent.run.active(
-        namespaces=list(fleet.namespaces), closed_within_seconds=SHOW_WINDOW_S, limit=LISTED
-    )
+    whose id is `ref` or starts with it, None for none; and whether the read was cut at
+    LISTED runs with no id equal to `ref`, so a run past them may start with it too. Runs
+    you see only the presence of are left out: they cannot be opened. A fleet whose every
+    namespace refuses the read holds none. `Stop(2)` after naming the runs when several
+    match."""
+    try:
+        answer = await _active(agent, fleet, closed_within_seconds=SHOW_WINDOW_S, limit=LISTED)
+    except AuthInsufficient:
+        return None, False
     rows = [
         r for r in answer.get("runs") or [] if isinstance(r, Mapping) and not r.get("presence_only")
     ]
     exact = [r for r in rows if r.get("run_id") == ref]
     found = exact or [r for r in rows if str(r.get("run_id") or "").startswith(ref)]
+    cut = bool(answer.get("truncated")) and not exact
     if len(found) == 1:
-        return str(found[0]["namespace"]), str(found[0]["run_id"])
+        return (str(found[0]["namespace"]), str(found[0]["run_id"])), cut
     if not found:
-        return None
+        return None, cut
     now = _clock().timestamp()
     shorts = short_run_ids(str(r["run_id"]) for r in found)
     matches = [
-        [shorts[str(r["run_id"])], state_text(r, own=r.get("own") is True, now=now)]
-        + [str(r.get("branch") or "-")]
+        (
+            shorts[str(r["run_id"])],
+            state_text(r, own=r.get("own") is True, now=now),
+            str(r.get("branch") or "-"),
+        )
         for r in found
     ]
     for text in table(("RUN", "STATE", "BRANCH"), [list(map(_escaped, m)) for m in matches]):

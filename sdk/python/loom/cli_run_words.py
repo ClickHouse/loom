@@ -3,7 +3,8 @@ is, where it runs, who sees it and its short id.
 
 The dashboard words a run's state the same way (`stateWords` in
 frontend/src/lib/runWords.ts): tests/fixtures/run_words.json holds the sentences, and
-tests/unit/test_cli_runs.py and the dashboard's runWords.test.ts each answer its cases.
+tests/unit/test_cli_run_words.py and the dashboard's runWords.test.ts each answer its
+cases.
 """
 
 from __future__ import annotations

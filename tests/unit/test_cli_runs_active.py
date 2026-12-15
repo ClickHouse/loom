@@ -22,6 +22,7 @@ import base64
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -106,12 +107,14 @@ def held(run_id: str, *, status: str = "active", **more: Any) -> dict[str, Any]:
 
 
 class _Server:
-    """A deployment that lists `runs` through `run.active` as the op does: the readable
+    """A deployment that lists `runs` through `run.active` as the op does: 403 for a body
+    namespace the caller does not read, as the transport answers, else the readable
     namespaces of the body, the filters it names, closed runs only inside a window,
     presence rows only with `my_repos` or `repos` and never for a pull request. `got`
     holds the `run.get` answer of each `(namespace, run_id)`. `replies` answers the next
     `run.active` requests before the runs (None: the runs), `lacks` names fields served
-    as ignored, `extra` lays keys over each listing, and `ops` the operations
+    as ignored, `extra` lays keys over each listing, `down` how many requests of an
+    operation answer 503 before it is served, and `ops` the operations
     `ops.capabilities` names."""
 
     def __init__(
@@ -130,8 +133,7 @@ class _Server:
         self.lacks: set[str] = set()
         self.truncated = False
         self.extra: dict[str, Any] = {}
-        # How many `ops.capabilities` requests answer 503 before it is served.
-        self.down = 0
+        self.down: Counter[str] = Counter()
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def sent(self, op: str) -> list[dict[str, Any]]:
@@ -139,10 +141,10 @@ class _Server:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
+        if self.down[op]:
+            self.down[op] -= 1
+            return DOWN[0]
         if op == "ops.capabilities":
-            if self.down:
-                self.down -= 1
-                return DOWN[0]
             return httpx.Response(200, json={"ops": [{"name": name} for name in self.ops]})
         body = json.loads(request.content)
         self.calls.append((op, body))
@@ -153,7 +155,7 @@ class _Server:
             return self._get(body)
         if self.replies and (reply := self.replies.pop(0)) is not None:
             return reply
-        return httpx.Response(200, json=self._active(body))
+        return self._active(body)
 
     def _listed(self, row: dict[str, Any], asked: RunActiveInput, read: list[str]) -> bool:
         presence = asked.my_repos and "my_repos" not in self.lacks or bool(asked.repos)
@@ -172,8 +174,10 @@ class _Server:
             and (not pr or pr in (row.get("pr_numbers") or []))
         )
 
-    def _active(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _active(self, body: dict[str, Any]) -> httpx.Response:
         asked = RunActiveInput.model_validate(body)
+        if asked.namespace not in self.readable:
+            return REFUSED
         named = dict.fromkeys([asked.namespace, *asked.namespaces])
         read = [ns for ns in named if ns in self.readable]
         rows = [row for row in self.runs if self._listed(row, asked, read)]
@@ -188,15 +192,20 @@ class _Server:
         ).model_dump(mode="json", exclude_none=True)
         ignored = sorted(self.lacks & set(body))
         notes = {"ignored_args": ignored} if ignored else {}
-        return {**answer, **notes, **self.extra}
+        return httpx.Response(200, json={**answer, **notes, **self.extra})
 
     def _get(self, body: dict[str, Any]) -> httpx.Response:
         asked = RunGetInput.model_validate(body)
         if asked.namespace not in self.readable:
-            refusal = {"code": "AUTH_INSUFFICIENT", "message": "role viewer required"}
-            return httpx.Response(403, json={"detail": refusal})
+            return REFUSED
         answer = self.got.get((asked.namespace, asked.run_id), {"found": False})
         return httpx.Response(200, json=answer)
+
+
+# What the transport answers a call whose namespace the caller does not read.
+REFUSED = httpx.Response(
+    403, json={"detail": {"code": "AUTH_INSUFFICIENT", "message": "role viewer required"}}
+)
 
 
 @pytest.fixture(autouse=True)
@@ -475,6 +484,27 @@ def test_the_fleet_names_what_it_did_not_read(
     assert err == "Could not read secret\n"
 
 
+def test_a_first_namespace_you_cannot_read_is_left_out_not_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _serve(monkeypatch, tmp_path, _Server([active(PLUGIN_RUN, namespace="billing")]))
+    code, out, err = _loom(capsys, "--namespace", "secret", "--namespace", "billing")
+    assert (code, err) == (0, "Could not read secret\n") and out.startswith("acme/api\n")
+    # The transport refuses a body namespace the caller does not read, where `namespaces`
+    # leaves it out: the next name of the fleet asks.
+    named = ["secret", "billing"]
+    asked = [(body["namespace"], body["namespaces"]) for body in server.sent("run.active")]
+    assert asked == [("secret", named), ("billing", named)]
+    # The token's namespace, when the fleet holds it, asks first.
+    server.calls.clear()
+    code, _, err = _loom(capsys, "--namespace", "secret", "--namespace", "team")
+    assert (code, err) == (0, "Could not read secret\n")
+    assert [body["namespace"] for body in server.sent("run.active")] == ["team"]
+    # No namespace read: the server's refusal.
+    refused = "loom runs: role viewer required (AUTH_INSUFFICIENT)\n"
+    assert _loom(capsys, "--namespace", "secret") == (2, "", refused)
+
+
 def test_json_prints_the_answer_as_it_came(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -497,6 +527,17 @@ def test_a_server_without_presence_is_asked_again_without_it(
     code, out, err = _loom(capsys)
     assert (code, err) == (0, "") and out.startswith("acme/api\n")
     assert [body.get("my_repos") for body in server.sent("run.active")] == [True, None]
+    # Under `--watch` one older replica's answer does not drop presence from the polls
+    # after it.
+    server.lacks = set()
+    server.calls.clear()
+    monkeypatch.setattr(cli_runs_active, "_sleep", _Sleeps(2))
+    ignored = {"runs": [], "truncated": False, "namespaces_read": [], "ignored_args": ["my_repos"]}
+    server.replies = [httpx.Response(200, json=ignored)]
+    _clock(monkeypatch, 0, 10)
+    code, _, _ = _loom(capsys, "--watch")
+    assert code == 0
+    assert [body.get("my_repos") for body in server.sent("run.active")] == [True, None, True]
 
 
 def test_a_server_that_does_not_serve_the_op_refuses_with_2(
@@ -691,7 +732,7 @@ def test_watch_started_while_loom_is_out_of_reach_waits_for_it(
 ) -> None:
     server, sleeps = _watching(monkeypatch, tmp_path, polls=2)
     # Three attempts of the first poll's check of the server are refused.
-    server.down = 3
+    server.down["ops.capabilities"] = 3
     _clock(monkeypatch, 0, 20)
     code, out, err = _loom(capsys, "--watch")
     assert (code, err) == (0, "") and sleeps.waits == [20, 10]
@@ -702,10 +743,62 @@ def test_watch_started_while_loom_is_out_of_reach_waits_for_it(
         "",
     ]
     # Without `--watch` the same failure is the command's: 2.
-    server.down = 3
+    server.down["ops.capabilities"] = 3
     _clock(monkeypatch, 0)
     code, out, err = _loom(capsys)
     assert (code, out) == (2, "") and err.startswith("loom runs: ")
+
+
+def test_watch_reads_your_namespaces_again_after_that_read_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server, sleeps = _watching(monkeypatch, tmp_path, polls=2)
+    server.down["namespace.list_mine"] = 3
+    _clock(monkeypatch, 0, 20)
+    code, out, err = _loom(capsys, "--watch")
+    assert (code, err) == (0, "") and sleeps.waits == [20, 10]
+    assert out.split("\n")[0] == "--- Could not reach Loom at 12:00:00; retrying in 20 s"
+    # The next poll reads every namespace of the fleet, never the token's alone for good.
+    (body,) = server.sent("run.active")
+    assert body["namespaces"] == ["team", "billing"]
+    # Without `--watch` the token's namespace alone is read, as the rule says.
+    server.calls.clear()
+    server.down["namespace.list_mine"] = 3
+    _clock(monkeypatch, 0)
+    code, _, _ = _loom(capsys)
+    assert code == 0 and server.sent("run.active")[0]["namespaces"] == ["team"]
+
+
+def test_watch_asks_where_it_was_answered_and_names_the_unread_each_frame(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server, sleeps = _watching(monkeypatch, tmp_path, polls=2)
+    _clock(monkeypatch, 0, 10)
+    code, out, err = _loom(capsys, "--watch", "--namespace", "secret", "--namespace", "billing")
+    assert (code, err) == (0, "Could not read secret\n" * 2)
+    # The refused namespace is asked once: the second poll starts where the first was read.
+    asked = [body["namespace"] for body in server.sent("run.active")]
+    assert asked == ["secret", "billing", "billing"]
+
+
+def test_watch_passes_a_refusal_the_server_calls_retryable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server, sleeps = _watching(monkeypatch, tmp_path, polls=3)
+    # A role check that could not run: the caller may be allowed.
+    unchecked = {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "the role check could not run",
+        "category": "dependency",
+        "retryable": True,
+    }
+    server.replies = [None, *[httpx.Response(403, json={"detail": unchecked})] * 2, None]
+    _clock(monkeypatch, 0, 10, 30)
+    code, out, err = _loom(capsys, "--watch")
+    assert (code, err) == (0, "") and sleeps.waits == [10, 20, 10]
+    assert out.split("\n")[4] == (
+        "--- Could not reach Loom at 12:00:10; showing the list from 12:00:00; retrying in 20 s"
+    )
 
 
 def test_watch_waits_longer_after_each_failure_in_a_row(
@@ -733,17 +826,23 @@ def test_watch_json_prints_one_line_a_poll(
     assert failed == {"error": "upstream down", "at": "2026-01-10T12:00:10+00:00", "retry_in_s": 20}
 
 
-def test_watch_ends_with_2_on_a_refused_token_and_a_misused_interval(
+def test_watch_ends_with_2_on_a_refusal_and_a_misused_interval(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server, sleeps = _watching(monkeypatch, tmp_path, polls=9)
     refused = {"code": "AUTH_INVALID", "message": "token expired"}
-    for status in (401, 403):
-        server.replies = [None, httpx.Response(status, json={"detail": refused})]
-        _clock(monkeypatch, 0, 10)
-        code, out, err = _loom(capsys, "--watch")
-        assert code == 2 and out.startswith("--- 12:00:00\n")
-        assert err == "loom runs: Loom refused the token; run loom login\n"
+    server.replies = [None, httpx.Response(401, json={"detail": refused})]
+    _clock(monkeypatch, 0, 10)
+    code, out, err = _loom(capsys, "--watch")
+    assert code == 2 and out.startswith("--- 12:00:00\n")
+    assert err == "loom runs: Loom refused the token; run loom login\n"
+    # A role the token lacks in every namespace of the fleet is the server's refusal: a
+    # new login would not lift it.
+    server.replies = [None, REFUSED, REFUSED]
+    _clock(monkeypatch, 0, 10)
+    code, out, err = _loom(capsys, "--watch")
+    assert code == 2 and out.startswith("--- 12:00:00\n")
+    assert err == "loom runs: role viewer required (AUTH_INSUFFICIENT)\n"
     # The login it names signs in at the server the watch asked.
     server.replies = [httpx.Response(401, json={"detail": refused})]
     _clock(monkeypatch, 0)
@@ -829,6 +928,25 @@ def test_a_run_seen_only_by_its_presence_is_not_opened(
     assert (code, out, err) == (1, "", "No run you can read has this id\n")
     # The value is read as a whole id in every namespace of the fleet; none holds it.
     assert [body["namespace"] for body in server.sent("run.get")] == ["team", "billing"]
+
+
+def test_a_start_matched_against_a_cut_read_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _serve(monkeypatch, tmp_path, _Server([active(PLUGIN_RUN)]))
+    server.truncated = True
+    server.got[("team", PLUGIN_RUN)] = held(PLUGIN_RUN)
+    first_only = (
+        "The start of the id was matched against the first 200 runs read: pass the whole id, "
+        "or fewer namespaces with --namespace.\n"
+    )
+    # A run past the 200 may start with it too.
+    code, out, err = _loom(capsys, "show", "cc-1a2b")
+    assert (code, err) == (0, first_only) and out.startswith(f"{PLUGIN_RUN}\n")
+    code, out, err = _loom(capsys, "show", PLUGIN_RUN)
+    assert (code, err) == (0, "") and out.startswith(f"{PLUGIN_RUN}\n")
+    code, out, err = _loom(capsys, "show", "cc-ffff")
+    assert (code, out, err) == (1, "", f"No run you can read has this id\n{first_only}")
 
 
 def _worktrees(tmp_path: Path, *names: str) -> dict[str, Path]:
@@ -950,15 +1068,15 @@ SECTIONS = held(
         {
             "repo_id": "a1b2c3d4e5",
             "path": "billing/retry.py",
-            "source": "edit",
-            "kind": "file",
+            "source": "edited",
+            "kind": "path",
             "first_seen": _ago(100),
             "last_seen": _ago(15),
         },
         {
             "repo_id": "a1b2c3d4e5",
             "path": "billing/jobs.py",
-            "source": "code_index",
+            "source": "edited",
             "kind": "radius",
             "first_seen": _ago(100),
             "last_seen": _ago(15),
@@ -1014,7 +1132,7 @@ def test_show_prints_the_sections_of_a_run_in_order(
         "    1234567  pushed to trunk",
         "    fedcba7  Not merged yet",
         "  intents",
-        "    billing/retry.py  edit, last 15 min ago",
+        "    billing/retry.py  edited, last 15 min ago",
         "  decisions",
         "    Exponential backoff",
         "      alternatives: Fixed 30 s; No retry",
@@ -1043,20 +1161,31 @@ def test_show_names_the_questions_the_run_asked(
         "addressed_to": "",
         "answer": {"choice": "a", "label": "Keep it", "answered_via": "cli"},
     }
-    asked = {**SECTIONS, "questions": [{**question, "status": "open"}, answered]}
+    # Settled: its answer is the decision's outcome.
+    settled = {
+        **answered,
+        "question_id": "q2",
+        "title": "Retry the upload?",
+        "status": "settled_by_precedent",
+        "answer": {"label": "Retry three times"},
+    }
+    asked = {**SECTIONS, "questions": [{**question, "status": "open"}, answered, settled]}
     server = _serve(monkeypatch, tmp_path, _Server())
     server.got[("team", PLUGIN_RUN)] = RunGetOutput.model_validate(asked).model_dump(mode="json")
     code, out, _ = _loom(capsys, "show", PLUGIN_RUN)
     lines = out.split("\n")
     start = lines.index("  questions")
     # A question the reader can read is open: the run waits on it, not on an unread one.
-    assert lines[start : start + 7] == [
+    assert lines[start : start + 10] == [
         "  questions",
         "    Which retry policy?",
         "      open, asked 3 h ago, for maya",
         "    Keep the freeze?",
         "      answered, asked 3 h ago, for anyone",
         "      answer: Keep it, answered in a terminal",
+        "    Retry the upload?",
+        "      settled by precedent, asked 3 h ago, for anyone",
+        "      answer: Retry three times",
         "  grade           not graded",
     ]
     assert code == 0 and UNREAD_QUESTION not in out

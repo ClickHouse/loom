@@ -551,12 +551,14 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
   hidden" in place of its worktree.
 - **Filters.** `--state waiting|stuck|working|unknown|closed` keeps the runs in a state
   and repeats; `closed` lists the runs closed in the last hour. `--repo` keeps one
-  repository's runs, and `--namespace`, which repeats, names the namespaces to read.
+  repository's runs, and `--namespace`, which repeats, names the namespaces to read; one
+  you cannot read is left out and named on standard error.
 - **Watch.** `--watch` lists again every 10 seconds, or every `--interval` seconds (5 to
-  3,600), until Ctrl-C. A poll that fails keeps the last list under a "Could not reach
-  Loom" line and retries, waiting twice as long after each failure in a row, up to a
-  minute or `--interval` when it is longer; a refused token or an operation the server
-  does not serve ends it with exit 2.
+  3,600), until Ctrl-C. A poll that fails, its read of your namespaces included, keeps
+  the last list under a "Could not reach Loom" line and retries, waiting twice as long
+  after each failure in a row, up to a minute or `--interval` when it is longer. A
+  refusal a retry cannot fix, such as a refused token or an operation the server does
+  not serve, ends it with exit 2.
 - **JSON.** `--json` prints `run.active`'s answer; with `--watch`, one line a poll, and
   `{"error", "at", "retry_in_s"}` for a poll that failed.
 
@@ -609,7 +611,7 @@ runs = await agent.run.active(
   status from its run row, with no branch.
 
 `loom runs --pr <n>` lists the runs of a pull request of the repository `--repo` names,
-or of the checkout's origin, open and closed in the last 30 days, every person's, as
+or of the checkout's origin, active or closed in the last 30 days, every person's, as
 `--all` lists them. With no run it says "No run you can read is linked. Runs are shared
 through a team namespace or a grant."
 

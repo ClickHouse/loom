@@ -46,6 +46,7 @@ type Fixture = {
     lead: string;
     detail: string;
   }[];
+  checks: { name: string; checks: CheckSummary[]; want: string }[];
 };
 // null in a frontend-only checkout, which has no tests tree.
 const text = await repositoryText("tests/fixtures", "run_words.json");
@@ -274,6 +275,15 @@ describe("the fixture's sentences", () => {
     for (const { name, own, row, lead, detail } of fixture.states) {
       const words = stateWords({ ...row, state: row.state as RunStateName }, whoOf(row.actor, own), now);
       expect({ name, lead: words.lead, detail: words.detail }).toEqual({ name, lead, detail });
+    }
+  });
+
+  // Fails when the dashboard words a run's checks otherwise than `loom runs`, a skipped name
+  // included.
+  it("words each checks case of the fixture as the CLI does", () => {
+    if (fixture === null) return;
+    for (const { name, checks, want } of fixture.checks) {
+      expect({ name, line: checksLine(checks) }).toEqual({ name, line: want });
     }
   });
 

@@ -26,15 +26,15 @@ state: working, waiting on a person, stuck, or no live status.
 
 `loom runs` alone lists your active runs in the namespaces you read: every namespace you
 can read that can hold runs, at most 20, your token's first namespace, then the rest by
-name. `--namespace`, which repeats, names them instead. The runs are grouped by
-repository, one row a run: the start of its id that `show` takes, its worktree, its state
-with the time it names, its client, its branch and its checks. On a terminal the rows
-are cut to its width, and CLIENT is left out below 100 columns. Under them, a line a
-repository says how many runs of others it holds; `--all` lists them too, each with its
-person, and a run of another namespace whose presence alone you see says "Details
-hidden". `--state` keeps the runs in the states named: `waiting`, `stuck`, `working`,
-`unknown`, or `closed` for the runs closed in the last hour. `--repo` keeps the runs in
-one repository.
+name. `--namespace`, which repeats, names them instead; one you cannot read is left out
+and named on standard error. The runs are grouped by repository, one row a run: the
+start of its id that `show` takes, its worktree, its state with the time it names, its
+client, its branch and its checks. On a terminal the rows are cut to its width, and
+CLIENT is left out below 100 columns. Under them, a line a repository says how many runs
+of others it holds; `--all` lists them too, each with its person, and a run of another
+namespace whose presence alone you see says "Details hidden". `--state` keeps the runs
+in the states named: `waiting`, `stuck`, `working`, `unknown`, or `closed` for the runs
+closed in the last hour. `--repo` keeps the runs in one repository.
 
 `--pr N` lists every run linked to that pull request, open or merged, closed in the last
 30 days included, in the repository `--repo` names or, in a checkout, its origin's.
@@ -95,7 +95,7 @@ it was served under the key `served`.
 `loom runs` alone exits 0 when it printed a list, an empty one included, and 2 when it
 could not run: a usage error, a refusal of the server, a server out of reach, or a server
 that does not serve `run.active` or a field the list sends. Under `--watch`, Ctrl-C exits
-0, and only a refused token or what the server does not serve ends it, with exit 2.
+0, and only a refusal a retry cannot fix ends it, a refused token included, with exit 2.
 
 The actions exit 0 when a listing was printed, also an empty one, when a run was printed,
 when a grade was written or was already held, and when a dry run or a retraction was
@@ -117,7 +117,7 @@ from typing import Any
 
 from loom import cli_fields, cli_output, cli_runs_active
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _line, _session
+from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import Stop
 from loom.cli_person import (
     LINK_SOURCE_WORDS,
@@ -129,7 +129,6 @@ from loom.cli_person import (
     person_name,
     person_session,
 )
-from loom.cli_person import TEXT as PERSON_TEXT
 from loom.cli_reports import _given, _scope, _table
 from loom.cli_run_words import (
     check_phrase,
@@ -139,7 +138,6 @@ from loom.cli_run_words import (
     summary_empty,
     visible_to_line,
 )
-from loom.fleet import read_fleet
 from loom.run import _require_coverage
 
 LIST_OP = "run.list"
@@ -175,15 +173,7 @@ def _options(p: argparse.ArgumentParser, *, on_action: bool) -> None:
     value given before the action (`loom runs --org acme list`) stands."""
     keywords: dict[str, Any] = {"default": argparse.SUPPRESS} if on_action else {}
     p.add_argument("--json", action="store_true", help="print the operation's answer", **keywords)
-    p.add_argument("--org", help="its org (default: the token's)", **keywords)
-    p.add_argument(
-        "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
-        **keywords,
-    )
-    p.add_argument(
-        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')", **keywords
-    )
+    _session_options(p, **keywords)
 
 
 def _fleet_namespaces(p: argparse.ArgumentParser, *, on_action: bool) -> None:
@@ -573,12 +563,14 @@ def _question_lines(answer: Mapping[str, Any], now: float) -> list[str]:
         lines.append(
             f"      {_line(status)}, asked {ago(q.get('asked_at'), now=now)}, {_line(whom)}"
         )
-        if isinstance(given := q.get("answer"), Mapping) and q.get("status") == "answered":
+        # An answered question carries its answer, and a settled one the decision's.
+        if isinstance(given := q.get("answer"), Mapping):
             how = answered_via_words(str(given.get("answered_via") or ""))
             said = ", ".join(
                 _line(w) for w in (given.get("label") or given.get("choice"), how) if w
             )
-            lines.append(f"      answer: {said}")
+            if said:
+                lines.append(f"      answer: {said}")
     return _section("questions", lines, "No questions asked")
 
 
@@ -742,23 +734,18 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
 
 async def _read(
     args: argparse.Namespace, base_url: str | None
-) -> tuple[str, dict[str, Any], dict[str, Any] | None] | None:
+) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
     """The namespace and the `run.get` answer of the run RUN names, with `--served` its
-    `run.reliance` answer, in one session; None when no run the caller reads has that id.
-    Raises `Stop` after saying why RUN names none."""
+    `run.reliance` answer, in one session. Raises `Stop` after saying why RUN names
+    none."""
     # The session's namespace is the token's first: `--namespace` names what is read.
     session = argparse.Namespace(**{**vars(args), "namespace": None})
     async with person_session(session, base_url) as agent:
         configured = agent.namespace
-        fleet = await read_fleet(agent, configured, only=args.namespace)
-        if fleet.namespaces:
-            agent.namespace = fleet.namespaces[0]
+        fleet = await cli_runs_active.runs_fleet(agent, args.namespace)
         # An id is read where `--namespace` says, else in the token's namespace first.
         order = args.namespace or list(dict.fromkeys([configured, *fleet.namespaces]))
-        found = await cli_runs_active.resolve_run(agent, fleet, args.run_id, order)
-        if found is None:
-            return None
-        namespace, answer = found
+        namespace, answer = await cli_runs_active.resolve_run(agent, fleet, args.run_id, order)
         if not args.served:
             return namespace, answer, None
         body = {"namespace": namespace, "run_id": answer["run"]["run_id"]}
@@ -769,15 +756,9 @@ async def _read(
 def _show(args: argparse.Namespace, base_url: str | None) -> int:
     # Nothing is printed before both answers are read: a refused read prints no run.
     try:
-        found = asyncio.run(_read(args, base_url))
+        namespace, answer, served = asyncio.run(_read(args, base_url))
     except Stop as e:
         return e.code
-    if found is None:
-        # The same for an id that never existed and for a run of a namespace the caller
-        # does not read.
-        print(PERSON_TEXT["no_such_run"], file=sys.stderr)
-        return 1
-    namespace, answer, served = found
     if served is None:
         return _print(args, answer, render_run(answer), answer)
     run_id = str(answer["run"]["run_id"])
