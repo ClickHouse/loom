@@ -48,8 +48,20 @@ def _q(ns: str = "ns", **kw: Any) -> SearchQuery:
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache() -> None:
+def _clear_cache():
     ms._KEY_AXIS_AUTO.clear()
+    yield
+    for probe in ms._PROBES._running.values():  # a probe a failed test left waiting
+        probe.cancel()
+    ms._PROBES._running.clear()
+
+
+def _settings() -> SimpleNamespace:
+    return SimpleNamespace(
+        memory_search_key_axis="auto",
+        memory_search_key_axis_auto_reuse_share=0.08,
+        memory_search_key_axis_auto_ttl_seconds=600,
+    )
 
 
 def test_mode_default_and_reuse_threshold() -> None:
@@ -65,13 +77,7 @@ def test_mode_default_and_reuse_threshold() -> None:
 
 @pytest.mark.asyncio
 async def test_auto_decides_per_namespace_and_caches() -> None:
-    from types import SimpleNamespace
-
-    s = SimpleNamespace(
-        memory_search_key_axis="auto",
-        memory_search_key_axis_auto_reuse_share=0.08,
-        memory_search_key_axis_auto_ttl_seconds=600,
-    )
+    s = _settings()
     ch = _CH(0.136)  # support-bot-shaped keys
     assert await resolve_key_axis(_q("supportbot"), ch=ch, settings_obj=s) is True
     assert await resolve_key_axis(_q("supportbot"), ch=ch, settings_obj=s) is True
@@ -92,13 +98,7 @@ async def test_auto_decides_per_namespace_and_caches() -> None:
 
 @pytest.mark.asyncio
 async def test_failed_probe_reads_off_and_is_cached() -> None:
-    from types import SimpleNamespace
-
-    s = SimpleNamespace(
-        memory_search_key_axis="auto",
-        memory_search_key_axis_auto_reuse_share=0.08,
-        memory_search_key_axis_auto_ttl_seconds=600,
-    )
+    s = _settings()
     ch = _CH(None, fail=True)
     assert await key_axis_auto("clickhouse", "bad", ch=ch, settings_obj=s) is False
     assert await key_axis_auto("clickhouse", "bad", ch=ch, settings_obj=s) is False
@@ -113,13 +113,7 @@ async def test_failed_probe_reads_off_and_is_cached() -> None:
 async def test_a_changed_threshold_applies_to_the_cached_share() -> None:
     """The probe's share is cached, not its decision: a live threshold change
     moves the key axis without waiting out the TTL or probing again."""
-    from types import SimpleNamespace
-
-    s = SimpleNamespace(
-        memory_search_key_axis="auto",
-        memory_search_key_axis_auto_reuse_share=0.08,
-        memory_search_key_axis_auto_ttl_seconds=600,
-    )
+    s = _settings()
     ch = _CH(0.06)
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is False
     s.memory_search_key_axis_auto_reuse_share = 0.05
@@ -175,14 +169,6 @@ class _Gated(_CH):
         return [{"reused_share": self.share}]
 
 
-def _settings() -> SimpleNamespace:
-    return SimpleNamespace(
-        memory_search_key_axis="auto",
-        memory_search_key_axis_auto_reuse_share=0.08,
-        memory_search_key_axis_auto_ttl_seconds=600,
-    )
-
-
 @pytest.mark.asyncio
 async def test_a_stale_share_decides_at_once_while_one_probe_refreshes_it() -> None:
     """Past the TTL a search is not held for the probe: the cached share decides, and one
@@ -197,7 +183,7 @@ async def test_a_stale_share_decides_at_once_while_one_probe_refreshes_it() -> N
     await asyncio.sleep(0)
     assert ch.calls == 1
     ch.release.set()
-    await asyncio.gather(*ms._PROBES.values())
+    await asyncio.gather(*ms._PROBES._running.values())
     assert ms.key_axis_auto_cached("clickhouse", "ns", s) == (True, 0.5)
     assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
     assert ch.calls == 1
@@ -214,3 +200,72 @@ async def test_concurrent_cold_misses_wait_on_one_probe() -> None:
     ch.release.set()
     assert await asyncio.gather(*searches) == [True, True, True]
     assert ch.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_the_probe_runs_outside_the_searchs_context() -> None:
+    """Every search of the namespace reads the probe's answer: it carries its own tag, the
+    org's quota key and no search's deadline."""
+    from server.core import ch as ch_mod
+
+    seen: dict[str, Any] = {}
+
+    class _Seen(_CH):
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            seen.update(
+                quota=ch_mod.quota_key_var.get(),
+                tag=ch_mod.current_query_tag(),
+                timeout=ch_mod.statement_timeout_var.get(),
+            )
+            return await super().query_all(sql, params)
+
+    ch_mod.set_quota_key("clickhouse:alice")
+    ch_mod.set_query_tag("memory.search req-1")
+    with ch_mod.statement_timeout(0.5):
+        await key_axis_auto("clickhouse", "ns", ch=_Seen(0.5), settings_obj=_settings())
+    assert ch_mod.current_query_tag() == "memory.search req-1"
+    assert seen == {"quota": "clickhouse:", "tag": "memory.key_axis_probe", "timeout": 0.0}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_search_leaves_the_shared_probe_to_the_others() -> None:
+    s, ch = _settings(), _Gated(0.5)
+    first = asyncio.create_task(key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s))
+    second = asyncio.create_task(key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s))
+    await asyncio.sleep(0.01)
+    first.cancel()
+    await asyncio.sleep(0)
+    ch.release.set()
+    assert await second is True
+    assert first.cancelled() and ch.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_each_search_waiting_on_a_failed_probe_names_it() -> None:
+    from server.observability import degradations
+
+    async def search() -> list[str]:
+        degradations.begin()
+        await key_axis_auto("clickhouse", "bad", ch=ch, settings_obj=_settings())
+        return [d.split(" (")[0] for d in degradations.current()]
+
+    ch = _CH(None, fail=True)
+    assert await asyncio.gather(search(), search()) == [["memory.search: key_axis_dropped"]] * 2
+    assert ch.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_refresh_keeps_the_share_it_was_to_replace() -> None:
+    """A stale share is good enough to decide while the probe runs, so a refusal of that
+    probe keeps it, without a note, until the next TTL tries again."""
+    from server.observability import degradations
+
+    s, ch = _settings(), _CH(None, fail=True)
+    ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic() - 601, 0.5, ""))
+    assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
+    await asyncio.gather(*ms._PROBES._running.values())
+    degradations.begin()
+    assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
+    assert degradations.current() == [] and ch.calls == 1

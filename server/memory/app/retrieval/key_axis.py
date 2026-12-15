@@ -6,13 +6,15 @@ per-namespace probe of key reuse cached per process here.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import logging
 import math
 import time
 from typing import Any
 
-from server.core.background import detached_task
 from server.core.errors import caller_text
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.memory.domain.import_keys import IMPORT_KEY_MATCH
 from server.memory.domain.search_types import SearchQuery
@@ -28,14 +30,16 @@ def key_axis_from_reuse(reused_share: float, threshold: float) -> bool:
     return float(reused_share) >= float(threshold)
 
 
-# (org, namespace) -> (probed_at_monotonic, reused_share; None when the probe failed,
-# the failed probe's text or ""). The share is cached, not the decision, so a changed
-# threshold applies at once. An entry past its TTL stays: the handler's ledger reads it.
-_KEY_AXIS_AUTO: TtlCache[tuple[str, str], tuple[float, float | None, str]] = TtlCache(
+# (probed_at_monotonic, reused_share; None when the probe failed and there was no share
+# yet, the failed probe's text or "")
+_Entry = tuple[float, float | None, str]
+# (org, namespace) -> its entry. The share is cached, not the decision, so a changed
+# threshold applies at once. An entry past its TTL stays: it decides searches until the
+# probe that replaces it lands, and the handler's ledger reads it.
+_KEY_AXIS_AUTO: TtlCache[tuple[str, str], _Entry] = TtlCache(
     math.inf, name="memory.key_axis_shares", maxsize=50_000
 )
-# The probe running now for each (org, namespace).
-_PROBES: dict[tuple[str, str], asyncio.Task[tuple[float, float | None, str]]] = {}
+_PROBES: SingleFlight[tuple[str, str], _Entry] = SingleFlight()
 
 
 def _decide(share: float | None, settings_obj: Any) -> bool:
@@ -70,24 +74,25 @@ async def key_axis_auto(
     key = (str(org), str(namespace))
     hit = _KEY_AXIS_AUTO.get(key)
     if hit is None or time.monotonic() - hit[0] >= ttl:
-        task = _PROBES.get(key)
-        if task is None:
-            # Every search of the namespace reads its answer: no caller's context.
-            task = detached_task(_probe_key_reuse(key, ch, ttl), name="memory.key_axis_probe")
-            _PROBES[key] = task
-            task.add_done_callback(lambda _: _PROBES.pop(key, None))
+        # Every search of the namespace reads its answer: no caller's context.
+        probe = _PROBES.start(
+            key,
+            functools.partial(_probe_key_reuse, key, hit, ch, ttl),
+            context=contextvars.Context(),
+        )
         if hit is None:
-            hit = await asyncio.shield(task)
+            hit = await asyncio.shield(probe)
     if hit[2]:  # each search served from a failed probe names it
         degradations.partial("memory.search", "key_axis_dropped", hit[2])
     return _decide(hit[1], _s)
 
 
 async def _probe_key_reuse(
-    key: tuple[str, str], ch: Any, ttl: float
-) -> tuple[float, float | None, str]:
-    """One GROUP BY over the namespace's keys, import keys left out, cached; a failed
-    probe is cached as None (off, the cheaper side) with its text."""
+    key: tuple[str, str], stale: _Entry | None, ch: Any, ttl: float
+) -> _Entry:
+    """One GROUP BY over the namespace's keys, import keys left out, cached. A failed
+    probe keeps the `stale` share it was to replace for another TTL; with none, it is
+    cached as None (off, the cheaper side) with its text."""
     from server.auth.context import org_quota_key
     from server.core.ch import set_query_tag, set_quota_key
 
@@ -95,7 +100,7 @@ async def _probe_key_reuse(
     set_query_tag("memory.key_axis_probe")
     set_quota_key(org_quota_key(org))
     now = time.monotonic()
-    entry: tuple[float, float | None, str]
+    entry: _Entry
     try:
         rows = await ch.query_all(
             """
@@ -116,7 +121,10 @@ async def _probe_key_reuse(
         entry = (now, float((rows[0] if rows else {}).get("reused_share") or 0.0), "")
     except Exception as e:  # noqa: BLE001 — a probe, never a failure; off is the cheaper side
         log.warning("memory.search: key-axis auto probe failed for %s/%s: %s", org, namespace, e)
-        entry = (now, None, caller_text(e))
+        if stale is not None and stale[1] is not None:
+            entry = (now, stale[1], "")
+        else:
+            entry = (now, None, caller_text(e))
     _KEY_AXIS_AUTO.put(key, entry, fresh_s=ttl)
     return entry
 

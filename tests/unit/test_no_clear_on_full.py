@@ -174,7 +174,6 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/intent_marks.py::_pending": _OWED,
     "server/memory/app/pg_delivery.py::_partitions": "code-keyed: one entry per sent table",
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
-    "server/memory/app/retrieval/key_axis.py::_PROBES": _IN_FLIGHT,
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/search/user_contradicted.py::_LOADING": _IN_FLIGHT,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
