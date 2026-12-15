@@ -373,9 +373,9 @@ error's kind only; the full text is in the server log.
   write accepts, so writing back what was read is refused. That holds over MCP too: a cut
   answer, and its replay, is not trimmed, so each `null` stays where its array or object
   was. A memory whose stored text nests deeper than the parser reads is served as that
-  text, with no note. A `memory.update` or a `memory.move` that sends no value would
-  store the served string in place of the value, so each answers 422 `VALIDATION_FAILED`
-  and the memory is unchanged.
+  text, with no note. A `memory.update`, a `memory.update_by_id` or a `memory.move` that
+  sends no value would store the served string in place of the value, so each answers
+  422 `VALIDATION_FAILED` and the memory is unchanged.
 - Over MCP the trimmed result keeps `degraded` at the top and drops the copies inside its
   sections; `loom_search` also ends its text with a `Degraded:` line. An idempotent
   replay answers the `degraded` its first answer carried, on either transport.
