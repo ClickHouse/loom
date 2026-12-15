@@ -5680,6 +5680,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:documents_on_hold"
     );
+    assert_eq!(
+        encoded["deferred_deletions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:deferred_deletions"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -5939,6 +5944,11 @@ fn knowledge_source_remove() {
         encoded["documents_pending"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.remove:documents_pending"
+    );
+    assert_eq!(
+        encoded["documents_on_hold"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.remove:documents_on_hold"
     );
     assert_eq!(
         encoded["copies"],

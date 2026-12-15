@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, NamedTuple, Protocol
 
 # The agent of a promoted row's embedding: shared rows are not agent-scoped.
@@ -82,6 +83,12 @@ class SearchQuery:
     # Narrow the legs to rows whose search copy carries a live attestation, a process's
     # included: a superset of the rows `reviewed_only` serves, which its check decides.
     reviewed_only: bool = False
+    # Narrow the fact leg to a superset of the rows dated inside [since, until] (naive UTC,
+    # each bound inclusive, None = open), by the search copy's `valid_at`, else its
+    # `created_at` for `since` alone. Other legs take no window: the search's date check
+    # decides on each row's head (`date_window`).
+    since: datetime | None = None
+    until: datetime | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1

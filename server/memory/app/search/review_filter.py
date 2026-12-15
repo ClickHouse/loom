@@ -72,9 +72,9 @@ def head_passes(head: dict[str, Any] | None) -> bool:
     )
 
 
-def _candidate(hit: _MemorySearchHit) -> bool:
-    """Whether a hit is a row of `loom.memory` the check can read: its leg read the row's
-    identity, and it is no chunk, digest, summary, computed row or shared copy."""
+def stored_row_hit(hit: _MemorySearchHit) -> bool:
+    """Whether a hit is a row of `loom.memory` a check by its head can read: its leg read
+    the row's identity, and it is no chunk, digest, summary, computed row or shared copy."""
     return names_row(hit) and tagged_row_hit(hit) and not is_shared_row(hit)
 
 
@@ -88,7 +88,7 @@ async def enforce_reviewed_only(
     keys: dict[int, IdentityKey] = {
         i: (input.org, *doc_key(hit, input.namespace))
         for i, hit in enumerate(hits)
-        if _candidate(hit)
+        if stored_row_hit(hit)
     }
     heads: dict[IdentityKey, dict[str, Any]] = {}
     if keys:

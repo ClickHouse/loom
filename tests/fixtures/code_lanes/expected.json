@@ -56,6 +56,7 @@
   "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt | inherits | class": 3,
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | class": 4,
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | calls | function": 3,
+  "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | includes | file": 2,
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt | inherits | interface": 1,
   "lua/game/lib/vec.lua | calls | function": 1,
   "lua/game/scenes/menu.lua | calls | function": 4,
@@ -635,7 +636,9 @@
     "table_read": 3,
     "table_write": 2
    },
-   "includes": [],
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
    "lang": "java",
    "symbols": {
     "class": 1,
@@ -725,7 +728,10 @@
   },
   "kotlin/inventory/src/test/kotlin/com/acme/inventory/WarehouseTest.kt": {
    "facets": {},
-   "includes": [],
+   "includes": [
+    "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java",
+    "kotlin/inventory/src/main/kotlin/com/acme/inventory/model/Item.kt"
+   ],
    "lang": "kotlin",
    "symbols": {
     "class": 2,

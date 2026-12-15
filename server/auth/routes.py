@@ -135,7 +135,7 @@ async def whoami(request: Request) -> dict[str, object]:
     except pyjwt.PyJWTError:
         unverified_claims = {}
 
-    return {
+    body: dict[str, object] = {
         "authenticated": True,
         "subject": info.subject,
         "org": info.org,
@@ -148,6 +148,12 @@ async def whoami(request: Request) -> dict[str, object]:
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),
     }
+    # A proxy can supply the token. The dashboard needs to know which IDs to ask for.
+    pinned = bool(info.read_user_id.strip())
+    if pinned or info.read_scope in ("own_user", "own_session"):
+        body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
+        body["read_user_pinned"] = pinned
+    return body
 
 
 def attach(app: Any) -> None:

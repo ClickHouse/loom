@@ -349,7 +349,7 @@ statement form is revised rather than restated by the same fields, whether they 
 `decision.outcome`, which rebuilds the statement too. A row whose value is locked refuses either with 423 `LOCKED`
 until the lock ends or is released; an attested row takes the write, and its attestation reads stale until
 `memory.verify` binds it again; a pinned row refuses `decision.record` until it is unpinned, and the pin is set again
-only through `memory.pin`, while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
+only through a pinned write (`memory.set` with `pinned: true`, or `memory.pin`), while `decision.outcome` keeps the pin. When the writer of a pinned decision decides it
 otherwise, the call is refused with 409 `PINNED_CONFLICT` and nothing is written; an admin unpins it with
 `memory.unpin` first. The pin guards only its writer's row: another identity's decision on the same scenario still
 supersedes the record. The new record holds only what the new decision states: fields it leaves out, and an earlier
@@ -518,6 +518,14 @@ recording". A button beside it opens what `link_kind` names: "Open recording", f
 recording 2 of 2" since the recording opens at its start, "Open transcript in Drive", or "Open in Slack". A decision whose source is gone
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
+
+A decision is dated by when it was made. The `made_at` that `decision.precedents`, `decision.chain` and `run.get` serve
+on each decision is its `valid_at`, else the time it was recorded. A decision mined from a meeting or a chat has the
+time its outcome was said as its `valid_at` (**Said time** below), so one mined today from last week's meeting reads
+last week. The dashboard shows the date on a run's decisions and on a question's precedents as "Said Nov 3, 2026" for a
+meeting or chat decision and "Decided Nov 3, 2026" for any other, with the UTC time on hover. `memory.search` and
+`search.query` filter by the same date with `since` and `until`
+([a date window](./memory/search-and-ask.md#a-date-window)).
 
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
@@ -789,7 +797,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Said time**: a decision mined from a meeting transcript or a Slack conversation is written with `valid_at` set to
   when its outcome quote's turn was said, else to the time the source gives the conversation (`source_modified_at`),
   since the decision took effect then.
-  `decision.outcome` keeps it. A decision mined from any other document has no `valid_at`.
+  `decision.outcome` keeps it, and the decision's `made_at` is that time. A decision mined from any other document has
+  no `valid_at`.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
   the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.
@@ -819,7 +828,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
 row is served as it is; nobody needs to review it. Pinning is optional: to freeze a row against re-extraction, read
-its identity with `memory.get` and call `memory.pin` under it, or attest its current value with `memory.verify`; a
+its identity with `memory.get` and write it pinned under it (`memory.set` with `pinned: true`), or attest its current value with `memory.verify`; a
 later run whose document no longer says it then tags the row `source-changed` instead of revising or deleting it.
 Before an edit,
 `memory.for_file` marks a pinned extracted row `(pinned)` and one tagged `source-changed` `(source changed)`, as it does

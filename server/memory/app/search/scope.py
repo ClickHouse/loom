@@ -82,7 +82,7 @@ class _SearchRun:
     # after the verdict.
     term_task: asyncio.Task[Any] | None = None
     # Sequential reads, entered when the Postgres barrier's statement found a delivery owed
-    # or a write stamp within the window (`pg_validation.admit`), and left by `close`.
+    # or an unconfirmed marker (`pg_validation.admit`), and left by `close`.
     sequential_scope: ExitStack = field(default_factory=ExitStack)
 
     async def __aenter__(self) -> _SearchRun:

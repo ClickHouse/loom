@@ -172,7 +172,8 @@ class FailingTier:
     restricted: bool
 
 
-# The worker whose passes write each tier's records.
+# The worker whose passes write each tier's records. The jvm tier has none: its records
+# come from `loom code entry-lock --tier jvm` around an operator's harness run.
 RECORDED_BY: dict[str, str] = {
     "fetch": "code_ingest",
     "ingest": "code_ingest",
@@ -196,12 +197,14 @@ def enabled_tiers() -> frozenset[str]:
 
 def switched_off_tiers() -> frozenset[str]:
     """The compiler tiers whose worker runs nowhere (`registry.runs_nowhere_else`): the
-    record such a worker left is not a live failure. Empty on a server."""
+    record such a worker left is not a live failure. Empty on a server. A tier no worker
+    records (jvm) is never switched off: its record is the operator's run's."""
     from server.workers.registry import runs_nowhere_else
 
     if not runs_nowhere_else():
         return frozenset()
-    return frozenset({*tier_health.COMPILER_TIERS, "clang_full"} - enabled_tiers())
+    worked = {*tier_health.COMPILER_TIERS, "clang_full"} & RECORDED_BY.keys()
+    return frozenset(worked - enabled_tiers())
 
 
 # The failing tiers of every entry, as this process last read them: the health probe

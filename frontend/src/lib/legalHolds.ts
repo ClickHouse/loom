@@ -169,6 +169,20 @@ export function causeBy(cause: string, kind = ""): string {
 
 const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 
+/** Deletions waiting on legal holds: their total and `retention passed 2, deleted at the
+ *  source 1`, the causes at 0 left out. A hold counts across source kinds, so `{store}`
+ *  reads "the source"; a surface that shows one source passes its `kind`. */
+export function waitingDeletions(
+  counts: Record<string, number> | null | undefined,
+  kind = "",
+): { total: number; byCause: string } {
+  const entries = Object.entries(counts ?? {}).filter(([, n]) => n > 0);
+  return {
+    total: entries.reduce((a, [, n]) => a + n, 0),
+    byCause: entries.map(([cause, n]) => `${causeWords(cause, kind)} ${n.toLocaleString()}`).join(", "),
+  };
+}
+
 /** Nothing waits on the change: it needs no confirmation. */
 export function nothingRuns(w: WouldRun): boolean {
   return Object.keys(w.deferred_deletions ?? {}).length === 0 && (w.erasures ?? []).length === 0;

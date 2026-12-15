@@ -163,10 +163,13 @@ def encode_page(
     first_page: Sequence[Any] = (),
     degraded: Sequence[str] = (),
     reviewed_only: bool = False,
+    date_window: list[str | None] | None = None,
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
     heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
-    every page of it checks its rows again; the key is written only then."""
+    every page of it checks its rows again; the key is written only then. `date_window`:
+    the `since` and `until` the tail was kept inside (`parked_window`), written only when
+    the search named one."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -188,6 +191,8 @@ def encode_page(
         page["degraded"] = list(degraded)
     if reviewed_only:
         page["reviewed_only"] = True
+    if date_window is not None:
+        page["date_window"] = date_window
     return json.dumps(
         page,
         ensure_ascii=False,

@@ -4,8 +4,9 @@ import { Button } from "@clickhouse/click-ui/Button";
 import type { DecisionOrigin, DecisionQuote } from "../api";
 import { goToText } from "../lib/discussion";
 import { ORIGIN_WORDS } from "../lib/decisionWords";
-import { listTimeTitle } from "../lib/format";
-import { Alert } from "./ui";
+import { parseChTime } from "../lib/chTime";
+import { listTimeTitle, utcDate } from "../lib/format";
+import { Alert, TipTarget } from "./ui";
 
 // Where a decision came from, who said its outcome and when, and the link to the words.
 // Every offset printed here is the server's `offset_text` except the "then go to" hint
@@ -77,6 +78,21 @@ export function QuoteLink({ quote }: { quote: DecisionQuote }) {
         </span>
       )}
     </span>
+  );
+}
+
+/** "Said Nov 3, 2026" for a meeting or chat decision, dated by when its outcome was said;
+ *  "Decided Nov 3, 2026" for any other, and for an answer that names no origin. The day is
+ *  UTC's, and the UTC time is in the tooltip. Nothing for a time that does not parse. */
+export function DecisionDate({ madeAt, origin = "recorded" }: { madeAt: string; origin?: DecisionOrigin }) {
+  const d = parseChTime(madeAt);
+  if (!d) return null;
+  return (
+    <TipTarget tip={listTimeTitle(madeAt)} className="tabular whitespace-nowrap rounded">
+      <time dateTime={d.toISOString()}>
+        {ORIGIN_WORDS[origin].dated} {utcDate(madeAt)}
+      </time>
+    </TipTarget>
   );
 }
 

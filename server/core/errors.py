@@ -92,7 +92,7 @@ class AsOfAmbiguousError(ValidationError):
 
 class DateRangeEmptyError(ValidationError):
     """422 — a read names `until` earlier than `since`, a date range that holds no
-    document: swap the two bounds."""
+    document or memory row: swap the two bounds."""
 
     code = "DATE_RANGE_EMPTY"
     status_code = 422

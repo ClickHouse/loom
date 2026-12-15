@@ -189,3 +189,58 @@ def test_an_op_served_in_one_place_names_the_place() -> None:
         assert one_place == (assistant in line or upload in line), line
         # The place says where the op is listed too: no second clause about `all`.
         assert not (op.name in _MCP_HIDDEN_OPS and "not listed under" in line), line
+
+
+def _option(*spellings: str, action: str = "_StoreAction") -> dict:
+    return {"option_strings": list(spellings), "dest": "x", "action": action, "metavar": None}
+
+
+def _positional(dest: str, metavar: object = None) -> dict:
+    return {"option_strings": [], "dest": dest, "action": "_StoreAction", "metavar": metavar}
+
+
+def test_cli_flags_leave_out_every_help_option() -> None:
+    """A parser with its own help action (`loom call`) lists no `--help` either."""
+    node = {"arguments": [_option("-h", "--help", action="_CallHelp"), _option("--namespace")]}
+    assert gen._flags(node) == "`--namespace`"
+
+
+@pytest.mark.parametrize(
+    ("argument", "cell"),
+    [
+        (_positional("key", "KEY"), "`<KEY>`"),
+        # A pipe in a name would end the table cell.
+        (_positional("ref", "EVENT_ID|MEMORY_KEY"), "`<EVENT_ID\\|MEMORY_KEY>`"),
+        # argparse takes a tuple of names for `nargs=2`; the snapshot holds it as a list.
+        (_positional("pair", ["A", "B"]), "`<pair>`"),
+    ],
+)
+def test_cli_flags_name_a_positional(argument: dict, cell: str) -> None:
+    assert gen._flags({"arguments": [argument]}) == cell
+
+
+def test_cli_flags_end_with_the_fields_of_the_op_a_command_declares() -> None:
+    arguments = [_option("--namespace"), _option("--json")]
+    plain = gen._flags({"arguments": arguments})
+    assert plain == "`--namespace`, `--json`"
+    assert gen._flags({"arguments": arguments, "defaults": {"command": "list"}}) == plain
+    declared = {"arguments": arguments, "defaults": {"tokens_op": "knowledge.reports.list"}}
+    assert gen._flags(declared) == (
+        f"{plain}, `name=value` [fields](#operation-fields) of `knowledge.reports.list`"
+    )
+    assert gen.CLI_FIELDS_ANCHOR == "#operation-fields"
+
+
+@pytest.mark.parametrize(
+    ("spellings", "shown"),
+    [
+        (("--yes", "-y"), "`--yes`"),
+        (("-o", "--output"), "`--output`"),
+        (("--server-url", "--server"), "`--server`"),
+        (("-l",), "`-l`"),
+    ],
+)
+def test_cli_flags_show_the_long_spelling(spellings: tuple[str, ...], shown: str) -> None:
+    """An option is listed by its last long spelling, and by a short one only when it
+    has no other."""
+    assert gen._flags({"arguments": [_option(*spellings)]}) == shown

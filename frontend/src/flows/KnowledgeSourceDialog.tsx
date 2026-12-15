@@ -984,6 +984,7 @@ export function RetireSourceDialog({
   enabled,
   access,
   worker = null,
+  documentsOnHold,
   onRetired,
 }: DialogProps & {
   name: string;
@@ -991,6 +992,9 @@ export function RetireSourceDialog({
   access: KnowledgeSource["access"];
   /** The kind of a worker source: its copies always go with it, whatever the request asks. */
   worker?: WorkerKind | null;
+  /** Its documents a legal hold preserves, as the list answers a namespace admin; absent
+   *  for anyone else. */
+  documentsOnHold?: number | null;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -1018,12 +1022,10 @@ export function RetireSourceDialog({
       // other source, keeps the sentence its kind and access give. An assigned source's
       // answer counts the copies still live, which says more than `retiring`.
       const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
-      toast(
-        said
-          ? `Retired ${name}. ${said}`
-          : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned"),
-        "ok",
-      );
+      const retired = said
+        ? `Retired ${name}. ${said}`
+        : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned");
+      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -1074,7 +1076,23 @@ export function RetireSourceDialog({
         onChange={setTyped}
         autoFocus
       />
+      {retireDocuments && documentsOnHold != null && documentsOnHold > 0 && (
+        <Alert
+          state="warning"
+          text={`${documentsOnHold.toLocaleString()} ${documentsOnHold === 1 ? "document is" : "documents are"} on legal hold; ${documentsOnHold === 1 ? "it stays" : "they stay"} until the hold is released.`}
+        />
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
+}
+
+/** A retirement's message, then the documents a legal hold keeps, which its answer counts:
+ *  an admin, who sees the holds, reads them as on legal hold; anyone else as preserved by
+ *  a namespace admin. */
+function withKept(said: string, held: number, admin: boolean): string {
+  if (held <= 0) return said;
+  const what = `${held.toLocaleString()} ${held === 1 ? "document" : "documents"}`;
+  const by = admin ? "on legal hold" : "preserved by a namespace admin";
+  return `${said}${said.endsWith(".") ? "" : "."} ${what} ${by} ${held === 1 ? "stays" : "stay"}.`;
 }

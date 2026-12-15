@@ -29,6 +29,9 @@ REVOKED = "revoked"
 # Nobody verified an assigned source's connection within the copy age bound: the row
 # stays active, its copies go and its worker's next turn imports them again.
 EXPIRED = "expired"
+# Never queued: the reason a worker commit's observations (`gone`, `denied`, a whole
+# listing's `absent`) give the retirement of copies they name.
+REPORTED = "reported"
 
 
 @dataclass(frozen=True)

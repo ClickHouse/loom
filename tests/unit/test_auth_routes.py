@@ -135,6 +135,34 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize(
+    ("scope", "user", "expected"),
+    [
+        (None, "pinned", "own_user"),
+        ("namespace", "pinned", "own_user"),
+        ("own_user", None, "own_user"),
+        ("own_session", "pinned", "own_session"),
+        ("own_session", None, "own_session"),
+    ],
+)
+def test_whoami_reports_read_requirements_without_the_user_id(
+    monkeypatch: pytest.MonkeyPatch, scope: str | None, user: str | None, expected: str
+) -> None:
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(
+        subject="alice",
+        org="o",
+        namespaces=["n"],
+        roles=["viewer"],
+        read_scope=scope,
+        read_user_id=user,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["read_scope"] == expected
+    assert body["read_user_pinned"] is bool(user)
+    assert "read_user_id" not in body
+
+
+@pytest.mark.parametrize(
     ("claims", "wielded"),
     [
         pytest.param({}, ["PLATFORM_ADMIN"], id="own token"),

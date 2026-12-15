@@ -208,6 +208,9 @@ export function isProxyMode(): boolean {
 
 export interface WhoAmI {
   authenticated: boolean;
+  /** The server's read limits, including for a token a proxy supplies. */
+  read_scope?: "own_user" | "own_session";
+  read_user_pinned?: boolean;
   subject?: string;
   org?: string;
   namespaces?: string[];

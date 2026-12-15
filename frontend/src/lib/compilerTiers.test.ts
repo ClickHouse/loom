@@ -29,6 +29,16 @@ describe("tierCards", () => {
     expect(cards[0].lag).toBe(0);
     expect(cards[0].workers).toEqual(["code_scip_ts_delta"]);
     expect(cards[0].updatedAt).toBe("2026-09-18 20:54:08");
+    expect(cards[0].updatedLabel).toBe("advanced");
+  });
+
+  it("the JVM tier's time is when the fast tier reached its commit, not when it advanced", () => {
+    const cards = tierCards({
+      compiler_tiers: [
+        tier({ producer: "jvm", tool: "scip-java", label: "Java / Scala", watermark_key: "scip_commit_jvm" }),
+      ],
+    });
+    expect(cards[0].updatedLabel).toBe("as of");
   });
 
   it("a second live tier is marked as also indexed, after the primary", () => {

@@ -698,8 +698,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "'this must not be deleted / forgotten', 'protect this fact', "
         "'keep this exactly as is'.\n"
         "WHEN NOT: Keeping a fact ahead of later conflicting writes is "
-        "memory.pin; sharing it is memory.promote. Never lock on inferred "
-        "intent.\n"
+        "memory.set with pinned=true; sharing it is memory.promote. Never "
+        "lock on inferred intent.\n"
         "ARGS: memory_key, mode (read_only | no_delete), reason (required), "
         "optional until / ttl_seconds. Server fills identity."
     ),

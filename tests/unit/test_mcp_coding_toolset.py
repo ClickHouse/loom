@@ -288,7 +288,15 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "Do NOT call for general knowledge",
     ):
         assert must in coding_s["description"], must
-    assert coding_s["inputSchema"] == core_s["inputSchema"]
+    # The same schema less the date window, which the coding listing does not list.
+    core_schema = core_s["inputSchema"]
+    assert {"since", "until"} <= core_schema["properties"].keys()
+    assert coding_s["inputSchema"] == {
+        **core_schema,
+        "properties": {
+            k: v for k, v in core_schema["properties"].items() if k not in ("since", "until")
+        },
+    }
     # the inert-default rule reaches the synthetic schemas on every tier
     props = core_s["inputSchema"]["properties"]
     assert "default" not in props["recipe"] and "default" not in props["page"]
@@ -940,6 +948,8 @@ def test_memory_scoped_primers_set_the_task_pack_order() -> None:
     )
     assert f"Skip it when {FIRST_STEP_HOOK}." in rules
     assert "For one fact, rule 2's search alone is enough." in rules
+    # the bundle already carries the task's memories: a second recall call repeats them
+    assert "It runs a memory search for the task, so search after it only" in rules
     summary = first_sentence(TOOL_DESCRIPTIONS["context.pack"])
     assert summary == "Retrieve task context by passing the task as `query`."
     assert mcp_op._purpose(OPERATIONS_BY_NAME["context.pack"]) == summary
