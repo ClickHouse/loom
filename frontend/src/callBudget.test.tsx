@@ -245,6 +245,8 @@ const BUDGET: Record<
       "/v1/agents.connected": 1,
       // Whether upstream notes wait: one events-only health read the tab and the dot share.
       "/v1/memory.health": 1,
+      // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
+      "/v1/run.active": 1,
     },
   },
   "Sidebar + Header (every page)": {
@@ -270,6 +272,8 @@ const BUDGET: Record<
       "/v1/code.repos": 1,
       "/v1/health": 1,
       "/v1/task.counts": 1,
+      // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
+      "/v1/run.active": 1,
     },
   },
 };

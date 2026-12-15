@@ -145,7 +145,7 @@ still gets file-level impact.
 | Angular component templates (`.component.html`)                                        | yes                    | the component as one unit                                                     | —                              |
 | Go (`.go`)                                                                             | yes                    | calls, inherits (interface embedding, structural implementation); SQL islands | `scip-go`                      |
 | Rust (`.rs`)                                                                           | yes                    | calls, `use` imports, inherits (trait impls)                                  | —                              |
-| Java (`.java`)                                                                         | yes                    | calls (imports bind names, no import edges); SQL islands                      | `scip-java` (uploaded)         |
+| Java (`.java`)                                                                         | yes                    | calls, `import` includes (Java, Kotlin and Scala files); SQL islands          | `scip-java` (uploaded)         |
 | Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                    | calls (commands), `source` includes                                           | —                              |
 | Prisma (`.prisma`)                                                                     | yes                    | model relations                                                               | —                              |
 | Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                    | imports, type uses                                                            | —                              |
@@ -156,7 +156,7 @@ still gets file-level impact.
 | Lua (`.lua`)                                                                           | yes                    | calls, `require` includes                                                     | —                              |
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                    | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                              |
 | C# (`.cs`)                                                                             | yes                    | calls (including `new`), inherits (base lists); no import edges               | —                              |
-| Kotlin (`.kt`, `.kts`)                                                                 | yes                    | calls, `import` includes (Kotlin and Java files), inherits                    | —                              |
+| Kotlin (`.kt`, `.kts`)                                                                 | yes                    | calls, `import` includes (Kotlin, Java and Scala files), inherits             | —                              |
 | Swift (`.swift`)                                                                       | yes                    | calls, inherits (superclasses, protocols, extensions); no import edges        | —                              |
 | PHP (`.php`)                                                                           | yes                    | calls (including `new`), `use`/`require` includes, inherits (bases, traits)   | —                              |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                    | type uses, inherits (`implements`)                                            | —                              |
@@ -198,14 +198,16 @@ another file holds only the members that file declares. A construction or a conf
 never binds to an extension, so `Date()` in a repository that extends `Date` names no
 repository symbol.
 
-A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
-or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
-a Java class has an include edge to its `.java` file. In a project that leaves its common
-root package out of its directories, as Kotlin recommends for pure Kotlin code
-(`src/main/kotlin/model/Item.kt` in `com.acme.inventory.model`), an import under that
-package names the file whose path leaves it out the same way. A test's import of a main
-class names no file, and an import of a top-level function names a file only when the file
-is named after the function. An extension function is a member of its receiver type
+A Kotlin or Java `import` names a file under the importing file's source root, the Java,
+Kotlin or Scala root beside it, and, from a test source set, the main roots
+(`src/test/kotlin` → `src/main/kotlin`, `src/main/java`, `src/main/scala`), so Kotlin code
+that imports a Java class has an include edge to its `.java` file, and a test that imports
+a main class has one to the main file. A name before a nested class is tried as a file only
+when it starts upper-case. In a project that leaves its common root package out of its
+directories, as Kotlin recommends for pure Kotlin code (`src/main/kotlin/model/Item.kt` in
+`com.acme.inventory.model`), an import under that package names the file whose path leaves
+it out the same way. An import of a top-level function names a file only when the file is
+named after the function. A Kotlin extension function is a member of its receiver type
 (`String::slug`), a companion object's members are members of its class, and code outside
 every definition, such as a Gradle script's top level, calls from no unit.
 
@@ -256,7 +258,13 @@ existed stay text until re-read. Run
 namespace (an operator command,
 [code index operations](../../operations/code-index-operations.md)), for C#
 `--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift` and for
-PHP `--languages php`; `code.coverage` names each language not re-read yet.
+PHP `--languages php`; `code.coverage` names each language not re-read yet. After upgrading
+to a build that resolves JVM imports, re-read the Java and Kotlin files once per namespace
+with `loom code backfill --paths-file` at the indexed commit (an operator command,
+[code index operations](../../operations/code-index-operations.md#repairs)); one run after
+the newest such build covers the earlier ones. `code.coverage` and the Health tab do not
+show whether this step ran, and no other answer does; when unsure, run it again, which is
+harmless.
 
 ## How an agent uses it
 

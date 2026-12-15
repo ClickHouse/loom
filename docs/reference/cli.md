@@ -704,7 +704,7 @@ python scripts/codegen/docs_reference.py
 | `loom holds place` | place a legal hold over sources and documents | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reason`, `--source`, `--document`, `--dry-run` |
 | `loom holds update` | add or remove targets, or change the matter | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--add-source`, `--remove-source`, `--add-document`, `--remove-document`, `--reason`, `--dry-run`, `--confirm`, `--preview-sha256` |
 | `loom holds release` | release a legal hold | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--dry-run`, `--confirm`, `--preview-sha256` |
-| `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--limit`, `--cursor` |
+| `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--waiting`, `--if-removed-source`, `--if-removed-document`, `--limit`, `--cursor` |
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
 | `loom memory consolidate` | preview the merges of an agent's near-duplicates to a file, or merge the clusters named by hash | `--namespace`, `--agent`, `--user-id`, `--out`, `--apply`, `--only`, `--limit`, `--min-age-seconds`, `--similarity-threshold`, `--json`, `--org`, `--server`, `--profile` |
@@ -786,11 +786,11 @@ python scripts/codegen/docs_reference.py
 | `loom git-hook install` | add the block to the repository's prepare-commit-msg hook | `--path` |
 | `loom git-hook uninstall` | remove the block, and the hook when nothing else is left in it | `--path` |
 | `loom git-hook status` | say whether the block is installed and whether LOOM_RUN_ID is set | `--path` |
-| `loom runs` | List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served). |  |
-| `loom runs list` | the runs, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
-| `loom runs show` | one run with its figures, its grade and its metadata | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RUN_ID>`, `--served` |
-| `loom runs grade` | record whether a closed run's result held up | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
-| `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
+| `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
+| `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
+| `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
+| `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
+| `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
 | `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |
 | `loom guardrails rules` | show, set and clear the extraction rules |  |
 | `loom guardrails rules show` | the rules an org or a namespace runs under | `--json`, `--org`, `--server`, `--profile`, `--namespace` |

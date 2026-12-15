@@ -58,11 +58,12 @@ across packages, monorepos included.
 
 ## Rust and Java
 
-Rust gets calls, `use` imports and trait implementations; Java gets calls, with imports
-binding names, and SQL in Java strings. Both have the fast tier only: a call bound in the
-same file has confidence 1.0, through the enclosing class 0.8 and by a repository-wide name
-match 0.6, a call it cannot bind is declined rather than guessed, and `code.impact` adds
-mapped tests and co-change partners at file level.
+Rust gets calls, `use` imports and trait implementations; Java gets calls, imports as
+include edges (Java, Kotlin and Scala files) and SQL in Java strings. Rust has the fast
+tier only; Java's compiler tier is an uploaded `scip-java` run. In the fast tier, a call
+bound in the same file has confidence 1.0, through the enclosing class 0.8 and by a
+repository-wide name match 0.6, a call it cannot bind is declined rather than guessed, and
+`code.impact` adds mapped tests and co-change partners at file level.
 
 ## C# and PHP
 
@@ -82,19 +83,23 @@ Both have the fast tier only.
 
 ## Kotlin and Swift
 
-Kotlin gets calls, inheritance and `import` includes; an import of a Java class is an
-include edge to its `.java` file. Swift gets calls and inheritance from superclasses,
-protocols and extensions, with no import edges: an `import` names a module. A Swift
-extension is a symbol of its own whose members read as the extended type's. Both have
-the fast tier only.
+Kotlin gets calls, inheritance and `import` includes; an import of a Java or Scala class is
+an include edge to its `.java` or `.scala` file, and a test's import of a main class is one
+to the main file. Swift gets calls and inheritance from superclasses, protocols and
+extensions, with no import edges: an `import` names a module. A Swift extension is a symbol
+of its own whose members read as the extended type's. Both have the fast tier only.
 
-## Files indexed before the C#, PHP, Kotlin and Swift lanes
+## Files indexed before an upgrade
 
-Files of these four languages indexed before the server's build parsed them stay text
+C#, PHP, Kotlin and Swift files indexed before the server's build parsed them stay text
 until an operator re-reads them with
 `loom code backfill --org <org> --namespace <ns> --languages csharp --embed` (or `php`,
 `kotlin`, `swift`); `code.coverage` lists each such language as "(not re-read yet)" with
 that command ([language support](../features/code-index/overview.md#language-support)).
+Java and Kotlin files indexed before a build that resolves JVM imports keep what an earlier
+build read from them until an operator re-reads them with `loom code backfill --paths-file`
+([code index operations](../operations/code-index-operations.md#repairs)); `code.coverage`
+does not show this step.
 
 ## SQL and migrations
 

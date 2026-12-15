@@ -7,6 +7,7 @@ import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { countDocumentDrafts } from "../api/documentDraftCount";
+import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
   sharedBudgetStatus,
@@ -21,6 +22,7 @@ import { canCall } from "../lib/canCall";
 import { DOCS_URL } from "../lib/docsLinks";
 import { isMemoryNamespace } from "../lib/namespace";
 import { LoomBrand } from "./LoomBrand";
+import { useRunsBadge } from "./useRunsBadge";
 
 // How long a remembered badge answer is shown before the idle refresh replaces it — one
 // poll interval.
@@ -46,6 +48,8 @@ export interface NavItem {
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
   badgeTone?: "default" | "warn";
+  /** The badge's accessible name, where the count alone does not say what it counts. */
+  badgeLabel?: string;
   /** A dot beside the label, its accessible name: something waits that has no count. */
   dot?: string;
 }
@@ -84,7 +88,13 @@ export const RAIL_GROUPS: NavGroup[] = [
     label: "Agent activity",
     items: [
       { id: "sessions", label: "Conversations", icon: "chat", scope: "namespace" },
-      { id: "runs", label: "Runs", icon: "list-numbered", scope: "namespace" },
+      {
+        id: "runs",
+        label: "Runs",
+        icon: "list-numbered",
+        scope: "namespace",
+        hint: "your runs in every namespace you read; History lists the namespace picked above",
+      },
       { id: "tasks", label: "Tasks", icon: "email", scope: "org" },
     ],
   },
@@ -116,15 +126,22 @@ export function reviewEntry(
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the review items waiting: open conflicts,
- *  pending proposals, skill drafts and document drafts. A count that is not known adds nothing. The sidebar
- *  and the phone's More sheet both list these. */
-export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavGroup[] {
-  if (entry === "listed") return RAIL_GROUPS;
+ *  pending proposals, skill drafts and document drafts. A count that is not known adds nothing. Runs
+ *  counts the viewer's runs that need them (`runsNeedYou`). The sidebar and the phone's More
+ *  sheet both list these. */
+export function railGroups(
+  entry: ReviewEntry,
+  badges: AdminBadges | null,
+  runsNeedYou: number | null = null,
+): NavGroup[] {
+  if (entry === "listed" && !runsNeedYou) return RAIL_GROUPS;
   const conflicts = badges?.conflicts;
   return RAIL_GROUPS.map((g) => ({
     label: g.label,
     items: g.items.flatMap((item): NavItem[] => {
-      if (item.id !== "admin:review_queue") return [item];
+      if (item.id === "runs" && runsNeedYou)
+        return [{ ...item, badge: runsNeedYou, badgeLabel: runsBadgeLabel(runsNeedYou) }];
+      if (item.id !== "admin:review_queue" || entry === "listed") return [item];
       if (entry === "hidden") return [];
       // Open conflicts warn; otherwise the entry keeps the Auto-resolved tab's icon.
       const icon = conflicts ? "warning" : item.icon;
@@ -304,7 +321,10 @@ export function Sidebar() {
   const wholeNamespace = !readScope;
   const canCountRows = wholeNamespace || (readScope === "own_user" && pinned);
 
-  const rail = railGroups(review, badges);
+  // How many of the viewer's runs need them, across the namespaces they read.
+  useRunsBadge();
+  const runsNeedYou = useStore((s) => s.runsNeedYou);
+  const rail = railGroups(review, badges, runsNeedYou);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
 
   // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
@@ -698,7 +718,7 @@ function NavBtn({
       </span>
       {external && !collapsed && <Icon name="popout" size="xs" aria-hidden="true" className={NAV_ICON} />}
       {item.badge != null && item.badge > 0 && (
-        <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} />
+        <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} label={item.badgeLabel} />
       )}
       {item.dot && <NavDot label={item.dot} collapsed={collapsed} />}
     </a>
@@ -711,11 +731,12 @@ function NavBtn({
   );
 }
 
-/** A collapsed item's name: its label, and its badge's count, which the name would
+/** A collapsed item's name: its label, and its badge's count or name, which the name would
  *  otherwise hide. */
 function collapsedName(item: NavItem | NavLink): string {
   const dot = item.dot ? `, ${item.dot}` : "";
   if (!item.badge) return `${item.label}${dot}`;
+  if (item.badgeLabel) return `${item.label}, ${item.badgeLabel}${dot}`;
   return item.badge >= 999 ? `${item.label}, attention required${dot}` : `${item.label}, ${item.badge}${dot}`;
 }
 
@@ -730,8 +751,19 @@ export function NavDot({ label, collapsed }: { label: string; collapsed: boolean
   );
 }
 
-/** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention". */
-export function NavBadge({ count, tone, collapsed }: { count: number; tone: "default" | "warn"; collapsed: boolean }) {
+/** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention".
+ *  With `label`, the count is an image of that name ("2 runs need you"). */
+export function NavBadge({
+  count,
+  tone,
+  collapsed,
+  label,
+}: {
+  count: number;
+  tone: "default" | "warn";
+  collapsed: boolean;
+  label?: string;
+}) {
   const pin = collapsed ? "absolute -top-0.5 -right-0.5" : "";
   if (count >= 999) {
     return (
@@ -742,13 +774,19 @@ export function NavBadge({ count, tone, collapsed }: { count: number; tone: "def
       />
     );
   }
-  return (
+  const badge = (
     <Badge
       text={String(count)}
       type="solid"
       size="sm"
       state={tone === "warn" ? "warning" : "neutral"}
-      className={`shrink-0 tabular ${pin}`}
+      className={label ? "tabular" : `shrink-0 tabular ${pin}`}
     />
+  );
+  if (!label) return badge;
+  return (
+    <span role="img" aria-label={label} className={`inline-flex shrink-0 ${pin}`}>
+      {badge}
+    </span>
   );
 }

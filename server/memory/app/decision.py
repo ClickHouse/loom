@@ -679,7 +679,8 @@ async def _record(
         refusal = _pin_refusal(e)
         if refusal is None:
             raise
-        # memory.set's advice (memory.update, memory.pin) would change the row, not the record.
+        # memory.set's advice (memory.update, a pinned memory.set) would change the row,
+        # not the record.
         raise HTTPException(
             status_code=409,
             detail={

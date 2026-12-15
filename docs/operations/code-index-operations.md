@@ -321,13 +321,15 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the host keeps no mirrors). The mirror is a cache of the remote ClickHouse
   records: every serving host clones the mirrors of indexed entries at boot
   (`LOOM_CODE_MIRROR_WARMUP`) and, every `LOOM_CODE_MIRROR_FETCH_INTERVAL_S`, fetches
-  the refs the leader's pass recorded in ClickHouse that it lacks (no `ls-remote`, and
+  the refs the ingest pass recorded in ClickHouse that it lacks (no `ls-remote`, and
   no network call when it is current). Until a host has the mirror, its history reads
   answer `no_git_mirror: cloning <entry>`; `/v1/health?include=mirrors` counts the host's
-  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N copies), and
-  an operator `git_dir` must be writable by the `loom` user. Network: a host with an
-  empty disk makes one full clone per indexed repository; keep `LOOM_CODE_REPOS_ROOT`
-  on a persistent volume so a rollout does not re-clone every mirror on every pod.
+  mirrors under `mirrors`. Disk: every host holds a copy of every mirror (N replicas, N
+  copies), but a workers pod in Postgres mode only its shard's
+  ([entry shards](#entry-shards)), and an operator `git_dir` must be writable by the `loom`
+  user. Network: a host with an empty disk makes one full clone per indexed repository; keep
+  `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
+  on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. With `--embed`, it also
   embeds each file. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are
@@ -560,6 +562,52 @@ worker's per-repository lease, with no model call, so link state does not wait f
 that worker.
 
 Open pull requests are not indexed; the working tree stays the client's own.
+
+### Entry shards
+
+Under the Postgres authority, with the workers on pods of their own
+([separate workers](kubernetes.md#separate-workers)), every workers pod runs the code
+workers whose work is per entry and reads the entry's git mirror over the code entries it
+owns, whether or not it holds the workers lease: `code_ingest`, the compiler tiers and the
+per-repository code passes
+([which process runs the workers](../reference/workers.md#which-process-runs-the-workers)).
+Every other worker runs on the leader alone. An entry's owner is the rendezvous-hash winner
+of its mirror among the member pods, so the branches of one repository share a pod, and a
+pod that joins or leaves moves only the entries it wins or won. Two pods whose reads of the
+members differ may both start one entry: each run takes the entry's or the repository's
+lease, or writes what a second run repeats harmlessly. An operator command run in a workers
+pod (`kubectl exec`) runs every entry it is asked to.
+
+A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
+keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
+that row was renewed within `LOOM_CODE_SHARD_GRACE_S` (600 s): a restart or a rollout within
+the grace moves no entry, and the entries of a pod gone for longer go to the others. A cell
+with no member (every pod stopped for longer than the grace, a restore, a scale from zero)
+forms instead: each pod that starts within `LOOM_CODE_SHARD_FORMING_S` (300 s) of the first
+one joins at once, and none of them clones or runs an entry until that time has passed, so
+each clones only its share among them. A pod that starts later joins once it has cloned its
+share, as a pod added to a running cell does, and the earlier pods hold its entries until
+then. Raise the setting when the pods of a cell can start further apart (nodes added for
+them). A single workers pod sets it to 0, and then clones before it runs; the chart does
+so with `workers.replicaCount: 1` beside `postgres.host`, unless `env`, `extraEnv`,
+`secrets.extra` or `settingsFile` sets it. The chart cannot see `secrets.existingSecret` or
+an `envFrom` source, and its 0 wins over a value set there. A restart within the grace keeps
+the time its pod joined, so a cell whose pods all restarted is not forming. A pod standing
+aside for a drifted configuration or a shut cell gate gives up its row at once.
+
+A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
+clones only those, and the mirror sweep removes the ones it has neither kept nor run for the
+grace, so an entry that moved during a long compiler run keeps its checkout until a grace
+after that run. `loom.code.mirror_bytes` gives the bytes used on a pod's mirror disk
+(`heir="all"`) and, by `heir`, the share of them that pod would take over were this one
+lost: the used bytes split by the size of the mirrors each heir would take, so the checkouts
+and build output that go with them count too. `loom.code.mirror_disk_bytes` gives the size
+of the disk. [`LoomCodeMirrorClaimFilling`](alerts.md#loomcodemirrorclaimfilling) fires when
+a pod's used bytes plus the most one other pod would hand it pass 80% of its disk, and
+[`LoomCodeTierSweepHigh`](alerts.md#loomcodetiersweephigh) when one pod's active sweep of a
+tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` workers pods.
+
+ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 
 ## Compiler tier
 
@@ -1474,12 +1522,12 @@ Each serving process runs `git gc --no-prune` on its host's mirrors every
 copy plus `LOOM_CODE_MIRROR_GC_MARGIN_GB`, 5 GB by default; without it the gc waits
 another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the mirrors,
 `checkout-*` trees and mirror lock files no active entry names, so a removed repository leaves
-every host, not only the one `code.repo.remove` reached. Between those gcs, a mirror
-or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT` (500 by default) packs a gc may
-rewrite gets
-`git repack -d -l --geometric=2`, which merges the small packs its fetches write and
-leaves the large one, under the same room check as the gc (without room it logs a
-warning and tries again next round). The
+every host, not only the one `code.repo.remove` reached. A workers pod under the Postgres
+authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
+Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
+(500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
+merges the small packs its fetches write and leaves the large one, under the same room
+check as the gc (without room it logs a warning and tries again next round). The
 `loom.host.disk.free_bytes` / `loom.host.disk.total_bytes` gauges are the disk alarm's input.
 
 ## Measured coverage
@@ -1686,6 +1734,25 @@ docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp
 then. A text row of a file outside the prefixes is not re-read, and it stays listed until
 the file is retired. Any other value, or a lane this build has no parser for, exits 2,
 and the flag is not taken with `--paths-file`, `--limit` or `--contract-facets`.
+
+**JVM files after an upgrade.** Some builds change what the index reads from Java and
+Kotlin files outside the stamp: files indexed before such a build keep the rows of their
+earlier read, only a later commit's re-read reaches some of them, and `code.coverage` and
+the Health tab show no state for it. Once every replica runs such a build, re-read them
+once per namespace at the namespace's watermark:
+
+```bash
+HEAD=$(docker exec loom-workers loom code stats --namespace "$NS" | awk '$1 == "git_head" {print $2}')
+git --git-dir var/code_repos/<name>.git ls-tree -r --name-only "$HEAD" | grep -E '\.(java|kt|kts)$' > /tmp/$NS-jvm.txt
+docker cp /tmp/$NS-jvm.txt loom-workers:/tmp/
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch --embed \
+  --paths-file /tmp/$NS-jvm.txt
+```
+
+One run of this step after the newest build that owes it covers every earlier one. No
+answer shows whether it ran; when unsure, run it again, which is harmless. A build that
+resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
+earlier include edges.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

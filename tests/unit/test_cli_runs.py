@@ -56,7 +56,7 @@ LIST, GET, RELIANCE = cli_runs.LIST_OP, cli_runs.GET_OP, cli_runs.RELIANCE_OP
 GRADE, RETRACT = cli_runs.GRADE_OP, cli_runs.RETRACT_OP
 # What a text listing asks for: every agent's runs, projected to the cells it prints.
 LISTED = {"agent": "*", "fields": list(cli_runs.LIST_FIELDS)}
-NOT_FOUND = "loom runs show: no run with this id in the namespace\n"
+NOT_FOUND = "No run you can read has this id\n"
 SERVED = {**COVERAGE, "summary": "Receipts as recorded now in namespace team: complete."}
 # The command a run given `--org acme` prints for the run's served items.
 HISTORY = "loom history run r1 --namespace team --org acme"
@@ -131,6 +131,11 @@ class _Server:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
+        if op == "ops.capabilities":
+            # The five run operations; `run.active`, which a run id's start is matched
+            # through, is served in tests/unit/test_cli_runs_active.py.
+            served = [{"name": name} for name in (LIST, GET, RELIANCE, GRADE, RETRACT)]
+            return httpx.Response(200, json={"ops": served})
         body = json.loads(request.content)
         assert not self.stamped or set(SESSION) <= set(body), body
         self.bodies.append(body)
@@ -378,18 +383,37 @@ FIGURES = {
     "elapsed_seconds": 300,
     "over_budget": ["cost"],
 }
+# The sections of a run that reported none of them: an SDK run, or one a client closed
+# before the live state.
+EMPTY_SECTIONS = [
+    "  summary",
+    "    No summary recorded.",
+    "  checks",
+    "    No checks reported",
+    "  requirements",
+    "    No requirements declared for this run.",
+    "  commits and PRs",
+    "    No commits linked yet",
+    "  intents",
+    "    No edited or declared paths",
+    "  decisions",
+    "    No decisions recorded under this run",
+    "  questions",
+    "    No questions asked",
+]
 BLOCK = [
     "r1",
+    "  goal            ship the fix",
     "  status          completed (idle-closed)",
     "  agent           support",
     "  session         s1",
     "  user            u1",
-    "  goal            ship the fix",
     f"  started         {AT}",
     "  completed       2029-12-30T10:05:00Z, took 300000 ms",
     "  environment     prod",
     "  model           model-x",
     "  consumer        plugin",
+    *EMPTY_SECTIONS,
     "  grade           pass by human:ann at 2030-01-02T08:00:00Z",
     "  grade reason    the fix held",
     f"  grade ref       {REF}",
@@ -434,10 +458,11 @@ def test_show_prints_the_run_with_its_figures_grade_and_metadata(
     assert code == 0
     assert out.split("\n") == [
         "r2",
+        "  goal            ship",
         "  status          active",
         "  agent           support",
-        "  goal            ship",
         f"  started         {AT}",
+        *EMPTY_SECTIONS,
         "  grade           not graded",
         "  relied on       0",
         "  wrote           0",
@@ -482,7 +507,7 @@ def test_show_served_groups_what_the_run_was_served_by_kind(
     run = {**SCOPE, "run_id": "r1"}
     assert server.calls == [(GET, run), (RELIANCE, run)]
     lines = out.split("\n")
-    assert lines[:3] == ["r1", "  status          completed", "  agent           support"]
+    assert lines[:3] == ["r1", "  goal            ship", "  status          completed"]
     assert lines[lines.index("  served") :] == [
         "  served",
         "    memory (2)",

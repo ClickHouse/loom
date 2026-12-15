@@ -288,7 +288,10 @@ async def _dispatch_request(
 
     if method == "server/discover":
         return _ok(
-            req_id, await _discover_result(auth, params, toolset, schema_profile=schema_profile)
+            req_id,
+            await _discover_result(
+                auth, params, toolset, schema_profile=schema_profile, client_name=client_name
+            ),
         )
 
     if method == "initialize":
@@ -305,7 +308,7 @@ async def _dispatch_request(
         }
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile
+                auth, toolset, schema_profile=schema_profile, client_name=client_name
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -410,6 +413,7 @@ async def _discover_result(
     toolset: str | None = None,
     *,
     schema_profile: str | None = None,
+    client_name: str | None = None,
 ) -> dict[str, Any]:
     """`server/discover` (2026-07-28): the versions this
     transport serves, its capabilities and identity, and the same primer the
@@ -426,7 +430,9 @@ async def _discover_result(
         **cache_hints(LIST_TTL_MS, "private"),
     }
     try:
-        instructions = await _initialize_instructions(auth, toolset, schema_profile=schema_profile)
+        instructions = await _initialize_instructions(
+            auth, toolset, schema_profile=schema_profile, client_name=client_name
+        )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)
         instructions = ""
