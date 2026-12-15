@@ -1,7 +1,7 @@
 """A validation refusal lists its first `ERRORS_LISTED` errors and counts the rest in
 `errors_more`. A listed error holds `type`, `loc`, `msg` and scalar `ctx` values, each
-within a stated length, and no value of the call. The MCP org refusal names the org the
-call sent only when the name can be listed."""
+within a stated length, and no `input`. The MCP org refusal names the org the call sent
+only when the name can be listed."""
 
 from __future__ import annotations
 

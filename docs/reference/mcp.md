@@ -670,8 +670,8 @@ arguments."` followed by each field error, every unknown key with the field
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
   `optional`, `unknown` (key → suggestion) and `example`. `errors` lists the
-  first 20 errors as the HTTP `detail.errors` does, none with the value it
-  refused, and `errors_more` counts the errors left out
+  first 20 errors as the HTTP `detail.errors` does, none with `input`, and
+  `errors_more` counts the errors left out
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every
   other error, listed or not. The example is left
