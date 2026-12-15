@@ -192,6 +192,29 @@ async def test_a_persons_verify_records_a_confirm_and_projects_it(
     assert world.leases == [f"take decision_review:o:{MID}", f"release decision_review:o:{MID}"]
 
 
+async def test_a_persons_verify_moves_a_decisions_recheck_time_and_a_projection_keeps_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the attestation the records project leaves a due decision due after a
+    person verified it, or when a projection of the same records, which nobody wrote from
+    a look at the decision, moves the time."""
+    week = 7 * 86_400
+    due = _decision(recheck_at=datetime(2026, 1, 5, 9, 0), recheck_after_seconds=week)
+    ch = _wire(monkeypatch, due)
+    set_current_auth(_token("Alice@X.com"))
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    await _verify()
+    row = _written(ch)
+    assert row["verified_by"] == "human:alice@x.com"
+    assert row["recheck_at"] >= before + timedelta(seconds=week)
+    assert row["recheck_after_seconds"] == week
+    ch.inserted.clear()
+    assert await dr.sync_projection(due, world.records, cause="t", caller="human:x") is not None
+    row = _written(ch)
+    assert row["verified_by"] == "human:alice@x.com"
+    assert (row["recheck_at"], row["recheck_after_seconds"]) == (due.recheck_at, week)
+
+
 async def test_a_second_person_keeps_the_first_and_moves_the_time(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1167,7 +1167,7 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "omit that tag for unrelated facts" in description
 
 
-def test_a_coding_listing_leaves_the_recheck_fields_out_of_the_write_tools():
+def test_a_coding_listing_leaves_the_recheck_fields_out_of_memory_set():
     """The coding roster sits at its end-state ceiling; the calls still take the fields."""
     recheck = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
 
