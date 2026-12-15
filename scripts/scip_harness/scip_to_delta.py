@@ -593,6 +593,12 @@ def _parse_jvm_chain(descriptor: str) -> tuple[str, str] | None:
     return ".".join(chain), shape
 
 
+def _kind_names(scip_pb2) -> dict[int, str]:
+    """SymbolInformation.Kind's names by number, as the prepasses read an indexer's
+    kinds."""
+    return {v.number: v.name for v in scip_pb2.SymbolInformation.Kind.DESCRIPTOR.values}
+
+
 def _jvm_prepass(
     data, scip_pb2, skips: _Skips, path_prefix: str = ""
 ) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
@@ -602,21 +608,14 @@ def _jvm_prepass(
     file resolves to the same row; the kind prefers the document's own
     SymbolInformation table (an interface is an interface, not the class its
     `#` suggests) and falls back to the descriptor's shape."""
-    names: dict[int, str] = {}
-    try:
-        names = {
-            v.number: v.name
-            for v in scip_pb2.SymbolInformation.DESCRIPTOR.enum_types_by_name["Kind"].values
-        }
-    except (AttributeError, KeyError):
-        pass
+    names = _kind_names(scip_pb2)
     out: dict[str, tuple[str, str]] = {}
     exact: dict[str, tuple[str, str]] = {}
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         scope = _jvm_module_scope(doc.relative_path, path_prefix)
         table: dict[str, str] = {}
         for si in doc.symbols:
-            kind = _JVM_SCIP_KINDS.get(names.get(int(getattr(si, "kind", 0)), ""), "")
+            kind = _JVM_SCIP_KINDS.get(names.get(si.kind, ""), "")
             if kind and si.symbol not in table:
                 table[si.symbol] = kind
         for occ in doc.occurrences:
@@ -640,19 +639,12 @@ def _go_prepass(data: bytes, scip_pb2, ctx: _GoContext, skips: _Skips) -> None:
     interface method (`Conn#Query.`) with the `class` their type's `#` sets,
     and those rows rank above functions of the same bare name (the
     types-before-fields rule sees them as types)."""
-    names = {}
-    try:
-        names = {
-            v.number: v.name
-            for v in scip_pb2.SymbolInformation.DESCRIPTOR.enum_types_by_name["Kind"].values
-        }
-    except (AttributeError, KeyError):
-        return
+    names = _kind_names(scip_pb2)
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for si in doc.symbols:
             if not si.symbol.startswith(GO_SCHEME + " ") or si.symbol in ctx.def_kinds:
                 continue
-            mapped = _GO_SCIP_KINDS.get(names.get(int(getattr(si, "kind", 0)), ""), "")
+            mapped = _GO_SCIP_KINDS.get(names.get(si.kind, ""), "")
             if mapped:
                 ctx.def_kinds[si.symbol] = mapped
 
