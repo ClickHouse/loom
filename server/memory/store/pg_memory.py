@@ -702,10 +702,17 @@ async def barrier(
         exists = _parked_exists(parked, scoped=namespaces is not None)
         sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
     if marked:
-        scoped = " AND u.namespace = ANY($3::text[])" if namespaces is not None else ""
+        # The newest marker of each listed namespace is one probe of the primary key, and
+        # the org's newest one probe of memory_unconfirmed_newest.
+        newest = f"SELECT u.id FROM {unconfirmed.TABLE} u WHERE u.org = $1"
+        if namespaces is not None:
+            newest = (
+                "SELECT m.id FROM unnest($3::text[]) AS n(namespace) CROSS JOIN LATERAL "
+                f"({newest} AND u.namespace = n.namespace ORDER BY u.id DESC LIMIT 1) m"
+            )
         sql += (
-            f" UNION ALL SELECT 'marked', NULL, max(u.id) FROM {unconfirmed.TABLE} u "
-            f"WHERE u.org = $1{scoped} HAVING max(u.id) IS NOT NULL"
+            f" UNION ALL SELECT 'marked', NULL, max(id) FROM ({newest}) k "
+            "HAVING max(id) IS NOT NULL"
         )
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
@@ -1721,7 +1728,7 @@ async def _complete_in(
         raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
     marked = [r for r in locked if int(r["targets"]) & mark]
     if marked:
-        model_of = dict(zip(seqs, models, strict=False))
+        model_of = dict(zip(seqs, models, strict=True)) if models else {}
         named = [model_of.get((r["org"], r["namespace"], r["seq"]), "") for r in marked]
         unnamed = [r for r, m in zip(marked, named, strict=True) if not m]
         if any(int(r["targets"]) & mark & SEARCH_DOC for r in unnamed):

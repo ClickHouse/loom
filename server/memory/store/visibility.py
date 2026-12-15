@@ -5,9 +5,10 @@ settling of unconfirmed markers, by a lane's sweep or a search's wait.
 
 Each table's block aggregates inside `view()`, so a replica that shows none of the rows
 still answers, with an empty list; `skip_unavailable_shards = 0` fails the statement
-when a listed replica does not answer. The same statement reads how many hosts the
-cluster lists now, and an answer from fewer distinct hosts confirms nothing. The read is
-a replica's plain one: no FINAL, no sequential consistency, no query cache.
+when a listed replica does not answer. The same statement reads how many replicas the
+cluster lists now, each a host and port, and an answer from fewer distinct servers (host
+name and TCP port) confirms nothing. The read is a replica's plain one: no FINAL, no
+sequential consistency, no query cache.
 storage-authority.md, "Confirmed publication".
 """
 
@@ -26,12 +27,16 @@ from server.observability import pg_pipeline
 TAG = "publish.confirm"
 # not a setting: the markers a lane's sweep, or a search's wait, settles in one confirm
 SETTLE_ROWS = 1000
-# The cluster read's settings, and a plain read on each replica whatever a profile sets.
-_SETTINGS = f"{cell_ch.CLUSTER_SQL}, select_sequential_consistency = 0"
-# The hosts the cluster lists now, read on the server the statement runs on.
+# The cluster read's settings, and a plain read on each replica whatever a profile sets;
+# an aggregate over no rows still returns its row, so a replica holding none answers.
+_SETTINGS = (
+    f"{cell_ch.CLUSTER_SQL}, select_sequential_consistency = 0, "
+    "empty_result_for_aggregation_by_empty_set = 0"
+)
+# The replicas the cluster lists now, read on the server the statement runs on.
 _LISTED = (
-    "SELECT '' AS t, '' AS h, [(toUInt64(count()), toUInt64(0))] AS seen FROM ("
-    "SELECT DISTINCT host_name, port FROM system.clusters WHERE cluster = {cluster:String})"
+    "SELECT '' AS t, '' AS h, toUInt16(0) AS p, [(toUInt64(count()), toUInt64(0))] AS seen "
+    "FROM (SELECT DISTINCT host_name, port FROM system.clusters WHERE cluster = {cluster:String})"
 )
 
 
@@ -50,7 +55,7 @@ async def shown(
 ) -> list[list[int | None]] | None:
     """What each replica's plain read shows of each marker's key: for each marker, the
     newest version each replica holds (None: no row of the key; 0 for a table whose rows
-    carry none). None when fewer distinct hosts answered than the cluster lists."""
+    carry none). None when fewer distinct servers answered than the cluster lists."""
     index: dict[str, dict[tuple[str, ...], int]] = {}
     for m in markers:
         keys = index.setdefault(m.table, {})
@@ -69,8 +74,8 @@ async def shown(
         named = ", ".join(c for c, _ in columns)
         texts = ", ".join(_text(c, t) for c, t in columns)
         blocks.append(
-            f"SELECT {{t{n}:String}} AS t, h, seen FROM clusterAllReplicas({{cluster:String}}, "
-            "view(SELECT hostName() AS h, groupArray((i, v)) AS seen FROM ("
+            f"SELECT {{t{n}:String}} AS t, h, p, seen FROM clusterAllReplicas({{cluster:String}}, "
+            "view(SELECT hostName() AS h, tcpPort() AS p, groupArray((i, v)) AS seen FROM ("
             f"SELECT indexOf({param}, ({texts})) AS i, {version} AS v FROM loom.{table} "
             f"WHERE ({named}) IN {param} GROUP BY i)))"
         )
@@ -79,12 +84,13 @@ async def shown(
             " UNION ALL ".join(blocks) + f" {_SETTINGS}", params
         )
     listed = 1
-    answers: dict[str, dict[str, dict[int, int]]] = {}
+    answers: dict[str, dict[tuple[str, int], dict[int, int]]] = {}
     for r in rows:
-        if not r["t"]:  # `_LISTED`'s row: [(hosts, 0)]
+        if not r["t"]:  # `_LISTED`'s row: [(replicas, 0)]
             listed = max(listed, int(r["seen"][0][0]))
             continue
-        answers.setdefault(str(r["t"]), {})[str(r["h"])] = {int(i): int(v) for i, v in r["seen"]}
+        server = (str(r["h"]), int(r["p"]))
+        answers.setdefault(str(r["t"]), {})[server] = {int(i): int(v) for i, v in r["seen"]}
     if any(len(answers.get(table, {})) < listed for table in index):
         return None
     return [

@@ -29,6 +29,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import unconfirmed
+from server.core.ch import shared_context
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
 from server.core.ttl_cache import TtlCache
@@ -150,6 +151,11 @@ async def wait_searchable(
         pause = min(pause * 2, 0.05)
 
 
+# The confirm each search scope, (org, namespaces), has running in this process
+# (`_settle_shared`).
+_settling: dict[tuple[str, tuple[str, ...] | None], asyncio.Future[list[unconfirmed.Stored]]] = {}
+
+
 async def wait_confirmed(
     org: str,
     namespaces: Sequence[str] | None,
@@ -163,24 +169,78 @@ async def wait_confirmed(
     barrier captured in these namespaces (all the org's when None; `unconfirmed.captured`):
     a self-managed replica may not show yet what another acknowledged. The wait confirms
     them itself, deleting what every replica shows (`visibility.settle`), as
-    `wait_searchable` publishes what it waits for. ProjectionBehindError at `deadline`
-    (monotonic)."""
+    `wait_searchable` publishes what it waits for; searches of one scope share one
+    confirm at a time (`_settle_shared`). ProjectionBehindError at `deadline` (monotonic),
+    naming a confirm that got no answer: a listed replica that is down holds every
+    search of a namespace with markers until it answers or leaves the cluster."""
+    scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
     pause = 0.005
+    answered = False
+    failed: Exception | None = None
     while stored := await unconfirmed.captured(
         org, namespaces, marked, behind, visibility.SETTLE_ROWS
     ):
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                left = await visibility.settle(stored, listing)
+                left = await _settle_shared(scope, stored, listing)
+            answered, failed = True, None
         except Exception as e:  # noqa: BLE001 — a confirm not answered keeps the markers
-            log.debug("pg_admission: confirm not answered: %s", error_summary(e))
-            left = stored
+            left, failed = stored, e
         if not left:
             continue
         if time.monotonic() >= deadline:
-            raise ProjectionBehindError("earlier writes are not on every replica yet")
+            raise _not_confirmed(len(stored), failed, answered=answered)
         await asyncio.sleep(pause)
         pause = min(pause * 2, 0.05)
+
+
+def _not_confirmed(
+    markers: int, failed: Exception | None, *, answered: bool
+) -> ProjectionBehindError:
+    """The 503 of a wait that reached its deadline: lag while the replicas answer (a
+    confirm the deadline cut after another answered included), else the confirm that got
+    no answer, logged."""
+    if failed is None or (answered and isinstance(failed, TimeoutError)):
+        return ProjectionBehindError("earlier writes are not on every replica yet")
+    log.warning(
+        "pg_admission: no answer to the confirm of %d unconfirmed markers from the replicas "
+        "LOOM_CH_CLUSTER lists: %s",
+        markers,
+        error_summary(failed),
+    )
+    return ProjectionBehindError(
+        "earlier writes could not be confirmed: a replica the cluster lists did not answer in time"
+    )
+
+
+async def _settle_shared(
+    scope: tuple[str, tuple[str, ...] | None],
+    stored: list[unconfirmed.Stored],
+    listing: unconfirmed.Listing,
+) -> list[unconfirmed.Stored]:
+    """`visibility.settle(stored)`, or, while another search of `scope` has one running,
+    that one's answer: both read the scope's oldest markers, so one confirm serves both,
+    and each reads its markers again after it. The confirm is a task of its own, outside
+    the starter's best-effort block and scan slots (`shared_context`), and every caller
+    waits through `shield`, so a search that stops waiting does not cancel it for the
+    others."""
+    running = _settling.get(scope)
+    if running is None or running.done() or running.get_loop() is not asyncio.get_running_loop():
+        running = asyncio.get_running_loop().create_task(
+            visibility.settle(stored, listing), context=shared_context()
+        )
+        _settling[scope] = running
+        running.add_done_callback(lambda task: _settle_done(scope, task))
+    return await asyncio.shield(running)
+
+
+def _settle_done(
+    scope: tuple[str, tuple[str, ...] | None], task: asyncio.Future[list[unconfirmed.Stored]]
+) -> None:
+    if _settling.get(scope) is task:
+        del _settling[scope]
+    if not task.cancelled():
+        task.exception()  # retrieved: a confirm every search left must not log "never retrieved"
 
 
 async def wait_key_published(

@@ -23,3 +23,5 @@ CREATE TABLE IF NOT EXISTS loom.memory_unconfirmed (
 ) WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 -- The sweep reads the oldest markers first.
 CREATE INDEX IF NOT EXISTS memory_unconfirmed_oldest ON loom.memory_unconfirmed (marked_at);
+-- The barrier reads an org's newest marker when a search names no namespace.
+CREATE INDEX IF NOT EXISTS memory_unconfirmed_newest ON loom.memory_unconfirmed (org, id);

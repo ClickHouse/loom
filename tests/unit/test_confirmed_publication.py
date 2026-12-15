@@ -41,11 +41,11 @@ class _Replicas:
     """A cluster's replicas, each the newest version its plain read shows of a key, by
     (table, key). Answers a confirm as `clusterAllReplicas` does: a row per replica and
     table with the (index, version) of each listed key it holds, after the row of the
-    hosts the cluster lists (`listed`)."""
+    replicas the cluster lists (`listed`). Each replica answers as its (host, port)."""
 
     def __init__(self, count: int = 2) -> None:
         self.shows: list[dict[tuple[str, tuple[str, ...]], int]] = [{} for _ in range(count)]
-        self.hosts = [f"r{r}" for r in range(count)]
+        self.hosts = [(f"r{r}", 9000) for r in range(count)]
         self.listed = count
         self.statements = 0
         self.fails: Exception | None = None
@@ -58,19 +58,21 @@ class _Replicas:
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.statements += 1
+        await asyncio.sleep(0)  # the round trip, in which other searches run
         assert "clusterAllReplicas({cluster:String}" in sql and "skip_unavailable_shards" in sql
         assert "select_sequential_consistency = 0" in sql and "FINAL" not in sql
+        assert "empty_result_for_aggregation_by_empty_set = 0" in sql
         if self.fails:
             raise self.fails
-        out = [{"t": "", "h": "", "seen": [(self.listed, 0)]}]
+        out = [{"t": "", "h": "", "p": 0, "seen": [(self.listed, 0)]}]
         n = 0
         while f"t{n}" in params:
             table, keys = params[f"t{n}"], [tuple(map(str, k)) for k in params[f"w{n}"]]
-            for host, shows in zip(self.hosts, self.shows, strict=True):
+            for (host, port), shows in zip(self.hosts, self.shows, strict=True):
                 seen = [
                     (i, shows[(table, k)]) for i, k in enumerate(keys, 1) if (table, k) in shows
                 ]
-                out.append({"t": table, "h": host, "seen": seen})
+                out.append({"t": table, "h": host, "p": port, "seen": seen})
             n += 1
         return out
 
@@ -113,14 +115,17 @@ async def test_every_row_of_a_send_is_looked_for(replicas: _Replicas) -> None:
 async def test_fewer_hosts_than_the_cluster_lists_now_confirm_nothing(
     replicas: _Replicas,
 ) -> None:
-    """The hosts the cluster lists are read in the confirm itself, and two answers from
-    one host count once."""
+    """The replicas the cluster lists are read in the confirm itself, and two answers
+    from one server count once; two servers on one host, on their own ports, count
+    twice."""
     row = _row("k", 1)
     for r in (0, 1):
         replicas.land(r, "memory", row)
-    replicas.hosts = ["r0", "r0"]
+    replicas.hosts = [("r0", 9000), ("r0", 9000)]
     assert not await visibility.confirm([("memory", [row])], LISTING)
-    replicas.hosts, replicas.listed = ["r0", "r1"], 3
+    replicas.hosts = [("r0", 9000), ("r0", 9001)]
+    assert await visibility.confirm([("memory", [row])], LISTING)
+    replicas.hosts, replicas.listed = [("r0", 9000), ("r1", 9000)], 3
     assert not await visibility.confirm([("memory", [row])], LISTING)
     replicas.listed = 2  # a replica dropped from the cluster is not waited for
     assert await visibility.confirm([("memory", [row])], LISTING)
@@ -458,7 +463,7 @@ async def test_a_search_on_self_managed_replicas_confirms_the_markers_it_capture
     barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
     barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
     replicas.land(0, "memory", row)
-    with pytest.raises(pg_admission.ProjectionBehindError):
+    with pytest.raises(pg_admission.ProjectionBehindError, match="not on every replica yet"):
         await pg_validation.admit("o", ["n"], stamps=False)
     assert len(barrier["markers"]) == 1
     replicas.land(1, "memory", row)
@@ -489,14 +494,35 @@ async def test_a_search_confirms_the_markers_its_own_wait_for_what_is_owed_left(
 
 
 async def test_an_unanswered_confirm_waits_to_the_deadline_then_answers_behind(
-    replicas: _Replicas, barrier: dict[str, Any]
+    replicas: _Replicas, barrier: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A listed replica that does not answer keeps the markers: the 503 names the confirm
+    that got no answer rather than lag, and the wait warns once however often it asks."""
     barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
     barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
     replicas.fails = ConnectionError("a replica did not answer")
-    with pytest.raises(pg_admission.ProjectionBehindError):
+    with pytest.raises(pg_admission.ProjectionBehindError, match="did not answer in time"):
         await pg_validation.admit("o", ["n"], stamps=False)
     assert replicas.statements > 1 and len(barrier["markers"]) == 1
+    assert caplog.text.count("no answer to the confirm") == 1
+
+
+async def test_searches_of_one_scope_share_one_confirm(
+    replicas: _Replicas, barrier: dict[str, Any]
+) -> None:
+    """Concurrent searches of one namespace read the same oldest markers: one confirm
+    answers them all, and each reads its markers again after it."""
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
+    for r in (0, 1):
+        replicas.land(r, "memory", _row("k", 3))
+    deadline = time.monotonic() + 5
+
+    async def search() -> None:
+        await pg_admission.wait_confirmed("o", ["n"], 5, {}, LISTING, deadline=deadline)
+
+    await asyncio.gather(*(search() for _ in range(5)))
+    assert replicas.statements == 1 and barrier["markers"] == []
+    assert len(barrier["captured"]) == 10  # each read its markers, then found none left
 
 
 async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_server_has_none(

@@ -513,6 +513,35 @@ keeps the time of its first commit, in a window the audit verifier may have pass
 publisher queues that window to be verified again
 ([verifier](../features/observability/audit.md#the-verifier-worker)).
 
+## A ClickHouse replica that does not answer
+
+On a replicated ClickHouse a write is published once every replica of the cluster
+`LOOM_CH_CLUSTER` names shows it
+([confirmed publication](../architecture/storage-authority.md#confirmed-publication)). A
+listed replica that is down or unreachable fails every confirm: the publication lanes clear
+their sends with unconfirmed markers, their sweeps delete none, and
+`loom.pg.unconfirmed_oldest_age_s` grows. On self-managed replicas a search of a namespace
+that holds markers waits `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`
+with `a replica the cluster lists did not answer in time` and logs a
+`no answer to the confirm` warning; the lanes log `unconfirmed markers not swept`. A rolling
+restart of the ClickHouse servers does the same while each one is down. On SharedMergeTree a
+search with markers reads sequentially instead, and waits on no replica.
+
+To serve searches while a replica is out:
+
+1. Take it out of the load balancer, so no read reaches it.
+2. Remove it from the cluster's `remote_servers` entry on every ClickHouse server, which
+   reloads the file without a restart. A confirm reads the cluster's list each time, so
+   searches and sweeps confirm on the other replicas from then on.
+3. Once it is back and has caught up (`system.replicas`: `queue_size` and `absolute_delay` 0
+   for the `loom` tables), list it again, then return it to the load balancer.
+
+While the list holds fewer hosts than `loom.memory` has replicas, a Loom process that starts
+refuses to boot ([what the boot checks](#what-the-boot-checks)); drop a replica gone for
+good from Keeper (`SYSTEM DROP REPLICA`) instead. A Replicated database's own cluster always
+lists every replica of the database, so taking one out this way needs `LOOM_CH_CLUSTER` to
+name a `remote_servers` cluster of the same replicas.
+
 ## Vacuum and wraparound
 
 Loom sets no autovacuum cost parameters on any table: every table stays in the shared

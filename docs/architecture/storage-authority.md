@@ -1375,11 +1375,13 @@ confirm is sent and no marker is written.
 
 - **The confirm** (`server/memory/store/visibility.py`) is one statement through
   `clusterAllReplicas` over `LOOM_CH_CLUSTER`, a block per table, each aggregated inside
-  `view()` so a replica that shows none of the rows still answers. It runs with
-  `skip_unavailable_shards = 0` and no sequential consistency, reads how many hosts the
-  cluster lists at that moment, and confirms nothing when fewer distinct hosts answer. Each
-  row is looked for by its table's whole sort key (`rmt_carry.register`'s, so a search
-  document's scope and embedding model too) at its version or newer.
+  `view()` so a replica that shows none of the rows still answers, whatever a profile sets
+  `empty_result_for_aggregation_by_empty_set` to. It runs with `skip_unavailable_shards = 0`
+  and no sequential consistency, reads how many replicas (host and port) the cluster lists
+  at that moment, and confirms nothing when fewer distinct servers (`hostName()` and
+  `tcpPort()`) answer, so two servers on one host count twice. Each row is looked for by the
+  columns that pick it (`unconfirmed.spec`: a carried table's sort key after org and
+  namespace, so a search document's scope and embedding model too) at its version or newer.
 - **A lane's send** holds back its memory rows' clear, sends its documents, then asks the
   confirm at once and every 25 ms. When every replica shows the send it clears the memory
   rows and the documents together with no marker, one clear a delivery; past
@@ -1392,15 +1394,29 @@ confirm is sent and no marker is written.
   under the held copy's model, and one not built because its key's head moved on sent
   nothing and is not. Every direct write (`write_stamps.stamp_direct`) inserts one per
   table, namespace and partition of its insert, in the transaction that raises its write
-  stamp, witnessed by a row that carries its table's whole key.
+  stamp, witnessed by its newest row there, found by the columns that pick its row
+  (`unconfirmed.spec`).
 - **The barrier** ([search](#search)) captures, in its one statement, the newest marker of
-  the namespaces it reads. On SharedMergeTree a marker makes the read sequential, which sees
-  every acknowledged insert. On self-managed replicas the search confirms itself, up to
-  1,000 at a time, the markers up to that one, and those of a revision through the
-  generation it captured of a namespace it waited on, which its own publication of what was
-  owed may leave. It deletes what every replica shows and waits for the rest within
+  the namespaces it reads: one backward probe of the primary key for each namespace, or of
+  `(org, id)` for a search of all its org's namespaces. On SharedMergeTree a marker makes
+  the read sequential, which sees every acknowledged insert. On self-managed replicas the
+  search confirms itself, up to 1,000 at a time, the markers up to that one, and those of a
+  revision through the generation it captured of a namespace it waited on, which its own
+  publication of what was owed may leave. Searches of one scope in a process share one
+  confirm at a time: one that finds a confirm running waits for its answer, then reads its
+  markers again. It deletes what every replica shows and waits for the rest within
   `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`. Any other marker
   written after the capture is not waited for.
+- **A replica that does not answer** fails the confirm (`skip_unavailable_shards = 0`), and
+  counts as one that shows none of the rows: back in service it serves reads while it
+  fetches the parts it missed, so a confirm without it would let a search miss a row there.
+  A read-only replica (one that lost its Keeper session) answers with what it holds and
+  counts like any other. While a listed replica is down, lane sends clear with markers,
+  sweeps delete none, and on self-managed replicas a search of a namespace that holds
+  markers answers 503 `PROJECTION_BEHIND` at its wait's end, naming the confirm that got no
+  answer, and logs it as a warning. To serve searches meanwhile, the operator takes the
+  replica out of the load balancer and out of the cluster's list, which the next confirm
+  reads ([operations](../operations/postgres.md#a-clickhouse-replica-that-does-not-answer)).
 - **The sweep.** Each lane pass reads up to 1,000 of the oldest markers of its share (marker
   id modulo `LOOM_PG_PUBLISH_LANES`) and asks one confirm. A marker goes once every replica
   shows its row at its version or newer, or, once the insert bound (`pg.insert_bound_s`) has
