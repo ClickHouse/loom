@@ -138,9 +138,13 @@ def _action(action: argparse.Action) -> dict[str, Any]:
         else _name(list(action.choices)),
         "nargs": _name(action.nargs),
         "type": _name(action.type),
-        # argparse's answer for a `nargs="..."` positional differs between
-        # Python patch releases, so it is left out of the snapshot.
-        "required": None if action.nargs == argparse.REMAINDER else action.required,
+        # argparse's answer for a positional that may take no value (`nargs="..."`,
+        # `nargs="*"`) differs between Python patch releases, so it is left out of
+        # the snapshot.
+        "required": None
+        if action.nargs == argparse.REMAINDER
+        or (action.nargs == argparse.ZERO_OR_MORE and not action.option_strings)
+        else action.required,
         "help": action.help,
         "metavar": _name(action.metavar),
     }
@@ -271,3 +275,17 @@ def test_no_pinned_value_is_an_object_address() -> None:
     """A value pinned as `<... object at 0x...>` differs on every run."""
     for path in (_TREE, _HELP):
         assert " at 0x" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_a_positional_that_may_take_no_value_pins_no_required() -> None:
+    """Whether argparse calls such a positional required depends on the Python patch
+    release, so a pinned answer would hold on one release only."""
+    parser = argparse.ArgumentParser()
+    pinned = {
+        "fields": parser.add_argument("fields", nargs="*"),
+        "command": parser.add_argument("command", nargs=argparse.REMAINDER),
+        "tag": parser.add_argument("--tag", nargs="*", required=True),
+        "name": parser.add_argument("name"),
+    }
+    required = {dest: _action(action)["required"] for dest, action in pinned.items()}
+    assert required == {"fields": None, "command": None, "tag": True, "name": True}
