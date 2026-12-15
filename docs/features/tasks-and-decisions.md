@@ -860,6 +860,54 @@ async with agent.run_scope(goal="Migrate the billing job") as run:
         policy = q.label
 ```
 
+The TypeScript SDK has no wait helper: a script calls `question.ask` again with `question_id`, the `inbox` the
+last answer named as `to`, and `wait_seconds`, while the status is `open`
+([waiting for the answer](#waiting-for-the-answer); `sdk/typescript/examples/question-ask-and-wait/index.ts`):
+
+```ts
+// Ask a person on a run, then wait for the answer: question.ask again with the question's id,
+// the inbox it waits in and wait_seconds, until the question is no longer open.
+// LOOM_BASE_URL=… LOOM_API_KEY=… LOOM_ORG=… npx tsx index.ts <namespace> <run_id>
+import { LoomClient } from "@clickhouse/loom";
+
+const [namespace, runId] = process.argv.slice(2);
+if (!namespace || !runId) {
+  console.error("usage: npx tsx index.ts <namespace> <run_id>");
+  process.exit(2);
+}
+const org = process.env.LOOM_ORG ?? "dev";
+const client = new LoomClient(); // LOOM_BASE_URL and LOOM_API_KEY from the environment
+
+let q = await client.question.ask({
+  org,
+  namespace,
+  run_id: runId,
+  question: "Which retry policy should the billing job use?",
+  options: [
+    { id: "a", label: "Exponential backoff", why: "Fewer duplicate charges" },
+    { id: "b", label: "Fixed 30 s", why: "Simpler to reason about" },
+  ],
+  recommended: "a",
+  recommended_reason: "The upstream rate-limits bursts.",
+});
+while (q.status === "open") {
+  // Each call holds up to 30 s; `to` sends the read to the one inbox the question waits in.
+  q = await client.question.ask({
+    org,
+    namespace,
+    question_id: q.question_id,
+    to: q.inbox,
+    wait_seconds: 30,
+  });
+}
+if (q.status === "answered" || q.status === "settled_by_precedent") {
+  console.log(`policy: ${q.answer?.label}`);
+} else {
+  // `expired`: the deadline passed and the question still takes an answer; `dismissed`.
+  console.log(`${q.status}: ${q.next}`);
+}
+```
+
 ### Before you start
 
 - **A run asks.** A question names an active run (`run_id`, or the run the call is inside). A person's run, begun with
@@ -877,6 +925,15 @@ async with agent.run_scope(goal="Migrate the billing job") as run:
 - **Who may post.** The inbox's posters and policy rows apply as for `task.create`. A row that denies the kind
   `question` refuses the ask (403 `TASK_POSTER_DENIED`). In every other mode, `review` and `auto` alike, the question
   waits for a person: it never lands in triage.
+- **Across people: overlaps with a teammate's run in a namespace you do not read.** Needs the other run begun with
+  `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it
+  to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`. Without them, only the runs of namespaces you read are
+  answered; any other run is left out and not counted ([who sees a run](runs.md#who-sees-a-run)).
+- **Across people: a teammate's run in full (goal, summary, decisions, commands).** Needs read on the namespace the
+  run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant. Without it, a question's
+  panel names its asking run by id alone, and `run.get` answers as for a missing run. A maintainer of the repository
+  sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with
+  "Details hidden" ([linked-run presence](runs.md#linked-run-presence)).
 
 ### Asking
 
@@ -1031,6 +1088,11 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
 
 ### Client coverage
 
+Which clients begin a run and report its live state is in the runs page's
+[client coverage](runs.md#client-coverage). For questions, two things differ: a question is asked on an active run,
+so an agent with no run of its own asks only on one it began with `run.begin`, and an open question makes its run
+read `waiting_on_person` whatever its client reports ([states](runs.md#states)).
+
 - **Claude Code plugin.** Where the memory plane runs, the session start tells the person how many open questions for
   them wait in the namespace's question inbox, with where to answer them, the dashboard and `loom questions`, at most
   once a day; the agent's task-inbox line leaves the question inboxes out. An answer the person gives to the agent's
@@ -1042,16 +1104,21 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
   dashboard, keyed by the question's text alone: the next answer to the same text in the namespace, from any session,
   revises it, and a later question of that text from one of the person's runs that offers the chosen label is settled
   by it unless the ask passes `force`. A short question such as "How should I proceed?" can therefore meet an
-  unrelated one; `capture_asked_decisions=false` keeps in-session answers out of the precedents.
+  unrelated one; `capture_asked_decisions=false` keeps in-session answers out of the precedents. The plugin's MCP
+  connection names the session's run, so the agent's `question.ask`, which it calls through `loom_op` because the
+  `coding` toolset does not list it, needs no `run_id`.
 - **Codex plugin.** The same count, which the agent relays naming the dashboard alone. Codex has no question tool of
   its own, so no answer is captured. The session start tells the agent its run id, to ask a person who attends the
   conversation there, and to use `question.ask` only in a headless run; where `CI` or agent mode says no person
-  attends, to ask with `question.ask`.
+  attends, to ask with `question.ask`. Codex mounts the `coding` toolset, which does not list `question.ask`: the
+  agent calls it by name through `loom_op`, passing that run id.
 - **The `loom-code` skill.** It tells an agent whose person is in the conversation to ask there, and to use
   `question.ask` only when no person attends or the person asks to queue the question.
-- **Other clients.** An agent asks with `question.ask` over MCP or the SDKs, and the person answers on the Tasks page
-  or with `loom questions`. A `decision.record` body that claims `in_session` is stored as such only as
-  [how a decision was answered](#how-a-decision-was-answered) says.
+- **Other clients.** An agent asks with `question.ask` over MCP or the SDKs, on the run its call names: a Python SDK
+  run scope names its own, and an agent in GitHub Copilot, Cursor or another client that reaches Loom only through MCP
+  tools or the code hook begins one with `run.begin` first, since its MCP session's `mcp-` run takes no question. The
+  person answers on the Tasks page or with `loom questions`. A `decision.record` body that claims `in_session` is
+  stored as such only as [how a decision was answered](#how-a-decision-was-answered) says.
 
 ### The question as a task
 
@@ -1074,6 +1141,21 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
 - **Erasure.** A user erasure deletes the questions for that user and those the user's token asked. The decision an
   answer recorded is a row of the namespace: a namespace erasure removes it, and the answerer's user erasure does
   not.
+
+### Every action on every surface
+
+One row an action, one column a surface. A cell that names no way to take the action says why.
+
+| Action                                 | Op and fields                                                                                                                                                                                                                 | MCP                                                                                                                                                                                                        | Python SDK                                                                                         | TypeScript SDK                                                                                                    | CLI                                                                                                                                                                | Dashboard                                                                                                                                                              | Claude Code plugin                                                                                                                                                                               | Codex plugin                                                                                                                                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ask a person, and wait                 | `question.ask` with `question`, `context`, `options`, `recommended`, `recommended_reason`, `links`, `to`, `deadline`, `force`, `idempotency_key`, `run_id`; again with `question_id`, `to` and `wait_seconds` to wait         | `loom_question_ask` on the `tasks` toolset; `loom_op` with `op="question.ask"`, which takes the run from the `X-Loom-Run-Id` header when the call names none                                               | `RunScope.ask(...)`, `QuestionsClient.ask(...)`; `Question.wait(...)`, `QuestionsClient.wait(...)` | `client.question.ask(...)`, called again with `question_id`, `to` and `wait_seconds` while the question is `open` | `loom call question.ask`                                                                                                                                           | None: an agent asks; a person answers on the Tasks page.                                                                                                               | The agent calls it through `loom_op` with no `run_id`, since the plugin's MCP connection names the session's run; the `loom-code` skill says to ask in the conversation while the person attends | The agent calls it through `loom_op` with the run id the session start gives, since the `coding` toolset Codex mounts does not list it; the session start says to use it only where no person attends |
+| Answer a question                      | `question.answer` with `question_id`, `choice`, `text`, `note`                                                                                                                                                                | `loom_op` with `op="question.answer"`, for an orchestrator that answers its own workers' questions                                                                                                         | `QuestionsClient.answer(...)`                                                                      | `client.question.answer(...)`                                                                                     | `loom questions answer <id> <choice> --note <note>`, `loom questions answer <id> other --text <text>`; `loom call question.answer`                                 | **Answer** on a question's panel on the Tasks page: a dialog that starts on the recommended option, whose button reads **Accept recommendation** or **Answer**         | None: the session start's notice sends the person to the dashboard and `loom questions`.                                                                                                         | None: the notice the agent relays names the dashboard alone.                                                                                                                                          |
+| Dismiss a question                     | `task.cancel` with the question's id as `task_id`, and `reason`                                                                                                                                                               | `loom_op` with `op="task.cancel"`                                                                                                                                                                          | `QuestionsClient.dismiss(...)`, `Question.dismiss(...)`                                            | `client.task.cancel(...)`                                                                                         | `loom questions dismiss <id> --reason <reason>`; `loom call task.cancel`                                                                                           | **Dismiss…** on a question's panel, with a reason; **Dismiss** beside "Asking run ended", in one click                                                                 | None: the plugin dismisses no question.                                                                                                                                                          | None: the plugin dismisses no question.                                                                                                                                                               |
+| List the questions for you             | `task.list` with `kinds: ["question"]` and `for_me`; `task.counts` with `question_namespaces`; `namespace.worklist` with `kinds: ["question"]`                                                                                | `loom_task_list` on the `tasks` toolset; `loom_op` with `op="task.list"`; `task.counts` and `namespace.worklist` through `loom_op` too, and `namespace.worklist` is also listed on the `assistant` toolset | `QuestionsClient.list(...)`, `QuestionsClient.get(...)`                                            | `client.task.list(...)`, `client.task.counts(...)`                                                                | `loom questions`, `loom questions list --all`, `loom questions show <id>`; `loom worklist --namespace <ns> --kind question`; `loom call task.list`                 | The Tasks page's **Questions for you** tile and the task bell, across the namespaces you read; a question inbox's list, **For you** or **All questions in this inbox** | Where the memory plane runs, the session start tells the person how many open questions for them wait, at most once a day                                                                        | The same count, which the agent relays naming the dashboard alone                                                                                                                                     |
+| Find precedents across namespaces      | `decision.precedents` with `query`, `category`, `namespaces`, `top_k`, `with_outcome_only`                                                                                                                                    | `loom_op` with `op="decision.precedents"`                                                                                                                                                                  | `DecisionClient.precedents(...)`                                                                   | `client.decision.precedents(...)`                                                                                 | `loom call decision.precedents`; `loom questions show <id>` prints the precedents the ask found                                                                    | A question's panel on the Tasks page: up to three precedents like it, from the question's namespace and from the asking run's when you read it                         | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                             | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                                  |
+| Record a decision asked in the session | `decision.record` with `answered_via: "in_session"` and `run_id`                                                                                                                                                              | `loom_op` with `op="decision.record"`, which stores `answered_via: mcp` whatever the body says                                                                                                             | `DecisionClient.record(...)`                                                                       | `client.decision.record(...)`                                                                                     | `loom call decision.record`                                                                                                                                        | None: an agent records it; a run's replay on the Runs page lists the run's decisions.                                                                                  | After the person answers an AskUserQuestion, records one decision a question with `answered_via: in_session` and the session's run, unless `capture_asked_decisions` is off                      | None: Codex has no question tool of its own.                                                                                                                                                          |
+| Post a task's result to its issue      | None: Loom holds no credential that writes to an issue. A receiver your team runs reads each finished task with `task.get` and comments on the issue its `origin` names ([post task results](../guides/post-task-results.md)) | None: a receiver is a program your team runs, not an agent's call.                                                                                                                                         | The example receiver, `examples/task_result_receiver.py`, reads tasks with the Python SDK          | None: the example receiver is Python; a receiver of your own reads the task with `client.task.get(...)`.          | None: no `loom` command posts a result; run the example receiver with `--poll` or `--listen`.                                                                      | None: the dashboard posts nothing; a task's panel shows an `http(s)` `origin` as a link to the issue.                                                                  | None: the plugin posts nothing to an issue.                                                                                                                                                      | None: the plugin posts nothing to an issue.                                                                                                                                                           |
+| Change the question settings           | `/v1/admin/settings.set` with `question_precedent_min_similarity` or `question_precedent_from_agents`, as a platform admin                                                                                                    | None: MCP serves no admin route.                                                                                                                                                                           | `DeploymentClient.set_setting(...)`                                                                | None: the TypeScript SDK sends no admin route.                                                                    | `loom settings set question_precedent_min_similarity <similarity>`, `loom settings set question_precedent_from_agents true`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                                                                                                          | None: the plugin changes no setting.                                                                                                                                                             | None: the plugin changes no setting.                                                                                                                                                                  |
 
 ## History policies
 
