@@ -320,11 +320,14 @@ class _Store:
             self.written[self.heads[mid].memory_key] = _overrides(update(self.heads[mid]))
         return len(ids)
 
-    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
-        if identity[-1] in self.refuses:
-            raise RuntimeError("the insert was refused")
-        self.reemitted[identity] = overrides
-        return 1
+    async def reemit_embedding_rows_for_keys(
+        self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
+    ) -> int:
+        for identity, overrides in items:
+            if identity[-1] in self.refuses:
+                raise RuntimeError("the insert was refused")
+            self.reemitted[identity] = overrides
+        return len(items)
 
 
 def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Counts:
@@ -333,7 +336,7 @@ def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Cou
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", store.write_versions_by_ids)
     monkeypatch.setattr(
-        memory_repo, "reemit_embedding_rows_for_key", store.reemit_embedding_rows_for_key
+        memory_repo, "reemit_embedding_rows_for_keys", store.reemit_embedding_rows_for_keys
     )
     counts: rr.Counts = _run(
         rr.apply(

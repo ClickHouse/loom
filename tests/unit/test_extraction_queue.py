@@ -1776,9 +1776,12 @@ class _RunWorld:
             self.heads[mid] = self.heads[mid].model_copy(update=changed)
         return len(ids)
 
-    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
-        self.reemitted.setdefault(identity[-1], []).append(overrides)
-        return 1
+    async def reemit_embedding_rows_for_keys(
+        self, items: list[tuple[tuple[str, ...], dict[str, Any]]], **_: Any
+    ) -> int:
+        for identity, overrides in items:
+            self.reemitted.setdefault(identity[-1], []).append(overrides)
+        return len(items)
 
 
 @pytest.fixture
@@ -1795,7 +1798,7 @@ def run_world(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(run_handlers, "_now", lambda: REPLAYED_AT)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", world.write_versions_by_ids)
         monkeypatch.setattr(
-            memory_repo, "reemit_embedding_rows_for_key", world.reemit_embedding_rows_for_key
+            memory_repo, "reemit_embedding_rows_for_keys", world.reemit_embedding_rows_for_keys
         )
         return world
 

@@ -77,6 +77,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
@@ -382,7 +383,8 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
 
 async def _mirror(row: Any, **overrides: Any) -> None:
     """Keep the embeddings rows (what search reads) in step: a versioned
-    re-emit of the key's live rows with the changed columns.
+    re-emit of the key's live rows of the content the call read, with the changed
+    columns; a set that landed since keeps its own search row.
     Never a lightweight UPDATE — its patch part would switch the fact leg's
     codes-first read off for every search. Non-fatal: the
     loom.memory version row already landed; a stray embedding is the known,
@@ -391,15 +393,12 @@ async def _mirror(row: Any, **overrides: Any) -> None:
 
     if row.sensitivity == "high":  # a 'high' head keeps no vector
         return
+    key = memory_repo.identity_key(row)
     try:
-        await memory_repo.reemit_embedding_rows_for_key(
-            row.org,
-            row.namespace,
-            row.agent,
-            row.user_id,
-            row.session_id,
-            row.memory_key,
-            **overrides,
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [(key, overrides)],
+            # A row written before hashes has a placeholder every version shares.
+            of_content={key: row.content_sha256} if is_content_hash(row.content_sha256) else None,
         )
     except Exception as e:  # noqa: BLE001 — the loom.memory row already landed
         log.warning("memory.apply: embeddings mirror failed for %s: %s", row.memory_key, e)
