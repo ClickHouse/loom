@@ -3,8 +3,13 @@ question, prints it, answers it by the 8 characters `list` printed, and dismisse
 
 Pins: an answer given at a terminal is recorded as answered in a terminal (`cli`), one
 given with the command's output piped as answered by an agent's shell (`agent_http`);
-a dismissed question records no decision and the asker's poll reads `dismissed`. The
-terminal is a pseudo-terminal holding the command's standard input and output.
+a dismissed question records no decision and the asker's poll reads `dismissed`; a
+viewer of the question's namespace who answers or dismisses it exits 1 naming the
+writer role, and the question stays open. The terminal is a pseudo-terminal holding the
+command's standard input and output.
+
+The viewer's case needs a server that enforces auth (LOOM_AUTH_REQUIRED=true): without
+it every caller may write.
 """
 
 from __future__ import annotations
@@ -38,10 +43,12 @@ OPTIONS = [
 
 
 class _Space:
-    """One org: a service account that asks, and a person who answers from the CLI."""
+    """One org: a service account that asks, a person who answers from the CLI, and one
+    who only views the namespace."""
 
-    def __init__(self, url: str, org: str, asker: str, person: str) -> None:
+    def __init__(self, url: str, org: str, asker: str, person: str, viewer: str) -> None:
         self.url, self.org, self.asker, self.person = url, org, asker, person
+        self.viewer = viewer
 
     async def call(self, op: str, token: str = "", **body: Any) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {token or self.asker}"}
@@ -108,6 +115,13 @@ def space(
         subject="maya@loom.test",
         is_service_account=False,
     )
+    viewer = mint_test_token(
+        org=org,
+        namespaces=[NS],
+        roles=["viewer"],
+        subject="lee@loom.test",
+        is_service_account=False,
+    )
     # The command runs as the person, outside any agent's shell, with no stored session.
     from loom.cli_person import AGENT_MARKERS
 
@@ -116,7 +130,7 @@ def space(
     monkeypatch.setenv("LOOM_API_KEY", person)
     monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
     monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
-    return _Space(control_plane_url, org, asker, person)
+    return _Space(control_plane_url, org, asker, person, viewer)
 
 
 @contextlib.contextmanager
@@ -212,3 +226,30 @@ async def test_a_dismissed_question_records_no_decision(
     assert await space.decisions(question) == []
     assert await _loom(space.argv("dismiss", short)) == 1
     assert capsys.readouterr().err == "This question is already dismissed.\n"
+
+
+async def _auth_on(url: str) -> bool:
+    async with httpx.AsyncClient(base_url=url, timeout=10.0, trust_env=False) as c:
+        r = await c.get("/v1/me/service_accounts")
+    return r.status_code == 401
+
+
+async def test_a_viewer_of_the_namespace_is_told_answering_needs_the_writer_role(
+    space: _Space, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if not await _auth_on(space.url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    asked, question = await space.ask()
+    short = asked["question_id"][:8]
+    monkeypatch.setenv("LOOM_API_KEY", space.viewer)
+
+    # The viewer lists and reads it, and the id it printed reaches it.
+    assert await _loom(space.argv()) == 0
+    assert short in capsys.readouterr().out
+    assert await _loom(space.argv("answer", short, "pin")) == 1
+    assert capsys.readouterr().err == f"Answering needs the writer role on {NS}.\n"
+    assert await _loom(space.argv("dismiss", short)) == 1
+    assert capsys.readouterr().err == f"Dismissing needs the writer role on {NS}.\n"
+
+    assert (await space.poll(asked))["status"] == "open"
+    assert await space.decisions(question) == []

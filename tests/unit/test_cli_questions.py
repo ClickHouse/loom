@@ -50,6 +50,8 @@ INPUTS: dict[str, Any] = {
     "question.answer": QuestionAnswerInput,
     "run.get": RunGetInput,
 }
+# The ops the gate admits only for a writer of the namespace the body names.
+WRITES = ("question.answer", "task.cancel")
 MEMBERSHIPS = [
     {"namespace": "team", "role": "writer"},
     {"namespace": "billing", "role": "viewer"},
@@ -134,7 +136,9 @@ class _Server:
     The caller reads the token's namespace and those of its memberships: a call sent
     from another is refused, as the transport's gate refuses it; the count leaves another
     out, and an inbox of another answers 404, as for an inbox that is not there. `task.get`
-    serves every task, as it serves a question to the one who asked it."""
+    serves every task, as it serves a question to the one who asked it. As the gate does,
+    `question.answer` and `task.cancel` sent from a namespace the caller only views are
+    refused for the writer role."""
 
     def __init__(
         self,
@@ -152,6 +156,7 @@ class _Server:
         self.memberships = MEMBERSHIPS if memberships is None else memberships
         self.answer, self.cancel, self.run_status = answer, cancel, run_status
         self.readable = {TOKEN_NAMESPACE, *(row["namespace"] for row in self.memberships)}
+        self.viewed = {row["namespace"] for row in self.memberships if row["role"] == "viewer"}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def sent(self, op: str) -> list[dict[str, Any]]:
@@ -165,11 +170,16 @@ class _Server:
         self.calls.append((op, body))
         INPUTS[op].model_validate(body)
         if body["namespace"] not in self.readable:
-            refusal = {"code": "AUTH_INSUFFICIENT", "message": "role viewer required"}
-            return httpx.Response(403, json={"detail": refusal})
+            return self._role_refused("viewer")
+        if op in WRITES and body["namespace"] in self.viewed:
+            return self._role_refused("writer")
         reply = getattr(self, "_" + op.replace(".", "_"))(body)
         status, answer = reply if isinstance(reply, tuple) else (200, reply)
         return httpx.Response(status, json=answer)
+
+    def _role_refused(self, role: str) -> httpx.Response:
+        refusal = {"code": "AUTH_INSUFFICIENT", "message": f"role {role} required"}
+        return httpx.Response(403, json={"detail": refusal})
 
     def _namespace_list_mine(self, body: dict[str, Any]) -> Any:
         return {"rows": self.memberships}
@@ -210,7 +220,8 @@ class _Server:
             # The fields asked for, and the identity columns that always ride along.
             kept = {*body["fields"], "org", "inbox", "task_id", "status", "version"}
             rows = [{k: v for k, v in t.items() if k in kept} for t in rows]
-        return {"tasks": rows[: body["limit"]], "truncated": False, "ignored_args": ignored}
+        limit = body["limit"]
+        return {"tasks": rows[:limit], "truncated": len(rows) > limit, "ignored_args": ignored}
 
     def _task_get(self, body: dict[str, Any]) -> Any:
         found = next((t for t in self.tasks if t["task_id"] == body["task_id"]), None)
@@ -298,7 +309,8 @@ def test_list_reads_the_fleet_and_prints_yours_and_anyones(
         "Questions for you and for anyone; --all lists every question.",
         "Read one with loom questions show <ID>.",
     ]
-    # The code namespace holds no questions; the configured one is not readable here.
+    # The code namespace holds no questions; the token's namespace is no membership, so
+    # the fleet leaves it out.
     assert server.sent("task.counts")[0]["question_namespaces"] == ["billing", "team"]
     assert all(body["for_me"] is True for body in server.sent("task.list"))
 
@@ -488,11 +500,29 @@ def test_a_question_answered_a_moment_ago_is_found_among_the_closed(
     assert [b["inbox"] for b in closed] == ["questions-x", "questions-billing", "questions-team"]
     assert all(b["newest_first"] and b["limit"] == 100 for b in closed)
     assert all(set(b["statuses"]) == {"done", "cancelled", "wont_do", "failed"} for b in closed)
+    # Each read names the fields a match needs, as the open read does: no whole question.
+    (opened,) = [b for b in server.sent("task.list") if b["statuses"] == ["blocked"]]
+    assert all(b["fields"] == opened["fields"] for b in closed) and "brief" not in opened["fields"]
     # The open inboxes come from one count of the fleet's question namespaces, never from
     # a count of a namespace's every inbox.
     assert [b["question_namespaces"] for b in server.sent("task.counts")] == [["billing", "team"]]
     # A closed question takes no answer: no note, no command to answer it.
     assert FINAL not in out and "loom questions answer" not in out
+
+
+def test_an_id_that_names_several_closed_questions_lists_their_statuses(
+    monkeypatch, tmp_path, questions
+) -> None:
+    settled = answered(2, question="Pin it?")
+    settled["outcome"]["settled_by_precedent"] = True
+    _wire(monkeypatch, tmp_path, _Server([answered(1), settled]))
+    code, out, err = questions("show", "1a2b3c4d")
+    assert (code, out) == (2, "")
+    assert err.splitlines() == [
+        "1a2b3c4d  answered              Which retry policy should the billing job use?",
+        "1a2b3c4d  settled_by_precedent  Pin it?",
+        "Pass more characters of the id.",
+    ]
 
 
 def test_a_full_id_is_read_as_given(monkeypatch, tmp_path, questions) -> None:
@@ -575,6 +605,19 @@ def test_show_of_a_question_asked_into_an_inbox_you_do_not_read_says_it_is_final
     assert [b["inbox"] for b in server.sent("task.list")] == ["questions-ops"]
 
 
+def test_show_claims_nothing_about_whom_when_the_for_me_read_is_cut(
+    monkeypatch, tmp_path, questions
+) -> None:
+    # 500 older questions for anyone fill the one `for_me` read of the inbox, so it cannot
+    # tell whether the newest, sam's, is for the caller.
+    tasks = [task(n, start="0f0f0f0f", created_at=_minute(n)) for n in range(500)]
+    tasks.append(task(500, addressed_to=ME, created_at=_minute(500)))
+    _wire(monkeypatch, tmp_path, _Server(tasks))
+    code, out, _ = questions("show", _id(500))
+    assert code == 0 and "For sam" in out.splitlines() and FINAL in out.splitlines()
+    assert ANSWER_NOTES["other"].replace("<person>", "sam") not in out
+
+
 def test_show_in_an_agents_shell_says_an_answer_from_there_is_the_agents(
     monkeypatch, tmp_path, questions
 ) -> None:
@@ -582,10 +625,9 @@ def test_show_in_an_agents_shell_says_an_answer_from_there_is_the_agents(
     _wire(monkeypatch, tmp_path, _Server([task(1)]))
     code, out, _ = questions("show", _id(1))
     assert code == 0
-    assert (
-        "An answer from an agent's shell is recorded as the agent's and is not reused for "
-        f"later questions. {FINAL}"
-    ) in out.splitlines()
+    assert f"An answer from an agent's shell is recorded as the agent's. {FINAL}" in (
+        out.splitlines()
+    )
     assert ANSWER_NOTES["anyone"] not in out
 
 
@@ -641,14 +683,16 @@ def _recorded(body: dict[str, Any]) -> Any:
 def test_answer_sends_the_choice_named(
     monkeypatch, tmp_path, questions, choice: str, sent: str
 ) -> None:
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")], answer=_recorded))
+    server = _wire(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
     code, out, _ = questions("answer", "1a2b3c4d", choice, "--text", "Twice", "--note", "Why")
     assert code == 0
+    # The reads go from billing, the fleet's first; the answer to the question's team.
+    assert server.sent("task.get")[0]["namespace"] == "billing"
     (body,) = server.sent("question.answer")
-    assert (body["choice"], body["namespace"], body["question_id"]) == (sent, "billing", _id(1))
+    assert (body["choice"], body["namespace"], body["question_id"]) == (sent, "team", _id(1))
     assert (body["text"], body["note"]) == ("Twice", "Why")
     assert out.startswith("Answered 1a2b3c4d: ") and out.endswith(
-        "Recorded as decision q-retry in billing.\n"
+        "Recorded as decision q-retry in team.\n"
     )
 
 
@@ -676,12 +720,12 @@ def test_a_choice_that_names_no_option_exits_2(
 
 def test_an_answer_at_a_persons_terminal_is_the_clis(monkeypatch, tmp_path, questions) -> None:
     _at_terminal(monkeypatch)
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")], answer=_recorded))
+    server = _wire(monkeypatch, tmp_path, _Server([task(1)], answer=_recorded))
     assert questions("answer", "1a2b", "recommended")[0] == 0
     (body,) = server.sent("question.answer")
     assert (body["choice"], body["namespace"], body["consumer"]) == (
         "recommended",
-        "billing",
+        "team",
         "loom-cli",
     )
 
@@ -729,7 +773,13 @@ def test_a_question_a_teammate_answered_first_exits_1(monkeypatch, tmp_path, que
             404,
             {"code": "RESOURCE_NOT_FOUND", "message": "no"},
             1,
-            "Answering needs the writer role on team.\n",
+            "No question you can read has this id\n",
+        ),
+        (
+            403,
+            {"code": "POLICY_FORBIDDEN", "message": "the history policy refuses it"},
+            2,
+            "loom questions: the history policy refuses it (POLICY_FORBIDDEN)\n",
         ),
         (
             422,
@@ -750,13 +800,13 @@ def test_answer_refusals(
 
 
 def test_dismiss_cancels_the_task_in_its_namespace(monkeypatch, tmp_path, questions) -> None:
-    cancelled = {"task": task(1, namespace="billing", status="cancelled"), "seq": 2}
-    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")], cancel=cancelled))
+    cancelled = {"task": task(1, status="cancelled"), "seq": 2}
+    server = _wire(monkeypatch, tmp_path, _Server([task(1)], cancel=cancelled))
     assert questions("dismiss", "1a2b3c4d") == (0, "Dismissed 1a2b3c4d.\n", "")
     (body,) = server.sent("task.cancel")
     assert (body["task_id"], body["namespace"], body["reason"]) == (
         _id(1),
-        "billing",
+        "team",
         "dismissed from the command line",
     )
     assert questions("dismiss", _id(1), "--reason", "Settled in review.")[0] == 0
@@ -771,9 +821,25 @@ def test_dismissing_a_closed_question_exits_1_with_its_status(
     assert questions("dismiss", _id(1)) == (1, "", "This question is already answered.\n")
 
 
-def test_dismissing_a_question_you_only_read_names_the_role_it_needs(
+def test_dismissing_a_question_gone_since_it_was_read_exits_1(
     monkeypatch, tmp_path, questions
 ) -> None:
     missing = {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "task not found"}}
-    _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")], cancel=(404, missing)))
-    assert questions("dismiss", _id(1)) == (1, "", "Dismissing needs the writer role on billing.\n")
+    _wire(monkeypatch, tmp_path, _Server([task(1)], cancel=(404, missing)))
+    assert questions("dismiss", _id(1)) == (1, "", "No question you can read has this id\n")
+
+
+@pytest.mark.parametrize(
+    ("argv", "op", "said"),
+    [
+        (["answer", "1a2b", "a"], "question.answer", "Answering"),
+        (["dismiss", "1a2b"], "task.cancel", "Dismissing"),
+    ],
+)
+def test_a_question_you_only_view_exits_1_naming_the_role_it_needs(
+    monkeypatch, tmp_path, questions, argv: list[str], op: str, said: str
+) -> None:
+    # The caller views billing: the gate refuses the write sent there for the writer role.
+    server = _wire(monkeypatch, tmp_path, _Server([task(1, namespace="billing")]))
+    assert questions(*argv) == (1, "", f"{said} needs the writer role on billing.\n")
+    assert [body["namespace"] for body in server.sent(op)] == ["billing"]

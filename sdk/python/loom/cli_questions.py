@@ -37,7 +37,8 @@ inbox, where you need the writer role, and it cannot be changed. At your termina
 recorded as answered in a terminal, and a later question like it is answered with your
 choice. In an agent's shell (Claude Code, Codex, a run of the Loom plugins, a workload
 agent), or with its input or output piped, it is recorded as answered by an agent's
-shell, which settles no later question.
+shell, which settles later questions only where the server turns on
+LOOM_QUESTION_PRECEDENT_FROM_AGENTS.
 
 `dismiss` closes an open question with `--reason`: nobody answers it and no decision is
 recorded.
@@ -80,7 +81,7 @@ from loom.cli_person import (
     table,
     terminal_width,
 )
-from loom.errors import LoomError, NotAppliedError, NotFound
+from loom.errors import AuthInsufficient, LoomError, NotAppliedError, NotFound
 from loom.fleet import Fleet, read_fleet
 from loom.questions import CLOSED_STATUSES, LISTED_AT_ONCE, default_inbox, status_of, view_of
 
@@ -102,9 +103,9 @@ SHORTEST_ID = 4
 _OPEN = ("open", "expired")
 # The most open questions one read of an inbox names: `task.list`'s bound.
 _INBOX_READ = 500
-# What a short id's open pass reads of a question: enough to match its id and to name it
-# among several matches.
-_MATCHED_FIELDS = ["task_id", "status", "title", "deadline"]
+# What a short id's passes read of a question: enough to match its id and to name it
+# among several matches with its status as `view_of` reads it.
+_MATCHED_FIELDS = ["task_id", "status", "title", "deadline", "outcome"]
 # A question's text as a list row holds it: the task's title is its first 200 characters.
 _TITLE_MAX = 200
 # How much of a question an id that names several prints.
@@ -122,20 +123,17 @@ TEXT: Mapping[str, str] = {
     "lists_every": "This server lists every question.",
     "cannot_tell": "This server cannot tell which questions are for you.",
     "unread": "Could not read {name}",
-    "short_id": "Pass at least 4 characters of the id.",
+    "short_id": "Pass at least {shortest} characters of the id.",
     "ambiguous": "Pass more characters of the id.",
     "no_match": (
         "No question you can read starts with {ref}. A short id matches open questions and "
-        "the 100 most recently asked closed ones in each inbox; an older question needs its "
-        "full id."
+        "the {closed} most recently asked closed ones in each inbox; an older question needs "
+        "its full id."
     ),
     "no_such_question": "No question you can read has this id",
     "answer_needs_writer": "Answering needs the writer role on {namespace}.",
     "dismiss_needs_writer": "Dismissing needs the writer role on {namespace}.",
-    "agent_answer": (
-        "An answer from an agent's shell is recorded as the agent's and is not reused for "
-        "later questions."
-    ),
+    "agent_answer": "An answer from an agent's shell is recorded as the agent's.",
     "options": "Options (answer with the number or the id):",
     "run_ended": "Asking run ended",
     "pick": "Pick 1 to {n}, an option id, recommended or other.",
@@ -146,45 +144,58 @@ TEXT: Mapping[str, str] = {
 }
 
 
-def _session_options(p: argparse.ArgumentParser, kept: Mapping[str, Any]) -> None:
+def _option_keywords(on_subcommand: bool) -> dict[str, Any]:
+    """The keywords of an option a subcommand repeats: no default there, so the value
+    given before the subcommand (`loom questions --all list`) stands."""
+    return {"default": argparse.SUPPRESS} if on_subcommand else {}
+
+
+def _session_options(p: argparse.ArgumentParser, *, on_subcommand: bool) -> None:
+    keywords = _option_keywords(on_subcommand)
     p.add_argument(
         "--namespace",
         action="append",
         metavar="NS",
         help="read this namespace's questions (repeatable; default: every namespace you read "
         "that can hold questions, at most 20)",
-        **kept,
+        **keywords,
     )
-    p.add_argument("--json", action="store_true", help="print the operation's answer", **kept)
-    p.add_argument("--org", help="its org (default: the token's)", **kept)
+    p.add_argument("--json", action="store_true", help="print the operation's answer", **keywords)
+    p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
         help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
-        **kept,
+        **keywords,
     )
     p.add_argument(
-        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')", **kept
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')", **keywords
     )
 
 
-def _list_options(p: argparse.ArgumentParser, kept: Mapping[str, Any]) -> None:
+def _list_options(p: argparse.ArgumentParser, *, on_subcommand: bool) -> None:
     p.add_argument(
-        "--all", action="store_true", help="also list the questions for other people", **kept
+        "--all",
+        action="store_true",
+        help="also list the questions for other people",
+        **_option_keywords(on_subcommand),
     )
 
 
 def _action(actions: Any, name: str, help: str) -> argparse.ArgumentParser:
-    """A subcommand. The options given before it (`loom questions --all list`) stand: one
-    left out after it does not reset them."""
+    """A subcommand, with the session options again."""
     p: argparse.ArgumentParser = actions.add_parser(
         name, help=help, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    _session_options(p, {"default": argparse.SUPPRESS})
+    _session_options(p, on_subcommand=True)
     return p
 
 
 def _question_id(p: argparse.ArgumentParser) -> None:
-    p.add_argument("id", metavar="ID", help="the question's id, or its first 4 characters or more")
+    p.add_argument(
+        "id",
+        metavar="ID",
+        help=f"the question's id, or its first {SHORTEST_ID} characters or more",
+    )
 
 
 def add_parser(sub: Any) -> None:
@@ -195,11 +206,11 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     # `loom questions` alone lists, so the list's options are the command's own too.
-    _session_options(p, {})
-    _list_options(p, {})
+    _session_options(p, on_subcommand=False)
+    _list_options(p, on_subcommand=False)
     actions = p.add_subparsers(dest="action", metavar="{list,show,answer,dismiss}")
     listing = _action(actions, "list", "the open questions for you and for anyone (the default)")
-    _list_options(listing, {"default": argparse.SUPPRESS})
+    _list_options(listing, on_subcommand=True)
     _question_id(_action(actions, "show", "one question with its options, status and answer"))
     answering = _action(actions, "answer", "answer an open question")
     _question_id(answering)
@@ -278,8 +289,9 @@ async def _gathered(items: Sequence[_T], read: Callable[[_T], Awaitable[_R]]) ->
 async def _for_me(agent: Agent, inboxes: Sequence[str]) -> frozenset[str] | None:
     """The ids of the open questions for the caller in `inboxes`, as the server tells the
     caller's own spellings apart from another person's; None when it cannot: a server a
-    release behind, or an inbox the caller does not read (the asker of a question reads
-    it with `task.get` without reading its inbox)."""
+    release behind, an inbox the caller does not read (the asker of a question reads it
+    with `task.get` without reading its inbox), or an inbox holding more open questions
+    for the caller and for anyone than one read names."""
 
     async def read(inbox: str) -> dict[str, Any]:
         return await agent.tasks.list(
@@ -294,6 +306,8 @@ async def _for_me(agent: Agent, inboxes: Sequence[str]) -> frozenset[str] | None
     try:
         answers = await _gathered(inboxes, read)
     except (NotAppliedError, NotFound):
+        return None
+    if any(a.get("truncated") for a in answers):
         return None
     return frozenset(str(t.get("task_id")) for a in answers for t in a.get("tasks") or [])
 
@@ -407,44 +421,33 @@ def _starting(questions: Sequence[Mapping[str, Any]], ref: str) -> list[Mapping[
     return list(found.values())
 
 
-async def _open(agent: Agent, fleet: Fleet) -> tuple[list[dict[str, Any]], list[str]]:
-    """The open questions of the inboxes that hold one in the fleet's namespaces, up to
-    `_INBOX_READ` of each, with the fields `_MATCHED_FIELDS` names; and those inboxes.
-    No cut is made across inboxes, as a listing makes one, so an id a listing printed is
-    among them unless its inbox holds more than `_INBOX_READ` open questions."""
-    if not fleet.namespaces:
-        return [], []
-    inboxes, _ = await agent.questions.open_inboxes(fleet.namespaces)
+async def _matched(
+    agent: Agent,
+    inboxes: Sequence[str],
+    statuses: Sequence[str],
+    *,
+    limit: int,
+    newest_first: bool = False,
+) -> list[dict[str, Any]]:
+    """The questions in `statuses` of each of `inboxes`, up to `limit` of each, with the
+    fields `_MATCHED_FIELDS` names. No cut is made across inboxes, as a listing makes
+    one. An inbox that is not there, or that the caller does not read, holds none."""
 
     async def read(inbox: str) -> list[dict[str, Any]]:
         try:
             answer = await agent.tasks.list(
                 inbox=inbox,
                 kinds=[QUESTION_KIND],
-                statuses=["blocked"],
+                statuses=list(statuses),
                 fields=_MATCHED_FIELDS,
-                limit=_INBOX_READ,
+                limit=limit,
+                newest_first=newest_first,
             )
         except NotFound:
             return []
         return [view_of(t) for t in answer.get("tasks") or []]
 
-    return [q for rows in await _gathered(inboxes, read) for q in rows], inboxes
-
-
-async def _closed(agent: Agent, inboxes: Sequence[str]) -> list[dict[str, Any]]:
-    """The `CLOSED_READ` most recently asked closed questions of each of `inboxes`."""
-
-    async def read(inbox: str) -> dict[str, Any]:
-        return await agent.questions.list(
-            all=True,
-            statuses=CLOSED_STATUSES,
-            inboxes=[inbox],
-            newest_first=True,
-            limit=CLOSED_READ,
-        )
-
-    return [q for answer in await _gathered(inboxes, read) for q in answer["questions"]]
+    return [q for rows in await _gathered(inboxes, read) for q in rows]
 
 
 async def resolve_question(agent: Agent, fleet: Fleet, ref: str) -> str:
@@ -457,17 +460,22 @@ async def resolve_question(agent: Agent, fleet: Fleet, ref: str) -> str:
     if _UUID.fullmatch(ref):
         return ref
     if len(ref) < SHORTEST_ID:
-        _say("short_id")
+        _say("short_id", shortest=SHORTEST_ID)
         raise Stop(EXIT_FAILED)
-    opened, inboxes = await _open(agent, fleet)
-    found = _starting(opened, ref)
+    inboxes: list[str] = []
+    if fleet.namespaces:
+        inboxes, _ = await agent.questions.open_inboxes(fleet.namespaces)
+    # An id a listing printed is among the open ones unless its inbox holds more than
+    # `_INBOX_READ` of them.
+    found = _starting(await _matched(agent, inboxes, ["blocked"], limit=_INBOX_READ), ref)
     if not found:
-        known = dict.fromkeys([*inboxes, *(default_inbox(ns) for ns in fleet.namespaces)])
-        found = _starting(await _closed(agent, list(known)), ref)
+        known = list(dict.fromkeys([*inboxes, *(default_inbox(ns) for ns in fleet.namespaces)]))
+        closed = await _matched(agent, known, CLOSED_STATUSES, limit=CLOSED_READ, newest_first=True)
+        found = _starting(closed, ref)
     if len(found) == 1:
         return str(found[0]["question_id"])
     if not found:
-        _say("no_match", ref=ref)
+        _say("no_match", ref=ref, closed=CLOSED_READ)
         raise Stop(EXIT_NEGATIVE)
     width = max(len(q["status"]) for q in found)
     for q in found:
@@ -585,8 +593,7 @@ def render_question(
     """One question as lines: its text and context, its options numbered, why the
     recommended one, links, precedents, whom it is for, status, its answer, whether the
     asking run ended, and while it is open what an answer does and how to give one. In an
-    agent's shell (`by_agent`), an answer is the agent's and settles no later question,
-    which is what the note says then."""
+    agent's shell (`by_agent`), the note says an answer from there is the agent's."""
     out = [_escaped(text) for text in str(question["question"]).splitlines()]
     out += [_escaped(text) for text in str(question["context"]).splitlines()]
     out += _option_lines(question)
@@ -668,12 +675,25 @@ async def _answer(args: argparse.Namespace, agent: Agent, fleet: Fleet) -> int:
     return 0
 
 
+def _write_refused(err: LoomError, needs_writer: str, namespace: str) -> int | None:
+    """Exit 1 for a write refused on a question `task.get` has just read: a role refusal
+    on its `namespace` is the writer role the caller lacks there (`TEXT[needs_writer]`),
+    and a question not found is gone since that read. None for any other refusal."""
+    if err.code == AuthInsufficient.code:
+        _say(needs_writer, namespace=namespace)
+        return EXIT_NEGATIVE
+    if isinstance(err, NotFound):
+        _say("no_such_question")
+        return EXIT_NEGATIVE
+    return None
+
+
 def answer_refused(
     err: LoomError, question_id: str, namespace: str, repeated: Sequence[str]
 ) -> int:
-    """Exit 1 with the sentence for a question already answered or dismissed, or not
-    found once it was read: the caller reads `namespace` but does not write it. Any other
-    refusal is the server's, exit 2."""
+    """Exit 1 with the sentence for a question already answered or dismissed, gone, or
+    in a `namespace` the caller does not write. Any other refusal is the server's,
+    exit 2."""
     if err.code == "QUESTION_ANSWERED":
         key, decided_in = err.detail.get("decision_key"), err.detail.get("decision_namespace")
         print(
@@ -685,9 +705,8 @@ def answer_refused(
     if err.code == "QUESTION_DISMISSED":
         _say("was_dismissed")
         return EXIT_NEGATIVE
-    if isinstance(err, NotFound):
-        _say("answer_needs_writer", namespace=namespace)
-        return EXIT_NEGATIVE
+    if (code := _write_refused(err, "answer_needs_writer", namespace)) is not None:
+        return code
     return refused(CMD, err)
 
 
@@ -701,11 +720,8 @@ async def _dismiss(args: argparse.Namespace, agent: Agent, fleet: Fleet) -> int:
         if e.code == "TASK_TERMINAL":
             _say("closed", status=status_of(str(e.detail.get("state") or ""), {}, None))
             return EXIT_NEGATIVE
-        if isinstance(e, NotFound):
-            # The question was just read: the caller reads its namespace but does not
-            # write it.
-            _say("dismiss_needs_writer", namespace=namespace)
-            return EXIT_NEGATIVE
+        if (code := _write_refused(e, "dismiss_needs_writer", namespace)) is not None:
+            return code
         raise
     if args.json:
         _json(answer)

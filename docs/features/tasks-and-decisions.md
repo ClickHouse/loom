@@ -1010,7 +1010,8 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
   writer role: a question you only read exits 1 and names that role, as `dismiss` does.
 - **Who answered.** At a terminal, with standard input and output both on it, the command sends consumer `loom-cli`
   and the decision is `cli`, a person's answer that settles later questions. In an agent's shell or a pipe it sends
-  `loom-cli-agent` and the decision is `agent_http`, which settles none; in an agent's shell `show` says so.
+  `loom-cli-agent` and the decision is `agent_http`, which settles none unless `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is
+  on; in an agent's shell `show` says the answer is recorded as the agent's.
 - **Closed questions.** An answered or dismissed question exits 1 and says which; the answered case names the
   decision. `dismiss` calls `task.cancel`.
 
