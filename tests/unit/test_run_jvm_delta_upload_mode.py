@@ -1161,6 +1161,43 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
     assert "CREDENTIAL LEAK" not in calls.read_text()
 
 
+# What a build may see: the harness's allowlist, the resolved sandbox settings, and
+# what bash sets in every process it starts.
+_BUILD_ENV_NAMES = {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"}
+_SHELL_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
+
+
+def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None:
+    """Upload mode holds the writer token and the deployment's own credentials (the
+    ClickHouse password, a signing secret, a cloud key): mvn and scip-java run the
+    repository's build code and see none of them, nor any other variable the
+    allowlist does not name."""
+    bins = Path(str(repos["bin"]))
+    seen = bins.parent / "build-env"
+    dump = f'env | cut -d= -f1 >>"{seen}"\n'
+    for name, body in (("mvn", _FAKE_MVN), ("scip-java", _FAKE_SCIP_JAVA)):
+        (bins / name).write_text(
+            body.replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + dump)
+        )
+    r = repos
+    done = _script(
+        r,
+        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual",
+        LOOM_CH_PASSWORD="ch-secret",
+        CLICKHOUSE_PASSWORD="ch-secret",
+        LOOM_JWT_SECRET="jwt-secret",
+        AWS_SECRET_ACCESS_KEY="cloud-secret",
+        GITHUB_TOKEN="gh-secret",
+    )
+    done.check_returncode()
+    names = set(seen.read_text().split())
+    assert "scip-java index" in Path(str(r["calls"])).read_text()
+    outside = {
+        n for n in names - _BUILD_ENV_NAMES - _SHELL_NAMES if not n.startswith("LOOM_CODE_SANDBOX_")
+    }
+    assert outside == set()
+
+
 def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path: Path) -> None:
     """The parent pom is deleted, but the child module still has its own pom
     and its Java source is live. Expanding the deleted parent must not copy the
