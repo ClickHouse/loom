@@ -3,6 +3,7 @@ and the assembly of one call's system and user prompts."""
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -119,6 +120,19 @@ def _memory_text(m: Any) -> str:
     excerpt = getattr(m, "content_excerpt", "") or ""
     stage = getattr(m, "stage", "") or ""
     served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
+    # The model should read a memory's text, not try to decode JSON code points.
+    if "\\u" in served and served.startswith(('"', "{", "[")):
+        try:
+            value, end = json.JSONDecoder().raw_decode(served)
+            tail = served[end:]
+            key = getattr(m, "memory_key", "")
+            if isinstance(value, (str, dict, list)) and tail in ("", f" (#{key})"):
+                readable = json.dumps(value, ensure_ascii=False) + tail
+                # A lone surrogate is valid escaped JSON, but not valid UTF-8.
+                readable.encode("utf-8")
+                served = readable
+        except (ValueError, RecursionError):
+            pass
     return served[:_EXCERPT_CHAR_LIMIT]
 
 
