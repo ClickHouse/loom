@@ -28,7 +28,7 @@ reported commit](#check-a-lesson-after-a-code-edit).
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs [Loom Lite](loom-lite.md). Install `clickhouse-loom-lite`.
 
 <script type="application/ld+json">
 {
@@ -56,7 +56,7 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+        "text": "Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs Loom Lite. Install `clickhouse-loom-lite`."
       }
     }
   ]

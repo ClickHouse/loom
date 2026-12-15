@@ -1,8 +1,16 @@
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
+  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
+  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="Python SDK on PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
+  <a href="https://pypi.org/project/clickhouse-loom-lite/"><img alt="Loom Lite on PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom-lite?label=loom%20lite"></a>
+  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="TypeScript SDK on npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
+  <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+<p align="center">
   Agents stay right. Sessions cost less.<br>
-  ClickHouse Loom links a lesson to its function, then flags it after the indexed commit.
+  ClickHouse Loom saves what your agent learns next to the function it is about, and warns the agent when that function has changed.
 </p>
 
 <p align="center">
@@ -10,36 +18,32 @@
   <a href="#measured-results">Measured results</a>
 </p>
 
-> When I notice a rule in CLAUDE.md has gone stale, I just tell Claude Code to delete it.
->
-> — [piro0919](https://news.ycombinator.com/item?id=50220870), on Hacker News. A comment about their own setup, not an endorsement.
-
-> Feeding CLAUDE.md / architecture docs manually — helps, but gets stale fast.
->
-> — [donhardman](https://news.ycombinator.com/item?id=47260742), on Hacker News. A comment about their own setup, not an endorsement.
+The problem. Rules in `CLAUDE.md` and architecture notes go stale as the code changes, and nobody notices until the agent acts on one. Agents re-learn the same codebase every session and burn context doing it.
 
 <p align="center">
-  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, Loom prints the lesson and marks it changed since a commit">
+  <img src="./docs/assets/readme/agent-edit.gif" width="100%" alt="A session asked to change fetch_page() in billing.py: Loom prints the lesson, the file strips the url, and the edit leaves that code">
 </p>
 
-<p align="center">
-  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
-  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="Python SDK on PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
-  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="TypeScript SDK on npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
-  <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-</p>
-
-Memory, a code index and documents, on one server you run. The personal install is localhost, with no login. A team runs the same server with accounts.
+Memory, a code index and documents, on one server you run. One person runs Loom Lite on localhost, with no Docker and no login. A team runs the same server with accounts.
 
 ## Try it <a id="get-started"></a>
 
-With Docker installed:
+On a laptop, no Docker. Python 3.12 or 3.13. One person and one process: memory, a code index and documents. The code index's compiler tiers are off. [Loom Lite](./docs/use-cases/loom-lite.md)
+
+```bash
+uvx --python 3.13 clickhouse-loom-lite
+# or install once, then:
+pipx install --python 3.13 clickhouse-loom-lite
+clickhouse-loom-lite
+```
+
+With Docker, for a team:
 
 ```bash
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
 
-The dashboard is [http://localhost:7777/](http://localhost:7777/). Run the command again to upgrade in place. On that machine, connect an agent. The plugins need no token.
+The dashboard is [http://localhost:7777/](http://localhost:7777/). Run the Docker command again to upgrade that install in place. On that machine, connect an agent. The plugins need no token, and they use that URL for Lite or Docker.
 
 ```bash
 # Claude Code
@@ -65,21 +69,14 @@ A team starts in [multi-user mode](./docs/getting-started/quickstart.md#start-in
 
 The image boots with a small local embedding model and a stand-in model that writes no summaries. Point both at a provider under **Settings → Models & keys**. [Models and keys](./docs/getting-started/models-and-keys.md)
 
-A package without Docker is not on PyPI yet. [Loom Lite](./docs/use-cases/loom-lite.md)
-
 ## Use cases <a id="what-loom-is-for"></a>
 
-**The agent forgets between sessions.** Solo or a team. A lesson saved in one session is there in the next. Claude Code and Codex load it when a session starts. [Connect an agent](./docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
-
-**The notes in `CLAUDE.md` and `AGENTS.md` go stale.** The file stays as written when the function changes. Loom flags the lesson and names the commit, and can propose lines for a person to review. [Instruction files](./docs/features/memory/repo-instructions.md)
-
-**Every session re-explains the codebase.** Solo or a team. Search finds the function, the file and the callers from the indexed commit. [Index a repository](./docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
-
-**Several agents do not share what they learned.** Solo: localhost, no login, and the agents on that machine share it. Team: accounts and a token per person. [Multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode)
-
-**The agent greps the whole repository.** Search the index instead of reading every file. The numbers are in [Measured results](#measured-results). [Code index](./docs/use-cases/code-intelligence.md)
-
-**The answer is in an internal document.** Search returns the passage and the document it came from. [Document search](./docs/use-cases/document-search.md)
+- **The agent forgets between sessions.** Solo or a team. A lesson saved in one session is there in the next. Claude Code and Codex load it when a session starts. [Connect an agent](./docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
+- **The notes in `CLAUDE.md` and `AGENTS.md` go stale.** The file stays as written when the function changes. Loom flags the lesson and names the commit, and can propose lines for a person to review. [Instruction files](./docs/features/memory/repo-instructions.md)
+- **Every session re-explains the codebase.** Solo or a team. Search finds the function, the file and the callers from the indexed commit. [Index a repository](./docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
+- **Several agents do not share what they learned.** Solo: localhost, no login, and the agents on that machine share it. Team: accounts and a token per person. [Multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode)
+- **The agent greps the whole repository.** Search the index instead of reading every file. The numbers are in [Measured results](#measured-results). [Code index](./docs/use-cases/code-intelligence.md)
+- **The answer is in an internal document.** Search returns the passage and the document it came from. [Document search](./docs/use-cases/document-search.md)
 
 ## Limits
 
@@ -142,6 +139,13 @@ On SWE-bench Verified, 200 issues, this is file localization, not issue resoluti
 
 [Claude Code](./docs/features/integrations/claude-code.md) · [Codex](./docs/features/integrations/codex.md) · [Cursor](./docs/features/integrations/cursor.md) · [Gemini CLI](./docs/features/integrations/gemini-cli.md) · [VS Code](./docs/features/integrations/vscode.md) · [other MCP clients](./docs/features/integrations/mcp-clients.md) · [Python](./docs/reference/python-sdk.md) · [TypeScript](./docs/reference/typescript-sdk.md) · [Rust](./docs/reference/rust-sdk.md) · [Go](./sdk/go/README.md) · [.NET](./sdk/dotnet/README.md)
 
+## FAQ
+
+- **Why not just a `CLAUDE.md` or a rules file?** The file stays as written when the function changes. Loom flags the lesson and names the commit. A person reviews any lines Loom proposes.
+- **Why self-host?** The server runs on a machine you choose. A laptop runs Loom Lite. A team runs the Docker install, with accounts, and keeps it on TLS.
+- **What happens when the code moves?** Once the repository is indexed, a lesson follows the function when it moves, and is flagged when the function changes. Whitespace and comments do not flag it.
+- **Does it work for a solo developer on a laptop?** Yes. `clickhouse-loom-lite` is one process on localhost, with no Docker: memory, a code index and documents for the agents on that machine. The compiler tiers of the code index are off.
+
 [Documentation](https://loom.clickhouse.com/docs) · [contributing](./CONTRIBUTING.md) · [issues](https://github.com/ClickHouse/loom/issues) · [security](./SECURITY.md) · [Apache-2.0](./LICENSE)
 
 If Loom is useful on your machine, a [star](https://github.com/ClickHouse/loom/stargazers) helps other people find it.
@@ -152,4 +156,4 @@ If Loom is useful on your machine, a [star](https://github.com/ClickHouse/loom/s
   <!-- /languages -->
 </p>
 
-The captures are [`before-edit.tape`](./docs/assets/readme/tapes/before-edit.tape) and [`record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.
+The captures are [`agent-edit.tape`](./docs/assets/readme/tapes/agent-edit.tape) and [`record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.

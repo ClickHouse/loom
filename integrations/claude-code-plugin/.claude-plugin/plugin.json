@@ -19,7 +19,11 @@
     "knowledge-base",
     "session-capture",
     "clickhouse",
-    "self-hosted"
+    "self-hosted",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "memory-linked-to-code"
   ],
   "icon": "./assets/icon.png",
   "documentationUrl": "https://loom.clickhouse.com/docs/features/integrations/claude-code/",

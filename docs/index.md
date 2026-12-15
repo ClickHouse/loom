@@ -8,7 +8,7 @@ pagination: false
 
 # ClickHouse Loom: the context plane for coding agents
 
-ClickHouse Loom is the context plane for coding agents: memory, a code index and documents on one open-source, self-hosted server. A lesson that names a function is flagged when that function changes. Set up the server and connect a team's agents.
+ClickHouse Loom is the context plane for coding agents: memory, a code index and documents on one open-source, self-hosted server. A lesson that names a function is flagged when that function changes. One person on a laptop runs [Loom Lite](use-cases/loom-lite.md) (`clickhouse-loom-lite`) with no Docker. A team sets up the server and connects its agents.
 
 [Install Loom](getting-started/quickstart.md)
 [Try the playground](https://loom.clickhouse.com/playground/source-change)

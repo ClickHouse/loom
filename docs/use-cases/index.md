@@ -24,7 +24,7 @@ does for that need and where to start.
 | Detecting stale memories after code changes                                                              | [Memory linked to code](memory-linked-to-code.md)                                   |
 | Recording engineering decisions for coding agents                                                        | [Decisions](decisions.md)                                                           |
 | Several people and their agents, each with a token                                                       | [Team namespaces](team-namespaces.md)                                               |
-| A local memory server with no Docker (coming soon)                                                       | [Loom Lite](loom-lite.md)                                                           |
+| A local memory server with no Docker                                                                     | [Loom Lite](loom-lite.md)                                                           |
 | Lower model cost for coding agents                                                                       | [Coding-agent cost](coding-agent-cost.md)                                           |
 | Software-factory memory and handoffs between implementation and review agents                            | [Software factory memory](multi-agent.md)                                           |
 | Hand work to another agent through a durable task inbox (experimental API)                               | [Task inboxes](../features/tasks-and-decisions.md#task-inbox)                       |

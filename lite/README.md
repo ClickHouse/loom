@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.ClickHouse/loom -->
+
 # Loom Lite
 
 [ClickHouse Loom](https://github.com/ClickHouse/loom) for one user on this machine:
@@ -6,9 +8,6 @@ the HTTP API and the MCP endpoint. It runs on an embedded ClickHouse engine (chD
 Docker, no database to run, and no API key needed to start.
 
 ## Run it
-
-It installs once the chdb-core release it pins is on PyPI; Loom publishes this package
-only then.
 
 ```bash
 uvx --python 3.13 clickhouse-loom-lite

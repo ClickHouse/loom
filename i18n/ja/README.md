@@ -1,12 +1,20 @@
-<!-- i18n: source=README.md blob=8d6fb28126442d5502def161535e0b6b1c055b9f model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
 > このページは[英語の原文](https://github.com/ClickHouse/loom/blob/main/README.md)の機械翻訳です。内容は英語の原文が優先されます。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
+  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="GitHub のスター" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
+  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="PyPI の Python SDK" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
+  <a href="https://pypi.org/project/clickhouse-loom-lite/"><img alt="PyPI の Loom Lite" src="https://img.shields.io/pypi/v/clickhouse-loom-lite?label=loom%20lite"></a>
+  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm の TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
+  <a href="../../LICENSE"><img alt="ライセンス：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+<p align="center">
   エージェントは正しいまま。セッションの費用は下がる。<br>
-  ClickHouse Loom は教訓をその関数に結び、索引したコミットのあとでその教訓に印を付ける。
+  ClickHouse Loom は、エージェントが学んだことを、その対象の関数のそばに保存し、その関数が変わったときにエージェントへ知らせる。
 </p>
 
 <p align="center">
@@ -14,38 +22,34 @@
   <a href="#measured-results">測定結果</a>
 </p>
 
-> When I notice a rule in CLAUDE.md has gone stale, I just tell Claude Code to delete it.
->
-> — piro0919、[Hacker News のコメント](https://news.ycombinator.com/item?id=50220870)。本人のやり方についての発言であり、Loom の推奨ではない。
-
-> Feeding CLAUDE.md / architecture docs manually — helps, but gets stale fast.
->
-> — donhardman、[Hacker News のコメント](https://news.ycombinator.com/item?id=47260742)。本人のやり方についての発言であり、Loom の推奨ではない。
+問題。`CLAUDE.md` の規則とアーキテクチャのメモは、コードが変わるにつれて古くなり、エージェントがその一つに従って動くまで誰も気づかない。エージェントはセッションのたびに同じコードベースを学び直し、そのためにコンテキストを使う。
 
 <p align="center">
-  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="billing.py を編集する前に、Loom がその教訓を出し、あるコミット以降に変わったと印を付ける">
+  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="billing.py の fetch_page() を変えるよう頼まれたセッション。Loom が教訓を出し、ファイルは url を strip し、編集はそのコードを残す">
 </p>
 
-<p align="center">
-  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="GitHub のスター" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
-  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="PyPI の Python SDK" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
-  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm の TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
-  <a href="../../LICENSE"><img alt="ライセンス：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-</p>
-
-記憶、コード索引、文書。動かすサーバーは一台。個人の導入は localhost で、ログインはない。チームはアカウント付きで同じサーバーを動かす。
+記憶、コード索引、文書。動かすサーバーは一台。一人は Loom Lite を localhost で動かし、Docker もログインも要らない。チームはアカウント付きで同じサーバーを動かす。
 
 <a id="try-it"></a>
 
 ## 試す <a id="get-started"></a>
 
-Docker が入っているとき：
+ノート PC では Docker なし。Python 3.12 または 3.13。一人、一つのプロセス：記憶、コード索引、文書。コード索引のコンパイラ層はオフ。[Loom 軽量版](../../docs/use-cases/loom-lite.md)
+
+```bash
+uvx --python 3.13 clickhouse-loom-lite
+# or install once, then:
+pipx install --python 3.13 clickhouse-loom-lite
+clickhouse-loom-lite
+```
+
+Docker で、チームのとき：
 
 ```bash
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
 
-ダッシュボードは [http://localhost:7777/ ローカル](http://localhost:7777/)。同じコマンドをもう一度実行すると、その場で更新する。そのマシンでエージェントを接続する。プラグインにトークンは要らない。
+ダッシュボードは [http://localhost:7777/ ローカル](http://localhost:7777/)。Docker のコマンドをもう一度実行すると、その導入をその場で更新する。そのマシンでエージェントを接続する。プラグインにトークンは要らず、Lite も Docker もこの URL を使う。
 
 ```bash
 # Claude Code
@@ -71,23 +75,21 @@ Cursor：[プラグイン](https://cursor.com/marketplace/clickhouse/clickhouse-
 
 イメージは小さなローカル埋め込みモデルと、要約を書かない代用モデルで起動する。**設定 → モデルとキー**で両方をプロバイダに向ける。[モデルとキー](../../docs/getting-started/models-and-keys.md)
 
-Docker なしのパッケージは、まだ PyPI にない。[Loom 軽量版](../../docs/use-cases/loom-lite.md)
-
 <a id="use-cases"></a>
 
 ## 用途 <a id="what-loom-is-for"></a>
 
-**エージェントはセッションの間で忘れる。** 個人でもチームでも。あるセッションで保存した教訓は、次のセッションにある。Claude Code と Codex はセッション開始時にそれを読む。[エージェントを接続](../../docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
+- **エージェントはセッションの間で忘れる。** 個人でもチームでも。あるセッションで保存した教訓は、次のセッションにある。Claude Code と Codex はセッション開始時にそれを読む。[エージェントを接続](../../docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
 
-**`CLAUDE.md` と `AGENTS.md` のメモは古くなる。** 関数が変わっても、ファイルは書かれたときのまま残る。Loom は教訓に印を付け、コミットを名指しし、人が見直す行を提案できる。[指示ファイル](../../docs/features/memory/repo-instructions.md)
+- **`CLAUDE.md` と `AGENTS.md` のメモは古くなる。** 関数が変わっても、ファイルは書かれたときのまま残る。Loom は教訓に印を付け、コミットを名指しし、人が見直す行を提案できる。[指示ファイル](../../docs/features/memory/repo-instructions.md)
 
-**セッションのたびにコードベースを説明し直す。** 個人でもチームでも。検索は、索引したコミットから関数とファイルと呼び出し元を見つける。[リポジトリを索引](../../docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
+- **セッションのたびにコードベースを説明し直す。** 個人でもチームでも。検索は、索引したコミットから関数とファイルと呼び出し元を見つける。[リポジトリを索引](../../docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
 
-**複数のエージェントが学んだことを共有しない。** 個人：localhost、ログインなし、そのマシン上のエージェントが共有する。チーム：アカウントと、人ごとのトークン。[複数ユーザーモード](../../docs/getting-started/quickstart.md#start-in-multi-user-mode)
+- **複数のエージェントが学んだことを共有しない。** 個人：localhost、ログインなし、そのマシン上のエージェントが共有する。チーム：アカウントと、人ごとのトークン。[複数ユーザーモード](../../docs/getting-started/quickstart.md#start-in-multi-user-mode)
 
-**エージェントがリポジトリ全体を grep する。** ファイルを全部読む代わりに索引を検索する。数字は[測定結果](#measured-results)。[コード索引](../../docs/use-cases/code-intelligence.md)
+- **エージェントがリポジトリ全体を grep する。** ファイルを全部読む代わりに索引を検索する。数字は[測定結果](#measured-results)。[コード索引](../../docs/use-cases/code-intelligence.md)
 
-**答えは社内文書にある。** 検索は、箇所と、それがどの文書から来たかを返す。[文書検索](../../docs/use-cases/document-search.md)
+- **答えは社内文書にある。** 検索は、箇所と、それがどの文書から来たかを返す。[文書検索](../../docs/use-cases/document-search.md)
 
 <a id="limits"></a>
 
@@ -160,16 +162,25 @@ SWE-bench Verified の 200 件では、これはファイル特定であり、�
 
 [Claude Code](../../docs/features/integrations/claude-code.md) · [Codex](../../docs/features/integrations/codex.md) · [Cursor](../../docs/features/integrations/cursor.md) · [Gemini CLI](../../docs/features/integrations/gemini-cli.md) · [VS Code](../../docs/features/integrations/vscode.md) · [その他の MCP クライアント](../../docs/features/integrations/mcp-clients.md) · [Python](../../docs/reference/python-sdk.md) · [TypeScript](../../docs/reference/typescript-sdk.md) · [Rust](../../docs/reference/rust-sdk.md) · [Go](../../sdk/go/README.md) · [.NET クライアント](../../sdk/dotnet/README.md)
 
+<a id="faq"></a>
+
+## よくある質問
+
+- **なぜ `CLAUDE.md` や規則ファイルだけでは足りないのか？** 関数が変わっても、ファイルは書かれたまま残る。Loom はその教訓に印を付け、コミットを名指しする。Loom が提案する行は人が確認する。
+- **なぜ自分でホストするのか？** サーバーは選んだマシンで動く。ノート PC は Loom Lite を動かす。チームは Docker の導入をアカウント付きで動かし、TLS の上に置く。
+- **コードが移動するとどうなるか？** リポジトリの索引が済むと、教訓は関数の移動に追従し、関数が変わると印が付く。空白とコメントでは印は付かない。
+- **一人の開発者がノート PC で使えるか？** 使える。`clickhouse-loom-lite` は localhost の一つのプロセスで、Docker は要らない。そのマシンのエージェント向けに、記憶、コード索引、文書を持つ。コード索引のコンパイラ層はオフ。
+
 [ドキュメント](https://loom.clickhouse.com/docs) · [貢献](../../CONTRIBUTING.md) · [課題](https://github.com/ClickHouse/loom/issues) · [セキュリティ](../../SECURITY.md) · [ライセンス Apache-2.0](../../LICENSE)
 
 Loom がそのマシンで役に立つなら、[スター](https://github.com/ClickHouse/loom/stargazers)が他の人の見つけやすさになる。
 
 <p align="center">
-  <!-- languages -->
+<!-- languages -->
   <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · 日本語 · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a>
   <br>
   <a href="https://loom.clickhouse.com/docs/ja/">ドキュメント</a>
   <!-- /languages -->
 </p>
 
-収録は [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) と [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) で、このリポジトリから構築したサーバーに対して録った。
+収録は [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) と [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) で、このリポジトリから構築したサーバーに対して録った。

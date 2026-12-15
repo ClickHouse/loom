@@ -6,7 +6,7 @@
   "homepage": "https://loom.clickhouse.com/docs/",
   "repository": "https://github.com/ClickHouse/loom",
   "license": "Apache-2.0",
-  "keywords": ["code-intelligence", "code-search", "agent-memory", "mcp", "clickhouse", "agent", "skill"],
+  "keywords": ["code-intelligence", "code-search", "agent-memory", "mcp", "clickhouse", "agent", "skill", "memory", "coding-agents", "claude-code", "codex", "memory-linked-to-code"],
   "displayName": "ClickHouse Loom skills",
   "icon": "./integrations/claude-code-plugin/assets/icon.png"
 }

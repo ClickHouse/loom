@@ -1,12 +1,20 @@
-<!-- i18n: source=README.md blob=8d6fb28126442d5502def161535e0b6b1c055b9f model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
 > Esta página é uma tradução automática da [página em inglês](https://github.com/ClickHouse/loom/blob/main/README.md), que prevalece.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
+  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="Estrelas no GitHub" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
+  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="SDK Python no PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
+  <a href="https://pypi.org/project/clickhouse-loom-lite/"><img alt="Loom enxuto no PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom-lite?label=loom%20lite"></a>
+  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="SDK TypeScript no npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
+  <a href="../../LICENSE"><img alt="Licença: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+<p align="center">
   Os agentes continuam certos. As sessões custam menos.<br>
-  O ClickHouse Loom liga uma lição à sua função e a marca depois do commit indexado.
+  O ClickHouse Loom guarda o que o agente aprende ao lado da função de que se trata, e avisa o agente quando essa função mudou.
 </p>
 
 <p align="center">
@@ -14,38 +22,34 @@
   <a href="#measured-results">Resultados medidos</a>
 </p>
 
-> When I notice a rule in CLAUDE.md has gone stale, I just tell Claude Code to delete it.
->
-> — piro0919, [comentário no Hacker News](https://news.ycombinator.com/item?id=50220870). Um comentário sobre o próprio uso, não um endosso.
-
-> Feeding CLAUDE.md / architecture docs manually — helps, but gets stale fast.
->
-> — donhardman, [comentário no Hacker News](https://news.ycombinator.com/item?id=47260742). Um comentário sobre o próprio uso, não um endosso.
+O problema. Regras no `CLAUDE.md` e notas de arquitetura envelhecem conforme o código muda, e ninguém percebe até o agente agir com base em uma. Os agentes reaprendem o mesmo código a cada sessão e gastam contexto com isso.
 
 <p align="center">
-  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="Antes de editar billing.py, o Loom imprime a lição e a marca como alterada desde um commit">
+  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="Uma sessão pediu para mudar fetch_page() em billing.py: o Loom imprime a lição, o arquivo faz strip na url, e a edição deixa esse código">
 </p>
 
-<p align="center">
-  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="Estrelas no GitHub" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
-  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="SDK Python no PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
-  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="SDK TypeScript no npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
-  <a href="../../LICENSE"><img alt="Licença: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-</p>
-
-Memória, um índice de código e documentos, num servidor que você executa. A instalação pessoal é localhost, sem login. Uma equipe executa o mesmo servidor com contas.
+Memória, um índice de código e documentos, num servidor que você executa. Uma pessoa executa o Loom enxuto em localhost, sem Docker e sem login. Uma equipe executa o mesmo servidor com contas.
 
 <a id="try-it"></a>
 
 ## Experimente <a id="get-started"></a>
 
-Com o Docker instalado:
+Num notebook, sem Docker. Python 3.12 ou 3.13. Uma pessoa e um processo: memória, um índice de código e documentos. As camadas de compilador do índice de código ficam desligadas. [Loom enxuto](../../docs/use-cases/loom-lite.md)
+
+```bash
+uvx --python 3.13 clickhouse-loom-lite
+# or install once, then:
+pipx install --python 3.13 clickhouse-loom-lite
+clickhouse-loom-lite
+```
+
+Com Docker, para uma equipe:
 
 ```bash
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
 
-O painel é [http://localhost:7777/ local](http://localhost:7777/). Execute o comando de novo para atualizar no lugar. Nessa máquina, conecte um agente. Os plugins não precisam de token.
+O painel é [http://localhost:7777/ local](http://localhost:7777/). Execute o comando do Docker de novo para atualizar essa instalação no lugar. Nessa máquina, conecte um agente. Os plugins não precisam de token, e usam essa URL no Lite ou no Docker.
 
 ```bash
 # Claude Code
@@ -71,23 +75,21 @@ Uma equipe começa no [modo multiusuário](../../docs/getting-started/quickstart
 
 A imagem sobe com um modelo pequeno de embedding local e um modelo substituto que não escreve resumos. Aponte os dois para um provedor em **Configurações → Modelos e chaves**. [Modelos e chaves](../../docs/getting-started/models-and-keys.md)
 
-Um pacote sem Docker ainda não está no PyPI. [Loom enxuto](../../docs/use-cases/loom-lite.md)
-
 <a id="use-cases"></a>
 
 ## Casos de uso <a id="what-loom-is-for"></a>
 
-**O agente esquece entre sessões.** Sozinho ou em equipe. Uma lição salva numa sessão está na seguinte. Claude Code e Codex a carregam quando a sessão começa. [Conectar um agente](../../docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
+- **O agente esquece entre sessões.** Sozinho ou em equipe. Uma lição salva numa sessão está na seguinte. Claude Code e Codex a carregam quando a sessão começa. [Conectar um agente](../../docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
 
-**As notas em `CLAUDE.md` e `AGENTS.md` ficam velhas.** O arquivo permanece como foi escrito quando a função muda. O Loom marca a lição e nomeia o commit, e pode propor linhas para uma pessoa revisar. [Arquivos de instrução](../../docs/features/memory/repo-instructions.md)
+- **As notas em `CLAUDE.md` e `AGENTS.md` ficam velhas.** O arquivo permanece como foi escrito quando a função muda. O Loom marca a lição e nomeia o commit, e pode propor linhas para uma pessoa revisar. [Arquivos de instrução](../../docs/features/memory/repo-instructions.md)
 
-**Toda sessão explica o código de novo.** Sozinho ou em equipe. A busca acha a função, o arquivo e quem chama, a partir do commit indexado. [Indexar um repositório](../../docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
+- **Toda sessão explica o código de novo.** Sozinho ou em equipe. A busca acha a função, o arquivo e quem chama, a partir do commit indexado. [Indexar um repositório](../../docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
 
-**Vários agentes não compartilham o que aprenderam.** Sozinho: localhost, sem login, e os agentes dessa máquina compartilham. Equipe: contas e um token por pessoa. [Modo multiusuário](../../docs/getting-started/quickstart.md#start-in-multi-user-mode)
+- **Vários agentes não compartilham o que aprenderam.** Sozinho: localhost, sem login, e os agentes dessa máquina compartilham. Equipe: contas e um token por pessoa. [Modo multiusuário](../../docs/getting-started/quickstart.md#start-in-multi-user-mode)
 
-**O agente faz grep no repositório inteiro.** Busque o índice em vez de ler cada arquivo. Os números estão em [Resultados medidos](#measured-results). [Índice de código](../../docs/use-cases/code-intelligence.md)
+- **O agente faz grep no repositório inteiro.** Busque o índice em vez de ler cada arquivo. Os números estão em [Resultados medidos](#measured-results). [Índice de código](../../docs/use-cases/code-intelligence.md)
 
-**A resposta está num documento interno.** A busca devolve a passagem e o documento de onde ela veio. [Busca em documentos](../../docs/use-cases/document-search.md)
+- **A resposta está num documento interno.** A busca devolve a passagem e o documento de onde ela veio. [Busca em documentos](../../docs/use-cases/document-search.md)
 
 <a id="limits"></a>
 
@@ -160,16 +162,25 @@ No SWE-bench Verified, 200 questões, isto é localização de arquivo, não res
 
 [Claude Code](../../docs/features/integrations/claude-code.md) · [Codex](../../docs/features/integrations/codex.md) · [Cursor](../../docs/features/integrations/cursor.md) · [Gemini CLI](../../docs/features/integrations/gemini-cli.md) · [VS Code](../../docs/features/integrations/vscode.md) · [outros clientes MCP](../../docs/features/integrations/mcp-clients.md) · [Python](../../docs/reference/python-sdk.md) · [TypeScript](../../docs/reference/typescript-sdk.md) · [Rust](../../docs/reference/rust-sdk.md) · [Go](../../sdk/go/README.md) · [cliente .NET](../../sdk/dotnet/README.md)
 
+<a id="faq"></a>
+
+## Perguntas frequentes
+
+- **Por que não só um `CLAUDE.md` ou um arquivo de regras?** O arquivo permanece como foi escrito quando a função muda. O Loom marca a lição e nomeia o commit. Uma pessoa revisa as linhas que o Loom propõe.
+- **Por que hospedar você mesmo?** O servidor roda numa máquina que você escolhe. Um notebook roda o Loom enxuto. Uma equipe roda a instalação Docker, com contas, e o mantém em TLS.
+- **O que acontece quando o código se move?** Depois que o repositório é indexado, uma lição acompanha a função quando ela se move, e é marcada quando a função muda. Espaço em branco e comentários não a marcam.
+- **Funciona para quem desenvolve sozinho num notebook?** Sim. `clickhouse-loom-lite` é um processo em localhost, sem Docker: memória, um índice de código e documentos para os agentes dessa máquina. As camadas de compilador do índice de código ficam desligadas.
+
 [Documentação](https://loom.clickhouse.com/docs) · [contribuir](../../CONTRIBUTING.md) · [problemas](https://github.com/ClickHouse/loom/issues) · [segurança](../../SECURITY.md) · [licença Apache-2.0](../../LICENSE)
 
 Se o Loom for útil na sua máquina, uma [estrela](https://github.com/ClickHouse/loom/stargazers) ajuda outras pessoas a encontrá-lo.
 
 <p align="center">
-  <!-- languages -->
+<!-- languages -->
   <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · Português (Brasil) · <a href="../es/README.md">Español</a>
   <br>
   <a href="https://loom.clickhouse.com/docs/pt-BR/">Documentação</a>
   <!-- /languages -->
 </p>
 
-As capturas são [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) e [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs), gravadas contra um servidor construído deste repositório.
+As capturas são [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) e [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs), gravadas contra um servidor construído deste repositório.

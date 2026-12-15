@@ -1,12 +1,20 @@
-<!-- i18n: source=README.md blob=8d6fb28126442d5502def161535e0b6b1c055b9f model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=4eee1853284115450a6ed9dd93b97359d42cd9aa model=claude-sonnet-5-5 -->
 > 이 페이지는 [영어 원문](https://github.com/ClickHouse/loom/blob/main/README.md)을 기계 번역한 것이며, 영어 원문이 기준입니다.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
+  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="GitHub 스타" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
+  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="PyPI 의 Python SDK" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
+  <a href="https://pypi.org/project/clickhouse-loom-lite/"><img alt="PyPI 의 Loom Lite" src="https://img.shields.io/pypi/v/clickhouse-loom-lite?label=loom%20lite"></a>
+  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm 의 TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
+  <a href="../../LICENSE"><img alt="라이선스: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+<p align="center">
   에이전트는 맞게 유지된다. 세션 비용은 줄어든다.<br>
-  ClickHouse Loom 은 교훈을 그 함수에 연결하고, 색인된 커밋 이후에 그 교훈을 표시한다.
+  ClickHouse Loom 은 에이전트가 배운 내용을 그 대상 함수 옆에 저장하고, 그 함수가 바뀌면 에이전트에게 알린다.
 </p>
 
 <p align="center">
@@ -14,38 +22,34 @@
   <a href="#measured-results">측정 결과</a>
 </p>
 
-> When I notice a rule in CLAUDE.md has gone stale, I just tell Claude Code to delete it.
->
-> — piro0919, [Hacker News 댓글](https://news.ycombinator.com/item?id=50220870). 자기 환경에 대한 말이며 Loom 을 보증하지 않는다.
-
-> Feeding CLAUDE.md / architecture docs manually — helps, but gets stale fast.
->
-> — donhardman, [Hacker News 댓글](https://news.ycombinator.com/item?id=47260742). 자기 환경에 대한 말이며 Loom 을 보증하지 않는다.
+문제. `CLAUDE.md` 의 규칙과 아키텍처 메모는 코드가 바뀌면서 오래되고, 에이전트가 그중 하나를 따를 때까지 아무도 눈치채지 못한다. 에이전트는 세션마다 같은 코드베이스를 다시 배우고, 그 과정에서 컨텍스트를 쓴다.
 
 <p align="center">
-  <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="billing.py 를 고치기 전에 Loom 이 교훈을 출력하고, 어떤 커밋 이후 바뀌었다고 표시한다">
+  <img src="../../docs/assets/readme/agent-edit.gif" width="100%" alt="billing.py 의 fetch_page() 를 바꾸라는 세션. Loom 이 교훈을 출력하고, 파일은 url 을 strip 하며, 편집은 그 코드를 남긴다">
 </p>
 
-<p align="center">
-  <a href="https://github.com/ClickHouse/loom/stargazers"><img alt="GitHub 스타" src="https://img.shields.io/github/stars/ClickHouse/loom"></a>
-  <a href="https://pypi.org/project/clickhouse-loom/"><img alt="PyPI 의 Python SDK" src="https://img.shields.io/pypi/v/clickhouse-loom?label=python%20sdk"></a>
-  <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm 의 TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
-  <a href="../../LICENSE"><img alt="라이선스: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-</p>
-
-기억, 코드 색인, 문서. 서버는 직접 돌리는 하나다. 개인 설치는 로컬호스트이고 로그인이 없다. 팀은 계정으로 같은 서버를 돌린다.
+기억, 코드 색인, 문서. 서버는 직접 돌리는 하나다. 한 사람은 Loom Lite 를 로컬호스트에서 돌리며 Docker 도 로그인도 없다. 팀은 계정으로 같은 서버를 돌린다.
 
 <a id="try-it"></a>
 
 ## 써 보기 <a id="get-started"></a>
 
-Docker 가 설치되어 있을 때:
+노트북에서는 Docker 없이. Python 3.12 또는 3.13. 한 사람, 프로세스 하나: 기억, 코드 색인, 문서. 코드 색인의 컴파일러 계층은 꺼져 있다. [Loom 경량판](../../docs/use-cases/loom-lite.md)
+
+```bash
+uvx --python 3.13 clickhouse-loom-lite
+# or install once, then:
+pipx install --python 3.13 clickhouse-loom-lite
+clickhouse-loom-lite
+```
+
+Docker 로, 팀이면:
 
 ```bash
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
 
-대시보드는 [http://localhost:7777/ 로컬](http://localhost:7777/) 이다. 명령을 다시 실행하면 그 자리에서 업그레이드한다. 그 머신에서 에이전트를 연결한다. 플러그인에는 토큰이 필요 없다.
+대시보드는 [http://localhost:7777/ 로컬](http://localhost:7777/) 이다. Docker 명령을 다시 실행하면 그 설치를 그 자리에서 업그레이드한다. 그 머신에서 에이전트를 연결한다. 플러그인에는 토큰이 필요 없고, Lite 와 Docker 가 이 주소를 쓴다.
 
 ```bash
 # Claude Code
@@ -71,23 +75,21 @@ Cursor: [플러그인](https://cursor.com/marketplace/clickhouse/clickhouse-loom
 
 이미지는 작은 로컬 임베딩 모델과, 요약을 쓰지 않는 자리 표시 모델로 부팅한다. **설정 → 모델과 키**에서 둘 다 제공자에 맞춘다. [모델과 키](../../docs/getting-started/models-and-keys.md)
 
-Docker 없는 패키지는 아직 PyPI 에 없다. [Loom 경량판](../../docs/use-cases/loom-lite.md)
-
 <a id="use-cases"></a>
 
 ## 용도 <a id="what-loom-is-for"></a>
 
-**에이전트는 세션 사이에 잊는다.** 개인이든 팀이든. 한 세션에 저장한 교훈은 다음 세션에 있다. Claude Code 와 Codex 는 세션이 시작될 때 그것을 읽는다. [에이전트 연결](../../docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
+- **에이전트는 세션 사이에 잊는다.** 개인이든 팀이든. 한 세션에 저장한 교훈은 다음 세션에 있다. Claude Code 와 Codex 는 세션이 시작될 때 그것을 읽는다. [에이전트 연결](../../docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
 
-**`CLAUDE.md` 와 `AGENTS.md` 의 메모는 오래된다.** 함수가 바뀌어도 파일은 쓰인 그대로 남는다. Loom 은 교훈을 표시하고 커밋을 적으며, 사람이 검토할 줄을 제안할 수 있다. [지시 파일](../../docs/features/memory/repo-instructions.md)
+- **`CLAUDE.md` 와 `AGENTS.md` 의 메모는 오래된다.** 함수가 바뀌어도 파일은 쓰인 그대로 남는다. Loom 은 교훈을 표시하고 커밋을 적으며, 사람이 검토할 줄을 제안할 수 있다. [지시 파일](../../docs/features/memory/repo-instructions.md)
 
-**세션마다 코드베이스를 다시 설명한다.** 개인이든 팀이든. 검색은 색인된 커밋에서 함수, 파일, 호출자를 찾는다. [저장소 색인](../../docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
+- **세션마다 코드베이스를 다시 설명한다.** 개인이든 팀이든. 검색은 색인된 커밋에서 함수, 파일, 호출자를 찾는다. [저장소 색인](../../docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
 
-**여러 에이전트가 배운 것을 공유하지 않는다.** 개인: 로컬호스트, 로그인 없음, 그 머신의 에이전트가 공유한다. 팀: 계정과 사람마다 토큰. [다중 사용자 모드](../../docs/getting-started/quickstart.md#start-in-multi-user-mode)
+- **여러 에이전트가 배운 것을 공유하지 않는다.** 개인: 로컬호스트, 로그인 없음, 그 머신의 에이전트가 공유한다. 팀: 계정과 사람마다 토큰. [다중 사용자 모드](../../docs/getting-started/quickstart.md#start-in-multi-user-mode)
 
-**에이전트가 저장소 전체를 grep 한다.** 모든 파일을 읽는 대신 색인을 검색한다. 숫자는 [측정 결과](#measured-results)에 있다. [코드 색인](../../docs/use-cases/code-intelligence.md)
+- **에이전트가 저장소 전체를 grep 한다.** 모든 파일을 읽는 대신 색인을 검색한다. 숫자는 [측정 결과](#measured-results)에 있다. [코드 색인](../../docs/use-cases/code-intelligence.md)
 
-**답이 내부 문서에 있다.** 검색은 구절과 그것이 나온 문서를 돌려준다. [문서 검색](../../docs/use-cases/document-search.md)
+- **답이 내부 문서에 있다.** 검색은 구절과 그것이 나온 문서를 돌려준다. [문서 검색](../../docs/use-cases/document-search.md)
 
 <a id="limits"></a>
 
@@ -160,16 +162,25 @@ SWE-bench Verified 200건에서 이것은 파일 위치이며, 이슈 해결이 
 
 [Claude Code](../../docs/features/integrations/claude-code.md) · [Codex](../../docs/features/integrations/codex.md) · [Cursor](../../docs/features/integrations/cursor.md) · [Gemini CLI](../../docs/features/integrations/gemini-cli.md) · [VS Code](../../docs/features/integrations/vscode.md) · [다른 MCP 클라이언트](../../docs/features/integrations/mcp-clients.md) · [Python](../../docs/reference/python-sdk.md) · [TypeScript](../../docs/reference/typescript-sdk.md) · [Rust](../../docs/reference/rust-sdk.md) · [Go](../../sdk/go/README.md) · [.NET 클라이언트](../../sdk/dotnet/README.md)
 
+<a id="faq"></a>
+
+## 자주 묻는 질문
+
+- **왜 `CLAUDE.md` 나 규칙 파일만으로는 부족한가?** 함수가 바뀌어도 파일은 쓰인 그대로 남는다. Loom 은 그 교훈에 표시를 하고 커밋을 적는다. Loom 이 제안한 줄은 사람이 검토한다.
+- **왜 직접 호스트하는가?** 서버는 고른 머신에서 돈다. 노트북은 Loom Lite 를 돌린다. 팀은 Docker 설치를 계정과 함께 돌리고, TLS 위에 둔다.
+- **코드가 옮겨지면 어떻게 되는가?** 저장소 색인이 끝나면, 교훈은 함수가 옮겨질 때 따라가고, 함수가 바뀌면 표시된다. 공백과 주석은 표시하지 않는다.
+- **혼자 노트북에서 쓸 수 있는가?** 쓸 수 있다. `clickhouse-loom-lite` 는 로컬호스트의 프로세스 하나이고 Docker 가 없다. 그 머신의 에이전트를 위해 기억, 코드 색인, 문서를 둔다. 코드 색인의 컴파일러 계층은 꺼져 있다.
+
 [문서](https://loom.clickhouse.com/docs) · [기여](../../CONTRIBUTING.md) · [이슈](https://github.com/ClickHouse/loom/issues) · [보안](../../SECURITY.md) · [라이선스 Apache-2.0](../../LICENSE)
 
 Loom 이 그 머신에서 쓸모 있다면, [스타](https://github.com/ClickHouse/loom/stargazers)가 다른 사람이 찾는 데 도움이 된다.
 
 <p align="center">
-  <!-- languages -->
+<!-- languages -->
   <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · 한국어 · <a href="../pt-BR/README.md">Português (Brasil)</a> · <a href="../es/README.md">Español</a>
   <br>
   <a href="https://loom.clickhouse.com/docs/ko/">문서</a>
   <!-- /languages -->
 </p>
 
-녹화는 [`before-edit.tape`](../../docs/assets/readme/tapes/before-edit.tape) 와 [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) 이며, 이 저장소로 빌드한 서버에서 찍었다.
+녹화는 [`agent-edit.tape`](../../docs/assets/readme/tapes/agent-edit.tape) 와 [`record-dashboard.mjs`](../../docs/assets/readme/scripts/record-dashboard.mjs) 이며, 이 저장소로 빌드한 서버에서 찍었다.
