@@ -100,8 +100,9 @@ def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
 
 # The bytes of names an answer lists. A response head then fits one 4,096-byte page for an
 # answer that lists 2,046 bytes of unread names after 900 of the op's own unapplied fields:
-# measured with the headers the app and the ASGI server set on every answer and the
-# transport's own at their largest (`tests/unit/test_argument_names_listed.py`).
+# measured with the headers the app and the ASGI server set on every answer, the
+# `Content-Encoding` and `Vary` of a compressed answer, and the transport's own at their
+# largest (`tests/unit/test_argument_names_listed.py`).
 _LISTED_NAME_BYTES = 2048
 UNLISTED_NAMES_ERROR = (
     "The call holds argument names the operation does not read that are empty, not valid "
@@ -290,8 +291,9 @@ class ArgumentRefused:
 
     def ledger_body(self, body: dict[str, Any]) -> dict[str, Any]:
         """The body the refusal's row is filed with: `body`, or none when an op that
-        retains no payload refuses names that cannot be listed. That row names the
-        token's org and nothing the body sent."""
+        retains no payload refuses names that cannot be listed. That row holds no identity
+        field and no argument of the body: it names the token's org, and keeps the
+        `consumer` tag the transport read, as every row does."""
         return {} if self._bodiless else body
 
 

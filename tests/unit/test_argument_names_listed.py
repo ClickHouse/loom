@@ -264,14 +264,16 @@ def _deployed_head(
     """The answer of the `memory.search`-shaped probe to a call that sends the unread
     name `unread`, and its response head as a client of the deployed app receives it:
     the headers the app sets on every answer (`server.main._response_headers`, a
-    draining process's among them), the two lines the ASGI server adds, and the
-    transport's own headers at their largest: the caller's 64-character request id, a
-    trace id, the rate-limit headers of the widest shipped bucket, the longest hint and
-    hint code, and the five parts of `Server-Timing` for a call of 99,999 ms that ran
-    999 statements on each store."""
+    draining process's among them), the `Content-Encoding` and `Vary` the app adds when
+    it compresses an answer of 1,024 bytes or more for a client that accepts gzip, the
+    two lines the ASGI server adds, and the transport's own headers at their largest:
+    the caller's 64-character request id, a trace id, the rate-limit headers of the
+    widest shipped bucket, the longest hint and hint code, and the five parts of
+    `Server-Timing` for a call of 99,999 ms that ran 999 statements on each store."""
     from email.utils import formatdate
 
     import uvicorn
+    from starlette.middleware.gzip import GZipMiddleware
 
     from server import main
     from server.core import ratelimit
@@ -280,6 +282,8 @@ def _deployed_head(
 
     op, wired = env["ops"]["search"], env["wired"]
     monkeypatch.setattr(main._readiness, "draining", lambda: True)
+    # As `server.main` adds them: the compression, then the header middleware around it.
+    wired.app.add_middleware(GZipMiddleware, minimum_size=1024)
     wired.app.middleware("http")(main._response_headers)
     monkeypatch.setattr(http, "current_trace_id", lambda: "f" * 32)
     shipped = [*ratelimit.DEFAULT_LIMITS.values(), *ratelimit.DEFAULT_ORG_LIMITS.values()]
@@ -318,6 +322,8 @@ def _deployed_head(
         "X-Loom-Hint": hint[1],
         "X-Content-Type-Options": "nosniff",
         "Connection": "close",
+        "Content-Encoding": "gzip",
+        "Vary": "Accept-Encoding",
     }
     assert {name: served.headers.get(name) for name in carried} == carried
     assert "Strict-Transport-Security" in served.headers
@@ -388,13 +394,13 @@ def _live_refusal_rows(
     monkeypatch: pytest.MonkeyPatch, unread: dict[str, Any]
 ) -> tuple[Any, Any, list[Any]]:
     """`knowledge.source.live`, an op that retains no payload, refused before validation
-    on each transport for a body that names the token's org and holds `unread`: HTTP's
-    error, MCP's answer and the two rows."""
+    on each transport for a body that names the token's org and a `consumer` and holds
+    `unread`: HTTP's error, MCP's answer and the two rows."""
     from fastapi import HTTPException
 
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
-    from server.observability import ledger
+    from server.observability import consumer, ledger
     from server.operations.base import Role
     from server.transport import http, mcp_call
 
@@ -410,6 +416,7 @@ def _live_refusal_rows(
         "name": "test",
         "resource_id": "mcp://example/test",
         "memory_key": "key-canary",
+        "consumer": "consumer-canary",
         **unread,
     }
     auth = AuthInfo(
@@ -423,8 +430,11 @@ def _live_refusal_rows(
     try:
         with pytest.raises(HTTPException) as refused:
             http._checked_body(op, "r", dict(arguments), auth)
+        # MCP reads the call's `consumer` before validation (`_bind_caller_identity`).
+        consumer.bind_current_consumer(arguments, auth)
         over_mcp = mcp_call._validated_input(1, op, dict(arguments), "r")
     finally:
+        consumer.set_current_consumer("")
         current_auth_var.reset(bound)
     return refused.value, over_mcp, rows
 
@@ -432,12 +442,13 @@ def _live_refusal_rows(
 _ROW_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 
 
-def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_nothing_of_the_body(
+def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_no_identity_or_argument_of_the_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the row of `knowledge.source.live`'s refusal holds a name or a value
-    the body sent, an identity field among them: on both transports it is filed under
-    the token's org with no namespace, agent, user, session or `memory_key`."""
+    """Fails when the row of `knowledge.source.live`'s refusal holds an identity field,
+    an argument or an unread name of the body: on both transports it is filed under the
+    token's org with no namespace, agent, user, session or `memory_key`, and the one
+    string of the body it holds is the `consumer` tag the transport read."""
     refused, over_mcp, rows = _live_refusal_rows(monkeypatch, {"\ud800name-canary": True})
     assert refused.status_code == 422
     assert refused.detail == _refusal()
@@ -449,7 +460,9 @@ def test_the_refusal_row_of_an_op_that_retains_no_payload_holds_nothing_of_the_b
         filed = {column: getattr(row, column) for column in _ROW_IDENTITY}
         assert filed == {"org": "test-org", **dict.fromkeys(_ROW_IDENTITY[1:], "-")}
         assert row.memory_key == ""
-        assert not [text for text in _strings(dataclasses.asdict(row)) if "canary" in text]
+        assert row.consumer == "consumer-canary"
+        held = [text for text in _strings(dataclasses.asdict(row)) if "canary" in text]
+        assert held == ["consumer-canary"]
 
 
 def test_another_refusal_of_an_op_that_retains_no_payload_is_filed_under_the_call(
