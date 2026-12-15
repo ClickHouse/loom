@@ -1263,6 +1263,13 @@ def test_a_package_tsconfig_field_reads_the_json_config_typescript_finds_for_it(
 _PAST_THE_ROOT = "/".join([".."] * 64)
 
 
+def _assert_no_config_at_the_root() -> None:
+    """The lookups that reach the root stat the host's own `/`: a config there would be
+    the one they find."""
+    held = [p for p in ("/.json", "/tsconfig.json") if os.path.lexists(p)]
+    assert not held, f"these tests need a host whose root holds no {held}"
+
+
 @pytest.mark.parametrize(
     ("spec", "manifest", "tried", "read"),
     [
@@ -1291,6 +1298,7 @@ def test_a_package_lookup_that_reaches_the_root_tries_what_typescript_tries_ther
     directory's `typesVersions` target, whose name ends in the separator: then the
     package's tsconfig.json for the field, and nothing after a matched key's last target.
     The check answers and does not fail."""
+    _assert_no_config_at_the_root()
     _versioned_package(tmp_path, spec, manifest)
     _write(tmp_path, "packages/config/fallback.json", "{}")
     _write(tmp_path, "packages/config/tsconfig.json", "{}")
@@ -1316,6 +1324,7 @@ def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path
     """TypeScript 5.9.3 tries `/` and then `/.json` for an `extends` that normalizes to the
     root, and reports the config as not found: no name in the checkout counts, and a
     window that edits a source file is no config change."""
+    _assert_no_config_at_the_root()
     _write(tmp_path, "tsconfig.json", json.dumps({"extends": _PAST_THE_ROOT}))
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
@@ -1346,17 +1355,20 @@ def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path
         # `.` and `..` name a directory, read as a package's, never a file beside it
         ("apps/web/tsconfig.app.json", ".", "apps/web/base.json", "apps/web.json"),
         ("apps/web/tsconfig.json", "..", "apps/tsconfig.json", "apps.json"),
+        # a backslash is a `/`
+        ("apps/web/tsconfig.json", ".\\base.json", "apps/web/base.json", "apps/web/.\\base.json"),
     ],
-    ids=["dot-name", "dot", "dot-dot"],
+    ids=["dot-name", "dot", "dot-dot", "backslash"],
 )
 def test_an_extends_entry_is_a_path_only_when_it_starts_with_dot_slash_or_dot_dot_slash(
     tmp_path: Path, config: str, spec: str, read: str, unread: str
 ) -> None:
-    """TypeScript 5.9.3 (`tsc --showConfig`) reads an `extends` entry as a path only when
-    it is rooted or starts with `./` or `../`. It resolves `.cfg/base.json` under
-    node_modules, and `.` or `..` as a directory: the `tsconfig` field of its
-    `package.json`, then its tsconfig.json. A window that edits only the config it reads
-    rebuilds every member, and one that edits the file a path would name rebuilds none."""
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads an `extends` entry, its backslashes as
+    `/`, as a path only when it is rooted or starts with `./` or `../`. It resolves
+    `.cfg/base.json` under node_modules, and `.` or `..` as a directory: the `tsconfig`
+    field of its `package.json`, then its tsconfig.json. A window that edits only the
+    config it reads rebuilds every member, and one that edits the file the entry as
+    written would name rebuilds none."""
     _write(tmp_path, ".gitignore", "node_modules/\n")
     _write(tmp_path, config, json.dumps({"extends": spec}))
     _write(tmp_path, "apps/web/package.json", json.dumps({"tsconfig": "./base.json"}))
@@ -1385,6 +1397,52 @@ def test_a_package_subpath_with_dot_dot_is_resolved_by_name_not_through_the_link
     config = tmp_path / "apps/web/tsconfig.json"
     assert _MOD._extended_config(config, "@org/config/../other/base.json") is None
     assert "packages/other/base.json" not in _MOD.extended_configs(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("exports", "read", "unread"),
+    [
+        ({"./base.json": "./base.json"}, "packages/config/base.json", "node_modules/@org/config"),
+        ({"./other.json": "./other.json"}, "node_modules/@org/config/base.json", "packages/config"),
+    ],
+    ids=["own-exports", "own-exports-map-nothing"],
+)
+def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_exports_first(
+    tmp_path: Path, exports: dict[str, str], read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves an `extends` entry that starts with
+    the name of the package its config lies in through that package's own `exports`,
+    which needs no link under node_modules (a pnpm workspace has none), and looks under
+    node_modules only when they map it to nothing. A window that edits only the config it
+    reads rebuilds every member, and one that edits the other rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(
+        tmp_path, "packages/config/tsconfig.json", json.dumps({"extends": "@org/config/base.json"})
+    )
+    own = {"name": "@org/config", "exports": exports}
+    _write(tmp_path, "packages/config/package.json", json.dumps(own))
+    _write(tmp_path, "packages/config/base.json", "{}")
+    _write(tmp_path, "node_modules/@org/config/package.json", json.dumps({"name": "@org/config"}))
+    _write(tmp_path, "node_modules/@org/config/base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "packages/config/tsconfig.json"
+    assert _MOD._extended_config(config, "@org/config/base.json") == tmp_path / read
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (f"{unread}/base.json", [])):
+        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+
+
+def test_an_extends_entry_with_a_colon_names_no_package(tmp_path: Path) -> None:
+    """TypeScript 5.9.3 takes `cfg:base` for a URL and reports the config as not found:
+    the `node_modules/cfg:base.json` the name would reach does not count."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "cfg:base"}))
+    _write(tmp_path, "node_modules/cfg:base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD._extends_candidates(tmp_path / "tsconfig.json", "cfg:base") == []
+    assert "node_modules/cfg:base.json" not in _MOD.extended_configs(tmp_path)
 
 
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
