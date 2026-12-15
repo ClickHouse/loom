@@ -985,6 +985,34 @@ call a minute that the header's task bell and the Tasks page share.
 
 Both buttons need the writer role on the question's namespace.
 
+### From the command line
+
+`loom questions` lists the open questions for you and for anyone in the namespaces you read, picked as for every
+[person's view](runs.md#which-namespaces-a-persons-view-reads); `--namespace`, which repeats, names them instead.
+
+```bash
+loom questions                              # the open questions for you, oldest first
+loom questions list --all                   # and those for other people
+loom questions show 1a2b3c4d                # the question, its numbered options, links and precedents
+loom questions answer 1a2b3c4d 2 --note "The upstream rate-limits bursts."
+loom questions answer 1a2b3c4d other --text "Retry twice, then page the on-call."
+loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
+```
+
+- **Ids.** A list prints the first 8 characters of each id. Four characters or more are enough: they are matched
+  against the open questions, then against the 100 most recently asked closed questions of each inbox known, so the
+  id a list printed still reaches a question answered a moment ago. Several matches exit 2 and print them.
+- **Choices.** `answer` takes an option's id, its number as `show` prints it (an option whose id is the same digit
+  wins), `recommended`, or `other` with `--text`. The answer goes to the question's inbox namespace, where you need the
+  writer role.
+- **Who answered.** At a terminal, with standard input and output both on it, the command sends consumer `loom-cli`
+  and the decision is `cli`, a person's answer that settles later questions. In an agent's shell or a pipe it sends
+  `loom-cli-agent` and the decision is `agent_http`.
+- **Closed questions.** An answered or dismissed question exits 1 and says which; the answered case names the
+  decision. `dismiss` calls `task.cancel`.
+
+`--json` prints each operation's answer. The [CLI reference](../reference/cli.md) lists the command.
+
 ### The question as a task
 
 A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and

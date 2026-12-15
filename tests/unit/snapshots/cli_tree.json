@@ -28341,6 +28341,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "questions": {
+     "prog": "loom questions",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -28451,7 +28475,8 @@
     "runs": "loom runs",
     "guardrails": "loom guardrails",
     "why": "loom why",
-    "catch-up": "loom catch-up"
+    "catch-up": "loom catch-up",
+    "questions": "loom questions"
    },
    "choices_help": [
     {
@@ -28993,6 +29018,11 @@
      "dest": "catch-up",
      "help": "Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`).",
      "metavar": "catch-up"
+    },
+    {
+     "dest": "questions",
+     "help": "List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`).",
+     "metavar": "questions"
     }
    ]
   }
