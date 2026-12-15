@@ -65,7 +65,8 @@ from server.settings import settings
 _MIN_LEASE_TTL_S = 180.0  # not a setting: the lease takeover protocol between replicas
 # The environment variable the `entry-lock` wrapper hands its command the holder in.
 HOLDER_ENV = "LOOM_ENTRY_LEASE_HOLDER"
-# How often a waiting pass retries the host's lock file.
+# How often a waiting pass retries the host's lock file, or its tier's rows a batch holds
+# (`claim_tier_rows`).
 _POLL_S = 1.0
 
 
@@ -266,13 +267,13 @@ _claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
-    """Run a native pass of the tier whose watermark is `watermark` on the entry: its first
-    apply claims the tier's compiler rows of the entry in this process, waiting while an
-    uploaded batch of the tier holds them (`claim_tier_rows`), and the claim holds until
-    the block ends, after the pass's move. So no batch applies or moves between the pass's
-    apply and its move, and the pass applies nothing between a batch's apply and its move
-    (`batch_held`); the pass builds, and a batch waits, only while the other is not
-    writing."""
+    """Run a native pass of the tier whose watermark is `watermark` on the entry
+    (`run_tier`): its first apply claims the tier's compiler rows of the entry in this
+    process, waiting while an uploaded batch of the tier holds them (`claim_tier_rows`),
+    and the claim holds until the block ends, after the pass's move. So no batch applies or
+    moves between the pass's apply and its move, and the pass applies nothing between a
+    batch's apply and its move (`batch_held`). While the pass builds, before its first
+    apply, it holds nothing and batches apply."""
     claim = _RowsClaim((watermark, org, namespace))
     token = _claim.set(claim)
     try:

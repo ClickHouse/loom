@@ -97,6 +97,22 @@ async def test_a_live_file_row_is_stamped_and_inserted_inside_its_namespaces_fen
 
 
 @pytest.mark.asyncio
+async def test_a_repair_records_a_tombstone_sent_with_a_live_file_row_in_its_fence(
+    ch: _CH,
+) -> None:
+    """A round that indexes one file and retires another sends both rows in one insert,
+    through the fence: a repair run records the tombstone as it does any other
+    (`capture_repair`)."""
+    from server.code.store.index.repair_evidence import RetiredRow, capture_repair
+
+    gone = CodeRepo.tombstone_of("code_files", _row("a/gone.go"))
+    with capture_repair("o", "n") as retired:
+        await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go"), gone])  # type: ignore[arg-type]
+    assert ch.fences == [[("o", "n")]]
+    assert retired == {RetiredRow("a/gone.go", "code_files", "", "", "", int(gone["version"]))}
+
+
+@pytest.mark.asyncio
 async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_live_row(ch: _CH) -> None:
     gone = CodeRepo.tombstone_of("code_files", _row("docs/a.md", ns="p"))
     rows = [_row("a/x.go"), _row("b/y.md", ns="m"), gone]

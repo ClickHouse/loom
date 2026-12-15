@@ -144,8 +144,8 @@ class CodeRepoBase:
             return
         if table == "code_files" and any(_is_fenced(r) for r in rows):
             await self._insert_fenced_file_rows(rows)
-            return
-        await self._fenced_insert(f"loom.{table}", rows)
+        else:
+            await self._fenced_insert(f"loom.{table}", rows)
         capture_written_rows(table, rows)
 
     async def _insert_fenced_file_rows(self, rows: list[dict[str, Any]]) -> None:

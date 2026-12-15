@@ -1749,10 +1749,11 @@ async def test_a_pass_that_stops_after_clearing_the_watermark_still_owes_its_del
 async def test_a_full_run_that_stops_after_retiring_still_owes_the_deletions_to_its_next_target(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The kept commit stays until the watermark moves: a full run that retires the window's
-    deletions and then stops (here the harness times out) leaves it, so the next pass, at a
-    target the branch moved to since, retires the deletions from that commit to the new
-    target, a file deleted after the first pass's target included."""
+    """The kept commit stays until the watermark moves: a full run that builds, retires the
+    window's deletions after its build and then stops (here its watermark write times out)
+    leaves it, so the next pass, at a target the branch moved to since, retires the
+    deletions from that commit to the new target, a file deleted after the first pass's
+    target included."""
     from server.code.domain.index import tier_health
 
     t1, t2 = "1" * 40, "2" * 40
@@ -1762,13 +1763,17 @@ async def test_a_full_run_that_stops_after_retiring_still_owes_the_deletions_to_
     repo = _stateful_repo(state)
     repo.paths_written_after.return_value = []
     windows: list[tuple[str, str]] = []
-    logs: list[str | BaseException] = [TimeoutError("harness timed out"), "done a\n"]
+    set_state = repo.set_state.side_effect
+
+    async def stops_at_the_move(org, ns, key, value, *a, **kw):
+        if (key, value) == (w.WATERMARK, t1):
+            raise TimeoutError("insert timed out")
+        await set_state(org, ns, key, value, *a, **kw)
+
+    repo.set_state.side_effect = stops_at_the_move
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
-        log = logs.pop(0)
-        if isinstance(log, BaseException):
-            raise log
-        return Unmasked(log.encode())
+        return Unmasked(b"done a\n")
 
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
         assert deleted_only
@@ -1792,6 +1797,64 @@ async def test_a_full_run_that_stops_after_retiring_still_owes_the_deletions_to_
     assert not second.errors, second.errors
     assert windows == [(_B, t1), (_B, t2)]
     assert state[w.WATERMARK] == t2 and state[w.DELETED_SINCE] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_go_pass_that_owes_deletions_claims_its_tiers_rows_only_after_its_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The pass retires the owed window's deletions after it built: while it builds, a Go
+    batch of the entry can apply (`entry_lock.batch_held`); from the retire, its first
+    apply, to its move, a batch is held."""
+    from server.code.app.index import entry_lock
+    from server.code.domain.index import tier_health
+
+    t1 = "1" * 40
+    record = tier_health.failed(None, "go", "TierDegraded: a: scip-go failed:", datetime.now(UTC))
+    state = {"git_head": t1, w.WATERMARK: _B, "tier_health:go": record.to_json()}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    seen: list[tuple[str, bool]] = []
+
+    def a_batch_applies(step: str) -> None:
+        try:
+            with entry_lock.batch_held("go", "org", "code-go"):
+                seen.append((step, True))
+        except entry_lock.EntryLockHeld:
+            seen.append((step, False))
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        a_batch_applies("build")
+        return Unmasked(b"done a\n")
+
+    async def apply_delta(repo, org, ns, delta, *, tier):
+        await entry_lock.claim_tier_rows(org, ns)
+        a_batch_applies("deletions" if delta.deleted_files else "apply")
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        return ["a/gone.go"]
+
+    set_state = repo.set_state.side_effect
+
+    async def moved(org, ns, key, value, *a, **kw):
+        if key == w.WATERMARK and value:
+            a_batch_applies("move")
+        await set_state(org, ns, key, value, *a, **kw)
+
+    repo.set_state.side_effect = moved
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", apply_delta)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        result = await w.run_pass()
+    assert not result.errors, result.errors
+    assert seen == [("build", True), ("deletions", False), ("move", False)]
+    a_batch_applies("after")
+    assert seen[-1] == ("after", True)
 
 
 @pytest.mark.asyncio

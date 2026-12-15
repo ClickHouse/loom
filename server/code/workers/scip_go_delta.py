@@ -595,7 +595,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if (checkout := await _checkout_at(cfg, target, result)) is None:
         return False
     retry = await _known_retry(repo, cfg, checkout, retry)
-    owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
+    # The windows whose deletions the pass retires after it built, just before it moves
+    # the watermark, so its first apply, which claims the tier's rows of the entry, comes
+    # after the build (`entry_lock.claim_tier_rows`).
+    owing = sorted({*kept, batch_commit} - {""})
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.
@@ -606,21 +609,23 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         for module, base in retry.items():
             runs.setdefault(base, []).append(module)
         if target != scip_commit:
-            async with _owing(repo, cfg, owed, scip_commit):
+            async with _owing(repo, cfg, owing, scip_commit):
                 changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
             touched = modules_for_window(changed, await _module_dirs(checkout))
             if window := [m for m in touched if m not in retry]:
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
+            owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
             await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
             return not await _kept_when_nothing_built(repo, cfg)
 
-    async with _owing(repo, cfg, owed, scip_commit):  # the harness reads the checkout
+    async with _owing(repo, cfg, owing, scip_commit):  # the harness reads the checkout
         broken, unreachable, held, still_failing, applied = await _build(
             repo, cfg, checkout, runs, target, shape, result
         )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
+    owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
     # Before the watermark: a pass stopped in between runs the window again.
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""

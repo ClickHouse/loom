@@ -19,7 +19,7 @@ import math
 import os
 import subprocess
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
@@ -147,12 +147,17 @@ async def run_tier[R: TierResult](
     from server.code.store.index import CodeRepo
 
     tier = health_tier or producer
+    # What an entry this tier does not own drops: the weekly C++ full run goes with it.
+    not_run = (tier, "clang_full") if tier == "clang" else (tier,)
 
     async def run_entry(repo: CodeRepo, cfg: RepoConfig) -> None:
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
         try:
-            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
+            # Its first apply claims the tier's compiler rows of the entry, in this process,
+            # until the run ends, before the gc (`tier_rows`).
+            with tier_rows(watermark, cfg.org, cfg.namespace):
+                ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
         except BaseUnknown as e:
             # Not a failure to report: the next run indexes in full.
             await restart_full(repo, cfg, watermark, e, result.errors)
@@ -180,14 +185,7 @@ async def run_tier[R: TierResult](
         started_one = False
         for cfg in entries:
             if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
-                # What an entry this tier does not own drops: the weekly C++ full run goes
-                # with it.
-                await tier_health.forget(
-                    repo,
-                    cfg.org,
-                    cfg.namespace,
-                    (tier, "clang_full") if tier == "clang" else (tier,),
-                )
+                await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
                 _last_runs.pop((tier, cfg.org, cfg.namespace), None)
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
@@ -211,16 +209,7 @@ async def run_tier[R: TierResult](
             result.repos_checked += 1
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
             pass_context.check_stop()
-            await _visit(
-                worker,
-                tier,
-                repo,
-                cfg,
-                result,
-                run_entry,
-                entry_locked=entry_locked,
-                watermark=watermark,
-            )
+            await _visit(worker, tier, repo, cfg, result, run_entry, entry_locked=entry_locked)
         else:
             if entries:  # a full sweep: the next pass starts where this one did
                 pass_context.set_cursor(cut_key(entries[0]))
@@ -242,21 +231,16 @@ def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
     )
 
 
-@contextlib.asynccontextmanager
-async def _entry_held(
-    tier: str, watermark: str, org: str, ns: str, *, entry_locked: bool
-) -> AsyncIterator[None]:
+def _entry_held(
+    tier: str, cfg: RepoConfig, *, entry_locked: bool
+) -> contextlib.AbstractAsyncContextManager[object]:
     """What one entry's run holds: its lock with `entry_locked`, else in Postgres mode its
-    `code_tier:` lease; ClickHouse-only no lease. Its first apply also claims the tier's
-    compiler rows of the entry in this process until the run ends (`tier_rows`)."""
-    held: contextlib.AbstractAsyncContextManager[object] = contextlib.nullcontext()
+    `code_tier:` lease; ClickHouse-only nothing."""
     if entry_locked:
-        held = entry_lock(org, ns, wait=False)
-    elif pg.enabled():
-        held = tier_lease(tier, org, ns)
-    async with held:
-        with tier_rows(watermark, org, ns):
-            yield
+        return entry_lock(cfg.org, cfg.namespace, wait=False)
+    if pg.enabled():
+        return tier_lease(tier, cfg.org, cfg.namespace)
+    return contextlib.nullcontext()
 
 
 async def _visit[R: TierResult](
@@ -268,15 +252,13 @@ async def _visit[R: TierResult](
     run_entry: Callable[[CodeRepo, RepoConfig], Awaitable[None]],
     *,
     entry_locked: bool,
-    watermark: str,
 ) -> None:
     """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
     other failure the entry's error. A run that applied a delta or failed is noted with
     how long it took (`_note_run`)."""
     applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
-    holds = _entry_held(tier, watermark, cfg.org, cfg.namespace, entry_locked=entry_locked)
     try:
-        async with holds:
+        async with _entry_held(tier, cfg, entry_locked=entry_locked):
             await run_entry(repo, cfg)
     except EntryLockHeld as held:
         reason = (
@@ -788,7 +770,9 @@ def target_stamp() -> datetime:
     return naive_utc_now_seconds() - CLOCK_MARGIN
 
 
-# not a setting: the reconnects between a statement's attempts, as the blob-age floor counts
+# The reconnects between a statement's attempts: the `+ 60` the blob-age floor counts
+# (`Settings._check_blob_age_covers_a_write`), which reads no constant it could share.
+# not a setting: the reconnect allowance of the blob-age floor
 _RECONNECTS_S = 60
 
 
