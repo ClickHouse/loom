@@ -798,8 +798,9 @@ export function MemoryInspector({
   const verifyReason = why("memory.verify");
   // A decision whose read serves its review actions is confirmed through them: Confirm takes
   // Verify's place, writing the same record, and Still true goes where Confirm is offered or
-  // where the reviews went unread. A server a release behind serves none: Verify stays.
-  const reviewed = detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
+  // where the reviews went unread. A server a release behind serves none: Verify stays. A
+  // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
+  const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
   const reviewState = reviewed ? reviewNotice(detail?.degraded) : null;
   const reviewsUnreadHere = reviewState !== null && !reviewState.labelKept;
   const stillTrueHidden = reviewsUnreadHere || (reviewed && !!detail?.review_actions?.includes("confirm"));

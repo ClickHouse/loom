@@ -558,7 +558,8 @@ Slack decision says the conversation decided it, not that the person agrees. Eve
 reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
 **Confirm**, with a tooltip saying what a confirm means there, or **Withdraw my confirmation**; a closed action shows
 its sentence. **Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones
-included. From the command line:
+included. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers neither in its drawer. From the command
+line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
