@@ -16462,6 +16462,7 @@ export interface ActiveRun {
   checks: CheckSummaryView[];
   presence_only?: boolean;
   intents?: IntentSummary | null;
+  open_questions?: number;
   user_id?: string | null;
   session_id?: string | null;
   head_sha?: string | null;
@@ -16474,6 +16475,7 @@ export interface ActiveRun {
   cwd?: string | null;
   pr_numbers?: number[] | null;
   visible_to?: VisibleTo[] | null;
+  oldest_question?: QuestionRef | null;
 }
 
 export interface IntentSummary {
@@ -16504,6 +16506,12 @@ export interface Overlap {
 export interface VisibleTo {
   kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
   name?: string;
+}
+
+export interface QuestionRef {
+  question_id: string;
+  inbox: string;
+  namespace: string;
 }
 
 export interface RepoRead {

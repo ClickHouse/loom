@@ -30359,6 +30359,7 @@ class ActiveRun(TypedDict, total=False):
     checks: Required[list["CheckSummaryView"]]
     presence_only: NotRequired[bool]
     intents: NotRequired[Optional["IntentSummary"]]
+    open_questions: NotRequired[int]
     user_id: NotRequired[Optional[str]]
     session_id: NotRequired[Optional[str]]
     head_sha: NotRequired[Optional[str]]
@@ -30371,6 +30372,7 @@ class ActiveRun(TypedDict, total=False):
     cwd: NotRequired[Optional[str]]
     pr_numbers: NotRequired[Optional[list[int]]]
     visible_to: NotRequired[Optional[list["VisibleTo"]]]
+    oldest_question: NotRequired[Optional["QuestionRef"]]
 
 
 class IntentSummary(TypedDict, total=False):
@@ -30405,6 +30407,14 @@ class Overlap(TypedDict, total=False):
 class VisibleTo(TypedDict, total=False):
     kind: Required[Literal["you", "namespace_readers", "repo_maintainers", "repo_readers"]]
     name: NotRequired[str]
+
+
+class QuestionRef(TypedDict, total=False):
+    "An open question, by what `question.answer` needs to answer it."
+
+    question_id: Required[str]
+    inbox: Required[str]
+    namespace: Required[str]
 
 
 class RepoRead(TypedDict, total=False):

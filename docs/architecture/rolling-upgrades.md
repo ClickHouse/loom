@@ -5888,14 +5888,17 @@ full stop covers it.
      `for_me` and `task.counts` `question_namespaces` in `ignored_args`, so it lists every
      question of an inbox and counts none per namespace; `APPLIED_FIELDS` names both, so the
      SDKs raise `NotAppliedError`, and N-1's `task.counts` rows carry no `for_me`, which a
-     client reads as true. N-1's user erasure runs `tasks.reminder_delete`, which deletes
-     reminders and misses questions:
+     client reads as true. N-1's `run.active` and `run.get` read no question and no task
+     of a run: a run waiting on either reads by its live state alone, never `question` or
+     `task_blocked`, and N-1's `run.active` rows carry no `open_questions` and no
+     `oldest_question`, which a client reads as none. N-1's user erasure runs
+     `tasks.reminder_delete`, which deletes reminders and misses questions:
      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
      questions in each erased user's scope. A rollback leaves the question tasks, which
      N-1 serves as ordinary tasks of their inbox, and the decisions their answers
-     recorded. `tests/unit/test_task_question_guards.py` and
-     `tests/unit/test_task_question_columns.py` check N's side; the mixed-version gate
-     does not check this rule.
+     recorded. `tests/unit/test_task_question_guards.py`,
+     `tests/unit/test_task_question_columns.py` and `tests/unit/test_run_active.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 306. **An argument nests at most 100 arrays and objects, each dot of an object key
      counted as one** (no migration; no stored form, wire field or statement changes): N

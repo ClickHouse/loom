@@ -23,6 +23,7 @@ type ActiveRun struct {
 	Checks         []CheckSummaryView      `json:"checks"`
 	PresenceOnly   *bool                   `json:"presence_only,omitempty"`
 	Intents        Optional[IntentSummary] `json:"intents,omitempty"`
+	OpenQuestions  *int64                  `json:"open_questions,omitempty"`
 	UserID         Optional[string]        `json:"user_id,omitempty"`
 	SessionID      Optional[string]        `json:"session_id,omitempty"`
 	HeadSHA        Optional[string]        `json:"head_sha,omitempty"`
@@ -35,6 +36,7 @@ type ActiveRun struct {
 	Cwd            Optional[string]        `json:"cwd,omitempty"`
 	PrNumbers      Optional[[]int64]       `json:"pr_numbers,omitempty"`
 	VisibleTo      Optional[[]VisibleTo]   `json:"visible_to,omitempty"`
+	OldestQuestion Optional[QuestionRef]   `json:"oldest_question,omitempty"`
 }
 
 // AdminUsersInput is the request to admin.users.
@@ -17377,6 +17379,13 @@ type QuestionPrecedent struct {
 	AnsweredVia   *string  `json:"answered_via,omitempty"`
 	AddressedTo   *string  `json:"addressed_to,omitempty"`
 	MadeAt        *string  `json:"made_at,omitempty"`
+}
+
+// QuestionRef is a model used by Loom operations.
+type QuestionRef struct {
+	QuestionID string `json:"question_id"`
+	Inbox      string `json:"inbox"`
+	Namespace  string `json:"namespace"`
 }
 
 // QuestionSummary is a model used by Loom operations.
