@@ -981,6 +981,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `found` | `bool` | False when no live row has the key under the caller's identity (or a wildcard lookup). |
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
@@ -1167,10 +1168,12 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start was not stated by its writer (the answer is `no_recorded_assertion` and the coverage counts it). |
 | `fields` | `list[str]` | *(computed)* | A whitelist of output field names (`value`, `tags`, `status`, `memory_type`, `recall_count`, `created_at`, …). |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
+| `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
@@ -1216,6 +1219,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
+| `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1259,10 +1263,12 @@ Fetch a memory by its UUID (not memory_key).
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
 | `omit_high_value` | `bool` | `False` | True answers a 'high' row without its value or hash, and audits no sensitive read. |
+| `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
+| `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
@@ -1310,6 +1316,7 @@ Fetch a memory by its UUID (not memory_key).
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
+| `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
 
 ## `memory.health`
 
@@ -2403,6 +2410,8 @@ Semantic search over the agent's own memory.
 | `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
+| `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2542,6 +2551,8 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `as_of` | `datetime \| None` | `None` | World time: among the versions held at `known_as_of` (now when it is not sent), keep the hits whose content held on that date. |
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
+| `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
+| `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

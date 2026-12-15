@@ -70,10 +70,10 @@ export function RunStateChip(p: RunStateChipProps) {
 }
 
 /** Each check name's latest result in a line ("pytest failing, 3 in a row; ruff passing");
- *  nothing for a run with no checks. */
+ *  nothing for a run with no checks but skipped ones. */
 export function ChecksLine({ checks }: { checks: readonly CheckSummary[] }) {
-  if (checks.length === 0) return null;
-  return <span>{checksLine(checks)}</span>;
+  const line = checksLine(checks);
+  return line ? <span>{line}</span> : null;
 }
 
 /** The run's requirements, each with whether a passing check covers it. */

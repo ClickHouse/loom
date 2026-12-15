@@ -47,7 +47,7 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
 | `page`          | A `memory.next_page` handle from an earlier response.                                                                                                                       |
 | `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
 | `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
 ### Live connected sources
@@ -61,7 +61,8 @@ never used for this leg.
 The optional `live` section contains at most ten hits marked `live=true`, with
 their provider, identifier, title and URL. Results are returned to the caller and
 never ingested or stored. It has one five-second budget across at most three
-registrations; queries over 1,000 characters, tags and later pages do not run it.
+registrations; queries over 1,000 characters, tags, `since` or `until`, and later pages
+do not run it.
 Timeout or unavailability leaves the indexed sections unchanged. An attempted
 private read still marks the whole response for protected-client handling.
 
@@ -302,6 +303,29 @@ read at another time, and says what is today's (the ranking, the vectors and the
 check). The text of the result starts with that block's sentence. `namespace_scope:
 "all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+
+### A date window
+
+`since` and `until` make `loom_search` and `search.query` answer what is dated inside
+them, both ends included: memory rows by when what they state happened, else when they
+were written ([the rule](./memory/search-and-ask.md#a-date-window)), which dates a
+decision mined from a meeting by when its outcome was said, and documents by their
+source's date ([filtering by date](./knowledge.md#filtering-by-date)). The memory leg,
+the scoped repository's decisions and documents, and the knowledge leg take both bounds;
+profile sections, conversations and tracker records are not filtered, and live sources
+are not searched. `until` earlier than `since` answers 422 `DATE_RANGE_EMPTY` before any
+leg runs, and a window beside `known_as_of` or `as_of` answers 422
+`PAST_TIME_UNSUPPORTED`. A search that finds nothing inside a window records no
+[knowledge gap](../architecture/knowledge-gaps.md). The coding tier's `loom_search`
+schema does not list the fields; a call that sends them is served. A server that does
+not know them answers every section unfiltered and names them in `ignored_args`, and the
+Python and TypeScript SDKs raise `NotAppliedError` on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "export schedule", "since": "2026-11-02T00:00:00Z"}'
+```
 
 ### Reviewed rows only
 

@@ -8,7 +8,12 @@ extractor rows, in key order from the cursor the worker supervisor stores, so a 
 by its deadline continues where it stopped. A namespace is backfilled only when its write
 mark moved, its last run stopped at its row bound, or six hours went by: a quiet
 namespace costs no statement. One namespace's turn runs under its lease, and every write
-is an edge, never a memory row."""
+is an edge, never a memory row.
+
+Before the ring, the review leg (`decision_review.review_records_leg`) brings each
+org's decision attestations in line with their review records and stores an upgrade
+record for each attestation no record explains; it takes at most REVIEW_SHARE of the
+pass."""
 
 from __future__ import annotations
 
@@ -28,7 +33,7 @@ from typing import Any, Final, NamedTuple
 from server.core import leases, namespace_write_marks, org_registry
 from server.core.ch import own_write_reads
 from server.knowledge.domain.sources import json_object
-from server.memory.app import decision_lineage
+from server.memory.app import decision_lineage, decision_review
 from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     EXTRACTOR_AGENT,
@@ -41,8 +46,8 @@ from server.memory.domain.lineage import (
     source_name_of,
 )
 from server.memory.domain.trust import row_content_sha256
+from server.memory.store import decision_reviews, memory_rows_by_identity_keys
 from server.memory.store import decision_sources as store
-from server.memory.store import memory_rows_by_identity_keys
 from server.workers import pass_context
 from server.workers.status import record_pass, set_worker_identity
 
@@ -59,7 +64,10 @@ STOP_SHARE: Final = 0.8  # no namespace starts past 80% of the deadline
 NAMESPACE_LEASE_TTL_S: Final = 120  # not a setting: the lease one namespace's pass holds
 SEEN_MAX: Final = 20000  # not a setting: the process memory bound of _SEEN
 # The counts a pass's status row keeps (server.workers.status.PUBLIC_COUNTS).
-PUBLIC: Final = frozenset({"retired", "deleted", "kept", "backfilled", "namespaces"})
+PUBLIC: Final = frozenset(
+    {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+)
+REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
 
 
 @dataclass(slots=True)
@@ -102,15 +110,17 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
             return rec.outcome
         _PASS_ID.set(uuid.uuid4().hex)
         _UNPARSABLE.set(set())
-        # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace]}: under
-        # 512 characters, an org and a namespace being at most 128 each.
+        # {"discovered_at": epoch, "retry_at": epoch, "after": [org, namespace],
+        # "review_after": org}: under 512 characters, an org and a namespace being at most
+        # 128 each.
         cursor = json_object(pass_context.resume_cursor())
         namespaces = await _namespaces(refused, cursor)
+        counts: Counter[str] = Counter()
+        await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
         ring = order[start:] + order[:start]
-        counts: Counter[str] = Counter()
         marks: dict[str, dict[str, datetime]] = {}
         finished = True
         for org, ns in ring:
@@ -130,6 +140,49 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
         rec.outcome = dict(counts)
         return rec.outcome
+
+
+async def _review_leg(
+    refused: Collection[str],
+    namespaces: Collection[tuple[str, str]],
+    cursor: dict[str, Any],
+    counts: Counter[str],
+    stop_at: float,
+) -> None:
+    """The review leg of every org holding mined decisions or review records, round-robin
+    across passes from the cursor's `review_after`, until `stop_at` (monotonic). It runs
+    whatever decision_cascade_enabled says: a decision's attestation follows its records.
+    When the orgs with records cannot be read, the ring's orgs are visited alone."""
+    try:
+        reviewed = await decision_reviews.reviewed_orgs(refused=refused)
+    except Exception as e:  # noqa: BLE001 — the review leg must not stop the lineage ring
+        pass_context.note_failure(e, "review_leg")
+        reviewed = []
+    review_orgs = sorted({o for o, _ in namespaces} | set(reviewed))
+    last = str(cursor.get("review_after") or "")
+    first = bisect.bisect_right(review_orgs, last) if last else 0
+    for org in review_orgs[first:] + review_orgs[:first]:
+        pass_context.check_stop()
+        if time.monotonic() > stop_at:
+            return
+        try:
+            leg = await decision_review.review_records_leg(org, refused, stop_at=stop_at)
+        except Exception as e:  # noqa: BLE001 — one org's review leg must not stop the pass
+            pass_context.note_failure(e, "review_leg")
+            continue
+        counts.update(
+            {
+                name: n
+                for name, n in (
+                    ("review_records_backfilled", leg.backfilled),
+                    ("review_records_reconciled", leg.reconciled),
+                )
+                if n
+            }
+        )
+        cursor["review_after"] = org
+        pass_context.set_cursor(json.dumps(cursor))
+    cursor.pop("review_after", None)
 
 
 async def _namespaces(refused: Collection[str], cursor: dict[str, Any]) -> set[tuple[str, str]]:

@@ -46,7 +46,11 @@ PLUGIN_PROFILES = ("plugin", "Plugin", "plugin-memory", "plugin-code")
 @pytest.fixture(autouse=True)
 def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _instructions(
-        auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+        auth: Any,
+        toolset: str | None = None,
+        *,
+        schema_profile: str | None = None,
+        client_name: str | None = None,
     ) -> str:
         return "PRIMER"
 

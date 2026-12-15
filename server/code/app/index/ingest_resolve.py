@@ -289,29 +289,29 @@ async def _resolve_py_includes(
 
 
 async def _resolve_code_lane_imports(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> None:
-    """Go import paths inside the repository's modules and Java imports under the file's own source
-    root resolve to indexed files through one membership read; everything else names no edge. The Go
-    side reads the namespace's shallowest `GO_MODS_MAX` `go.mod` files once (the module index) so
-    a multi-module repository's cross-module imports resolve like `go build` resolves them."""
+    """Go import paths inside the repository's modules, and Java imports under the file's source
+    root, the JVM roots beside it and, for a test, the main roots, resolve to indexed files;
+    everything else names no edge. The Go side reads the namespace's shallowest `GO_MODS_MAX`
+    `go.mod` files once (the module index) so a multi-module repository's cross-module imports
+    resolve like `go build` resolves them; the Java side reads the namespace's live path set."""
     if pf.lang == "go":
         await _resolve_go_imports(repo, org, ns, pf)
         return
-    from server.code.domain.extract.lang_java import (
-        java_import_candidates,
-        java_imports,
-        java_package,
-        java_resolve_imports,
-        java_source_root,
-    )
+    from server.code.domain.extract import jvm_imports
+    from server.code.domain.extract.lang_java import LANG_JAVA, java_import_specs
 
-    specs = java_imports(pf)
-    root = java_source_root(pf.path, java_package(pf))
-    if not specs or root is None:
+    specs = java_import_specs(pf)
+    if not specs:
         return
-    roots = [root]
-    wanted = [c for s in specs for c in java_import_candidates(s, roots)][:_MAX_INCLUDE_PROBES]
-    present = await repo.live_paths_present(org, ns, wanted) if wanted else set()
-    pf.includes = [p for p in java_resolve_imports(specs, roots, set(present)) if p != pf.path]
+    live = await _live_paths(repo, org, ns, pf)  # This file joins the set now
+    present = (
+        live
+        if live is not None
+        else await _probed(
+            repo, org, ns, lambda s: jvm_imports.wanted_paths(pf.path, [s], LANG_JAVA), specs
+        )
+    )
+    pf.includes = jvm_imports.resolve_imports(pf.path, specs, present, LANG_JAVA)
 
 
 async def _resolve_go_imports(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> None:

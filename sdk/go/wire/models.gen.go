@@ -4051,6 +4051,23 @@ type ConfirmShares struct {
 	AgentShare Optional[float64] `json:"agent_share,omitempty"`
 }
 
+// Confirmation is a model used by Loom operations.
+type Confirmation struct {
+	State          *string               `json:"state,omitempty"`
+	By             *[]ConfirmedBy        `json:"by,omitempty"`
+	ProcessChecked *bool                 `json:"process_checked,omitempty"`
+	StaleReview    *bool                 `json:"stale_review,omitempty"`
+	NeedsEvidence  *bool                 `json:"needs_evidence,omitempty"`
+	MarkedWrong    Optional[MarkedWrong] `json:"marked_wrong,omitempty"`
+}
+
+// ConfirmedBy is a model used by Loom operations.
+type ConfirmedBy struct {
+	Actor       string `json:"actor"`
+	At          string `json:"at"`
+	Participant bool   `json:"participant"`
+}
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog struct {
 	PendingJudgement *ConflictSourceCounts `json:"pending_judgement,omitempty"`
@@ -4088,6 +4105,7 @@ type ConflictRevisionSuggestion struct {
 // ConflictRow is a model used by Loom operations.
 type ConflictRow struct {
 	Origin             Optional[string]         `json:"origin,omitempty"`
+	Confirmation       Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags         Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryID           *string                  `json:"memory_id,omitempty"`
 	MemoryKey          *string                  `json:"memory_key,omitempty"`
@@ -4519,6 +4537,7 @@ type ContextPackOutput struct {
 // ContextUseGuidance is a model used by Loom operations.
 type ContextUseGuidance struct {
 	Origin          Optional[string]         `json:"origin,omitempty"`
+	Confirmation    Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags      Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	Section         string                   `json:"section"`
 	Citation        string                   `json:"citation"`
@@ -5976,6 +5995,7 @@ type DecisionRecordOutput struct {
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
 	Origin          *string            `json:"origin,omitempty"`
+	Confirmation    *Confirmation      `json:"confirmation,omitempty"`
 	CheckFlags      *[]CheckFlagOut    `json:"check_flags,omitempty"`
 	MemoryKey       string             `json:"memory_key"`
 	Namespace       *string            `json:"namespace,omitempty"`
@@ -7817,6 +7837,7 @@ type InspectDocument struct {
 // InspectRow is a model used by Loom operations.
 type InspectRow struct {
 	Origin        Optional[string]         `json:"origin,omitempty"`
+	Confirmation  Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags    Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryKey     string                   `json:"memory_key"`
 	MemoryID      string                   `json:"memory_id"`
@@ -10998,6 +11019,12 @@ type MarkTrendDay struct {
 	Cleared int64  `json:"cleared"`
 }
 
+// MarkedWrong is a model used by Loom operations.
+type MarkedWrong struct {
+	Actor string `json:"actor"`
+	At    string `json:"at"`
+}
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput struct {
 	Org       string  `json:"org"`
@@ -12012,22 +12039,23 @@ type MemoryEvidenceItem struct {
 
 // MemoryEvidenceOutput is the response from memory.evidence.
 type MemoryEvidenceOutput struct {
-	IgnoredArgs *[]string                `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string       `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                    `json:"mirrored,omitempty"`
-	Degraded    *[]string                `json:"degraded,omitempty"`
-	Origin      Optional[string]         `json:"origin,omitempty"`
-	CheckFlags  Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
-	Found       bool                     `json:"found"`
-	MemoryKey   *string                  `json:"memory_key,omitempty"`
-	MemoryID    *string                  `json:"memory_id,omitempty"`
-	Value       *string                  `json:"value,omitempty"`
-	Items       *[]MemoryEvidenceItem    `json:"items,omitempty"`
-	Truncated   *bool                    `json:"truncated,omitempty"`
-	Cited       *int64                   `json:"cited,omitempty"`
-	Lexical     *int64                   `json:"lexical,omitempty"`
-	Window      *int64                   `json:"window,omitempty"`
-	Derived     *int64                   `json:"derived,omitempty"`
+	IgnoredArgs  *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                    `json:"mirrored,omitempty"`
+	Degraded     *[]string                `json:"degraded,omitempty"`
+	Origin       Optional[string]         `json:"origin,omitempty"`
+	Confirmation Optional[Confirmation]   `json:"confirmation,omitempty"`
+	CheckFlags   Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
+	Found        bool                     `json:"found"`
+	MemoryKey    *string                  `json:"memory_key,omitempty"`
+	MemoryID     *string                  `json:"memory_id,omitempty"`
+	Value        *string                  `json:"value,omitempty"`
+	Items        *[]MemoryEvidenceItem    `json:"items,omitempty"`
+	Truncated    *bool                    `json:"truncated,omitempty"`
+	Cited        *int64                   `json:"cited,omitempty"`
+	Lexical      *int64                   `json:"lexical,omitempty"`
+	Window       *int64                   `json:"window,omitempty"`
+	Derived      *int64                   `json:"derived,omitempty"`
 }
 
 // MemoryExportEvidenceInput is the request to memory.export_evidence.
@@ -12140,6 +12168,7 @@ type MemoryFindingRef struct {
 // MemoryForFileHit is a model used by Loom operations.
 type MemoryForFileHit struct {
 	Origin           Optional[string]         `json:"origin,omitempty"`
+	Confirmation     Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags       Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryKey        string                   `json:"memory_key"`
 	MemoryType       string                   `json:"memory_type"`
@@ -12228,6 +12257,7 @@ type MemoryGetByIDInput struct {
 	AsOf            Optional[string] `json:"as_of,omitempty"`
 	StatedDatesOnly *bool            `json:"stated_dates_only,omitempty"`
 	OmitHighValue   *bool            `json:"omit_high_value,omitempty"`
+	IncludeReviews  *bool            `json:"include_reviews,omitempty"`
 }
 
 // MemoryGetByIDOutput is the response from memory.get_by_id.
@@ -12237,6 +12267,7 @@ type MemoryGetByIDOutput struct {
 	Mirrored            *bool                    `json:"mirrored,omitempty"`
 	Degraded            *[]string                `json:"degraded,omitempty"`
 	Origin              Optional[string]         `json:"origin,omitempty"`
+	Confirmation        Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	Verdict             Optional[string]         `json:"verdict,omitempty"`
 	RecordedAt          Optional[string]         `json:"recorded_at,omitempty"`
@@ -12284,6 +12315,7 @@ type MemoryGetByIDOutput struct {
 	UpstreamChangesMore *int64                   `json:"upstream_changes_more,omitempty"`
 	Quote               Optional[QuoteOut]       `json:"quote,omitempty"`
 	SourceGone          *bool                    `json:"source_gone,omitempty"`
+	Reviews             Optional[[]ReviewEntry]  `json:"reviews,omitempty"`
 }
 
 // MemoryGetInput is the request to memory.get.
@@ -12303,6 +12335,7 @@ type MemoryGetInput struct {
 	StatedDatesOnly        *bool            `json:"stated_dates_only,omitempty"`
 	Fields                 *[]string        `json:"fields,omitempty"`
 	Follow                 *bool            `json:"follow,omitempty"`
+	IncludeReviews         *bool            `json:"include_reviews,omitempty"`
 }
 
 // MemoryGetOutput is the response from memory.get.
@@ -12312,6 +12345,7 @@ type MemoryGetOutput struct {
 	Mirrored            *bool                    `json:"mirrored,omitempty"`
 	Degraded            *[]string                `json:"degraded,omitempty"`
 	Origin              Optional[string]         `json:"origin,omitempty"`
+	Confirmation        Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	Verdict             Optional[string]         `json:"verdict,omitempty"`
 	RecordedAt          Optional[string]         `json:"recorded_at,omitempty"`
@@ -12357,6 +12391,7 @@ type MemoryGetOutput struct {
 	UpstreamChangesMore *int64                   `json:"upstream_changes_more,omitempty"`
 	Quote               Optional[QuoteOut]       `json:"quote,omitempty"`
 	SourceGone          *bool                    `json:"source_gone,omitempty"`
+	Reviews             Optional[[]ReviewEntry]  `json:"reviews,omitempty"`
 	SupersededBy        *string                  `json:"superseded_by,omitempty"`
 	DuplicateOf         *string                  `json:"duplicate_of,omitempty"`
 	ConflictVerdict     *string                  `json:"conflict_verdict,omitempty"`
@@ -12803,6 +12838,7 @@ type MemoryLinkOutput struct {
 // MemoryListEntry is a model used by Loom operations.
 type MemoryListEntry struct {
 	Origin          Optional[string]         `json:"origin,omitempty"`
+	Confirmation    Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags      Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	Verdict         Optional[string]         `json:"verdict,omitempty"`
 	RecordedAt      Optional[string]         `json:"recorded_at,omitempty"`
@@ -13500,6 +13536,7 @@ type MemoryRejectOutput struct {
 // MemoryRelatedHit is a model used by Loom operations.
 type MemoryRelatedHit struct {
 	Origin         Optional[string]         `json:"origin,omitempty"`
+	Confirmation   Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags     Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryKey      string                   `json:"memory_key"`
 	MemoryType     string                   `json:"memory_type"`
@@ -13664,6 +13701,7 @@ type MemorySchemaSummary struct {
 // MemorySearchHit is a model used by Loom operations.
 type MemorySearchHit struct {
 	Origin             Optional[string]         `json:"origin,omitempty"`
+	Confirmation       Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags         Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryKey          string                   `json:"memory_key"`
 	MemoryType         string                   `json:"memory_type"`
@@ -13819,6 +13857,8 @@ type MemorySearchInput struct {
 	AsOf                          Optional[string]   `json:"as_of,omitempty"`
 	AsOfBasis                     *string            `json:"as_of_basis,omitempty"`
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
+	Since                         Optional[string]   `json:"since,omitempty"`
+	Until                         Optional[string]   `json:"until,omitempty"`
 }
 
 // MemorySearchOutput is the response from memory.search.
@@ -13957,6 +13997,8 @@ type MemorySearchTraceInput struct {
 	AsOf                          Optional[string]   `json:"as_of,omitempty"`
 	AsOfBasis                     *string            `json:"as_of_basis,omitempty"`
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
+	Since                         Optional[string]   `json:"since,omitempty"`
+	Until                         Optional[string]   `json:"until,omitempty"`
 }
 
 // MemorySearchTraceLogInput is the request to memory.search_trace_log.
@@ -14204,6 +14246,7 @@ type MemorySweepExpiredOutput struct {
 // MemoryTimelineEntry is a model used by Loom operations.
 type MemoryTimelineEntry struct {
 	Origin         Optional[string]         `json:"origin,omitempty"`
+	Confirmation   Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags     Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryKey      string                   `json:"memory_key"`
 	MemoryType     string                   `json:"memory_type"`
@@ -14589,6 +14632,7 @@ type ModelCodeRepoRemoveOutput struct {
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput struct {
 	Origin              Optional[string]         `json:"origin,omitempty"`
+	Confirmation        Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags          Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	Verdict             Optional[string]         `json:"verdict,omitempty"`
 	RecordedAt          Optional[string]         `json:"recorded_at,omitempty"`
@@ -14634,6 +14678,7 @@ type ModelMemoryGetOutput struct {
 	UpstreamChangesMore *int64                   `json:"upstream_changes_more,omitempty"`
 	Quote               Optional[QuoteOut]       `json:"quote,omitempty"`
 	SourceGone          *bool                    `json:"source_gone,omitempty"`
+	Reviews             Optional[[]ReviewEntry]  `json:"reviews,omitempty"`
 	SupersededBy        *string                  `json:"superseded_by,omitempty"`
 	DuplicateOf         *string                  `json:"duplicate_of,omitempty"`
 	ConflictVerdict     *string                  `json:"conflict_verdict,omitempty"`
@@ -17512,6 +17557,7 @@ type QuestionOption struct {
 // QuestionPrecedent is a model used by Loom operations.
 type QuestionPrecedent struct {
 	Origin        Optional[string]         `json:"origin,omitempty"`
+	Confirmation  Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags    Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	MemoryKey     string                   `json:"memory_key"`
 	Namespace     string                   `json:"namespace"`
@@ -17782,6 +17828,22 @@ type RequirementView struct {
 type ResourceIdentity struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
+}
+
+// ReviewEntry is a model used by Loom operations.
+type ReviewEntry struct {
+	ReviewID    string           `json:"review_id"`
+	Action      string           `json:"action"`
+	Via         string           `json:"via"`
+	Actor       string           `json:"actor"`
+	At          string           `json:"at"`
+	Participant bool             `json:"participant"`
+	Fields      *[]string        `json:"fields,omitempty"`
+	Before      Optional[string] `json:"before,omitempty"`
+	After       Optional[string] `json:"after,omitempty"`
+	Reason      *string          `json:"reason,omitempty"`
+	Note        *string          `json:"note,omitempty"`
+	Withdraws   *string          `json:"withdraws,omitempty"`
 }
 
 // RunActiveInput is the request to run.active.
@@ -18781,6 +18843,8 @@ type SearchInput struct {
 	NamespaceScope Optional[string] `json:"namespace_scope,omitempty"`
 	KnownAsOf      Optional[string] `json:"known_as_of,omitempty"`
 	AsOf           Optional[string] `json:"as_of,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
 	Recipe         *string          `json:"recipe,omitempty"`
 	Bodies         *string          `json:"bodies,omitempty"`
 	Explain        *bool            `json:"explain,omitempty"`
@@ -19607,6 +19671,7 @@ type SourceWithoutReader struct {
 // StackEntry is a model used by Loom operations.
 type StackEntry struct {
 	Origin         Optional[string]         `json:"origin,omitempty"`
+	Confirmation   Optional[Confirmation]   `json:"confirmation,omitempty"`
 	CheckFlags     Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
 	UseGuidance    Optional[UseGuidance]    `json:"use_guidance,omitempty"`
 	Section        string                   `json:"section"`
@@ -21966,6 +22031,7 @@ type WorklistEntry struct {
 // WorklistItem is a model used by Loom operations.
 type WorklistItem struct {
 	Origin         Optional[string]           `json:"origin,omitempty"`
+	Confirmation   Optional[Confirmation]     `json:"confirmation,omitempty"`
 	CheckFlags     Optional[[]CheckFlagOut]   `json:"check_flags,omitempty"`
 	Kind           string                     `json:"kind"`
 	MemoryKey      string                     `json:"memory_key"`

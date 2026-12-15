@@ -2788,6 +2788,49 @@ pub enum ContextUseGuidanceOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ConfirmationState {
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
+    #[serde(rename = "confirmed")]
+    Confirmed,
+    #[serde(rename = "corrected")]
+    Corrected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfirmedBy {
+    pub actor: String,
+    pub at: String,
+    pub participant: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MarkedWrong {
+    pub actor: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Confirmation {
+    #[serde(default = "default_confirmation_state")]
+    pub state: ConfirmationState,
+    #[serde(default = "default_confirmation_by")]
+    pub by: Vec<ConfirmedBy>,
+    #[serde(default = "default_confirmation_process_checked")]
+    pub process_checked: bool,
+    #[serde(default = "default_confirmation_stale_review")]
+    pub stale_review: bool,
+    #[serde(default = "default_confirmation_needs_evidence")]
+    pub needs_evidence: bool,
+    #[serde(default = "default_confirmation_marked_wrong")]
+    pub marked_wrong: Option<MarkedWrong>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CheckFlagOutCategory {
     #[serde(rename = "number")]
     Number,
@@ -3108,6 +3151,8 @@ pub struct UseGuidance {
 pub struct ContextUseGuidance {
     #[serde(default = "default_context_use_guidance_origin")]
     pub origin: Option<ContextUseGuidanceOrigin>,
+    #[serde(default = "default_context_use_guidance_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_context_use_guidance_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub section: String,
@@ -6621,6 +6666,29 @@ pub struct QuoteOut {
     pub section_window: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReviewEntry {
+    pub review_id: String,
+    pub action: String,
+    pub via: String,
+    pub actor: String,
+    pub at: String,
+    pub participant: bool,
+    #[serde(default = "default_review_entry_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_review_entry_before")]
+    pub before: Option<String>,
+    #[serde(default = "default_review_entry_after")]
+    pub after: Option<String>,
+    #[serde(default = "default_review_entry_reason")]
+    pub reason: String,
+    #[serde(default = "default_review_entry_note")]
+    pub note: String,
+    #[serde(default = "default_review_entry_withdraws")]
+    pub withdraws: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryGetOutputSaidBy {
@@ -6676,6 +6744,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub origin: Option<Option<MemoryGetOutputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirmation: Option<Option<Confirmation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6946,6 +7020,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub source_gone: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reviews: Option<Option<Vec<ReviewEntry>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -7225,6 +7305,12 @@ pub struct MemoryGetInput {
         deserialize_with = "present_value"
     )]
     pub follow: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_reviews: Option<bool>,
 }
 impl MemoryGetInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -7244,6 +7330,7 @@ impl MemoryGetInput {
             stated_dates_only: None,
             fields: None,
             follow: None,
+            include_reviews: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -7316,6 +7403,10 @@ impl MemoryGetInput {
     }
     pub fn follow(mut self, follow: bool) -> Self {
         self.follow = Some(follow);
+        self
+    }
+    pub fn include_reviews(mut self, include_reviews: bool) -> Self {
+        self.include_reviews = Some(include_reviews);
         self
     }
     pub async fn send(
@@ -7443,6 +7534,8 @@ pub enum MemorySearchHitFactScope {
 pub struct MemorySearchHit {
     #[serde(default = "default_memory_search_hit_origin")]
     pub origin: Option<MemorySearchHitOrigin>,
+    #[serde(default = "default_memory_search_hit_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_search_hit_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
@@ -8342,6 +8435,18 @@ pub struct MemorySearchInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
 }
 impl MemorySearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -8426,6 +8531,8 @@ impl MemorySearchInput {
             as_of: None,
             as_of_basis: None,
             stated_dates_only: None,
+            since: None,
+            until: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -8871,6 +8978,22 @@ impl MemorySearchInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub async fn send(
@@ -13214,6 +13337,8 @@ pub enum DecisionRowStage {
 pub struct DecisionRow {
     #[serde(default = "default_decision_row_origin")]
     pub origin: DecisionRowOrigin,
+    #[serde(default = "default_decision_row_confirmation")]
+    pub confirmation: Confirmation,
     #[serde(default = "default_decision_row_check_flags")]
     pub check_flags: Vec<CheckFlagOut>,
     pub memory_key: String,
@@ -24743,6 +24868,12 @@ pub struct ConflictRow {
         deserialize_with = "present_nullable"
     )]
     pub origin: Option<Option<ConflictRowOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirmation: Option<Option<Confirmation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -53495,6 +53626,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub confirmation: Option<Option<Confirmation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
     #[serde(
         default,
@@ -53760,6 +53897,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub source_gone: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reviews: Option<Option<Vec<ReviewEntry>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -57050,6 +57193,8 @@ pub struct MemoryEvidenceItem {
 pub struct MemoryEvidenceOutput {
     #[serde(default = "default_memory_evidence_output_origin")]
     pub origin: Option<MemoryEvidenceOutputOrigin>,
+    #[serde(default = "default_memory_evidence_output_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_evidence_output_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub found: bool,
@@ -57818,6 +57963,8 @@ pub enum MemoryForFileHitFactScope {
 pub struct MemoryForFileHit {
     #[serde(default = "default_memory_for_file_hit_origin")]
     pub origin: Option<MemoryForFileHitOrigin>,
+    #[serde(default = "default_memory_for_file_hit_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_for_file_hit_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
@@ -58317,6 +58464,8 @@ pub enum MemoryGetByIdOutputWithheld {
 pub struct MemoryGetByIdOutput {
     #[serde(default = "default_memory_get_by_id_output_origin")]
     pub origin: Option<MemoryGetByIdOutputOrigin>,
+    #[serde(default = "default_memory_get_by_id_output_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_get_by_id_output_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     #[serde(default = "default_memory_get_by_id_output_verdict")]
@@ -58410,6 +58559,8 @@ pub struct MemoryGetByIdOutput {
     pub quote: Option<QuoteOut>,
     #[serde(default = "default_memory_get_by_id_output_source_gone")]
     pub source_gone: bool,
+    #[serde(default = "default_memory_get_by_id_output_reviews")]
+    pub reviews: Option<Vec<ReviewEntry>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58446,6 +58597,12 @@ pub struct MemoryGetByIdInput {
         deserialize_with = "present_value"
     )]
     pub omit_high_value: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_reviews: Option<bool>,
 }
 impl MemoryGetByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -58456,6 +58613,7 @@ impl MemoryGetByIdInput {
             as_of: None,
             stated_dates_only: None,
             omit_high_value: None,
+            include_reviews: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -58484,6 +58642,10 @@ impl MemoryGetByIdInput {
     }
     pub fn omit_high_value(mut self, omit_high_value: bool) -> Self {
         self.omit_high_value = Some(omit_high_value);
+        self
+    }
+    pub fn include_reviews(mut self, include_reviews: bool) -> Self {
+        self.include_reviews = Some(include_reviews);
         self
     }
     pub async fn send(
@@ -59814,6 +59976,8 @@ pub enum InspectRowOrigin {
 pub struct InspectRow {
     #[serde(default = "default_inspect_row_origin")]
     pub origin: Option<InspectRowOrigin>,
+    #[serde(default = "default_inspect_row_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_inspect_row_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
@@ -61187,6 +61351,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub origin: Option<Option<MemoryListEntryOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirmation: Option<Option<Confirmation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -65607,6 +65777,8 @@ pub enum MemoryRelatedHitOrigin {
 pub struct MemoryRelatedHit {
     #[serde(default = "default_memory_related_hit_origin")]
     pub origin: Option<MemoryRelatedHitOrigin>,
+    #[serde(default = "default_memory_related_hit_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_related_hit_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
@@ -66645,6 +66817,18 @@ pub struct MemorySearchTraceInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
 }
 impl MemorySearchTraceInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -66729,6 +66913,8 @@ impl MemorySearchTraceInput {
             as_of: None,
             as_of_basis: None,
             stated_dates_only: None,
+            since: None,
+            until: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -67183,6 +67369,22 @@ impl MemorySearchTraceInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub async fn send(
@@ -67928,6 +68130,8 @@ pub enum StackEntrySection {
 pub struct StackEntry {
     #[serde(default = "default_stack_entry_origin")]
     pub origin: Option<StackEntryOrigin>,
+    #[serde(default = "default_stack_entry_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_stack_entry_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     #[serde(default = "default_stack_entry_use_guidance")]
@@ -68298,6 +68502,8 @@ pub enum MemoryTimelineEntryOrigin {
 pub struct MemoryTimelineEntry {
     #[serde(default = "default_memory_timeline_entry_origin")]
     pub origin: Option<MemoryTimelineEntryOrigin>,
+    #[serde(default = "default_memory_timeline_entry_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_memory_timeline_entry_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
@@ -76189,6 +76395,8 @@ pub enum WorklistItemOrigin {
 pub struct WorklistItem {
     #[serde(default = "default_worklist_item_origin")]
     pub origin: Option<WorklistItemOrigin>,
+    #[serde(default = "default_worklist_item_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_worklist_item_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub kind: String,
@@ -81305,6 +81513,8 @@ pub enum QuestionPrecedentOrigin {
 pub struct QuestionPrecedent {
     #[serde(default = "default_question_precedent_origin")]
     pub origin: Option<QuestionPrecedentOrigin>,
+    #[serde(default = "default_question_precedent_confirmation")]
+    pub confirmation: Option<Confirmation>,
     #[serde(default = "default_question_precedent_check_flags")]
     pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
@@ -85658,6 +85868,18 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub recipe: Option<SearchInputRecipe>,
@@ -85718,6 +85940,8 @@ impl SearchInput {
             namespace_scope: None,
             known_as_of: None,
             as_of: None,
+            since: None,
+            until: None,
             recipe: None,
             bodies: None,
             explain: None,
@@ -85782,6 +86006,22 @@ impl SearchInput {
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub fn recipe(mut self, recipe: SearchInputRecipe) -> Self {
@@ -94364,6 +94604,27 @@ fn default_context_pack_output_blocks() -> Vec<ContextBlock> {
 fn default_context_use_guidance_origin() -> Option<ContextUseGuidanceOrigin> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_confirmation_state() -> ConfirmationState {
+    serde_json::from_str("\"unconfirmed\"").expect("schema default")
+}
+fn default_confirmation_by() -> Vec<ConfirmedBy> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_confirmation_process_checked() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_confirmation_stale_review() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_confirmation_needs_evidence() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_confirmation_marked_wrong() -> Option<MarkedWrong> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_context_use_guidance_confirmation() -> Option<Confirmation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_check_flag_out_quote_index() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -95388,10 +95649,31 @@ fn default_quote_out_time_precision() -> QuoteOutTimePrecision {
 fn default_quote_out_section_window() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_review_entry_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_review_entry_before() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_review_entry_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_review_entry_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_review_entry_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_review_entry_withdraws() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_recall_by_agent_last_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_origin() -> Option<MemorySearchHitOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
@@ -96681,6 +96963,9 @@ fn default_linked_run_checks() -> Option<Vec<CheckSummaryView>> {
 }
 fn default_decision_row_origin() -> DecisionRowOrigin {
     serde_json::from_str("\"recorded\"").expect("schema default")
+}
+fn default_decision_row_confirmation() -> Confirmation {
+    serde_json::from_str("{\"state\":\"unconfirmed\",\"by\":[],\"process_checked\":false,\"stale_review\":false,\"needs_evidence\":false,\"marked_wrong\":null}").expect("schema default")
 }
 fn default_decision_row_check_flags() -> Vec<CheckFlagOut> {
     serde_json::from_str("[]").expect("schema default")
@@ -103806,6 +104091,9 @@ fn default_memory_digests_output_truncated() -> bool {
 fn default_memory_evidence_output_origin() -> Option<MemoryEvidenceOutputOrigin> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_evidence_output_confirmation() -> Option<Confirmation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_evidence_output_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -103981,6 +104269,9 @@ fn default_memory_extraction_status_mine_output_failed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_for_file_hit_origin() -> Option<MemoryForFileHitOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_for_file_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
@@ -104163,6 +104454,9 @@ fn default_memory_for_file_output_repository_documents() -> Option<RepositoryDoc
 fn default_memory_get_by_id_output_origin() -> Option<MemoryGetByIdOutputOrigin> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_confirmation() -> Option<Confirmation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -104300,6 +104594,9 @@ fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {
 }
 fn default_memory_get_by_id_output_source_gone() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_get_by_id_output_reviews() -> Option<Vec<ReviewEntry>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_health_output_harmed_ever() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -104615,6 +104912,9 @@ fn default_inspect_view_last_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_inspect_row_origin() -> Option<InspectRowOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_inspect_row_check_flags() -> Option<Vec<CheckFlagOut>> {
@@ -105449,6 +105749,9 @@ fn default_memory_reject_output_rejected_at() -> Option<String> {
 fn default_memory_related_hit_origin() -> Option<MemoryRelatedHitOrigin> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_related_hit_confirmation() -> Option<Confirmation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_related_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105618,6 +105921,9 @@ fn default_memory_set_from_messages_output_llm_cache_misses() -> Integer {
 fn default_stack_entry_origin() -> Option<StackEntryOrigin> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_stack_entry_confirmation() -> Option<Confirmation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_stack_entry_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105688,6 +105994,9 @@ fn default_memory_sweep_expired_output_failures() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_timeline_entry_origin() -> Option<MemoryTimelineEntryOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_timeline_entry_check_flags() -> Option<Vec<CheckFlagOut>> {
@@ -106745,6 +107054,9 @@ fn default_worklist_kind_groups_total() -> Option<Integer> {
 fn default_worklist_item_origin() -> Option<WorklistItemOrigin> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worklist_item_confirmation() -> Option<Confirmation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_worklist_item_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -107284,6 +107596,9 @@ fn default_question_ask_output_addressed_to() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_question_precedent_origin() -> Option<QuestionPrecedentOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_confirmation() -> Option<Confirmation> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_question_precedent_check_flags() -> Option<Vec<CheckFlagOut>> {

@@ -49,6 +49,8 @@ _ACTIONS: dict[Action, tuple[str, str]] = {
     "not_ours": ("not revised", "would not revise"),
     "outcome_known": ("not revised", "would not revise"),
     "already_recorded": ("skipped", "would skip"),
+    "rejected": ("not revised, marked wrong", "would not revise, marked wrong"),
+    "reviewer_corrected": ("unchanged, corrected in review", "unchanged, corrected in review"),
 }
 
 

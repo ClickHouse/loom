@@ -1,7 +1,8 @@
 """The checkout facts `loom why` reads: the origin in the form the server derives a
 repository's id from (never a credential), the path from the checkout's root, the commit
-the lines are read at, and whether the file differs from it; and the origin's URL as the
-`loom docs` commands read it, without its user info."""
+the lines are read at, and whether the file differs from it; the origin's URL as the
+`loom docs` commands read it, without its user info; and the repository a `--repo` names,
+never sent with a credential."""
 
 from __future__ import annotations
 
@@ -34,6 +35,21 @@ def test_the_canonical_remote_is_the_one_the_server_hashes(url: str) -> None:
 
 def test_a_reference_with_no_host_has_no_canonical_remote() -> None:
     assert _checkout.canonical_remote("acme/api") == ""
+
+
+def test_a_repo_reference_is_sent_without_a_credential() -> None:
+    """What `loom why`, `loom catch-up` and `loom runs` send for `--repo`: a URL as its
+    host/owner/name, an owner/name or a code namespace as given, and never a URL that
+    names no repository, whose user info can be a credential."""
+    assert _checkout.repo_reference("https://sam:tok@github.com/acme/api") == "github.com/acme/api"
+    assert [_checkout.repo_reference(ref) for ref in ("acme/api", "code-acme", "")] == [
+        "acme/api",
+        "code-acme",
+        "",
+    ]
+    for bad in ("https://sam:tok@github.com/acme", "sam@github.com"):
+        with pytest.raises(ValueError, match="--repo names no repository"):
+            _checkout.repo_reference(bad)
 
 
 def _origin(tmp_path: Path, url: str) -> Path:

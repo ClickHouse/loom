@@ -160,14 +160,15 @@ async def ensure_schema(org: str, namespace: str) -> None:
 async def _decision_records(
     ch: Any, org: str, namespace: str, keys: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Active decision records by key: {memory_key: record_json + made_at + stage}."""
+    """Active decision records by key: {memory_key: record_json + made_at + stage}.
+    `made_at` is when the decision was made (`DecisionRecord.made_at`), an ISO string."""
     if not keys:
         return {}
     rows = await active_decision_records(org, namespace, keys, ch=ch)
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
         rec = svc.parse_record_json(r.record_json)
-        rec["made_at"] = r.created_at.isoformat()
+        rec["made_at"] = r.made_at.isoformat()
         rec["stage"] = svc.stage_of(r.proposed, rec)
         rec["record_id"] = r.record_id
         rec["_identity"] = r.identity  # the writer's, read by `_decision_rows`; `_row` drops it
@@ -254,10 +255,9 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0, *, namespace: s
 async def decisions_for_runs(
     org: str, namespace: str, run_ids: Sequence[str], *, per_run: int = 50
 ) -> dict[str, list[DecisionRow]]:
-    """The decisions recorded under each of `run_ids` in the namespace, newest first, at
-    most `per_run` a run; a run with none has no entry. A record names its run only in its
-    JSON, so the read parses every decision record of the namespace: call this once per
-    namespace with all of its runs, never once per run."""
+    """The decisions recorded under each of `run_ids` in the namespace, the `per_run` made
+    last a run, newest made first (`made_at`, as the key read caps them); a run with none
+    has no entry. Call this once per namespace with all of its runs, never once per run."""
     if not run_ids:
         return {}
     ch = get_client()
@@ -293,7 +293,7 @@ async def decision_versions(
     out: dict[str, DecisionRow] = {}
     for v in found:
         rec = svc.parse_record_json(v.record_json)
-        rec["made_at"] = v.created_at.isoformat()
+        rec["made_at"] = v.made_at.isoformat()
         rec["stage"] = "decided"
         rec["record_id"] = v.record_id
         out[v.record_id] = _row(v.memory_key, rec, namespace=namespace)
@@ -677,7 +677,8 @@ async def _record(
         refusal = _pin_refusal(e)
         if refusal is None:
             raise
-        # memory.set's advice (memory.update, memory.pin) would change the row, not the record.
+        # memory.set's advice (memory.update, a pinned memory.set) would change the row,
+        # not the record.
         raise HTTPException(
             status_code=409,
             detail={

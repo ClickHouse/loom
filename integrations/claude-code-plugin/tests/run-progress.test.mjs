@@ -352,9 +352,15 @@ test("the bodies the wire fixture records are the ones the plugin builds", () =>
   assert.ok(offAllows("run.begin", r["run.begin.off"]));
 });
 
-test("Codex's agent is told its run's id", () => {
+test("Codex's agent is told its run's id, and asks an attending person in the conversation", () => {
+  const head =
+    "# Loom: this session's run id is cx-019a; pass it as run_id to run.complete, run.progress and run.intent.";
   assert.equal(
     codexRunLine("cx-019a"),
-    "# Loom: this session's run id is cx-019a; pass it as run_id to run.complete, run.progress and run.intent.",
+    `${head} Pass it to question.ask only in a headless run; when your person is in this conversation, ask them here.`,
+  );
+  assert.equal(
+    codexRunLine("cx-019a", { unattended: true }),
+    `${head} This run is unattended: ask with question.ask, passing it.`,
   );
 });

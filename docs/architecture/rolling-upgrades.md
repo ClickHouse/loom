@@ -168,7 +168,15 @@ full stop covers it.
    tokens. An older build leaves the lease to a newer one only when their schema
    versions differ (each build's last migration number): a code-only release never
    hands over, and the old leader keeps the workers until it stops. Either way the
-   order replicas are replaced in does not matter.
+   order replicas are replaced in does not matter. Under the Postgres authority every
+   workers pod also runs the code workers that read an entry's mirror over the entries it
+   owns ([entry shards](../operations/code-index-operations.md#entry-shards)), and those
+   never hand over: a pod of the older build runs its entries beside the newer schema until
+   it is replaced. That is safe for the same reason an older leader may keep its workers:
+   each run holds its entry's or repository's lease or writes what a second run repeats
+   harmlessly, as a `code.refresh` on a web pod of either build already runs one entry's
+   ingest, link recheck and anchor follow, and rule 4 covers the code index rows and cursors
+   two builds write.
 7. **Settings:** a removed setting warns at boot rather than refusing to start. A new
    setting's default accepts what N-1 is configured with.
 8. **Retiring a column or table:** stop using it in N, drop it in N+1 or later.
@@ -2995,33 +3003,32 @@ full stop covers it.
 
 153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
      migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
-     `memory.refusals.delivered`, which records refusals again from the scope's
-     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
-     document of either build that lands after the `memory.refusals` step read history is
-     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
-     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
-     what was written after the erasure, and a replay after a ClickHouse restore runs no
-     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
-     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
-     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
-     again too. An open erasure requeued after a Postgres restore runs both captures again:
-     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
-     lists them, and the scope's intake is still blocked, so the rerun refuses no later
-     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
-     undid is lost once the saga has run the ClickHouse steps after the captures
-     (`memory_versions.delete` among them), and so is every refusal a completed erasure
-     recorded after the restore's point, since its Postgres-restore replay runs no
-     capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
-     265's twin gives those back for every capture page that a build writing it recorded.
-     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
-     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
-     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
-     step waits only for those fences and N-1 does not run the capture.
+     `memory.refusals.delivered`, the one capture of the scope's `loom.memory_versions` and
+     `loom.memory_embeddings` rows (rule 317). It reads them once that step has waited out
+     the leases of the deliveries it removed, so a memory row or search document that a
+     delivery of either build lands during the saga is captured before the ClickHouse steps
+     remove it. A ClickHouse-authority saga does not run it. Nor does a replay after a
+     restore: after a Postgres restore ClickHouse holds what was written after the erasure,
+     and a replay after a ClickHouse restore runs no `pg_memory.delete`, so no wait has late
+     landings to capture, and the refusals the first run recorded are in Postgres, which
+     that restore leaves alone. A resumed saga that runs `pg_memory.delete` again (a census
+     found its rows) runs `memory.refusals.delivered` again too. An open erasure requeued
+     after a Postgres restore runs both captures again: the restore can undo refusal rows
+     they recorded while ClickHouse's checkpoint still lists them, and the scope's intake is
+     still blocked, so the rerun refuses no later write. The rerun reads only what
+     ClickHouse still holds, so a refusal the restore undid is lost once the saga has run
+     the ClickHouse steps after the captures (`memory_versions.delete` among them), and so
+     is every refusal a completed erasure recorded after the restore's point, since its
+     Postgres-restore replay runs no capture. That holds for both captures' refusals, with
+     or without the fence. Rule 265's twin gives those back for every capture page that a
+     build writing it recorded. N-1 does not know the step, so a saga N-1 resumes leaves it
+     out, and one N resumes after N-1's `pg_memory.delete` runs it, past that step's wait.
+     Rule 317 drops the `memory_refusal/` fence from a delivery's own send.
      `tests/unit/test_pg_authority.py` checks the step's place,
      `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
-     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
-     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
-     runs it again and that a Postgres-restore requeue reruns both captures, and
+     drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that a
+     Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete` runs
+     it again and that a Postgres-restore requeue reruns both captures, and
      `tests/integration/test_pg_authority.py` a memory row and a search document that land
      after the refusal step.
 
@@ -6071,6 +6078,109 @@ full stop covers it.
      `deferred_deletions` on holds and sources, and no `documents_on_hold` on
      `knowledge.source.remove`. A rollback leaves the records, which N-1 neither reads nor
      writes, and stops the release leg; the mixed-version gate does not check this rule.
+
+315. **Decision time on reads** (no migration): N serves a decision's `made_at` as its
+     record's `valid_at`, else its `created_at`, on `decision.precedents`,
+     `decision.chain`, `run.get` and the linked runs of `code.why` and
+     `code.review_brief`, and `context.pack` prints that date on a recorded decision's
+     line; N-1 serves the `created_at`. The dashboard renders either answer the same way,
+     so behind N-1 a decision mined from a meeting reads as said on the day it was mined.
+     `memory.search` and `search.query` take `since` and `until` on N only, and N's
+     `memory.search_trace` refuses them: N-1 answers each unfiltered and names both in
+     `ignored_args`, on which the Python and TypeScript SDKs raise `NotAppliedError` and
+     `loom memory-search --since` prints no hit. A page parked by N records its window,
+     which N-1 neither reads nor writes; an N page call refuses a page whose window
+     differs from the call's, so a page parked by N-1 is refused to a call that sends a
+     window. Nothing new is stored, so a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
+
+316. **A JVM-tier SCIP delta is `delta_version` 3** (producer `scip-jvm`, watermark
+     `scip_commit_jvm`, written by `scripts/scip_harness/run_jvm_delta.sh`; no
+     migration). N's `code_scip_apply` applies versions 1 to 3 and moves the watermark
+     of the tier the batch's producer names. N fails a batch whose producer maps to
+     `scip_commit_jvm` and that names no `indexed_at` before it writes a row, while N-1
+     applies a version 1 or 2 batch under `scip-java` as C++ rows that move
+     `scip_commit`: during the upgrade, the replica that picks such a batch decides
+     which. A delta file that a worker or
+     `scip-full --apply-delta` reads applies as the reader's own tier, so it stays at
+     versions 1 and 2. N-1 applies versions 1 and 2 only and maps a
+     producer it does not know to the C++ tier, so it fails a version-3 batch
+     (`unsupported delta_version 3`) and moves no watermark, instead of applying the
+     upload as C++ rows and advancing `scip_commit`; a rollback past N does the same.
+     The harness reads the failed batch from `code.scip_status` and exits nonzero, so
+     the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
+     applies the failed batch once N runs the workers, as long as no later JVM batch has
+     applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
+     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
+     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
+     Scala file the fast tier rewrote reads as current once the C++ watermark passes
+     its file row, so N-1 serves that file's older JVM edges as current; in a
+     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
+     on the shared `coverage` row of every namespace without a JVM tier; in one with a
+     JVM tier each build computes and publishes that row again after the other
+     publishes it, once per counts fingerprint while both serve the namespace.
+     It still reports a failing `tier_health:jvm` record, which
+     `loom code entry-lock --tier jvm` on N writes, in `code_tier_failing` with a lag
+     of -1, but its status and gauges list no JVM tier, and it neither writes nor
+     forgets the record. The mixed-version gate does not check this rule.
+
+317. **A delivery's send takes no refusal fence** (Postgres authority; no migration, no
+     setting and no gate): a flush's memory rows, search documents and old vectors'
+     retirement, and the publication lanes' sends, take no `memory_refusal/` stripe and hold
+     only the refusal locks and checks in Postgres, under their delivery lease. The
+     `memory.refusals` step's drain therefore no longer waits for them, and the step reads
+     neither `loom.memory_versions` nor `loom.memory_embeddings`:
+     `memory.refusals.delivered` (rule 153) is the one capture of both, after
+     `pg_memory.delete` has waited out every lease of the deliveries it removed, so it
+     records whatever such a send landed. A 1.4 process fences its own sends but runs no
+     such capture, so its saga would miss a row N's send lands after its refusal step. N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process serves
+     beside it, and a saga a 1.4 process started and N resumes runs the capture after
+     `pg_memory.delete`, whichever build ran that step. Every other sender keeps its fence
+     and the drain before the first capture. The decision purge (rule 311) waits out the
+     leases of the deliveries it removes in Postgres before its ClickHouse deletes, so their
+     sends have ended by then. A delivery it did not remove, of a key committed again or an
+     id its first read missed, can land between those deletes, so the purge's residue check
+     also counts the keys' Postgres heads and leaves such a key unconfirmed for its next
+     call. Under the ClickHouse authority every sender keeps its fence and the first capture
+     reads both tables, since that saga runs no second capture. A rollback is the full
+     stop's restore: N stores nothing for this rule, and N-1's sends take the fence again.
+     `tests/unit/test_delivery_sends_unfenced.py` checks the four sends, that one outside a
+     delivery lease raises and the senders that keep their fence,
+     `tests/unit/test_decision_purge.py` that such a key stays unconfirmed,
+     `tests/unit/test_memory_refusals.py` that under Postgres the two captures read each
+     source table once and that under the ClickHouse authority the first reads every table,
+     and `tests/integration/test_pg_authority.py` a send held inside its insert while the
+     refusal step drains; the mixed-version gate does not check this rule.
+
+318. **Decision review records** (`loom.decision_reviews`, migration
+     `251_decision_reviews.sql`): `memory.verify` and `stewardship.review` of a decision
+     write records, and the `decision_cascade` worker's review leg runs, only once every
+     replica runs this migration (`fleet_at(ch, DECISION_REVIEW_MIGRATION)`, cached true
+     for 60 seconds). Until then N writes the attestation alone, as N-1 does. Every N
+     read folds an attestation no record explains as a record of the attestation's actor
+     (on a decision with no record, or when the attestation is newer than every record
+     and its actor has none standing), so N-1's confirmations read `confirmed` at once;
+     the backfill, the next review and the leg store that record under one id. N reads
+     `confirmation` on every read of a decision; N-1 serves no `confirmation` and no
+     `reviews`, and ignores `include_reviews`. N's extractor reads the records of its
+     own rows and holds the review guards; N-1's has none, and no record N writes
+     rejects or corrects a row, so the extractors agree. **Rollback** leaves the records
+     in place and unread. The attestation N-1's last confirmation of a decision leaves is
+     folded by N's reads once N serves again, as above. An earlier confirmation that a
+     later N-1 attestation overwrote, a revoke, or a `correction_requested` or
+     `needs_evidence` review that N-1 makes on a decision that has records is not
+     recorded: once N serves alone the records decide again, so `confirmation` and
+     `verified_by` disagree on that decision until its next review or leg repair
+     rewrites `verified_by` from the records. Repeat each such review then; N-1's audit
+     rows for `memory.verify` and `stewardship.review` since the rollback name them. A
+     namespace or user erasure N-1 runs leaves the records of its scope: run
+     `loom erasure-re-verify --completed-since <rollback start> --resume` once N serves
+     alone. A decision purge N-1 runs leaves the purged decision's records (reviewer
+     names, reasons, notes; no decision text): delete them with the statement in
+     [upgrades](../operations/upgrades.md#rollback). The mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

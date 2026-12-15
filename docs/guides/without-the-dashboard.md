@@ -37,6 +37,7 @@ The SDK gets and renews its token itself: an hour, less when the bot's maximum i
 ```console
 $ loom call --list                          # every operation and the role it needs
 $ loom call memory.search query="deploy window" top_k:=5
+$ loom call memory.search query="deploy window" since=2026-11-02T00:00:00Z   # rows dated from then on
 $ loom call grants.approve namespace=support subject=bob@example.com decision=approve
 $ loom call /v1/me/service_accounts         # a route outside the operation registry
 ```
@@ -82,6 +83,7 @@ are on `agent.account` and `agent.deployment`.
 | Memories: apply everywhere        | `loom memory apply-everywhere <key or phrase> --namespace <ns>`, `--undo <key>`; `memory.apply_everywhere` ([scoped memories](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person))                              | `agent.client.memory.apply_everywhere(...)`                                                                                                              |
 | Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                                                                                                                   | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                                           |
 | Library: a meeting's turns        | `knowledge.get include_turns:=true`, then `turns_cursor=<next_turns_cursor>` until it is null; `loom docs cat --turns <address>` ([a recording source](../features/knowledge.md#a-recording-source))                                             | `agent.knowledge.get(uri, include_turns=True)`                                                                                                           |
+| A decision's confirmation         | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                              | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                               |
 | Load a corpus again               | `knowledge.bulk_add --data @batch.json replace:=true` ([reloading a corpus](../features/knowledge.md#reloading-a-corpus))                                                                                                                        | `agent.knowledge.bulk_add(entries, replace=True)`                                                                                                        |
 | Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                                                                                                                      | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                                              |
 | Extraction rules of a namespace   | `loom call extraction_policy.get scope=namespace --namespace <ns>` ([who reads them](../features/memory/extraction.md#operator-extraction-policy))                                                                                               | `agent.client.extraction_policy.get(...)`                                                                                                                |
@@ -116,9 +118,13 @@ are on `agent.account` and `agent.deployment`.
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                                                                                                                           | `agent.audit.list(...)`, `agent.profile.*`                                                                                                               |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                                                                                                             | `agent.cost.summary(...)`                                                                                                                                |
 | Runs                              | `run.list`, `run.get`, `loom call run.reliance run_id=<id> namespaces:='["<other>"]'`, `loom call run.revision_runs key=<key> run_namespaces:='["<other>"]'`                                                                                     | `agent.run.*`                                                                                                                                            |
-| Runs: one run's detail            | `loom runs show <id> --namespace <ns>`; `loom call run.get namespace=<ns> run_id=<id>` answers its state, summary, checks, code, intents, decisions and questions ([a link to a run](../features/runs.md#a-link-to-a-run))                       | `agent.run.get(run_id)`                                                                                                                                  |
+| Runs: active, of a PR             | `loom runs`, `loom runs --watch`, `loom runs --pr <n> --repo <repo>` ([active runs](../features/runs.md#active-runs))                                                                                                                            | `agent.run.active(...)`                                                                                                                                  |
+| Runs: one run's detail            | `loom runs show <id>` (or `.` for this worktree); `loom call run.get namespace=<ns> run_id=<id>` answers its state, summary, checks, code, intents, decisions and questions ([a link to a run](../features/runs.md#a-link-to-a-run))             | `agent.run.get(run_id)`                                                                                                                                  |
 | Runs: from a problem report       | `loom call run.revision_runs namespace=<ns> report_id=<report>` ([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision))                                                                                             | `agent.run.revision_runs(report_id=...)`                                                                                                                 |
 | Runs: compare two revisions       | `loom call run.compare_revisions namespace=<ns> key=<key> baseline=<baseline> compared=<compared> task_set:='{"model":["<model>"]}'` ([comparing two revisions](../features/runs.md#comparing-two-revisions))                                    | `agent.run.compare_revisions(key, baseline, compared, task_set={"model": [...]})`, each version copied from `run.revision_runs`                          |
+| Runs: active board                | `loom call run.active namespace=<ns> namespaces:='["<other>"]' my_repos:=true with_intents:=true closed_within_seconds:=3600` lists the runs of the namespaces you read, yours first ([on the dashboard](../features/runs.md#on-the-dashboard))  | `agent.run.active(namespaces=[...], my_repos=True, with_intents=True)`                                                                                   |
+| Runs: the ones that need you      | `loom call run.active namespace=<ns> namespaces:='["<other>"]' mine:=true states:='["waiting_on_person","stuck"]'`, leaving out the runs whose `reason` is `turn_ended`                                                                          | `agent.run.active(mine=True, states=["waiting_on_person", "stuck"])`                                                                                     |
+| Runs: compare                     | `loom call run.get namespace=<ns> run_id=<id>` once a run; the answers' `intents`, `checks`, `code` and `state` are what Compare lays side by side                                                                                               | `agent.run.get(run_id)` once a run                                                                                                                       |
 | Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                                                                                                                | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                                               |
 | Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                                                                                                                | `agent.client.skill.save(...)`, `.delete(...)`                                                                                                           |
 | Skills: fork another namespace's  | `loom skill fork <namespace>/<name> --namespace <ns>` ([skills](../features/skills.md#fork-a-skill-to-another-namespace))                                                                                                                        | `agent.client.skill.fork(...)`                                                                                                                           |
@@ -705,6 +711,33 @@ operation's answer, and so do the two calls the command makes:
 loom call namespace.worklist namespace=<ns> kinds:='[]'                      # the totals by kind
 loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # one kind's rows
 ```
+
+## Check a decision's confirmation
+
+`loom review show` prints a decision mined from a meeting, a chat or a document with the
+quote it was mined from, the words to check against the recording, who confirmed it and
+its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
+`memory_id`, `namespace` and `content_sha256`, the hash a later review names.
+
+```console
+$ loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
+Decided Drop the Redis session cache.
+From a meeting transcript · confirmed by ana@acme.com (participant)
+Quote, Ben · 12:34 into the recording · 2026-11-03 14:12 UTC:
+  so let's drop the Redis session cache and keep the in-process one at 18 MB
+Check the number 18 at 12:34 into the recording
+content_sha256 c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84
+Saved d.json.
+```
+
+`--history` adds the decision's review records, oldest first: who confirmed, corrected,
+marked it wrong or withdrew, and when; for a correction, the changed fields and the text
+before and after it, or `(text no longer kept)`. A reject's reason and a reviewer's note
+print for writers of the namespace only. When the server could not read the review
+records, the confirmation reads `reviews could not be read` and the history `The review
+history could not be read.`, never `unconfirmed` or an empty list. `--json` prints the
+server's answer
+([review records](../features/memory/history-and-provenance.md#a-decisions-review-records)).
 
 ## Remind a team of reviews that are due
 

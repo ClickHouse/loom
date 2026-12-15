@@ -409,7 +409,9 @@ async def _worker_still_runs(tier: str) -> str:
     from server.core.datetimes import utc_now
     from server.workers import registry, status_store
 
-    worker = RECORDED_BY[tier]
+    worker = RECORDED_BY.get(tier)
+    if worker is None:
+        return ""  # no worker records it: only `entry-lock --tier`, stopped first
     if registry.runs_nowhere_else():
         if worker in registry.enabled_worker_names():
             return f"{worker} is enabled, so the server's next start records {tier} again"

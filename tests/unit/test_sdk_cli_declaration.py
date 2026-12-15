@@ -337,6 +337,7 @@ _NO_NOTES = {
     "cli_instructions._sync": "reads and writes local files and holds no answer",
     "cli_questions._list": "prints the answer `QuestionsClient.list` composes, which holds no notes",
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
+    "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
 }
 

@@ -1545,7 +1545,7 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     summary fill of a session brief), the heads of several runs in one read, in full and
     as run.active reads them, of a namespace and of a pull request, as a linked run shown
     only as presence is read, and the keys of the decisions each of several runs
-    recorded."""
+    recorded: their run-id field rows, then those records' states."""
     from server.memory.store import records
     from server.tasks.store import runs
 
@@ -1562,8 +1562,8 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run's live-state reads: one run's row, as run.progress and run.get read it
     (their handlers stop at a missing run row), the rows of several runs, with and
-    without the liveness window, and run.active's read of several namespaces, bare and
-    with every filter."""
+    without the liveness window, run.active's read of several namespaces, bare and with
+    every filter it binds, and the read of the caller's runs on one branch."""
     from server.tasks.store import run_state
 
     await run_state.fetch_state(ch, ORG, NS, "r1")
@@ -1580,6 +1580,15 @@ async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         clients=["codex"],
         actors=["human:ana@x.io"],
         repo_ids=["0123456789"],
+    )
+    await run_state.namespace_states(
+        ch,
+        ORG,
+        [NS, "team"],
+        closed_within_s=14 * 86_400,
+        actors=["human:ana@x.io"],
+        repo_ids=["0123456789"],
+        branches=["feat/x"],
     )
 
 
@@ -2233,6 +2242,29 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
+
+
+async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of the review record store (`server.memory.store.decision_reviews`):
+    a decision's records, the upgrade backfill's candidates and namespaces, the reconcile
+    leg's keyset pages and its stored state, the deletes of a purge and of an upgrade
+    record an erasure reached; then the versions a correction's texts are read from."""
+    from server.memory.store import decision_reviews as store
+    from server.memory.store import history
+    from server.memory.store.rows import Identity
+
+    await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    await store.attested_without_records(ORG, NS, limit=500, ch=ch)
+    await store.namespaces_with_attested_decisions(ORG, ch=ch)
+    since = _dt.datetime(2026, 1, 2, 3, 4, 5)
+    await store.reviewed_since(ORG, since, after=None, limit=500, ch=ch)
+    await store.reviewed_since(ORG, since, after=(NS, _UUID), limit=500, ch=ch)
+    await store.reviewed_orgs(refused=["x"], ch=ch)
+    await store.delete_by_review_ids(ORG, NS, _UUID, ["r1"], ch=ch)
+    await store.delete_by_memory_ids(ORG, NS, [_UUID], ch=ch)
+    await store.leg_state(ORG, ch=ch)
+    identity = Identity(org=ORG, namespace=NS, agent=AGENT, user_id="-", session_id="-")
+    await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2997,7 +3029,18 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
-    out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
+    out.append(
+        Case(
+            "runs.story_reads",
+            "server.tasks.store.runs",
+            _run_story_reads,
+            {},
+            # A field row names a record, so the states read follows.
+            rows=rows_by_substring(
+                {"FROM loom.memory_record_fields": [{"rec": _UUID, "rid": "r1"}]}
+            ),
+        )
+    )
     out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
     out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
     out.append(Case("run_intents.reads", "server.tasks.store.run_intents", _run_intent_reads, {}))
@@ -3071,6 +3114,9 @@ def cases() -> list[Case]:
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case("decision_sources", "server.memory.store.decision_sources", _decision_sources, {})
+    )
+    out.append(
+        Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(

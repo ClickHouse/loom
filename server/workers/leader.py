@@ -37,6 +37,13 @@ given-up process never makes an older build yield.
 A process whose workers cannot start gives the lease up (`give_up`) and
 contends again GIVE_UP_COOLDOWN_S later.
 
+In Postgres mode a workers pod (`runs_shards`, set by its lifespan) also runs the sharded
+workers (`WorkerSpec.sharded`), the code workers whose work is per entry and reads the
+entry's mirror, whether or not it holds the lease: each runs over the code entries the pod
+owns (`server.code.app.index.shards`), under each entry's or repository's lease or with
+writes a second run repeats harmlessly, not under this one, and stops only while the pod
+stands aside (`stand_aside_reason`). Every other worker stays with the holder.
+
 Modes (`LOOM_BACKGROUND_WORKERS`, as `settings.workers_mode()` resolves it):
   auto  — contend for the lease (default); `off` outside the deployment
   on    — always run (one process, or an operator who wants N copies); under the
@@ -54,7 +61,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from server.core import cell, deployment_config, instances, readiness
+from server.core import cell, deployment_config, instances, pg, readiness
 from server.core.leases import keeper_has_live_holder
 from server.core.schema.migrate_lease import (
     KeeperLock,
@@ -154,7 +161,7 @@ class SupervisorLease:
         lock = self._lock
         if lock.held:
             lock.renew_if_due()
-        aside = _stand_aside_reason()
+        aside = stand_aside_reason()
         if not aside and (newer := newer_build(self.name)):
             aside = f"left to a newer build (schema {newer})"
         if aside and lock.held:
@@ -188,7 +195,7 @@ class SupervisorLease:
 
     def advertised(self) -> str:
         """The lease this process's instance row names: '' unless it contends."""
-        if self.mode != "auto" or self.given_up or _stand_aside_reason():
+        if self.mode != "auto" or self.given_up or stand_aside_reason():
             return ""
         return self.name
 
@@ -229,7 +236,7 @@ class SupervisorLease:
         self.held = False
 
 
-def _stand_aside_reason() -> str:
+def stand_aside_reason() -> str:
     """Why this process must not run the deployment's workers now ('' when it may)."""
     if readiness.draining():
         return "this process is draining"
@@ -238,6 +245,32 @@ def _stand_aside_reason() -> str:
     if reason := cell.gate_reason():
         return "the cell gate: " + reason
     return ""
+
+
+# Set by the serving process's lifespan (`serve_shards`): an operator command run in a
+# workers pod inherits the pod's environment and still runs every entry it is asked to.
+_SHARDS = False
+
+
+def serve_shards() -> None:
+    """Called once by the serving process's lifespan: from then on `runs_shards` holds
+    when this process is a workers pod in Postgres mode, one that serves no traffic,
+    contends for the lease and runs its workers in process."""
+    global _SHARDS
+    _SHARDS = (
+        pg.enabled()
+        and not settings.serves_traffic
+        and settings.workers_mode() == "auto"
+        and settings.workers_process == "inline"
+    )
+
+
+def runs_shards() -> bool:
+    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) over the code
+    entries it owns whether or not it leads: a workers pod in Postgres mode whose lifespan
+    called `serve_shards`. Never ClickHouse-only, where the leader runs every entry, and
+    never in a CLI process."""
+    return _SHARDS
 
 
 def lease_config(ttl_s: int) -> LeaseConfig:
@@ -438,6 +471,9 @@ __all__ = [
     "leads_deployment",
     "newer_build",
     "read_holder",
+    "runs_shards",
+    "serve_shards",
     "set_current",
     "shutdown",
+    "stand_aside_reason",
 ]

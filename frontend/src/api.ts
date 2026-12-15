@@ -208,6 +208,9 @@ export function isProxyMode(): boolean {
 
 export interface WhoAmI {
   authenticated: boolean;
+  /** The server's read limits, including for a token a proxy supplies. */
+  read_scope?: "own_user" | "own_session";
+  read_user_pinned?: boolean;
   subject?: string;
   org?: string;
   namespaces?: string[];
@@ -756,10 +759,61 @@ export interface DecisionCheckFlag {
   reviewed: boolean;
 }
 
+/** A person who confirmed a decision's current content (`ConfirmedBy`). */
+export interface DecisionConfirmer {
+  /** `human:<subject>`, case-folded; `human:<erased>` once a user erasure reached them. */
+  actor: string;
+  at: string;
+  /** Their verified email was on the item's participant list. */
+  participant: boolean;
+}
+
+/** Whether a person stands behind a decision at its current content, folded from its
+ *  review records (`Confirmation`). */
+export interface DecisionConfirmation {
+  /** corrected: the current content is a reviewer's correction. */
+  state: "unconfirmed" | "confirmed" | "corrected";
+  /** Newest first, one entry per person. */
+  by: DecisionConfirmer[];
+  /** A service account checked the current content; not a confirmation. */
+  process_checked: boolean;
+  /** A person confirmed an earlier content. */
+  stale_review: boolean;
+  /** A steward asked for evidence after the newest confirmation. */
+  needs_evidence: boolean;
+  /** The standing mark that keeps the decision out; null when none stands. */
+  marked_wrong: { actor: string; at: string } | null;
+}
+
+/** One review record of a decision, served with `include_reviews` (`ReviewEntry`). */
+export interface DecisionReview {
+  review_id: string;
+  /** confirm | correct | reject | withdraw | cleared | process_checked | needs_evidence */
+  action: string;
+  /** decision.review | memory.verify | stewardship.review | upgrade */
+  via: string;
+  actor: string;
+  at: string;
+  participant: boolean;
+  /** A correction's changed field names; ["as_admin"] on an admin's withdraw. */
+  fields: string[];
+  /** A correction's text before and after it; null when that version is no longer kept. */
+  before: string | null;
+  after: string | null;
+  /** Served to writers of the namespace only; '' otherwise. */
+  reason: string;
+  note: string;
+  /** A withdraw's undone review_id. */
+  withdraws: string;
+}
+
 /** The fields a decision row carries on a read by key or by id; absent on every other row
  *  and from a server a release behind. */
 export interface DecisionTrustFields {
   origin?: DecisionOrigin;
+  confirmation?: DecisionConfirmation;
+  /** The review records, oldest first, on a read with `include_reviews`. */
+  reviews?: DecisionReview[] | null;
   check_flags?: DecisionCheckFlag[];
   /** The outcome quote of a mined decision; null for a recorded one. */
   quote?: DecisionQuote | null;

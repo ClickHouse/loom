@@ -6,11 +6,31 @@ import type { DecisionOrigin } from "../api";
 export interface OriginWords {
   /** The badge beside the decision's type. */
   badge: string;
+  /** The word before the decision's date: a meeting or chat decision is dated by when its
+   *  outcome was said. */
+  dated: "Said" | "Decided";
+  /** What an unconfirmed decision's label says of where it came from. */
+  from: string;
 }
 
 export const ORIGIN_WORDS: Record<DecisionOrigin, OriginWords> = {
-  meeting: { badge: "From a meeting transcript" },
-  chat: { badge: "From Slack" },
-  document: { badge: "From a document" },
-  recorded: { badge: "Recorded" },
+  meeting: { badge: "From a meeting transcript", dated: "Said", from: "from a meeting" },
+  chat: { badge: "From Slack", dated: "Said", from: "from Slack" },
+  document: { badge: "From a document", dated: "Decided", from: "from a document" },
+  recorded: { badge: "Recorded", dated: "Decided", from: "recorded" },
 };
+
+/** What a review record did, as the decision's review history words it. A withdraw of a
+ *  mark reads "Reopened". */
+export const REVIEW_ACTION_WORDS: Record<string, string> = {
+  confirm: "Confirmed",
+  correct: "Corrected",
+  reject: "Marked wrong",
+  withdraw: "Withdrew",
+  cleared: "Cleared",
+  process_checked: "Checked",
+  needs_evidence: "Asked for evidence",
+};
+export const REOPENED_WORDS = "Reopened";
+/** The words of a correction's text no longer kept (deleted, or past the retention window). */
+export const TEXT_NOT_KEPT = "Text no longer kept";

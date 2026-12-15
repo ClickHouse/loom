@@ -3217,7 +3217,8 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
     async def _docs(claims: list[object], *, stub: bool = False) -> list[dict[str, object]]:
         return [{"org": "o", "namespace": "n", "memory_key": "k", "embedding_model": "m"}]
 
-    async def _insert(docs: list[object], ch: object = None) -> list[object]:
+    async def _insert(docs: list[object], ch: object = None, *, delivered: bool) -> list[object]:
+        assert delivered  # a delivery's send: no fence
         steps.append("documents")
         return docs
 
@@ -7046,11 +7047,12 @@ async def test_the_worker_retires_the_old_vectors_a_revision_owes(
     async def _none(*_: object, **__: object) -> None:
         return None
 
-    async def _retire(items: Any, *, ch: Any, bare: bool) -> int:
+    async def _retire(items: Any, *, ch: Any, bare: bool, delivered: bool) -> int:
         from server.core import rmt_carry
 
         assert rmt_carry.sent_under_lease()  # its copies start within the claim's lease
         assert bare  # a redaction's fence may let it land after the purge
+        assert delivered  # a delivery's send: no fence
         retired.extend(items)
         return len(items)
 
@@ -8262,8 +8264,8 @@ async def test_a_publish_retires_the_old_vectors_and_records_it_owes(
     async def _records(owing: Any, **_: object) -> None:
         calls.extend(f"record {o.row['memory_key']}" for o in owing)
 
-    async def _retire(items: Any, *, ch: Any, bare: bool) -> int:
-        calls.append(f"vectors bare={bare}")
+    async def _retire(items: Any, *, ch: Any, bare: bool, delivered: bool) -> int:
+        calls.append(f"vectors bare={bare} delivered={delivered}")
         if fail:
             raise RuntimeError("ClickHouse refused")
         return len(items)
@@ -8292,14 +8294,14 @@ async def test_a_publish_retires_the_old_vectors_and_records_it_owes(
         deadline=time.monotonic() + 30,
     )
     await pg_publish.publish(committed, ch=object())
-    assert calls == ["vectors bare=True", "record d"]
+    assert calls == ["vectors bare=True delivered=True", "record d"]
     assert completed == [([("o", "n", 2)], pg_memory.OLD_VECTORS, pg_memory.COMMIT_TOKEN)]
     calls.clear()
     completed.clear()
     fail = True
     with pytest.raises(pg_lease.PublicationPending):
         await pg_publish.publish(committed, ch=object())
-    assert calls == ["vectors bare=True", "record d"] and completed == []
+    assert calls == ["vectors bare=True delivered=True", "record d"] and completed == []
 
 
 async def test_an_admission_in_a_namespace_postgres_cannot_store_is_refused() -> None:

@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | holds | memory |
-namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
+copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
 definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 catch-up | questions`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
@@ -31,6 +31,8 @@ SDK_COMMANDS = {
     "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
     "the hash of the text that was read, and read or set the namespace's review rule "
     "(`loom proposals --help`).",
+    "review": "Read a meeting or chat decision with the quote it was mined from, its "
+    "confirmation and its review history (`loom review --help`).",
     "history": "Read what a memory key or a namespace held at another time, or what a run "
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
@@ -73,9 +75,9 @@ SDK_COMMANDS = {
     "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
     "git-hook": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and "
     "say whether it is installed (`loom git-hook --help`).",
-    "runs": "List a namespace's runs, read one with what it was served, grade a closed run "
-    "and retract a run's memory credit (`loom runs --help`; `loom history run` prints the "
-    "text a run was served).",
+    "runs": "List your active runs and a PR's runs, read one run whole, grade a closed run "
+    "and retract a run's credit (`loom runs --help`; `loom history run` prints the text a "
+    "run was served).",
     "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
     "list, add, remove and sweep the patterns a namespace never saves "
     "(`loom guardrails --help`).",

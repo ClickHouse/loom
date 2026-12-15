@@ -5,7 +5,8 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { getRun, type RunGetResponse } from "../../api";
 import { listPrecedents, readDecision, type DecisionRow, type Precedent } from "../../api/decisions";
 import { cancelTask, type Caller, type TaskRow } from "../../api/tasks";
-import { Alert, ExternalLink, ListTime, Loading, Unavailable } from "../../components/ui";
+import { DecisionDate } from "../../components/DecisionTrust";
+import { Alert, ExternalLink, Loading, Unavailable } from "../../components/ui";
 import { useAbortableEffect } from "../../lib/hooks";
 import { questionBrief, questionState, type QuestionBrief } from "../../lib/questions";
 import { openRun } from "../../lib/runLinks";
@@ -93,7 +94,7 @@ function Precedents({ read }: { read: Read<Precedent[]> }) {
                 ]
                   .filter(Boolean)
                   .join(" · ")}{" "}
-                · <ListTime time={p.made_at} />{" "}
+                · <DecisionDate madeAt={p.made_at} origin={p.origin} />{" "}
                 <Link
                   component="button"
                   type="button"
