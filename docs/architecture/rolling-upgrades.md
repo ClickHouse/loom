@@ -6272,7 +6272,7 @@ full stop covers it.
      Postgres; the mixed-version gate does not check this rule.
 
 323. **A delete's owed check is a Postgres job** (Postgres migration
-     `052_jobs_delete_checks_open.sql`, the index `jobs_delete_checks_open`): under the
+     `053_jobs_delete_checks_open.sql`, the index `jobs_delete_checks_open`): under the
      Postgres authority N records the check a memory.delete_version owes after its tombstone
      as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
      inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
