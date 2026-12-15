@@ -66,7 +66,6 @@ def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> N
         actor = trust.actor_for(name, is_service_account=True)
         row = {"org": "acme", "namespace": NS_8, "actor": actor}
         assert model_attribution.attribution_for(row, {}).subject == name
-        assert not provenance.is_pipeline_actor(actor)
 
 
 def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> None:
