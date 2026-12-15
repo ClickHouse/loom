@@ -1792,7 +1792,7 @@ module ClickHouse
           call_op("knowledge.delete", body, fields, request_options)
         end
 
-        # `knowledge.draft_decide` (writer, writes, Idempotency-Key, experimental).
+        # `knowledge.draft_decide` (writer, Idempotency-Key, experimental).
         # Publish or reject a document draft: an agent's edit held under Agent drafts. A
         # Required: org, namespace, source_uri, draft_id, decision.
         def draft_decide(body = nil, request_options: nil, **fields)
