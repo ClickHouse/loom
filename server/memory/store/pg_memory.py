@@ -69,6 +69,12 @@ from server.memory.domain.content_keys import (
 )
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
+from server.memory.domain.pg_followers import (
+    DELETE_CONTENT_KEYS_SQL,
+    UNMARKED_CTE,
+    delete_followers_sql,
+    evidence_cte,
+)
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
@@ -2131,13 +2137,16 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
 async def backlog(cap: int) -> pg_pipeline.Backlog:
     """The memory deliveries owed, for the pipeline gauges: those a search waits for (a
     memory row or a search document owed, not parked), counted up to `cap`; the parked
-    ones; and the age of the oldest of the first."""
+    ones; the age of the oldest of the first; and the owed ones sent alone (isolated), up
+    to `cap`."""
     row = await pg.fetchrow(
         "SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         f"  WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
         "  LIMIT $1) p) AS pending, "
         "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         "  WHERE lease_until = 'infinity' AND NOT settled LIMIT $1) k) AS parked, "
+        "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
+        "  WHERE NOT settled AND lease_until < 'infinity' AND isolate LIMIT $1) i) AS isolated, "
         "(SELECT extract(epoch FROM clock_timestamp() - min(r.committed_at)) "
         "  FROM (SELECT org, namespace, seq FROM loom.memory_deliveries "
         f"    WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
@@ -2145,7 +2154,7 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
         "  JOIN loom.memory_revisions r USING (org, namespace, seq)) AS oldest",
         cap + 1,  # one past the cap says the count stopped
     )
-    return pg_pipeline.backlog_from(row, cap)
+    return replace(pg_pipeline.backlog_from(row, cap), isolated=min(int(row["isolated"]), cap))
 
 
 async def outbox_backlog(cap: int) -> pg_pipeline.Backlog:
@@ -4413,3 +4422,98 @@ async def redacted_since(after: datetime) -> list[dict[str, Any]]:
         to_naive_utc(after),
     )
     return [dict(r) for r in rows]
+
+
+# A purge's rows of its (namespace, memory_id) pairs ($2, $3), the id arm first so it
+# reads the (org, memory_id) index, as an erasure page's (`steps_pg._page_where`).
+def _pairs_where(alias: str) -> str:
+    return (
+        f"{alias}org = $1 AND {alias}memory_id = ANY($3::uuid[]) AND "
+        f"({alias}namespace, {alias}memory_id) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))"
+    )
+
+
+async def delete_pg_memory_keys(
+    org: str, pairs: Sequence[tuple[str, str]], *, rows: Sequence[Mapping[str, Any]]
+) -> int:
+    """Heads, revisions (with their deliveries and unconfirmed markers), followers, usage
+    counters and content keys of these (namespace, memory_id) pairs, and their content in
+    the jobs that carry it, in one transaction, each id kept as evidence
+    (`loom.erased_memories`); then the wait for the removed deliveries' publishers and the
+    scrubbed jobs' runs. The statements and lock order of an erasure page
+    (`steps_pg._erase_page`), whose content-key delete goes with a memory's last row. `rows`
+    are the keys' identities, for the scope's refusal locks: `refusals.RefusalLocked` while
+    an erasure holds the scope. Called inside `purge_decisions`' fence; takes none of its
+    own.
+    Answers the rows removed."""
+    from server.memory.store import refusals
+
+    wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
+    if not wanted:
+        return 0
+    args: list[Any] = [org, [ns for ns, _ in wanted], [i for _, i in wanted]]
+    where_c, where_r = _pairs_where(""), _pairs_where("r.")
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await refusals.lock_postgres(conn, rows)
+        # A commit's lock order: heads by key, then generations, then deliveries by seq.
+        await conn.execute(
+            f"SELECT 1 FROM loom.memory_current c WHERE {_pairs_where('c.')} {_KEY_ORDER} "
+            "FOR UPDATE",
+            *args,
+        )
+        # An admission that captured the old generation checks its gap again.
+        await conn.execute(
+            "INSERT INTO loom.scope_generations AS g (org, scope, generation) "
+            'SELECT $1, ns, 1 FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
+            "ON CONFLICT (org, scope) DO UPDATE SET generation = g.generation + 1",
+            org,
+            sorted({ns for ns, _ in wanted}),
+        )
+        await conn.execute(
+            "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
+            f"USING (org, namespace, seq) WHERE {where_r} "
+            "ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
+            *args,
+        )
+        follow = await conn.fetchval(delete_followers_sql(where_r), *args)
+        await conn.execute(
+            "DELETE FROM loom.memory_usage_counters WHERE (org, namespace, memory_id) IN ("
+            "SELECT u.org, u.namespace, u.memory_id FROM loom.memory_usage_counters u "
+            f"WHERE {_pairs_where('u.')} ORDER BY u.org, u.namespace, u.memory_id "
+            "FOR UPDATE OF u)",
+            *args,
+        )
+        bound = f"${len(args) + 1}"
+        quiet_at = (
+            "coalesce((SELECT now() + make_interval(secs => max(left_s) + "
+            f"{bound}) FROM held HAVING count(*) > 0), now())"
+        )
+        removed = await conn.fetchrow(
+            f"WITH gone AS (DELETE FROM loom.memory_revisions r WHERE {where_r} "
+            "RETURNING org, namespace, seq, memory_id, audit), "
+            f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
+            "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
+            f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {evidence_cte(quiet_at)}, "
+            f"{UNMARKED_CTE}, "
+            "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
+            "  SELECT org, namespace, audit->>'row_hash', audit, "
+            f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
+            f"  FROM held WHERE targets & {AUDIT_ROW} <> 0 ON CONFLICT DO NOTHING) "
+            "SELECT (SELECT count(*) FROM gone) AS n, "
+            "  coalesce((SELECT array_agg(left_s) FROM held), '{}') AS left_s",
+            *args,
+            pg.insert_bound_s(),
+        )
+        heads = await conn.fetchrow(
+            f"WITH gone AS (DELETE FROM loom.memory_current WHERE {where_c} "
+            "RETURNING org, namespace, memory_id, row->>'tombstoned_at' AS tombstoned_at), "
+            f"{evidence_cte()} SELECT count(*) AS n, "
+            "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
+            *args,
+        )
+        await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
+        # A transfer job's payload carrying a memory's content loses it, as at a redaction.
+        job_leases = await jobs.scrub_memories(conn, org, wanted)
+        await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
+    await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
+    return int(removed["n"] or 0) + int(heads["n"]) + int(follow or 0)

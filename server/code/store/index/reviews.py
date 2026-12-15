@@ -5,6 +5,7 @@ merged PRs.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
@@ -249,6 +250,33 @@ class ReviewsMixin(CodeRepoBase):
             """,
             params,
         )
+
+    async def review_brief_heads(
+        self, org: str, ns: str, prs: Sequence[int]
+    ) -> dict[int, dict[str, Any]]:
+        """The symbols section's note and rows (raw JSON) of the newest stored brief of
+        each merged PR among `prs`, by PR number; a PR with none is absent. An open PR's
+        stored brief under the same number is left out. One statement over the sort-key
+        prefix: a caller lists at most a page of PRs."""
+        nums = sorted({int(n) for n in prs if int(n) > 0})
+        if not nums:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT pr_number,
+                   JSONExtractString(payload, 'sections', 'symbols', 'note') AS symbols_note,
+                   JSONExtractRaw(payload, 'sections', 'symbols', 'rows') AS symbol_rows
+            FROM loom.code_review_briefs FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND pr_number IN {prs:Array(UInt32)} AND tombstoned_at IS NULL
+              AND NOT JSONExtractBool(payload, 'overlay')
+            ORDER BY pr_number, built_at DESC
+            LIMIT 1 BY pr_number
+            LIMIT {lim:UInt32}
+            """,
+            {"org": org, "ns": ns, "prs": nums, "lim": len(nums)},
+        )
+        return {int(r["pr_number"]): r for r in rows}
 
     async def list_context_packs(
         self, org: str, ns: str, *, limit: int, offset: int, pr_number: int = 0

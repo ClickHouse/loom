@@ -4515,7 +4515,7 @@ full stop covers it.
      such a row from one whose restatement is its one open conflict. N's flags are
      conflicted rows that N-1 lists and resolves. A resolve of a restater that N-1 serves
      still writes the row that replaced the value when that row awaits a decision of its
-     own (`revise` tombstones it, `contract` and `allow` make it active), and an N-1
+     own (`revise` retires it, `contract` and `allow` make it active), and an N-1
      `allow` of a restater that still names the retired row records its pair by key, so
      decide restate rows once every replica runs N. A rollback leaves the flags, which a
      person resolves as conflicts. `tests/unit/test_restate_flags.py` and
@@ -4928,12 +4928,12 @@ full stop covers it.
      (`server/knowledge/app/suites_boot.py`). N-1 writes and reads ClickHouse alone, so
      neither build would serve the other's writes: N is the first release after 1.4,
      whose upgrade is a full stop, so no N-1 process serves beside it, and the copy ends
-     before the first process of N serves. N's erasure takes the namespace's lock
-     exclusive and deletes the ClickHouse rows and the Postgres rows, so neither a write
-     nor the copy brings back a row it erased. Under the ClickHouse authority N writes
-     and reads ClickHouse alone, as N-1 does, and the three ClickHouse tables stay for
-     it. A rollback is the full stop's restore: the suites written under N are in
-     Postgres alone. `tests/unit/test_suite_stores.py` and
+     before the first process of N serves. N's erasure deletes the ClickHouse rows, then the
+     Postgres rows under the namespace's lock taken exclusive (`pg_suites.delete`), so
+     neither a write nor the copy brings back a row it erased. Under the ClickHouse
+     authority N writes and reads ClickHouse alone, as N-1 does, and the three ClickHouse
+     tables stay for it. A rollback is the full stop's restore: the suites written under N
+     are in Postgres alone. `tests/unit/test_suite_stores.py` and
      `tests/unit/test_suites_boot.py` check the reads, writes, copy and erasure, and
      `tests/integration/test_suites_postgres.py` checks them on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
@@ -5888,14 +5888,17 @@ full stop covers it.
      `for_me` and `task.counts` `question_namespaces` in `ignored_args`, so it lists every
      question of an inbox and counts none per namespace; `APPLIED_FIELDS` names both, so the
      SDKs raise `NotAppliedError`, and N-1's `task.counts` rows carry no `for_me`, which a
-     client reads as true. N-1's user erasure runs `tasks.reminder_delete`, which deletes
-     reminders and misses questions:
+     client reads as true. N-1's `run.active` and `run.get` read no question and no task
+     of a run: a run waiting on either reads by its live state alone, never `question` or
+     `task_blocked`, and N-1's `run.active` rows carry no `open_questions` and no
+     `oldest_question`, which a client reads as none. N-1's user erasure runs
+     `tasks.reminder_delete`, which deletes reminders and misses questions:
      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
      questions in each erased user's scope. A rollback leaves the question tasks, which
      N-1 serves as ordinary tasks of their inbox, and the decisions their answers
-     recorded. `tests/unit/test_task_question_guards.py` and
-     `tests/unit/test_task_question_columns.py` check N's side; the mixed-version gate
-     does not check this rule.
+     recorded. `tests/unit/test_task_question_guards.py`,
+     `tests/unit/test_task_question_columns.py` and `tests/unit/test_run_active.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 306. **An argument nests at most 100 arrays and objects, each dot of an object key
      counted as one** (no migration; no stored form, wire field or statement changes): N
@@ -5925,7 +5928,84 @@ full stop covers it.
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
-308. **A Go module the tier moved past without building** (no migration): N's
+308. **Drafts that carry links** (`loom.document_drafts` `replaces` and `derived_from`;
+     no migration): nothing is gated. N holds as drafts that carry their links an agent's
+     write judged `draft` that sends `derived_from` or `replaces`, an unchanged one that
+     sends them, and a new document whose `replaces`, or frontmatter `replaces` or
+     `supersedes`, names a live document; N-1 refuses each with 403 `review_required` but
+     the frontmatter one, which it does not judge and publishes. N-1 reads N's drafts as
+     N does: it derives a base-0 draft with stored `replaces` as open while nothing is
+     live at its address. N-1 serves no `replaces` in `DraftOut` or `DraftReviewOut` and
+     no `derived_from`, `ends_replaces`, `ends_derived_from` or `writes_revision` in
+     `DraftReviewOut` (a client reads a missing `writes_revision` as a publish that
+     writes one, and missing ended links as none), and its `knowledge.draft_decide`
+     publishes such a draft without its links: the text of an edit or a new document
+     lands and the links do not, and a draft of the live text answers 409 `draft_live`.
+     An author's next write that builds on such a draft and leaves its links out keeps
+     them on N; on N-1 it stores a version without them, and the next write of a new
+     document's draft, which then names nothing live, publishes there unreviewed and
+     unlinked. Publish the drafts that carry links once every replica runs N, or re-send
+     their links after a publish through N-1. N publishes a draft of the live text by its
+     links alone and records it `published` at its base revision; N-1's revision history
+     reads every published draft as the one that wrote its revision, so on N-1
+     `knowledge.inspect` gives that base revision the links draft's change note and
+     publisher while the row is kept (30 days). A rollback leaves both kinds of row
+     stored, so list them before rolling back ([upgrades](../operations/upgrades.md)).
+
+309. **A `revise` supersedes the peers it settles** (no migration; no wire field
+     changes): N's `conflicts.resolve` with `decision="revise"` retires each flagged peer
+     as `superseded` behind the kept row (`superseded_by`, `invalid_at`) and announces it
+     as `memory.revised`; N-1 tombstones it and announces `memory.tombstoned`. Both
+     builds read both forms: either keeps the peer out of search, answers its key with
+     its status and serves it again on `memory.restore`, and a memory that rests on it
+     reads `superseded` naming the kept row when N settled the pair, `retired` when N-1
+     did. A webhook receiver gets either event for a `revise` until every replica runs N.
+     A decision row N supersedes keeps its record, which `decision.chain` on either build
+     serves; N-1's `revise` retires it. N's `decision.outcome` answers not-found for a
+     decision row that either resolver superseded, and N-1's writes the outcome over it
+     and serves it again.
+     `conflicts.bulk_accept` on either build answers a pair whose row an earlier pair
+     superseded as `stale`. A rollback leaves the superseded peers, which N-1 serves as
+     the conflict resolver's supersessions. `tests/unit/test_conflicts_resolve_writes.py`,
+     `tests/unit/test_tombstone_cascade.py`, `tests/unit/test_decision_ops.py` and
+     `tests/integration/test_upstream_notes.py` check N's side, and the mixed-version gate
+     does not check this rule
+     ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts)).
+
+310. **Catch-up is served by N only** (`code.catch_up`, no migration): N-1 answers 404
+     to it, which a client reads as a server that predates the op; `loom catch-up` checks
+     `ops.capabilities` first and exits 2 naming the op. A position N keeps is a row of
+     `loom.read_receipts` (migration 122) of kind `code_catch_up`, written only when the
+     call asks and only while every live replica can erase receipts, as every receipt is.
+     N-1 reads no position, and its erasure deletes the rows as any receipt, by the
+     reader's `actor` or the namespace. A rollback leaves the rows, which N-1 ignores and the
+     table's TTL expires. The mixed-version gate does not check this rule.
+
+311. **Removal records and the document purge** (`loom.document_removals`, migration
+     `250_document_removals.sql`): nothing is gated. No op or worker of N removes a
+     document for privacy: `document_removals.privacy_remove` has no caller, and a
+     caller gates on every replica running this migration (`fleet_at`). N's
+     `knowledge.restore` answers `purged`, checked before its first read answers and
+     again under the source's claim; N-1 answers a purged document `not_found`, and an
+     unpurged one it may restore. A live head N-1 restored that still carries a removed
+     `doc_id` is never treated as written again: N's `knowledge_document_purge` worker
+     tombstones it again and purges it whole (`unremoved`), and marks a record `purged`
+     only once its residue reads clean, never while the document is served. N's worker
+     deletes `purged`, `cancelled` and restorable `removed` records 120 days after
+     `changed_at`, every version by key; other records stay until worked. N-1 reads a
+     purged revision's `loom.discussion_turns` and a whole-purged document's mark rows
+     as missing, as for any deleted document. The purge window: N's automatic purges
+     write a `purge_due` row, which the first audit after its `due_at` answers with a
+     rebuild; N-1 reads the state slots by name (`anyIf`) and ignores the new slot, so a
+     window that closes while an N-1 replica leads the build waits for an N leader (the
+     copies are never served: a search takes its rows from the source tables), and a
+     caller that asks for the copies to go now writes `purge`, which both builds answer.
+     The decision purge takes the rule-256 fence (the namespace's gate and every stripe),
+     which N-1's memory writes respect, and deletes the Postgres followers and content
+     keys with the same statements N-1's erasure runs. A rollback leaves the records,
+     which N-1 neither reads nor writes, stops the purge worker, and leaves `purge_due`
+     rows for the next N build; the mixed-version gate does not check this rule.
+312. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5939,7 +6019,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 309)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 313)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5970,7 +6050,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-309. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+313. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror

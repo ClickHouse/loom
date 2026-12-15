@@ -21,6 +21,7 @@ from server.core.errors import BackendUnavailableError, PreconditionFailedError,
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
 from server.knowledge.app import restore
+from server.knowledge.domain.removals import Removal
 from server.knowledge.store.documents import DocumentRow
 
 # The clock the handler reads (patched in `_World`): written three days before it,
@@ -84,6 +85,9 @@ class _World:
         self.notes: list[dict[str, Any]] = []
         self.record_error: BaseException | None = None
         self.order: list[str] = []
+        # The address's removed and purged records, per read (the last one repeats).
+        self.removal_reads: list[list[Removal]] = [[]]
+        self.removal_calls = 0
         w = self
 
         async def emit_strict(
@@ -159,6 +163,12 @@ class _World:
         async def claim(*_a: Any) -> AsyncIterator[bool]:
             yield w.held
 
+        async def removed_records_of(_o: str, _n: str, uris: list[str]) -> dict[str, list[Removal]]:
+            w.removal_calls += 1
+            reads = w.removal_reads
+            records = reads[0] if len(reads) == 1 else reads.pop(0)
+            return {uris[0]: records} if records else {}
+
         monkeypatch.setattr(restore.documents_repo, "get_one", get_one)
         monkeypatch.setattr(restore.documents_repo, "insert_one", insert_one)
         monkeypatch.setattr(restore.restore_repo, "retired_by_delete", retired_by_delete)
@@ -175,6 +185,7 @@ class _World:
         monkeypatch.setattr("server.knowledge.app.source_claims.claim_source", claim)
         monkeypatch.setattr(restore.audit, "emit_strict", emit_strict)
         monkeypatch.setattr(restore.audit, "emit", emit)
+        monkeypatch.setattr(restore.document_removals, "removed_records_of", removed_records_of)
 
 
 def _restore(**over: Any) -> Any:

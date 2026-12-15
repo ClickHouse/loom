@@ -123,11 +123,12 @@ ROUTES: tuple[Route, ...] = (
             "internal:recheck-hidden",
             "internal:erasure",
             "internal:retention",
+            "internal:privacy-removal",
             "internal:namespace-delete",
         ),
         "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, namespace deletion) or a rewrite of the stored revision's own text: "
-        "never refused",
+        "retention, a privacy removal, namespace deletion) or a rewrite of the stored "
+        "revision's own text: never refused",
     ),
 )
 

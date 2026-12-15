@@ -736,7 +736,9 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 
 
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
-PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete"})
+PG_ONLY_STEPS = frozenset(
+    {"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete", "pg_suites.delete"}
+)
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -935,6 +937,10 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("legal_holds.release_erased", _step_release_erased),
     ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
     *_LATE_STEPS_NS,
+    # The suites' Postgres rows, after `knowledge_suites.delete` deleted their ClickHouse
+    # rows: a page of the boot's copy that read one of those has committed its copy by the
+    # time this step holds the suite locks.
+    ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", _step_forget_copy_by_ns),

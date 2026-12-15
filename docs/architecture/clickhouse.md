@@ -1606,7 +1606,7 @@ is no age bound: a dead row is the vector of a version `memory_embeddings` still
 so it holds nothing its source does not. A namespace rebuilds after about as many
 indexed revisions as it holds heads.
 
-**How content leaves.** A row leaves `memory_embeddings` in one of three ways, and its
+**How content leaves.** A row leaves `memory_embeddings` in one of four ways, and its
 copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
 
 - The user and namespace erasure sagas drop the partitions in the step
@@ -1624,6 +1624,17 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   No search serves a deleted version meanwhile: a search takes its rows from
   `memory_embeddings`. The start, not the drop, is the line, because a write may copy a
   vector between the drop and the row that stamps it.
+- The decision purge (`decision_purge.delete_embeddings`) deletes a purged decision's
+  rows and then joins the namespace's purge window, or writes a `purge` row when its
+  caller asks for the copies to go now. The first windowed request writes a `purge_due`
+  row whose `due_at` is 12 hours later (`PURGE_WINDOW_SECONDS`), or the caller's
+  `due_by` when that is sooner; a later request writes nothing while a window newer
+  than the build's start closes in time, or a `purge` row is pending. A request that
+  cannot read the state writes a `purge` row, so a window that closed unanswered is never
+  moved later. The first audit after `due_at` builds the index again, once for every
+  purge of the window, so a copy leaves at worst about 13.5 hours after its request: the
+  window, an audit period and the rebuild. The document purge joins the window of
+  `chunk_vector_state` the same way.
 - The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume. An index row carries its source row's retention stamps. Under the Postgres
@@ -2132,9 +2143,10 @@ each text, not the text.
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
 Only automatic retirement without permanent refusal has a restore window. Physical removal
-is for erasure, stale vector caches, runner state, the supersession rows `knowledge.restore`
-removes, the retired chunk versions of imported documents, and an instance transfer's stored
-bundle and older versions.
+is for erasure, documents removed for privacy and the decisions mined from them, stale
+vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
+chunk versions of imported documents, and an instance transfer's stored bundle and older
+versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2362,6 +2374,27 @@ bundle and older versions.
   it ended, drops what the transfer no longer keeps: a run, a part request, a read of a
   stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
   part is up to 4 MiB, so the bundle is never rewritten in place.
+
+- **The privacy purges** delete every version and copy of a document removed for privacy
+  (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
+  decisions mined from it (`server/memory/store/decision_purge.py`)
+  ([decision lineage](decision-lineage.md#purge)). Every delete is a lightweight
+  `DELETE FROM` waited for on every replica (`lightweight_deletes_sync = 2`), except three
+  mutations: `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry
+  projections, so the decision purge removes their rows with `ALTER TABLE ... DELETE`,
+  listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
+  It sends a table's mutation only while none of that table runs, and
+  `decision_purge.mutations_behind` tells its caller to defer while a table holds
+  `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's. The history's
+  mutation is sent only once no entity table holds a row of the key's ids: until it
+  finishes, the history is what names every id the key held. The decision purge runs its
+  deletes inside the rule-256 fence a forget takes (the namespace's gate and every
+  stripe), so no write of the extractor's namespace lands between them. The document
+  purge stops each pass while a table it purges has an unfinished mutation. Both read
+  the residue after their deletes, and only a clean residue marks a record `purged` or
+  an edge `deleted`. `loom.document_removals` has no TTL: its finished records are
+  deleted by key, every version changed before the selection's cut, so a TTL merge never
+  leaves an older version of a key the `FINAL` winner.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
@@ -2675,7 +2708,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's key-axis and patch-part probes, whose readings every search uses. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.

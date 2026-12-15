@@ -23,6 +23,7 @@ type ActiveRun struct {
 	Checks         []CheckSummaryView      `json:"checks"`
 	PresenceOnly   *bool                   `json:"presence_only,omitempty"`
 	Intents        Optional[IntentSummary] `json:"intents,omitempty"`
+	OpenQuestions  *int64                  `json:"open_questions,omitempty"`
 	UserID         Optional[string]        `json:"user_id,omitempty"`
 	SessionID      Optional[string]        `json:"session_id,omitempty"`
 	HeadSHA        Optional[string]        `json:"head_sha,omitempty"`
@@ -35,6 +36,7 @@ type ActiveRun struct {
 	Cwd            Optional[string]        `json:"cwd,omitempty"`
 	PrNumbers      Optional[[]int64]       `json:"pr_numbers,omitempty"`
 	VisibleTo      Optional[[]VisibleTo]   `json:"visible_to,omitempty"`
+	OldestQuestion Optional[QuestionRef]   `json:"oldest_question,omitempty"`
 }
 
 // AdminUsersInput is the request to admin.users.
@@ -827,6 +829,50 @@ type CatalogTable struct {
 	Columns []CatalogColumn `json:"columns"`
 }
 
+// CatchUpCaller is a model used by Loom operations.
+type CatchUpCaller struct {
+	Symbol string `json:"symbol"`
+	Path   string `json:"path"`
+	FanIn  *int64 `json:"fan_in,omitempty"`
+}
+
+// CatchUpChecks is a model used by Loom operations.
+type CatchUpChecks struct {
+	Passed *int64    `json:"passed,omitempty"`
+	Failed *int64    `json:"failed,omitempty"`
+	Names  *[]string `json:"names,omitempty"`
+}
+
+// CatchUpCoverage is a model used by Loom operations.
+type CatchUpCoverage struct {
+	PrHistory     *string `json:"pr_history,omitempty"`
+	Indexed       *bool   `json:"indexed,omitempty"`
+	PrHistoryFrom *string `json:"pr_history_from,omitempty"`
+	Receipts      *string `json:"receipts,omitempty"`
+}
+
+// CatchUpGroup is a model used by Loom operations.
+type CatchUpGroup struct {
+	Module string      `json:"module"`
+	Prs    []CatchUpPr `json:"prs"`
+}
+
+// CatchUpPr is a model used by Loom operations.
+type CatchUpPr struct {
+	PrNumber       int64              `json:"pr_number"`
+	Title          *string            `json:"title,omitempty"`
+	Author         *string            `json:"author,omitempty"`
+	MergedAt       *string            `json:"merged_at,omitempty"`
+	URL            *string            `json:"url,omitempty"`
+	Headline       *string            `json:"headline,omitempty"`
+	BriefStored    *bool              `json:"brief_stored,omitempty"`
+	CallersChanged *[]CatchUpCaller   `json:"callers_changed,omitempty"`
+	Runs           *[]LinkedRun       `json:"runs,omitempty"`
+	RunsLeftOut    *int64             `json:"runs_left_out,omitempty"`
+	Decisions      *[]CodeDecisionRef `json:"decisions,omitempty"`
+	Checks         *CatchUpChecks     `json:"checks,omitempty"`
+}
+
 // CategoryEntry is a model used by Loom operations.
 type CategoryEntry struct {
 	CategoryID  string `json:"category_id"`
@@ -1553,6 +1599,44 @@ type CodeCandidateSitesWire struct {
 	ByReason   *map[string]int64         `json:"by_reason,omitempty"`
 	Groups     *[]CodeCandidateGroupWire `json:"groups,omitempty"`
 	Note       *string                   `json:"note,omitempty"`
+}
+
+// CodeCatchUpInput is the request to code.catch_up.
+type CodeCatchUpInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Agent     *string `json:"agent,omitempty"`
+	UserID    *string `json:"user_id,omitempty"`
+	Consumer  *string `json:"consumer,omitempty"`
+	Repo      *string `json:"repo,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	Prefix    *string `json:"prefix,omitempty"`
+	Symbol    *string `json:"symbol,omitempty"`
+	Since     *string `json:"since,omitempty"`
+	Until     *string `json:"until,omitempty"`
+	Remember  *bool   `json:"remember,omitempty"`
+	Limit     *int64  `json:"limit,omitempty"`
+}
+
+// CodeCatchUpOutput is the response from code.catch_up.
+type CodeCatchUpOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	SinceResolved *string            `json:"since_resolved,omitempty"`
+	SinceAt       *string            `json:"since_at,omitempty"`
+	UntilAt       *string            `json:"until_at,omitempty"`
+	Coverage      *CatchUpCoverage   `json:"coverage,omitempty"`
+	Groups        *[]CatchUpGroup    `json:"groups,omitempty"`
+	Truncated     *bool              `json:"truncated,omitempty"`
+	NextSince     *string            `json:"next_since,omitempty"`
+	Remembered    *bool              `json:"remembered,omitempty"`
+	RememberCause *string            `json:"remember_cause,omitempty"`
+	Causes        *[]string          `json:"causes,omitempty"`
+	Repo          *string            `json:"repo,omitempty"`
+	Namespace     *string            `json:"namespace,omitempty"`
+	TraceRunID    *string            `json:"trace_run_id,omitempty"`
 }
 
 // CodeChangedPathsInput is the request to code.changed_paths.
@@ -6267,6 +6351,7 @@ type DraftOut struct {
 	DecidedChannel    *string                  `json:"decided_channel,omitempty"`
 	DecidedAt         Optional[string]         `json:"decided_at,omitempty"`
 	PublishedRevision *int64                   `json:"published_revision,omitempty"`
+	Replaces          *[]string                `json:"replaces,omitempty"`
 	Bytes             *int64                   `json:"bytes,omitempty"`
 	CreatedAt         string                   `json:"created_at"`
 	UpdatedAt         string                   `json:"updated_at"`
@@ -6276,14 +6361,19 @@ type DraftOut struct {
 
 // DraftReviewOut is a model used by Loom operations.
 type DraftReviewOut struct {
-	ClearsMarks         *[]MarkRef       `json:"clears_marks,omitempty"`
-	AfterDraftMarks     *[]MarkRef       `json:"after_draft_marks,omitempty"`
-	Outdates            *[]OpenDraftOut  `json:"outdates,omitempty"`
-	SyncedFrom          *string          `json:"synced_from,omitempty"`
-	LiveRevision        *int64           `json:"live_revision,omitempty"`
-	PublishedAuthor     *string          `json:"published_author,omitempty"`
-	PublishedAuthorKind *string          `json:"published_author_kind,omitempty"`
-	PublishedAt         Optional[string] `json:"published_at,omitempty"`
+	ClearsMarks         *[]MarkRef        `json:"clears_marks,omitempty"`
+	AfterDraftMarks     *[]MarkRef        `json:"after_draft_marks,omitempty"`
+	Replaces            *[]ReplacedByOut  `json:"replaces,omitempty"`
+	DerivedFrom         *[]DerivedFromOut `json:"derived_from,omitempty"`
+	EndsReplaces        *[]ReplacesOut    `json:"ends_replaces,omitempty"`
+	EndsDerivedFrom     *[]DerivedFromOut `json:"ends_derived_from,omitempty"`
+	Outdates            *[]OpenDraftOut   `json:"outdates,omitempty"`
+	WritesRevision      *bool             `json:"writes_revision,omitempty"`
+	SyncedFrom          *string           `json:"synced_from,omitempty"`
+	LiveRevision        *int64            `json:"live_revision,omitempty"`
+	PublishedAuthor     *string           `json:"published_author,omitempty"`
+	PublishedAuthorKind *string           `json:"published_author_kind,omitempty"`
+	PublishedAt         Optional[string]  `json:"published_at,omitempty"`
 }
 
 // EntityDecideInput is the request to entity.decide.
@@ -9398,6 +9488,8 @@ type KnowledgeRestoreOutput struct {
 	Degraded       *[]string          `json:"degraded,omitempty"`
 	Restored       bool               `json:"restored"`
 	Reason         *string            `json:"reason,omitempty"`
+	PurgeCause     *string            `json:"purge_cause,omitempty"`
+	PurgedAt       Optional[string]   `json:"purged_at,omitempty"`
 	DocID          *string            `json:"doc_id,omitempty"`
 	Revision       Optional[int64]    `json:"revision,omitempty"`
 	ChunksRestored *int64             `json:"chunks_restored,omitempty"`
@@ -17371,6 +17463,13 @@ type QuestionPrecedent struct {
 	AnsweredVia   *string  `json:"answered_via,omitempty"`
 	AddressedTo   *string  `json:"addressed_to,omitempty"`
 	MadeAt        *string  `json:"made_at,omitempty"`
+}
+
+// QuestionRef is a model used by Loom operations.
+type QuestionRef struct {
+	QuestionID string `json:"question_id"`
+	Inbox      string `json:"inbox"`
+	Namespace  string `json:"namespace"`
 }
 
 // QuestionSummary is a model used by Loom operations.

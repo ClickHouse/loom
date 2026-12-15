@@ -252,6 +252,14 @@ class CodeOps:
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
         )
 
+    async def catch_up(
+        self, body: _ops.CodeCatchUpBody | None = None, /, **options: Any
+    ) -> _ops.CodeCatchUpOutput:
+        """`code.catch_up`."""
+        return cast(
+            "_ops.CodeCatchUpOutput", await self._agent.call("code.catch_up", body, **options)
+        )
+
     async def changed_paths(
         self, body: _ops.CodeChangedPathsBody | None = None, /, **options: Any
     ) -> _ops.CodeChangedPathsOutput:

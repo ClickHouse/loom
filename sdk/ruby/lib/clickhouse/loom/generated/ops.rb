@@ -33,6 +33,7 @@ module ClickHouse
         "code.calibrate" => OpSpec.new("code.calibrate", "code", "calibrate", false, false, "admin", "stable", %w[org namespace agent user_id consumer].freeze, [].freeze),
         "code.callees" => OpSpec.new("code.callees", "code", "callees", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces pr_files pr_diff pr_head_sha pr_base_sha org namespace agent user_id consumer name symbol_id depth max_nodes min_confidence include_ambiguous candidate_min_confidence pr_number edge_kinds repo_group].freeze, [].freeze),
         "code.callers" => OpSpec.new("code.callers", "code", "callers", true, true, "viewer", "stable", %w[include_lessons lesson_namespaces pr_files pr_diff pr_head_sha pr_base_sha org namespace agent user_id consumer name symbol_id depth max_nodes min_confidence include_ambiguous candidate_min_confidence pr_number edge_kinds repo_group].freeze, [].freeze),
+        "code.catch_up" => OpSpec.new("code.catch_up", "code", "catch_up", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer repo path prefix symbol since until remember limit].freeze, [].freeze),
         "code.changed_paths" => OpSpec.new("code.changed_paths", "code", "changed_paths", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer base_commit as_of].freeze, %w[base_commit].freeze),
         "code.context_pack" => OpSpec.new("code.context_pack", "code", "context_pack", true, true, "viewer", "stable", %w[include_lessons lesson_namespaces org namespace agent user_id consumer pr_number task token_budget sections].freeze, [].freeze),
         "code.context_packs" => OpSpec.new("code.context_packs", "code", "context_packs", true, true, "viewer", "stable", %w[org namespace agent user_id consumer limit offset pr_number].freeze, [].freeze),
@@ -747,6 +748,12 @@ module ClickHouse
         # `code.callers` (viewer, read-only).
         def callers(body = nil, request_options: nil, **fields)
           call_op("code.callers", body, fields, request_options)
+        end
+
+        # `code.catch_up` (viewer, read-only, experimental).
+        # What merged in an area since you last caught up there: the merged pull requests,
+        def catch_up(body = nil, request_options: nil, **fields)
+          call_op("code.catch_up", body, fields, request_options)
         end
 
         # `code.changed_paths` (viewer, read-only, experimental).

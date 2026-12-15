@@ -124,7 +124,7 @@ class _Conn:
 
     async def execute(self, sql: str, *args: Any) -> None:
         self.log.append(sql)
-        if sql == steps_pg._DELETE_KEYS:
+        if sql == steps_pg.DELETE_CONTENT_KEYS_SQL:
             assert args == ("o", ["n"], [MEMORY_ID])
 
     async def fetchval(self, sql: str, *args: Any) -> int:
@@ -160,11 +160,11 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
     conn = _Conn()
     await steps_pg._erase_page(conn, "o", ["n"], None, 100)
     log = conn.log
-    keys = log.index(steps_pg._DELETE_KEYS)
+    keys = log.index(steps_pg.DELETE_CONTENT_KEYS_SQL)
     heads = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_current" in s)
     revisions = next(i for i, s in enumerate(log) if "DELETE FROM loom.memory_revisions" in s)
     assert log[0] == "BEGIN" and log[-1] == "COMMIT"
     assert max(heads, revisions) < keys < len(log) - 1
     # Only a key no head or revision of the memory still holds.
-    assert "NOT EXISTS (SELECT 1 FROM loom.memory_current" in steps_pg._DELETE_KEYS
-    assert "NOT EXISTS (SELECT 1 FROM loom.memory_revisions" in steps_pg._DELETE_KEYS
+    assert "NOT EXISTS (SELECT 1 FROM loom.memory_current" in steps_pg.DELETE_CONTENT_KEYS_SQL
+    assert "NOT EXISTS (SELECT 1 FROM loom.memory_revisions" in steps_pg.DELETE_CONTENT_KEYS_SQL
