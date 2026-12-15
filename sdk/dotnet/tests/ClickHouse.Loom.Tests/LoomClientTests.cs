@@ -340,7 +340,7 @@ public class LoomClientTests
             ("shallow", shallow),
             ("arrays", AnswerOfArrays(512)),
             ("objects", Objects(512)),
-            // A lookup by name passes the first key of every level.
+            // Each object holds a scalar before the object below it.
             ("objects under a second key", Objects(512, """{"a":0,"b":""")),
         ];
         var store = new RecordingStore();
