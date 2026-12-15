@@ -386,6 +386,10 @@ def validation_note(errors: list[dict[str, Any]]) -> Exception:
     return ValidationError(validation_error_text(errors))
 
 
+# The one error that stands for a list that cannot be written. It names no field.
+_UNWRITTEN: dict[str, Any] = {"type": "validation_error", "msg": "Input validation failed"}
+
+
 def validation_errors(e: Any) -> list[dict[str, Any]]:
     """The errors of a pydantic ValidationError that a refusal lists (`listed_errors`),
     as JSON-safe dicts.
@@ -403,10 +407,6 @@ def validation_errors(e: Any) -> list[dict[str, Any]]:
         return listed_errors(items_keeping_non_finite(text))
     except Exception:  # noqa: BLE001 — never let the error report itself fail
         return [dict(_UNWRITTEN)]
-
-
-# The one error that stands for a list that cannot be written. It names no field.
-_UNWRITTEN: dict[str, Any] = {"type": "validation_error", "msg": "Input validation failed"}
 
 
 def errors_more(e: Any, listed: list[dict[str, Any]]) -> int:
