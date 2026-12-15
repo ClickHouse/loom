@@ -1,6 +1,6 @@
 // The session's shell file (CLAUDE_ENV_FILE): the line that sets the
-// session's run id for the commit trailer hook, and the append both it and
-// the test report's line go through.
+// session's run id for the commit trailer hook (lib/session-env.mjs), and the
+// append both it and the test report's line go through (lib/env-file.mjs).
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
-import { appendEnvLine, exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
+import { appendEnvLine } from "../lib/env-file.mjs";
+import { exportRunId, runIdEnvLine } from "../lib/session-env.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,21 +39,28 @@ function exported(tmp, envFile, sessionId = SESSION, opts = {}) {
   return { done, text: fs.existsSync(envFile) ? fs.readFileSync(envFile, "utf8") : null };
 }
 
+/** What a POSIX shell that reads `envFile`, as Claude Code's shell tool does,
+ *  holds in LOOM_RUN_ID. */
+function sourced(envFile) {
+  return new Promise((resolve) => {
+    const child = spawn("sh", ["-c", `. "${envFile}"; echo "run=$LOOM_RUN_ID"`], { env: { PATH: process.env.PATH } });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.on("close", (code) => resolve({ code, out: out.trim() }));
+  });
+}
+
 test("the run id line quotes the id and is marked as Loom's", () => {
   assert.equal(runIdEnvLine("cc-1234"), "export LOOM_RUN_ID='cc-1234'  # loom: session run id");
 });
 
-test("a session's run id is set once in its shell, also across a resume, and a second session appends its own", (t) => {
+test("a session's run id is set once in its shell, also across a resume and a compaction", (t) => {
   const tmp = folder(t);
   const envFile = path.join(tmp, "session-env.sh");
   const line = runIdEnvLine(`cc-${SESSION}`);
   assert.deepEqual(exported(tmp, envFile), { done: true, text: `${line}\n` });
-  // A resume and a compaction start the hook again with the same session.
+  // A resume and a compaction start the hook again with the session's file.
   assert.deepEqual(exported(tmp, envFile), { done: true, text: `${line}\n` });
-  // A `/clear` starts a session with a new id: its line comes last, and the last one wins.
-  const next = "a1b2c3d4-0000-4000-8000-000000000002";
-  const nextLine = runIdEnvLine(`cc-${next}`);
-  assert.deepEqual(exported(tmp, envFile, next), { done: true, text: `${line}\n${nextLine}\n` });
 });
 
 test("the run id is the one run.begin answered, once the session's run state holds it", (t) => {
@@ -62,7 +70,18 @@ test("the run id is the one run.begin answered, once the session's run state hol
   assert.deepEqual(exported(tmp, envFile), { done: true, text: `${runIdEnvLine("cc-answered-1")}\n` });
 });
 
-test("no run id is set off the record, on Windows, without the file, under Codex or with the run ledger off", (t) => {
+test("an answered id follows the derived one in the file and wins in the shell", { skip: WINDOWS }, async (t) => {
+  const tmp = folder(t);
+  const envFile = path.join(tmp, "session-env.sh");
+  const derived = runIdEnvLine(`cc-${SESSION}`);
+  assert.deepEqual(exported(tmp, envFile), { done: true, text: `${derived}\n` });
+  // The begin answered another id; the session is resumed or compacted.
+  assert.equal(writeRunBegun(SESSION, "cc-answered-1", { tmp }), true);
+  assert.deepEqual(exported(tmp, envFile), { done: true, text: `${derived}\n${runIdEnvLine("cc-answered-1")}\n` });
+  assert.deepEqual(await sourced(envFile), { code: 0, out: "run=cc-answered-1" });
+});
+
+test("no run id is set off the record, on Windows, without the file, under Codex, with the run ledger off or over an inherited one", (t) => {
   const tmp = folder(t);
   const envFile = path.join(tmp, "session-env.sh");
   const none = { done: false, text: null };
@@ -71,6 +90,8 @@ test("no run id is set off the record, on Windows, without the file, under Codex
   assert.deepEqual(exported(tmp, envFile, SESSION, { env: { CLAUDE_ENV_FILE: "" } }), none);
   assert.deepEqual(exported(tmp, envFile, SESSION, { client: "codex" }), none);
   assert.deepEqual(exported(tmp, envFile, SESSION, { env: { LOOM_RUN_LEDGER: "off" } }), none);
+  // A script that began a run exported its id and started Claude Code: the session's commits name that run.
+  assert.deepEqual(exported(tmp, envFile, SESSION, { env: { LOOM_RUN_ID: "triage-1234" } }), none);
   // A session that was off the record and is back on gets its line.
   assert.deepEqual(exported(tmp, envFile, SESSION, { view: { off: false, everOff: true } }), {
     done: true,
@@ -137,15 +158,7 @@ function sandbox(t) {
 test("a session's start sets its run id in the shell the session's commands run in", { skip: WINDOWS }, async (t) => {
   const box = sandbox(t);
   assert.equal((await startSession(box)).code, 0);
-  const shell = await new Promise((resolve) => {
-    const child = spawn("sh", ["-c", `. "${box.envFile}"; echo "run=$LOOM_RUN_ID"`], {
-      env: { PATH: process.env.PATH },
-    });
-    let out = "";
-    child.stdout.on("data", (c) => (out += c));
-    child.on("close", (code) => resolve({ code, out: out.trim() }));
-  });
-  assert.deepEqual(shell, { code: 0, out: `run=cc-${SESSION}` });
+  assert.deepEqual(await sourced(box.envFile), { code: 0, out: `run=cc-${SESSION}` });
 });
 
 test("a session that starts off the record sets no run id", { skip: WINDOWS }, async (t) => {

@@ -2360,11 +2360,13 @@ exports the id the plugin derives, before any `run.begin`; when the server answe
 another id, the session's next start, at a resume or after a compaction, exports that
 one. The plugin sets none on Windows, with `LOOM_RUN_LEDGER=off`, or for a session that
 starts off the record. A session that goes off the record later keeps the id in its
-shell. Codex and the other clients name no such file, so their commits carry no trailer
-unless the shell that runs `git commit` sets the variable. The commits a plugin reports
-still resolve by the other rules of [commits and pull requests](#commits-and-pull-requests):
-the pull request the run named, the branch, the pull request's head, or a push to the
-trunk.
+shell. When Claude Code itself starts with `LOOM_RUN_ID` set, as a script that begins a
+run and starts the agent sets it, the plugin adds no line, so the session's commits name
+the script's run. Codex and the other clients name no such file, so their commits carry
+no trailer unless the shell that runs `git commit` sets the variable. The commits a plugin
+reports still resolve by the other rules of
+[commits and pull requests](#commits-and-pull-requests): the pull request the run named,
+the branch, the pull request's head, or a push to the trunk.
 
 - The run id is the only thing the block writes to git. A value longer than 128
   characters, or holding a character other than a letter, a digit or `.`, `_`, `:`, `-`,
