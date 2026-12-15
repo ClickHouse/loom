@@ -163,7 +163,7 @@ async def test_settle_empty_input_short_circuits() -> None:
     wrote = await settle(
         "clickhouse",
         namespace="ns",
-        tombstone=[],
+        retire=[],
         activate=[],
         audit_note="note",
         when=datetime(2026, 5, 17, tzinfo=UTC),
@@ -236,7 +236,7 @@ async def test_activation_settlement_guards_reviewed_heads(
     result = await settle(
         "o",
         namespace="n",
-        tombstone=[],
+        retire=[],
         activate=ids,
         audit_note="allow",
         when=now,
@@ -304,7 +304,7 @@ async def test_settle_writes_rmt_versions(
     await settle(
         "clickhouse",
         namespace="ns",
-        tombstone=["id-1", "id-2"],
+        retire=["id-1", "id-2"],
         activate=["id-3"],
         audit_note="resolve:revise:reason:by",
         when=datetime(2026, 5, 17, tzinfo=UTC),

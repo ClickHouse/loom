@@ -3100,7 +3100,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
         return await conflicts.settle(
             org,
             namespace=ns,
-            tombstone=[],
+            retire=[],
             activate=ids,
             audit_note="allow",
             when=naive_utc_now_seconds(),

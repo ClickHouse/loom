@@ -361,17 +361,19 @@ superseded in the record plane and does not keep the record.
 - **Retires the record**: `memory.delete` or `memory.delete_version` of the writer's decision row, including
   `memory.apply` with `action="delete"`, which deletes through `memory.delete_version` (under Postgres through
   `memory.delete`, held to the version the call names); `memory.move` with `keep_redirect=false`, which tombstones the
-  source row itself; `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone; `blacklist.add` with
-  `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop serving it,
-  and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that race can each
-  write a tombstoned version, so history may list the tombstone twice.
+  source row itself; the row a `conflicts.resolve` `contract` tombstones; `memory.dedup_resolve` for the side it
+  tombstones; `blacklist.add` with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and
+  `decision.outcome` stop serving it, and `memory.record.history` shows the last version with `status="tombstoned"`.
+  Two retirements that race can each write a tombstoned version, so history may list the tombstone twice.
 - **After a retirement**: a reversible automatic retirement can be restored, but this revives the row without the
   record; call `decision.record` again. A row moved with `keep_redirect=false` is no longer a decision: its new key
   has no record, and `decision.record` with the same category and scenario records it again under its derived key.
 - **Leaves the record active**: a delete of another identity's row; `memory.clear` and `namespace.rollback`, which
   tombstone rows another way; `memory.move` with `keep_redirect=true`, whose redirect row still counts as the
   writer's live row under the old key; a `memory.set` under the writer's identity that rewrites the key with another
-  `memory_type`; the expiry sweep's tombstone of an expired writer row.
+  `memory_type`; the expiry sweep's tombstone of an expired writer row; a supersession of the writer's row, by the
+  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.outcome`
+  answers not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
   `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when

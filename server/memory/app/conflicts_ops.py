@@ -394,9 +394,9 @@ def _awaits_decision(head: Any) -> bool:
 
 def _judge(head: Any, *, losing: frozenset[str]) -> bool:
     """`settle`'s `skip`, on the heads the write reads: a row that no longer awaits a
-    decision leaves the write unmade, and a lock on a row it would tombstone refuses it
+    decision leaves the write unmade, and a lock on a row it would retire refuses it
     (423), as it refuses `memory.delete`. An agent settles its own namespace with a
-    writer's token, and a resolve must not delete for it what `memory.delete` refuses it."""
+    writer's token, and a resolve must not retire for it what `memory.delete` refuses it."""
     from server.memory.domain import lock
 
     if not _awaits_decision(head):
@@ -458,14 +458,15 @@ async def _sides(
 async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsResolveOutput:
     """Three decision paths settle a marked conflict:
 
-    revise:   the chosen memory wins. Peers become tombstoned.
+    revise:   the chosen memory wins. Peers are superseded behind it, as the
+              conflict resolver retires a row, so `superseded_by` names it.
     contract: the chosen memory is wrong. It becomes tombstoned;
               peers restored to active.
     allow:    both are legitimately distinct. Flip ALL back to active.
 
     Only rows that await a decision are written, in one write (`settle`): it reads
     every head current, a row that no longer awaits a decision leaves it unmade, a lock
-    refuses the tombstone (423), and the rows are committed together, over those heads.
+    refuses the retirement (423), and the rows are committed together, over those heads.
     `allow` allowlists its pairs once that write is accepted.
 
     An `allow` whose `peer_id` the target does not name as a peer settles nothing: it
@@ -542,21 +543,28 @@ async def _resolve_conflict(
                 return True
         return _judge(head, losing=frozenset(losing))
 
-    tombstoned = await conflicts_repo.settle(
+    retired = await conflicts_repo.settle(
         input.org,
         namespace=input.namespace,
-        tombstone=losing,
+        retire=losing,
         activate=kept,
         audit_note=audit_note,
         when=now,
+        superseded_by=own if input.decision == "revise" else "",
         skip=skip,
         expected_sha256=expected_sha256,
     )
-    if tombstoned is None:
+    if retired is None:
         return unresolved  # a row left the conflict before the write read it
-    # The rows a resolve keeps live change only their status, as on memory.verify: no
-    # event.
-    await webhooks.announce([("memory.tombstoned", row) for row in tombstoned])
+    # A superseded peer is a new version of a row that is not deleted: `memory.revised`,
+    # whose receiver reads it back superseded. The rows a resolve keeps live change only
+    # their status, as on memory.verify: no event.
+    await webhooks.announce(
+        [
+            ("memory.revised" if input.decision == "revise" else "memory.tombstoned", row)
+            for row in retired
+        ]
+    )
     affected = [*losing, *kept]
 
     # The badge's cached counts are stale now.
@@ -680,7 +688,10 @@ async def _resolve_reviewed_pair(
     from server.memory.store.key_write_lock import key_write_locks, lock_name
 
     winner, loser = await _bulk_memory_pair(memory_repo, input, item)
-    if winner is None or loser is None or winner.tombstoned_at or loser.tombstoned_at:
+    # A pair settled earlier left its loser superseded (a revise) or tombstoned.
+    if any(
+        row is None or row.tombstoned_at or row.status == "superseded" for row in (winner, loser)
+    ):
         return _bulk_accept_result(item, "stale", "A memory is no longer live")
     # The resolver settles a pair under the same key locks.
     names = sorted(

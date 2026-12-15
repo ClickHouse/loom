@@ -4515,7 +4515,7 @@ full stop covers it.
      such a row from one whose restatement is its one open conflict. N's flags are
      conflicted rows that N-1 lists and resolves. A resolve of a restater that N-1 serves
      still writes the row that replaced the value when that row awaits a decision of its
-     own (`revise` tombstones it, `contract` and `allow` make it active), and an N-1
+     own (`revise` retires it, `contract` and `allow` make it active), and an N-1
      `allow` of a restater that still names the retired row records its pair by key, so
      decide restate rows once every replica runs N. A rollback leaves the flags, which a
      person resolves as conflicts. `tests/unit/test_restate_flags.py` and
@@ -5924,6 +5924,22 @@ full stop covers it.
      does, so a run begun with `on` on N-1 is shown as presence by N. Nothing is
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
+
+308. **A `revise` supersedes the peers it settles** (no migration; no wire field
+     changes): N's `conflicts.resolve` with `decision="revise"` retires each flagged peer
+     as `superseded` behind the kept row (`superseded_by`, `invalid_at`) and announces it
+     as `memory.revised`; N-1 tombstones it and announces `memory.tombstoned`. Both
+     builds read both forms: either keeps the peer out of search, answers its key with
+     its status and serves it again on `memory.restore`, and a memory that rests on it
+     reads `superseded` naming the kept row when N settled the pair, `retired` when N-1
+     did. A webhook receiver gets either event for a `revise` until every replica runs N,
+     and a decision row superseded by N keeps its record where N-1 would retire it.
+     `conflicts.bulk_accept` on either build answers a pair whose row an earlier pair
+     superseded as `stale`. A rollback leaves the superseded peers, which N-1 serves as
+     the conflict resolver's supersessions. `tests/unit/test_conflicts_resolve_writes.py`,
+     `tests/unit/test_tombstone_cascade.py` and `tests/integration/test_upstream_notes.py`
+     check N's side, and the mixed-version gate does not check this rule
+     ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts)).
 
 ## What checks them
 
