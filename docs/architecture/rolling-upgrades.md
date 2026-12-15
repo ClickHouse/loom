@@ -5913,6 +5913,18 @@ full stop covers it.
      leaves nothing behind, and N-1 accepts a deeper argument again. The mixed-version
      gate does not check this rule.
 
+307. **Presence is served by N only** (`run.active`, `run.intent`, `run.get`,
+     `GET /v1/health`; no migration): N-1 shows no run outside the namespaces the caller
+     reads, answers no hidden overlap, names `my_repos` and `with_intents` in
+     `ignored_args` and answers no `repos_read`, `presence_scope`, `visible_to` or `cwd`
+     on `run.get`. `APPLIED_FIELDS` names `my_repos`, so the SDKs raise
+     `NotAppliedError` when an answer from N-1 shows it was ignored. N-1's health has no
+     `run_presence_scope`, which a coding plugin reads as `off`: it shows no presence
+     notice and begins its runs with `presence: off`. N-1 stores a run's `presence` as N
+     does, so a run begun with `on` on N-1 is shown as presence by N. Nothing is
+     written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -6124,3 +6136,30 @@ behind does not check:
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
   serve, decide a key that several pending proposals hold only once every server is on N.
+
+306. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+     N sets a slice cursor before the first row and clears it after `git_head` moves.
+     N-1 may omit that cursor for a one-round commit and clear it before publishing the
+     head. The reader repeats the file and definition reads to detect changes during the call.
+     For a deletion already in progress, a live file row that records chunks and has
+     only tombstones under the served model shows a retirement. This check is scoped
+     to the paths whose definitions were read and, for an overlap sibling, every path
+     the diff names, because a sibling's file row can still match `against` while its
+     chunks are retired. It counts all live chunks, including
+     untagged chunks such as those of a file reduced to a constant. It uses no writer
+     clock or commit ancestry. The git legs check recorded commits against the pinned
+     head's history and compare live and deleted file rows against its tree.
+     `heads_stable=true` reports agreement of the available checks. An older write
+     without a cursor or observable evidence can escape the fence. N-1 records no
+     repair evidence. N records the identity and version of each tombstone a completed
+     repair wrote in `loom.code_repair_done` (migration `249_code_repair_done.sql`).
+     The reader matches this evidence to the tombstone and the published head.
+     Tombstones from an interrupted repair or a different writer remain counted.
+     An already retired row from an interrupted repair can keep the answer unstable
+     until a new head publishes. N-1 never reads the evidence table.
+     Examples include
+     a partial replacement before either read, a legacy file row without a chunk
+     count and, without a usable mirror, a deletion that has already retired the
+     file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
+     before its symbols and file row with and without a mirror. The mixed-version
+     gate does not run this scenario.

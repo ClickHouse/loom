@@ -601,6 +601,81 @@ export interface CodeBlameRangeOutput {
   trace_run_id?: string;
 }
 
+export interface CodeBranchDiffInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** The namespace to compare `namespace` against, usually the trunk's. */
+  against: string;
+  /** Compare only the paths under this prefix; '' compares every indexed path. */
+  path_prefix?: string;
+  /** Also name the other readable namespaces of this repository that change the same definitions against the same base. */
+  overlaps?: boolean;
+  /** At most this many rows in each list of the answer (1..500). */
+  limit?: number;
+}
+
+export interface BranchDiffSide {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+}
+
+export interface BranchDiffDivergence {
+  state?: string;
+  merge_base?: string;
+  ahead?: number;
+  behind?: number;
+  reason?: string;
+}
+
+export interface BranchDiffDefinition {
+  path: string;
+  qualified_name: string;
+  kind: string;
+  change: string;
+  reasons?: string[];
+  start_line?: number;
+  end_line?: number;
+  signature?: string;
+  base_start_line?: number;
+  base_end_line?: number;
+  base_signature?: string;
+}
+
+export interface BranchDiffOverlap {
+  namespace: string;
+  git_branch?: string;
+  git_head: string;
+  definitions?: Array<Record<string, unknown>>;
+  definitions_total?: number;
+}
+
+export interface CodeBranchDiffOutput {
+  compares?: string;
+  head?: BranchDiffSide | null;
+  base?: BranchDiffSide | null;
+  divergence?: BranchDiffDivergence | null;
+  heads_stable?: boolean;
+  files_added?: string[];
+  files_removed?: string[];
+  files_changed?: string[];
+  files_added_total?: number;
+  files_removed_total?: number;
+  files_changed_total?: number;
+  definitions?: BranchDiffDefinition[];
+  definitions_total?: number;
+  definitions_moved?: number;
+  definitions_complete?: boolean;
+  truncated?: boolean;
+  overlaps?: BranchDiffOverlap[];
+  overlaps_skipped?: Array<Record<string, string>>;
+  as_of?: Record<string, unknown>;
+  against_as_of?: Record<string, unknown>;
+}
+
 export interface CodeCalibrateInput {
   org?: string;
   namespace?: string;
@@ -16351,6 +16426,8 @@ export interface RunActiveInput {
   namespace: string;
   namespaces?: string[];
   repos?: string[];
+  my_repos?: boolean;
+  with_intents?: boolean;
   states?: Array<"working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled">;
   mine?: boolean;
   actors?: string[];
@@ -16377,6 +16454,8 @@ export interface ActiveRun {
   last_activity_at: string;
   started_at: string;
   checks: CheckSummaryView[];
+  presence_only?: boolean;
+  intents?: IntentSummary | null;
   user_id?: string | null;
   session_id?: string | null;
   head_sha?: string | null;
@@ -16388,12 +16467,52 @@ export interface ActiveRun {
   own?: boolean | null;
   cwd?: string | null;
   pr_numbers?: number[] | null;
+  visible_to?: VisibleTo[] | null;
+}
+
+export interface IntentSummary {
+  paths?: number;
+  sample?: string[];
+  overlaps?: Overlap[];
+}
+
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction?: "" | "calls" | "called_by";
+  path?: string;
+  symbol?: string;
+  hidden?: boolean;
+  presence_only?: boolean;
+  run_id?: string | null;
+  namespace?: string | null;
+  agent?: string | null;
+  client?: string | null;
+  actor?: string | null;
+  branch?: string | null;
+  last_activity_at?: string | null;
+  their_paths?: string[] | null;
+  summary?: string | null;
+  own?: boolean | null;
+}
+
+export interface VisibleTo {
+  kind: "you" | "namespace_readers" | "repo_maintainers" | "repo_readers";
+  name?: string;
+}
+
+export interface RepoRead {
+  repo: string;
+  repo_id: string;
+  audience?: "maintainer" | "reader" | "none";
+  cause?: "" | "scope_off" | "registry_unread" | "not_maintainer" | "no_access" | "task_filter" | "pr_filter";
 }
 
 export interface RunActiveOutput {
   runs?: ActiveRun[];
   truncated?: boolean;
   namespaces_read?: string[];
+  repos_read?: RepoRead[];
+  presence_scope?: string;
   generated_at?: string;
 }
 
@@ -16774,6 +16893,8 @@ export interface RunGetOutput {
   intents_expired?: boolean;
   code?: RunCode;
   questions?: QuestionSummary[];
+  visible_to?: VisibleTo[] | null;
+  cwd?: string | null;
 }
 
 export interface RunGradeInput {
@@ -16818,25 +16939,6 @@ export interface RunIntentInput {
   summary?: string;
   source?: "edited" | "declared";
   subagent?: string;
-}
-
-export interface Overlap {
-  kind: "same_path" | "same_symbol" | "radius";
-  direction?: "" | "calls" | "called_by";
-  path?: string;
-  symbol?: string;
-  hidden?: boolean;
-  presence_only?: boolean;
-  run_id?: string | null;
-  namespace?: string | null;
-  agent?: string | null;
-  client?: string | null;
-  actor?: string | null;
-  branch?: string | null;
-  last_activity_at?: string | null;
-  their_paths?: string[] | null;
-  summary?: string | null;
-  own?: boolean | null;
 }
 
 export interface TrunkChange {
@@ -18711,6 +18813,7 @@ export type OpName =
   | "code.backport_gaps"
   | "code.bisect_candidates"
   | "code.blame_range"
+  | "code.branch.diff"
   | "code.calibrate"
   | "code.callees"
   | "code.callers"
@@ -19238,6 +19341,7 @@ export interface OpMap {
   "code.backport_gaps": { input: CodeBackportGapsInput; output: CodeBackportGapsOutput };
   "code.bisect_candidates": { input: CodeBisectCandidatesInput; output: CodeBisectCandidatesOutput };
   "code.blame_range": { input: CodeBlameRangeInput; output: CodeBlameRangeOutput };
+  "code.branch.diff": { input: CodeBranchDiffInput; output: CodeBranchDiffOutput };
   "code.calibrate": { input: CodeCalibrateInput; output: CodeCalibrateOutput };
   "code.callees": { input: CodeCallersInput; output: CodeCallersOutput };
   "code.callers": { input: CodeCallersInput; output: CodeCallersOutput };
@@ -19765,6 +19869,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.bisect_candidates", group: "code", method: "bisectCandidates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.blame_range", group: "code", method: "blameRange", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 6000, audit: false, readOnly: true },
+  { name: "code.branch.diff", group: "code", method: "branchDiff", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.callees", group: "code", method: "callees", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -20193,7 +20298,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "question.answer", group: "question", method: "answer", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2500, audit: true, readOnly: false },
   { name: "question.ask", group: "question", method: "ask", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
-  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"my_repos": "", "pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

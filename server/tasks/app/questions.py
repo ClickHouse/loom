@@ -19,6 +19,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, Final, cast
 
+from server.auth import authz
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.call_identity import own_actor_spellings
 from server.core import leases
 from server.core.ch import get_client
@@ -57,6 +59,7 @@ from server.memory.domain.worklist import Caller, Entry
 from server.observability import degradations, invocation
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.observability.metrics import record_question_event
+from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_question import (
     QuestionAnswer,
@@ -141,7 +144,7 @@ ASK_FIELDS: Final = (
 CATEGORY: Final = "question"
 
 # The open questions of one namespace the worklist counts; past it the total is a floor.
-# Not a setting: it bounds one read.
+# not a setting: it bounds one read.
 COUNT_CAP: Final = 1000
 
 # The questions run.get lists for one run, newest first.
@@ -475,7 +478,7 @@ async def _precedents(org: str, texts: _Texts, run_ns: str, owner: str) -> list[
     shape = current_budget_shape()
     try:
         named = []
-        if owner != run_ns and await _in_scope(org, owner, write=False, hides_answer=False):
+        if owner != run_ns and await _reads(org, owner, "question_precedents_unverified"):
             named = [owner]
         out = await handle_decision_precedents(
             DecisionPrecedentsInput(
@@ -759,6 +762,14 @@ def _next(status: str, question_id: str, inbox: str, answer: QuestionAnswer | No
         )
     if status == "settled_by_precedent":
         ns = answer.decision_namespace if answer else ""
+        if answer is None or not answer.label:
+            return (
+                f"A person already decided this (decision {key} in {ns}), but its answer cannot "
+                "be read here. If degraded names identity: question_reads_unverified, call "
+                f'question.ask again later with question_id "{question_id}" and to "{inbox}"; '
+                "otherwise ask with force and another idempotency_key to put the question to "
+                "a person."
+            )
         return f"A person already decided this (decision {key} in {ns}): act on answer.label."
     if status == "answered":
         return f"Act on answer.label; it is recorded as decision {key}."
@@ -811,7 +822,13 @@ async def _reads_decisions(task: TaskRow, ns: str) -> bool:
     another namespace only for a reader of it."""
     if ns == str(task["namespace"]):
         return True
-    return await _in_scope(str(task["org"]), ns, write=False, hides_answer=False)
+    # A poll names its question by id, and a settled answer's label is the decision's
+    # alone: an unread grant leaves nothing to act on, so it marks the request too.
+    reach = await authz.row_reach(str(task["org"]), ns, Role.VIEWER)
+    if reach is None:
+        degradations.partial("identity", "question_reads_unverified")
+        note_answered_unverified()
+    return bool(reach)
 
 
 # ---------------------------------------------------------------- question.answer
@@ -1031,7 +1048,15 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
 async def _readable_of(org: str, namespaces: set[str]) -> set[str]:
     """Those of `namespaces` the caller reads, each checked once."""
     names = sorted(namespaces)
-    allowed = await asyncio.gather(
-        *(_in_scope(org, ns, write=False, hides_answer=False) for ns in names)
-    )
+    allowed = await asyncio.gather(*(_reads(org, ns, "question_reads_unverified") for ns in names))
     return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
+
+
+async def _reads(org: str, ns: str, unverified: str) -> bool:
+    """Whether the caller reads `ns`, a namespace whose rows add to an answer the caller
+    gets either way. A grant that cannot be read answers no and is named in `degraded`
+    (`identity: <unverified>`), since the answer may then be short."""
+    reach = await authz.row_reach(org, ns, Role.VIEWER)
+    if reach is None:
+        degradations.partial("identity", unverified)
+    return bool(reach)
