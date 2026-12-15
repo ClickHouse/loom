@@ -70,10 +70,10 @@ between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comme
 folded entry per decision. The worker reads a PR's lexemes, linked issues and stored
 excerpt, and so its changelog category, from the description without that block, so a
 decision's text never reads as the PR's own words. It still reads the `Loom-Run:` lines
-inside the block's end comment, which link the runs they name to the PR. The block's
-references and mentions are written inert, so GitHub links, closes and notifies nothing
-from it, and the anchor parser reads its markers as Loom's, with no `unknown_marker`
-warning.
+inside the block's end comment, which link the runs they name to the PR. A block quoted
+inside a closed code fence is an example and stays part of the description. The block's
+references, mentions and URLs are written with a zero-width space inside them, and the
+anchor parser reads its markers as Loom's, with no `unknown_marker` warning.
 
 ### History stays inside the indexed head
 

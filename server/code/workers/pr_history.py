@@ -319,8 +319,8 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
     from server.code.store.index.rows import pr_history_row
     from server.memory.domain.pr_block import strip_block
 
-    text = {pr.number: strip_block(pr.body) for pr in prs}
-    linked = {n: linked_issues(t) for n, t in text.items()}
+    bodies = {pr.number: strip_block(pr.body) for pr in prs}
+    linked = {n: linked_issues(body) for n, body in bodies.items()}
     wanted = sorted({n for numbers in linked.values() for n in numbers})
     titles: dict[int, str] = {}
     if wanted:
@@ -334,7 +334,7 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
             namespace=ns,
             pr_number=pr.number,
             title=pr.title,
-            body_excerpt=text[pr.number][:BODY_EXCERPT_CHARS],
+            body_excerpt=bodies[pr.number][:BODY_EXCERPT_CHARS],
             author=pr.author,
             labels=list(pr.labels),
             files=list(pr.files),

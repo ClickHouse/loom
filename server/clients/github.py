@@ -56,7 +56,8 @@ class MergedPR:
     # signal.
     assignees: list[str] = field(default_factory=list)
     # The full description: the PR history worker stores an excerpt of it and
-    # reads the issues a PR closes and its `Loom-Run:` trailers from all of it.
+    # reads the issues a PR closes from it, both without its Loom decisions
+    # block, and its `Loom-Run:` trailers from all of it.
     body: str = ""
     # The branch the PR merged into (GitHub's `base.ref`):
     # `master`, a release branch (`26.3`), the backport bot's staging branch

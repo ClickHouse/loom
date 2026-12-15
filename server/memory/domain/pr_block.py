@@ -5,9 +5,10 @@ and the strip out of one. Pure.
 The block sits at the end of the description, between a start marker that carries the
 format version, the shown keys and the hash of what follows it, and a comment opening
 `<!-- loom:decisions-end` that holds one `Loom-Run:` line per run and closes with `-->` on
-its own line. Each decision is one `<details>` fold. Markers count only at a line start,
-and are found and hashed with CRLF read as LF. This module is the one renderer and
-parser of the block: PR history and the anchor parser read it from here.
+its own line. Each decision is one `<details>` fold. Markers count only at a line start
+outside a closed code fence, and are found and hashed with CRLF read as LF. This module is
+the one renderer and parser of the block: PR history and the anchor parser read it from
+here.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from server.code.domain.run_links import TRAILER_IDS, trailer_run_ids
+from server.knowledge.domain.section_split import closes_fence, fence_marker
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.sensitivity import mask_high
 
@@ -102,16 +104,17 @@ class Spliced:
 
 
 _KEY = r"decision:[0-9a-f]{16}"
-_START_WORDS = "<!-- loom:decisions-start"
-_END_WORDS = "<!-- loom:decisions-end"
-# A start marker: column 0 of an LF line. The loose form finds every line that claims to
-# be one; the strict form parses it.
-_START_LOOSE = re.compile(r"^<!-- loom:decisions-start\b[^\n]*$", re.M)
+_MARKER_WORDS = "<!-- loom:decisions-"
+_START_WORDS = _MARKER_WORDS + "start"
+_END_WORDS = _MARKER_WORDS + "end"
+# A start marker: column 0 of an LF line. The loose form, matched at a line's offset, finds
+# every line that claims to be one; the strict form parses it.
+_START_LOOSE = re.compile(r"<!-- loom:decisions-start\b[^\n]*")
 START_RE = re.compile(
     rf"^<!-- loom:decisions-start v(?P<v>[1-9][0-9]{{0,2}}) keys=(?P<keys>(?:{_KEY}(?:,{_KEY})*)?)"
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
-_END_LOOSE = re.compile(r"^<!-- loom:decisions-end\b[^\n]*$", re.M)
+_END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
 _CLOSE = re.compile(r"^-->[ \t]*$", re.M)
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
@@ -142,7 +145,7 @@ _RESULT = {True: "Worked", False: "Did not work", None: "Recorded"}
 
 
 def is_marker_line(line: str) -> bool:
-    """Whether `line` is one of the block's markers, wherever it sits on the line."""
+    """Whether `line`, at any indentation, is one of the block's markers."""
     return line.strip().startswith((_START_WORDS, _END_WORDS))
 
 
@@ -158,6 +161,28 @@ def _offset(body: str, i: int) -> int:
         crlfs += 1
         at = body.find("\r\n", at + 2)
     return i + crlfs
+
+
+def _markers(lf: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
+    """The start lines and the end lines of the LF text `lf`, in order, but for those in a
+    closed code fence: a block quoted there is an example. A fence left open hides nothing,
+    or a block appended after it would never be found, and each splice would append another."""
+    lines: list[int] = []
+    held: list[int] = []  # marker lines in the fence still open
+    fence, at = "", 0
+    for line in lf.split("\n"):
+        if fence and closes_fence(line, fence):
+            fence, held = "", []
+        elif not fence and (opened := fence_marker(line)):
+            fence = opened
+        elif line.startswith(_MARKER_WORDS):
+            (held if fence else lines).append(at)
+        at += len(line) + 1
+    lines += held
+    return (
+        [m for i in lines if (m := _START_LOOSE.match(lf, i))],
+        [m for i in lines if (m := _END_LOOSE.match(lf, i))],
+    )
 
 
 def _plain(text: str) -> str:
@@ -178,7 +203,7 @@ def find_block(body: str) -> Found | Broken | None:
     if "loom:decisions-" not in body:
         return None
     lf = body.replace("\r\n", "\n")
-    starts, ends = list(_START_LOOSE.finditer(lf)), list(_END_LOOSE.finditer(lf))
+    starts, ends = _markers(lf)
     if not starts and not ends:
         return None
     if len(starts) > 1 or len(ends) > 1:
@@ -200,7 +225,7 @@ def find_block(body: str) -> Found | Broken | None:
         sha=m["sha"],
         below=lf[s.end() + 1 : close.end()],
         entries=_entries(lf[s.end() : e.start()]),
-        run_ids=tuple(trailer_run_ids(lf[e.end() : close.start()]))[:MAX_RUN_LINES],
+        run_ids=tuple(trailer_run_ids(lf[e.end() : close.start()])),
     )
 
 
@@ -216,11 +241,11 @@ def cut_at_word(text: str, cap: int) -> str:
 
 
 def clean_field(text: str, cap: int) -> tuple[str, int]:
-    """`text` on one line with its credential-shaped spans masked, then cut to `cap`, and
-    how many spans it masked. Masking comes first, so no secret is cut in half and missed."""
-    flat = collapse_ws(text)
-    masked = mask_high(flat)
-    return cut_at_word(masked, cap), masked.count("[redacted]") - flat.count("[redacted]")
+    """`text` with its credential-shaped spans masked, then on one line and cut to `cap`,
+    and how many spans it masked. Masking reads the lines as written, so a key block with no
+    closing line is masked through its base64 lines, and no secret is cut in half and missed."""
+    masked = collapse_ws(mask_high(text))
+    return cut_at_word(masked, cap), masked.count("[redacted]") - text.count("[redacted]")
 
 
 def inert(text: str) -> str:
@@ -261,15 +286,24 @@ def unescape(text: str) -> str:
     return _plain(_BACKSLASHED.sub(r"\1", text))
 
 
+def _named_runs(run_ids: Sequence[str]) -> list[str]:
+    """The runs the block names, at most MAX_RUN_LINES: each id a `Loom-Run:` line carries
+    and `record_trailers` reads back. Such an id holds no whitespace and no HTML, so the
+    footer can name it too."""
+    ids = [rid for rid in run_ids if trailer_run_ids(f"Loom-Run: {rid}") == [rid]]
+    return ids[:MAX_RUN_LINES]
+
+
 def _runs_text(run_ids: Sequence[str]) -> str:
-    if not run_ids:
+    ids = _named_runs(run_ids)
+    if not ids:
         return ""
-    return f"run {run_ids[0]}" if len(run_ids) == 1 else "runs " + ", ".join(run_ids)
+    return f"run {ids[0]}" if len(ids) == 1 else "runs " + ", ".join(ids)
 
 
 def footer_line(more: int, private: int, run_ids: Sequence[str]) -> str:
-    """The block's last line: what it does not show, and the runs it came from. It names
-    no namespace or host, and never says why a decision is kept private."""
+    """The block's last line: what it does not show, and the runs its `Loom-Run:` lines
+    name. It names no namespace or host, and never says why a decision is kept private."""
     runs = _runs_text(run_ids)
     if more or private:
         parts = [f"{more} more decision{'s' if more != 1 else ''}"] if more else []
@@ -286,8 +320,7 @@ def footer_line(more: int, private: int, run_ids: Sequence[str]) -> str:
 def trailer_lines(run_ids: Sequence[str]) -> str:
     """One `Loom-Run:` line per run, at most MAX_RUN_LINES, each one `record_trailers`
     reads back."""
-    lines = [f"Loom-Run: {rid}" for rid in run_ids if trailer_run_ids(f"Loom-Run: {rid}") == [rid]]
-    return "\n".join(lines[:MAX_RUN_LINES])
+    return "\n".join(f"Loom-Run: {rid}" for rid in _named_runs(run_ids))
 
 
 def _rows(
@@ -402,14 +435,16 @@ def splice(body: str, rendered: Rendered, found: Found | Broken | None) -> Splic
 def strip_block(body: str) -> str:
     """`body` without the block: from the first start line through the first closing
     `-->` after an end line, or through the end of the text when it has none (an excerpt
-    cut inside the block). Text outside comes back unchanged, CR included."""
+    cut inside the block). Text outside comes back unchanged, CR included, and so does a
+    block quoted in a closed code fence."""
     if _START_WORDS not in body:
         return body
     lf = body.replace("\r\n", "\n")
-    s = _START_LOOSE.search(lf)
-    if s is None:
+    starts, ends = _markers(lf)
+    if not starts:
         return body
-    e = _END_LOOSE.search(lf, s.end())
+    s = starts[0]
+    e = next((m for m in ends if m.start() > s.start()), None)
     close = _CLOSE.search(lf, e.end()) if e else None
     head = body[: _offset(body, s.start())]
     return head if close is None else head + body[_offset(body, close.end()) :]

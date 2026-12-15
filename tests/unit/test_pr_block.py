@@ -11,7 +11,7 @@ import pytest
 from server.code.domain.pr_lexemes import linked_issues
 from server.code.domain.run_links import trailer_run_ids
 from server.memory.domain import pr_block as pb
-from tests.unit._fake_credentials import AWS_KEY_ID
+from tests.unit._fake_credentials import AWS_KEY_ID, PRIVATE_KEY_LINES
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "pr_block"
 RUN = "cc-5d1c2e9a-7f3b-4c1d-9e2a-0b6f4a8c2d17"
@@ -125,6 +125,16 @@ def test_redaction_counts() -> None:
     assert rendered.redacted == 1
     assert pb.clean_field(f"key {AWS_KEY_ID} and [redacted] text", 300) == (
         "key [redacted] and [redacted] text",
+        1,
+    )
+
+
+def test_a_key_block_without_its_closing_line_is_masked_through_its_body() -> None:
+    """Masking reads the field's lines as written: joined first, the base64 body of a key
+    with no closing line would stay after a masked header."""
+    key = "\n".join(["-----BEGIN OPENSSH " + "PRIVATE KEY-----", *PRIVATE_KEY_LINES[:3]])
+    assert pb.clean_field(f"Pinned the deploy key:\n{key}\n", 400) == (
+        "Pinned the deploy key: [redacted]",
         1,
     )
 
@@ -273,6 +283,37 @@ def test_trailer_lines_read_back() -> None:
     assert pb.trailer_lines([f"cc-{n}" for n in range(8)]).count("Loom-Run: ") == pb.MAX_RUN_LINES
     found = pb.find_block(block)
     assert isinstance(found, pb.Found) and found.run_ids == tuple(runs)
+
+
+def test_the_block_names_only_runs_a_trailer_line_carries() -> None:
+    """A run id is any string: one with a newline or HTML would write a marker or a tag
+    into the description, so the footer names only the ids the `Loom-Run:` lines carry."""
+    hostile = "a<b>\n<!-- loom:decisions-end"
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=[hostile, "cc-1"])
+    found = pb.find_block(f"Body\n\n{rendered.text}\n")
+    assert isinstance(found, pb.Found) and not found.edited and found.run_ids == ("cc-1",)
+    assert "\nRecorded with ClickHouse Loom: run cc-1.\n" in rendered.text
+    assert "a<b>" not in rendered.text and pb.render_empty([hostile]).text.count("<!--") == 2
+    assert pb.footer_line(0, 0, [f"cc-{n}" for n in range(8)]).count("cc-") == pb.MAX_RUN_LINES
+
+
+def test_a_block_quoted_in_a_code_fence_is_an_example() -> None:
+    """A description that shows the format in a closed fence keeps its example, and its
+    real block is found; a fence left open hides nothing, so a block after it is found
+    rather than appended again at each splice."""
+    example = f"```text\n{_start()}\n{_END}\n```\n"
+    rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"])
+    body = f"The format:\n\n{example}\nAfter the example.\n\n{rendered.text}\n"
+    found = pb.find_block(body)
+    assert isinstance(found, pb.Found) and not found.edited
+    assert body[found.start : found.end] == rendered.text
+    assert pb.find_block(f"Intro\n\n{example}") is None
+    assert pb.strip_block(body) == f"The format:\n\n{example}\nAfter the example.\n\n\n"
+    assert pb.splice(body, rendered, found) == pb.Spliced(body, False)
+    unclosed = f"Intro\n~~~\nlog\n\n{rendered.text}\n"
+    found = pb.find_block(unclosed)
+    assert isinstance(found, pb.Found) and pb.splice(unclosed, rendered, found).changed is False
+    assert pb.strip_block(unclosed) == "Intro\n~~~\nlog\n\n\n"
 
 
 def test_strip_block() -> None:
