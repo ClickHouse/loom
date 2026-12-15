@@ -4277,6 +4277,9 @@ type QuestionOption = wire.QuestionOption
 // QuestionPrecedent is a model used by Loom operations.
 type QuestionPrecedent = wire.QuestionPrecedent
 
+// QuestionRef is a model used by Loom operations.
+type QuestionRef = wire.QuestionRef
+
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
 

@@ -197,6 +197,54 @@ async def test_a_superseded_and_a_deleted_upstream(ns: str) -> None:
     )
 
 
+async def test_a_conflict_settled_for_another_key_names_the_winner(ns: str) -> None:
+    """`conflicts.resolve` with `revise` supersedes the losing row behind the winner, as
+    the conflict resolver does: the row resting on the loser reads `superseded` with the
+    winner as its successor, and its keep call moves the edge to the winner's key."""
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.conflicts_ops import handle_conflicts_resolve
+    from server.memory.app.search.handler import handle_memory_search
+
+    winner_key = "assumption/pg-advisory-locks"
+    loser = await _rested(ns)
+    winner = await _set(ns, winner_key, "Billing uses Postgres advisory locks for ledger writes.")
+    # A `contradicts` edge flags both rows, as a write's conflict check does.
+    await _link(ns, winner_key, ASSUMPTION, relation="contradicts")
+    out = await handle_conflicts_resolve(
+        ConflictsResolveInput(
+            org=ORG, namespace=ns, memory_id=str(winner.memory_id), decision="revise"
+        )
+    )
+    assert (out.resolved, out.affected_memory_ids) == (
+        True,
+        [str(loser.memory_id), str(winner.memory_id)],
+    )
+
+    got = await _get(ns)
+    (change,) = got["upstream_changes"]
+    assert (change["key"], change["memory_id"], change["change"]) == (
+        ASSUMPTION,
+        str(loser.memory_id),
+        "superseded",
+    )
+    assert (change["successor"]["key"], change["successor"]["memory_id"]) == (
+        winner_key,
+        str(winner.memory_id),
+    )
+    assert change["keep_call"]["arguments"]["successor_key"] == winner_key
+    assert "degraded" not in got or not got["degraded"]
+    # A read of the loser's key names the winner; search serves the winner alone.
+    lost, kept = await _get(ns, ASSUMPTION), await _get(ns, winner_key)
+    assert (lost["status"], lost["superseded_by"]) == ("superseded", str(winner.memory_id))
+    assert kept["status"] == "active"
+    found = await handle_memory_search(
+        MemorySearchInput(org=ORG, namespace=ns, agent="*", query="Billing Postgres locks ledger")
+    )
+    keys = {h.memory_key for h in found.results}
+    assert winner_key in keys and ASSUMPTION not in keys
+
+
 async def test_one_hop_only(ns: str) -> None:
     """A change two edges away flags the middle row, not the row resting on it."""
     await _rested(ns)

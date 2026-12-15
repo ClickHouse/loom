@@ -31,7 +31,7 @@ from typing import Any, cast
 
 from server.core import org_registry
 from server.core.grant_sql import LIVE_GRANT
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.tasks.domain.cursors import BACKFILLED
 from server.tasks.store.rows import (
@@ -46,6 +46,7 @@ from server.tasks.store.rows import (
     SweepCandidates,
     TaskEventRow,
     TaskRow,
+    TaskWaitRow,
     WebhookCursorRow,
     WebhookInboxRow,
 )
@@ -82,6 +83,10 @@ EVENT_COLS = (
 
 TASK_FIELDS: tuple[str, ...] = tuple(c.strip() for c in TASK_COLS.split(","))
 
+# The rows a `task_waits` slice answers, one a pair: a slice holds at most about 1,400
+# pairs of an inbox name and a UUID, so a slice is never cut short.
+TASK_WAIT_ROWS = 10_000  # not a setting: derived from FIELD_BYTES, one row a pair
+
 # What a list may project: every persisted column plus the question columns ClickHouse
 # computes on insert (migration 248). Never part of TASK_FIELDS: every task version insert
 # writes TASK_FIELDS, and an insert naming a MATERIALIZED column fails.
@@ -94,11 +99,16 @@ def is_uuid(value: Any) -> bool:
     """A task id the statements can bind as ``{tid:UUID}``; anything else is
     "no such task", never a parse error out of ClickHouse (a well-formed body
     with a made-up id must read as not found, never as a 5xx)."""
+    return bool(canonical_task_id(value))
+
+
+def canonical_task_id(value: Any) -> str:
+    """A task id as `toString(task_id)` answers it (lower case, hyphenated); '' for one
+    that is no UUID."""
     try:
-        uuid.UUID(str(value))
+        return str(uuid.UUID(str(value)))
     except (ValueError, TypeError, AttributeError):
-        return False
-    return True
+        return ""
 
 
 def next_version() -> UInt64:
@@ -344,6 +354,37 @@ async def fetch_task(
             f"WHERE org = {{org:String}} {in_inbox}AND task_id = {{tid:UUID}} AND is_deleted = 0 "
             "LIMIT 1 SETTINGS select_sequential_consistency = 1",
             params=params,
+        ),
+    )
+
+
+async def task_waits(
+    org: str,
+    pairs: Sequence[tuple[str, str]],
+    *,
+    concurrency: int = 1,
+    ch: _CHClient | None = None,
+) -> list[TaskWaitRow]:
+    """The tasks of the `(inbox, task_id)` pairs that are blocked on a person, each with
+    its id as `canonical_task_id` spells it and when it last changed. A read by the whole
+    sort key, a slice of pairs at a time; a pair with no inbox, or whose id is no UUID, is
+    not sent. Never by `task_id` alone: the id sits past `inbox` in the key and has no skip
+    index, so that read would scan every task of the org."""
+    keyed = sorted(
+        {(inbox, tid) for inbox, raw in pairs if inbox and (tid := canonical_task_id(raw))}
+    )
+    return cast(
+        "list[TaskWaitRow]",
+        await query_all_sliced(
+            ch or _default_client(),
+            "SELECT inbox, toString(task_id) AS tid, updated_at FROM loom.tasks FINAL "
+            "PREWHERE org = {org:String} "
+            "AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} "
+            "WHERE status = 'blocked' AND blocked_on = 'human' AND is_deleted = 0 "
+            f"LIMIT {TASK_WAIT_ROWS}",
+            {"org": org, "pairs": keyed},
+            "pairs",
+            concurrency=concurrency,
         ),
     )
 

@@ -496,7 +496,7 @@ owner's `admin` grant there, and its token names the namespace as a writer's. Th
 so another org, an ended trust and a token that may not write there are refused as on
 any write. It never applies to a [restricted namespace](#restricted-namespaces), and
 it reaches no namespace the agent was lent or granted and no other admin op.
-`conflicts.resolve` refuses to tombstone a locked row (423 `LOCKED`), whoever calls it,
+`conflicts.resolve` refuses to retire a locked row (423 `LOCKED`), whoever calls it,
 so the rule gives the agent no way past a lock that `memory.delete` refuses it. The op
 also records that two definitions of one name both apply
 ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)),
