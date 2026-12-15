@@ -16,7 +16,8 @@ module ClickHouse
     # Credentials never reach the logger: header values go through redact_headers, and
     # every line goes through redact_text, so a bearer token that ends up in a message by
     # mistake still shows only its last four characters, and a URL loses its user
-    # information (user:password@).
+    # information (user:password@). A text that names the server names it through
+    # server_shown: without user information, query or fragment.
     module Logging
       LEVELS = %i[debug info warn error off].freeze
       DEFAULT_LEVEL = :warn
@@ -37,6 +38,10 @@ module ClickHouse
       URL_USERINFO = %r{\b([a-z][a-z0-9+.-]*://)[^\s/?#@]+@}i
 
       BEARER = /\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+\/=-]{8,})/i
+
+      # What a text holds in place of a server address that cannot be shown. No client
+      # takes it as an address.
+      SERVER_PLACEHOLDER = "<server-url>"
 
       module_function
 
@@ -77,6 +82,26 @@ module ClickHouse
         text.to_s
             .gsub(BEARER) { "#{Regexp.last_match(1)} #{redact_secret(Regexp.last_match(2))}" }
             .gsub(URL_USERINFO, '\1')
+      end
+
+      # A server address as a text names it: without user:password@, query or fragment,
+      # its host, port and path as given. An address that holds none of "@", "?" and "#"
+      # is repeated as given. SERVER_PLACEHOLDER for an address that still holds "@" once
+      # its user information is cut, where what stands before the "@" cannot be told from
+      # a path, and for a value that is no http(s) URL with a host and holds one of the
+      # three.
+      def server_shown(text)
+        text = text.to_s
+        return text unless text.match?(/[@?#]/)
+
+        uri = URI(text)
+        return SERVER_PLACEHOLDER unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+
+        # The user information is the authority up to its last "@", whatever the case of the scheme.
+        shown = text.sub(%r{\A([a-z][a-z0-9+.-]*://)[^/?#]*@}i, '\1')
+        shown.include?("@") ? SERVER_PLACEHOLDER : shown[/\A[^?#]*/]
+      rescue URI::InvalidURIError
+        SERVER_PLACEHOLDER
       end
 
       # The logger a client writes to: +sink+ filtered to +level+ and above, every line

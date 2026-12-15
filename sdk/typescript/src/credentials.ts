@@ -11,6 +11,12 @@
  * uses them, refreshing the hour-long access token as it goes. `logout()`
  * revokes the session on the server and forgets it here.
  *
+ * `login()` takes the server's address alone, an `@` in its path written
+ * `%40`, and refuses any other before it sends a request: one that holds a
+ * `user:password@`, a query or a fragment. Every message here that names a
+ * server, and the `server` that `whoami()` answers, show the address without
+ * them (`serverShown`).
+ *
  * The refresh token rotates on every use and the server ends the session
  * when a spent one comes back, so two processes must never refresh the same
  * profile at once: a refresh holds the directory lock
@@ -22,6 +28,7 @@
  * pulls them; in a browser a client never looks for a stored login.
  */
 
+import { SERVER_PLACEHOLDER, serverShown } from "./address.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -601,7 +608,7 @@ async function exchange(
   } catch (e) {
     const why = (e as { cause?: { code?: string } }).cause?.code ?? (e as Error).name ?? "error";
     // The sign-in request was not answered: asked again, as the transport does.
-    const err = new BackendUnavailable(`cannot reach ${origin(url) ?? url}: ${why}`, {
+    const err = new BackendUnavailable(`cannot reach ${origin(url) ?? serverShown(url)}: ${why}`, {
       cause: e,
       code: NETWORK_ERROR_CODE,
     });
@@ -617,12 +624,12 @@ function parsed(r: Answer): unknown {
   }
 }
 
-/** A 200's JSON object; anything else is the server's fault, said as one. */
+/** A 200's JSON object; anything else is the server's fault, said as one that names the address asked. */
 function json(r: Answer): Record<string, unknown> {
   const body = parsed(r);
-  if (body === undefined) throw new BackendUnavailable(`${r.url} answered something that is not JSON`);
+  if (body === undefined) throw new BackendUnavailable(`${serverShown(r.url)} answered something that is not JSON`);
   if (!body || typeof body !== "object" || Array.isArray(body))
-    throw new BackendUnavailable(`${r.url} answered something that is not a JSON object`);
+    throw new BackendUnavailable(`${serverShown(r.url)} answered something that is not a JSON object`);
   return body as Record<string, unknown>;
 }
 
@@ -661,6 +668,7 @@ async function endpoints(
   const r = await exchange(f, `${server}/.well-known/oauth-authorization-server`, {}, timeoutMs);
   if (r.status !== 200 && r.status !== 404) throw failed(r, "reading the server's sign-in endpoints");
   const meta = r.status === 200 ? json(r) : {};
+  const shown = serverShown(server);
   const own = handedTo(r);
   if (own) {
     // An org host whose sign-in runs at the deployment's own host still serves its token
@@ -671,22 +679,22 @@ async function endpoints(
         token_endpoint: `${server}/oauth/token`,
         revocation_endpoint: `${server}/oauth/revoke`,
       };
-    throw new LoomError(`sign in at ${own}: ${server} hands sign-in to it`);
+    throw new LoomError(`sign in at ${serverShown(own)}: ${shown} hands sign-in to it`);
   }
   if (!("device_authorization_endpoint" in meta)) {
     // It signed this session in, so a previous build answered: ask again later.
     if (signedIn)
       throw new BackendUnavailable(
-        `${server} answered from a build without \`loom login\`; retry (if it no longer signs in, run \`loom logout\`)`,
+        `${shown} answered from a build without \`loom login\`; retry (if it no longer signs in, run \`loom logout\`)`,
       );
-    throw new LoomError(`${server} has no sign-in: it runs without auth (no login needed) or predates \`loom login\``);
+    throw new LoomError(`${shown} has no sign-in: it runs without auth (no login needed) or predates \`loom login\``);
   }
   const out: Partial<Endpoints> = {};
   for (const name of ["device_authorization_endpoint", "token_endpoint", "revocation_endpoint"] as const) {
     const url = String(meta[name] ?? "");
     const at = origin(url);
     if (at === undefined || at !== origin(server))
-      throw new LoomError(`${server} signs in at ${url}; use that as the server`);
+      throw new LoomError(`${shown} signs in at ${serverShown(url)}; use that as the server`);
     out[name] = url;
   }
   return out as Endpoints;
@@ -709,13 +717,34 @@ function hex(n: NodeModules, bytes: number): string {
 }
 
 /**
+ * Refuse to sign in at an address a text would not show as given: the address a
+ * session is stored under is then the one every text names. The refusal names the
+ * address to give where it can tell one, and otherwise says how to write it.
+ */
+function checkAddress(server: string): void {
+  const shown = serverShown(server);
+  if (shown === server) return;
+  const named = shown === SERVER_PLACEHOLDER ? "; an @ in its path is written %40" : `: ${shown}`;
+  throw classed(
+    new LoomError(`sign in at the server's address alone, without user:password@, query or fragment${named}`),
+    "input",
+    false,
+  );
+}
+
+/**
  * Sign in to `server` (default `LOOM_BASE_URL`, else localhost) and store
  * the tokens under the profile. Resolves once the sign-in is approved, and
  * rejects when it is denied or expires (ten minutes). Answers what `whoami()` does.
+ *
+ * `server` is the server's address alone, an `@` in its path written `%40`: an
+ * address with a `user:password@`, a query or a fragment is refused before any
+ * request is sent.
  */
 export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI> {
   const n = nodeOrThrow();
   const base = trimTrailingSlashes((server || envVar("LOOM_BASE_URL") || DEFAULT_SERVER).trim());
+  checkAddress(base);
   const profile = opts.profile || defaultProfile();
   const echo = opts.echo ?? ((line: string) => console.log(line));
   const meta = await endpoints(opts.fetch, base);
@@ -828,8 +857,13 @@ function usable(entry: Entry, refused: string): boolean {
 function entryFor(n: NodeModules, profile: string, server?: string): Entry {
   const entry = read(n).profiles[profile];
   if (!entry) throw new AuthError(`not signed in (profile '${profile}'); run \`loom login\``);
-  if (server !== undefined && entry.server !== server)
-    throw new AuthError(`profile '${profile}' is now signed in to ${entry.server}, not ${server}`);
+  if (server !== undefined && entry.server !== server) {
+    const [held, asked] = [serverShown(entry.server), serverShown(server)];
+    // The two differ only in what a text does not show.
+    if (held === asked)
+      throw new AuthError(`profile '${profile}' signed in again to ${held}; build a new client to use its session`);
+    throw new AuthError(`profile '${profile}' is now signed in to ${held}, not ${asked}`);
+  }
   return { ...entry };
 }
 
@@ -845,13 +879,14 @@ async function refresh(
   if (usable(entry, refused)) return entry; // another process refreshed it while we waited
   if (!entry.refresh_token) throw new AuthError(`the session for profile '${profile}' ended; run \`loom login\``);
   const form = { grant_type: "refresh_token", refresh_token: entry.refresh_token, client_id: CLIENT_ID };
+  const shown = serverShown(entry.server);
   const deadline = performance.now() + REFRESH_DEADLINE_MS;
   // At most `usual`, and no more than the deadline leaves; nothing left, nothing is sent.
   const left = (usual: number): number => {
     const remaining = deadline - performance.now();
     if (remaining <= 0)
       throw new BackendUnavailable(
-        `refreshing the session at ${entry.server} took over ${REFRESH_DEADLINE_MS / 1000} s; retry`,
+        `refreshing the session at ${shown} took over ${REFRESH_DEADLINE_MS / 1000} s; retry`,
       );
     return Math.min(usual, remaining);
   };
@@ -870,7 +905,7 @@ async function refresh(
   if (marked && r.status >= 400 && r.status < 500 && !r.headers.has(SESSIONS_HEADER))
     throw classed(
       new BackendUnavailable(
-        `${entry.server} answered from a build that predates this session; retry, or run \`loom login\` if it persists`,
+        `${shown} answered from a build that predates this session; retry, or run \`loom login\` if it persists`,
         { status: r.status },
       ),
       "dependency",
@@ -888,7 +923,7 @@ async function refresh(
     });
   }
   // A 503 spent nothing (the identity provider could not be asked): retry later.
-  if (r.status !== 200) throw failed(r, `refreshing the session at ${entry.server}`);
+  if (r.status !== 200) throw failed(r, `refreshing the session at ${shown}`);
   // The marker, seen once, is kept: a previous build's refusal must not end it later.
   save(n, profile, entry.server, json(r), entry.session ?? "", marked || r.headers.has(SESSIONS_HEADER));
   return { ...read(n).profiles[profile] };
@@ -955,14 +990,17 @@ async function endSession(f: FetchFn | undefined, entry: Entry): Promise<boolean
   }
 }
 
-/** Who the profile's token says you are, as the server verifies it. */
+/**
+ * Who the profile's token says you are, as the server verifies it. Its `server` is the
+ * profile's address as a text shows it: without `user:password@`, query or fragment.
+ */
 export async function whoami(profile?: string, opts: CredentialOptions = {}): Promise<WhoAmI> {
   const name = profile || defaultProfile();
   const server = entryFor(nodeOrThrow(), name).server;
   const token = await accessToken(name, { ...opts, server }); // this server's token, or none
   const r = await exchange(opts.fetch, `${server}/v1/whoami`, { headers: { Authorization: `Bearer ${token}` } });
   if (r.status !== 200) throw failed(r, "asking the server who you are");
-  return { profile: name, server, ...json(r) } as WhoAmI;
+  return { profile: name, server: serverShown(server), ...json(r) } as WhoAmI;
 }
 
 /**
@@ -994,10 +1032,13 @@ export async function storedLogin(
  * more when the server answers 401. Bound to the server it was made for:
  * every read and refresh checks the profile still signs in there, and the
  * transport sends it to that origin only.
+ *
+ * `server` is the address as stored. `JSON.stringify` shows it without
+ * `user:password@`, query or fragment, and `util.inspect` leaves it out.
  */
 export class StoredLogin implements TokenProvider {
   readonly profile: string;
-  readonly server: string;
+  declare readonly server: string;
   readonly label: string;
   readonly origin: string;
   readonly #fetch: FetchFn | undefined;
@@ -1005,9 +1046,14 @@ export class StoredLogin implements TokenProvider {
 
   constructor(profile: string, server: string, opts: CredentialOptions = {}) {
     this.profile = profile;
-    this.server = trimTrailingSlashes(server);
+    // Not enumerable: `util.inspect` prints the enumerable fields, and the address is stored as it was typed.
+    Object.defineProperty(this, "server", { value: trimTrailingSlashes(server), enumerable: false });
     this.label = `login:${profile}`;
-    this.origin = new URL(this.server).origin;
+    // Without an origin the transport would send the token to any server.
+    const at = origin(this.server);
+    if (at === undefined)
+      throw new AuthError(`profile '${profile}' holds no server address a client can use; run \`loom login\``);
+    this.origin = at;
     this.#fetch = opts.fetch;
   }
 
@@ -1022,7 +1068,7 @@ export class StoredLogin implements TokenProvider {
 
   /** What JSON.stringify and inspect show: never the token. */
   toJSON(): Record<string, unknown> {
-    return { profile: this.profile, server: this.server };
+    return { profile: this.profile, server: serverShown(this.server) };
   }
 }
 

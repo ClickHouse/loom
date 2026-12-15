@@ -185,6 +185,43 @@ class LoggingTest < LoomTest
     end
   end
 
+  def test_the_debug_line_names_the_request_without_the_query_of_the_base_url
+    respond_json(200, {})
+    client(base_url: "#{@server.base_url}/?key=word", logger: @log, log_level: :debug).memory.get(memory_key: "k")
+
+    assert_match(%r{\Amemory\.get → POST http://127\.0\.0\.1:\d+//v1/memory\.get attempt 1 }, @log.at(:debug).first)
+    @log.lines.each { |_, text| refute_includes text, "key=word" }
+    assert_equal "/?key=word/v1/memory.get", sent.path
+  end
+
+  SHOWN = "https://loom.example/base"
+
+  def test_server_shown_cuts_the_user_information_the_query_and_the_fragment
+    { SHOWN => SHOWN,
+      "https://ci:made-up@loom.example/base" => SHOWN,
+      "https://made-up@loom.example/base" => SHOWN,
+      "https://loom.example/base?key=word" => SHOWN,
+      "https://loom.example/base#frag" => SHOWN,
+      "https://loom.example/base?" => SHOWN,
+      "https://loom.example/base#" => SHOWN,
+      "https://ci:made-up@loom.example/base?key=word#frag" => SHOWN,
+      "not a url" => "not a url",
+      "https://loom.example/%40team" => "https://loom.example/%40team",
+      "https://ci:made-up@LOOM.example:443/Base" => "https://LOOM.example:443/Base",
+      "HTTPS://ci:made-up@loom.example/base" => "HTTPS://loom.example/base" }.each do |given, shown|
+      assert_equal shown, Loom::Logging.server_shown(given), given
+      assert_equal shown, Loom::Logging.server_shown(shown), "#{given}, applied twice"
+    end
+  end
+
+  def test_server_shown_is_the_placeholder_where_it_cannot_tell_an_address
+    ["https://loom.example/@team", "https://ci:8443/made-up@loom.example", "https://ci:made-up@loom.example:port",
+     "ci:made-up@loom.example", "not a url?x", "https://me@corp:made-up@loom.example/base"].each do |given|
+      assert_equal "<server-url>", Loom::Logging.server_shown(given), given
+    end
+    assert_equal "<server-url>", Loom::Logging.server_shown(Loom::Logging::SERVER_PLACEHOLDER)
+  end
+
   def test_redact_text_drops_url_user_information_anywhere_in_a_line
     assert_equal "cannot reach https://loom.example.com/v1/memory.get",
                  Loom::Logging.redact_text("cannot reach https://u:p4ss@loom.example.com/v1/memory.get")

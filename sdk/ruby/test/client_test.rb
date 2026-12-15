@@ -333,4 +333,48 @@ class ClientTest < LoomTest
     end
     assert_equal 4, @server.requests.size
   end
+
+  def test_a_base_url_that_is_no_http_url_with_a_host_builds_no_client_and_is_not_repeated
+    ["https://ci:ma^de@loom.example", "ftp://loom.example", "localhost:7777", "not a url"].each do |given|
+      build = [-> { Loom::Client.new(base_url: given) },
+               lambda {
+                 ENV["LOOM_BASE_URL"] = given
+                 Loom::Client.new
+               },
+               lambda {
+                 Loom.configure { |c| c.base_url = given }
+                 Loom::Client.new
+               }]
+      build.each do |new_client|
+        error = assert_raises(ArgumentError, given, &new_client)
+
+        assert_equal "Client: base_url must be an http(s) URL with a host", error.message
+        assert_nil error.cause, given
+      end
+    end
+  end
+
+  def test_a_base_url_with_user_information_or_a_query_or_an_underscore_in_its_host_builds_a_client
+    ["http://ci:made-up@127.0.0.1:7777", "http://127.0.0.1:7777/base?key=word", "http://loom_server:7777"].each do |given|
+      assert_equal given, Loom::Client.new(base_url: given).base_url
+    end
+  end
+
+  def test_a_client_on_a_base_url_with_user_information_sends_its_calls_to_the_server
+    respond_json(200, { found: false })
+
+    client(base_url: @server.base_url.sub("://", "://ci:made-up@")).get("k")
+
+    assert_equal "/v1/memory.get", sent.path
+  end
+
+  def test_an_op_name_no_request_can_carry_is_an_argument_error_that_names_no_part_of_the_base_url
+    loom = client(base_url: @server.base_url.sub("://", "://ci:made-up@"))
+
+    error = assert_raises(ArgumentError) { loom.call("memory get") }
+
+    assert_equal "memory get: not an op name a request can carry", error.message
+    assert_nil error.cause
+    assert_empty @server.requests
+  end
 end

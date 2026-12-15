@@ -18,6 +18,7 @@
  * browser bundle never pulls them.
  */
 
+import { checkBaseUrl } from "./address.js";
 import { AuthError, BackendUnavailable, busy, classed, LoomError, NETWORK_ERROR_CODE } from "./errors.js";
 import { envVar } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
@@ -99,6 +100,8 @@ export class MachineLogin implements TokenProvider {
 
   constructor(opts: MachineLoginOptions) {
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
+    // Before the origin is read: an address `URL` refuses raises an error that carries it.
+    checkBaseUrl(this.baseUrl, "MachineLogin");
     this.clientId = opts.clientId;
     this.label = `bot:${opts.clientId}`;
     this.origin = new URL(this.baseUrl).origin;

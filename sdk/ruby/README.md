@@ -61,6 +61,8 @@ client = Loom::Client.new(namespace: "user-42") # an argument wins over the conf
 | `session_protection`, `declare_session_protection` | None and `false`; arguments of `Client.new` only; see [Session protection](#session-protection) |
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
+`Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host;
+the message does not repeat the value.
 
 ### Tokens
 
@@ -302,6 +304,8 @@ end
 API key never reaches the logger: credential headers (`Authorization`, `X-Api-Key`,
 cookies) show only their scheme and last four characters, and any bearer token in a line
 is rewritten the same way (`Loom::Logging.redact_headers`, `Loom::Logging.redact_text`).
+The `debug` line and `client.inspect` name the server without any `user:password@`, query
+or fragment (`Loom::Logging.server_shown`); `client.base_url` is the address as given.
 
 ## Errors
 

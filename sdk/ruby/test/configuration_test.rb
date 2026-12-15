@@ -64,4 +64,15 @@ class ConfigurationTest < LoomTest
     assert_includes text, "org=dev"
     refute_includes text, "secret-token"
   end
+
+  def test_inspect_names_the_server_without_user_information_query_or_fragment
+    given = "#{@server.base_url.sub("://", "://ci:made-up@")}/base?key=word#frag"
+    loom = client(base_url: given)
+
+    assert_equal "#<ClickHouse::Loom::Client #{@server.base_url}/base org=dev namespace=local agent=assistant>",
+                 loom.inspect
+    assert_equal given, loom.base_url
+    assert_equal "#<ClickHouse::Loom::Client <server-url> org=dev namespace=local agent=assistant>",
+                 client(base_url: "https://loom.example/@team").inspect
+  end
 end

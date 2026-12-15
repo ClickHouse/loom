@@ -116,6 +116,7 @@ module ClickHouse
         config = Loom.configuration
         @base_url = first_non_blank(base_url, config.base_url, ENV.fetch("LOOM_BASE_URL", nil),
                                     DEFAULT_BASE_URL).sub(%r{/+\z}, "").freeze
+        check_base_url
         resolve_credential(config, api_key, token_provider)
         @identity = { "org" => first_non_blank(org, config.org),
                       "namespace" => first_non_blank(namespace, config.namespace),
@@ -224,9 +225,9 @@ module ClickHouse
         DeleteResult.new(found: out["found"] == true, tombstoned: out["tombstoned"] == true, version: out["version"])
       end
 
-      # Names the server and the identity, never the token.
+      # Names the server (see Logging.server_shown) and the identity, never the token.
       def inspect
-        "#<#{self.class.name} #{@base_url} #{@identity.map { |k, v| "#{k}=#{v}" }.join(" ")}>"
+        "#<#{self.class.name} #{Logging.server_shown(@base_url)} #{@identity.map { |k, v| "#{k}=#{v}" }.join(" ")}>"
       end
 
       private
@@ -384,6 +385,21 @@ module ClickHouse
         raise SessionProtectionUnavailable.new, cause: nil
       end
 
+      # A base URL no request can be sent to builds no client: one URI() refuses, or one
+      # that is no http or https URL with a host. The message holds no part of the value.
+      # Raised after the rescue has ended: URI()'s error, whose message quotes the whole
+      # string, is then not its cause.
+      def check_base_url
+        uri = begin
+          URI(@base_url)
+        rescue URI::InvalidURIError
+          nil
+        end
+        return if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+
+        raise ArgumentError, "Client: base_url must be an http(s) URL with a host"
+      end
+
       # The credential, first found wins: the token_provider: argument, the api_key:
       # argument, the configured token_provider, the configured api_key, LOOM_API_KEY, then
       # ~/.loom/token. Blank keys count as unset.
@@ -462,8 +478,8 @@ module ClickHouse
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
         state[:answering] = false
-        @log.debug("#{op} → POST #{@base_url}/v1/#{op} attempt #{state[:attempt]} waits #{(@read_timeout * 1000).round} " \
-                   "ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
+                   "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
         post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
         # An answer whose head arrived and whose body did not cannot be checked.
@@ -546,7 +562,7 @@ module ClickHouse
       end
 
       def post(op, body, headers, state)
-        uri = URI("#{@base_url}/v1/#{op}")
+        uri = request_uri(op)
         request = Net::HTTP::Post.new(uri)
         headers.each { |name, value| request[name] = value }
         request.body = body
@@ -555,6 +571,15 @@ module ClickHouse
           # The block runs once the answer's head is read and before its body is.
           http.request(request) { state[:answering] = true }
         end
+      end
+
+      # Where +op+ is posted. The base URL parsed when the client was built, so an address
+      # URI() refuses here is refused for the op name; the error names the op alone and has
+      # no cause, because URI()'s own message quotes the base URL.
+      def request_uri(op)
+        URI("#{@base_url}/v1/#{op}")
+      rescue URI::InvalidURIError
+        raise ArgumentError, "#{op}: not an op name a request can carry", cause: nil
       end
 
       # A 2xx answer is decoded as the check of a client with a store decodes it.

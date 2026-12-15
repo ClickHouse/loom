@@ -18,10 +18,35 @@ from pathlib import Path
 
 import pytest
 from loom import credentials
+from loom._address import SERVER_PLACEHOLDER, server_shown
 
 ROOT = Path(__file__).resolve().parents[2]
 CREDENTIALS_TS = ROOT / "sdk" / "typescript" / "src" / "credentials.ts"
+ADDRESS_TS = CREDENTIALS_TS.with_name("address.ts")
 SERVER = "https://loom.example"
+
+# A server address as a text of either SDK shows it. A host in upper case, a default
+# port and a scheme in upper case are left out: the Python rule writes them as its HTTP
+# library does, the TypeScript rule as given.
+_SHOWN = "https://loom.example/base"
+_ADDRESS_SHOWN = {
+    _SHOWN: _SHOWN,
+    "https://ci:made-up@loom.example/base": _SHOWN,
+    "https://made-up@loom.example/base": _SHOWN,
+    "https://me@corp:made-up@loom.example/base": _SHOWN,
+    "https://loom.example/base?key=word": _SHOWN,
+    "https://loom.example/base#frag": _SHOWN,
+    "https://loom.example/base?": _SHOWN,
+    "https://loom.example/base#": _SHOWN,
+    "https://ci:made-up@loom.example/base?key=word#frag": _SHOWN,
+    "https://loom.example/@team": SERVER_PLACEHOLDER,
+    "https://ci:8443/made-up@loom.example": SERVER_PLACEHOLDER,
+    "https://ci:made-up@loom.example:port": SERVER_PLACEHOLDER,
+    "ci:made-up@loom.example": SERVER_PLACEHOLDER,
+    "not a url?x": SERVER_PLACEHOLDER,
+    "not a url": "not a url",
+    "https://loom.example/%40team": "https://loom.example/%40team",
+}
 
 # The source imports its siblings as `./errors.js`, as the compiler wants:
 # resolve each to the `.ts` file beside it.
@@ -111,6 +136,25 @@ def _run(argv: list[str], home: Path) -> str:
     done = subprocess.run(argv, env=_env(home), capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return done.stdout.strip().splitlines()[-1]
+
+
+def test_typescript_shows_a_server_address_as_python_does(home, tmp_path) -> None:
+    """Fails when the TypeScript `serverShown` and the Python `server_shown` show an
+    address differently, or either shows more of it than scheme, host, port and path:
+    the two SDKs name the server of one stored session."""
+    given = list(_ADDRESS_SHOWN)
+    out = _run(
+        _script(
+            tmp_path,
+            f"""
+            const {{ serverShown }} = await import({json.dumps(ADDRESS_TS.as_uri())});
+            console.log(JSON.stringify({json.dumps(given)}.map(serverShown)));
+            """,
+        ),
+        home,
+    )
+    assert dict(zip(given, json.loads(out), strict=True)) == _ADDRESS_SHOWN
+    assert {address: server_shown(address) for address in given} == _ADDRESS_SHOWN
 
 
 def test_a_session_python_stored_is_used_by_typescript(home, tmp_path) -> None:
