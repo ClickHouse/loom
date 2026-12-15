@@ -568,6 +568,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     later = tmp_path / "later.jsonl"
     assert await restore_carry.export(store, later, orgs={o.org}) == 0
     carried = [json.loads(line) for line in later.read_text().splitlines()[1:]]
+    # The session the apply completed with no step keeps the store's census time.
+    (kept_again,) = [e for e in carried if e["kind"] == "erasure" and e["id"] == kept_session]
+    assert kept_again["verified_at"] == kept["verified_at"], (kept_again, kept)
 
     def deletes_of_k12(lines: list[dict[str, Any]]) -> set[int]:
         return {
@@ -607,3 +610,114 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             "ALTER TABLE loom.instances DELETE WHERE instance_id = {i:String}",
             parameters={"i": older},
         )
+
+
+async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_after_it(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session saga run here pauses after its census found the session empty and
+    before its receipt (`webhooks.announce_erasure`). A turn lands, and the backup is
+    taken more than the clocks' skew later; the receipt lands after it, and the ledger
+    drops the saga's rows. The apply runs no step: the copy keeps the turn, holds the
+    deleted one deleted and reads the erasure completed, so the recovery worker resumes
+    no checkpoint."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+    from server.erasure.store import ledger as erasure_ledger
+    from server.knowledge.store import connected_accounts
+    from server.memory.app import webhooks
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    columns = ["org", "namespace", "agent", "thread_id", "msg_id", "role", "content", "ts"]
+
+    def turn(msg_id: str) -> None:
+        row = [o.org, o.ns, "a", "s-paused", msg_id, "user", f"turn {msg_id}", datetime.now(UTC)]
+        ch_client.insert("loom.conversations", [row], column_names=columns)
+
+    turn("m-before")
+    taken: dict[str, Any] = {}
+    announce = webhooks.announce_erasure
+
+    async def paused(*args: Any, **kwargs: Any) -> Any:
+        turn("m-after")
+        await asyncio.sleep(CLOCK_MARGIN_S + 1.1)
+        taken["point"] = datetime.now(UTC).replace(microsecond=0)
+        await asyncio.sleep(1.1)  # the backup starts after the point's second
+        taken["backup"] = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+        return await announce(*args, **kwargs)
+
+    monkeypatch.setattr(webhooks, "announce_erasure", paused)
+    scope = json.dumps({"namespace": o.ns, "session_id": "s-paused"}, sort_keys=True)
+    request = ErasureRequestInput(
+        org=o.org, scope_type="session", scope_value=scope, requester="drill"
+    )
+    input_obj, row, erasure_id, now = await saga.begin_erasure(request)
+    async with saga.saga_session():
+        out = await saga.run_saga(
+            input=input_obj,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+            started=True,
+        )
+    assert out.status == "completed" and "backup" in taken, out
+    point, backup = taken["point"], taken["backup"]
+    # As 6 days on: the ledger no longer holds the saga's rows, its receipt does.
+    ch_client.command(
+        "DELETE FROM loom.erasure_requests WHERE org = {o:String} AND id = {id:UUID}",
+        parameters={"o": o.org, "id": erasure_id},
+    )
+    await _proved(store, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    (carried,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure_id]
+    assert datetime.fromisoformat(carried["at"]) > point, carried
+    census = datetime.fromisoformat(carried["verified_at"])
+    assert census < point - timedelta(seconds=CLOCK_MARGIN_S), carried
+
+    for t, rows in backup.items():
+        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
+        if rows.result_rows:
+            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+    stuck = {"stale_threshold_seconds": 0, "max_attempts": 1000, "batch_size": 100_000}
+
+    async def resumable() -> set[str]:
+        return {
+            str(r["id"]) for r in await erasure_ledger.list_stuck_in_progress(**stuck, ch=store)
+        }
+
+    # The backup holds the saga's checkpoint of every step, which the worker would resume.
+    assert erasure_id in await resumable()
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
+    applied = capsys.readouterr().out
+    assert rc == 0, applied
+    (line,) = [x for x in applied.splitlines() if f" erasure {erasure_id} " in x]
+    assert line.endswith(f": issued, {restore_carry._UNRUN}"), applied
+    turns = (
+        "SELECT msg_id FROM loom.conversations WHERE org = {o:String} "
+        "AND thread_id = 's-paused' ORDER BY msg_id"
+    )
+    held = ch_client.query(turns, parameters={"o": o.org}, settings=_SEQUENTIAL).result_rows
+    assert [r[0] for r in held] == ["m-after"]
+    assert erasure_id not in await resumable()
