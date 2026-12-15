@@ -9,17 +9,17 @@ embedding space: search keeps serving it, and a pass rewrites it under the serve
 space's key. A pass calibrates the first configured namespace that has no row naming the
 served space and has finished embedding under it: its first index is built, no stub is
 left to embed, and one live chunk carries a vector under the served label. Only when no
-namespace without such a row is ready, it takes the first whose row is recorded as taken
-from the fixed corpus before its chunks reached the running chunk-stage stamp, so a
-release that moves that stamp queues no namespace ahead of a ready one with no row. A
-row written before its probe source was recorded is kept. Only one namespace is
-calibrated a pass, so the cost stays bounded.
+namespace without such a row is ready, it takes the first that has finished embedding
+and whose row is recorded as taken from the fixed corpus before its chunks reached the
+running chunk-stage stamp, so a release that moves that stamp queues no namespace ahead
+of a ready one without such a row. A row written before its probe source was recorded is
+kept. Only one namespace is calibrated a pass, so the cost stays bounded.
 
-The predicate is stateless, so a restart or a second replica repeats nothing: the
-namespace's row, once written, answers it. The one thing a process remembers is which
-namespaces were tried, and when: a namespace that fails, or runs past the pass
-deadline and is cancelled, would otherwise end every pass and hold the queue for the
-rest, so it waits out a cooldown and the next candidate is tried.
+Which namespace is due is read from storage each pass, so a restart or a second replica
+repeats nothing: the namespace's row, once written, answers it. The one thing a process
+remembers is which namespaces were tried, and when: a namespace that fails, or runs past
+the pass deadline and is cancelled, would otherwise end every pass and hold the queue
+for the rest, so it waits out a cooldown and the next candidate is tried.
 """
 
 from __future__ import annotations
@@ -100,8 +100,8 @@ async def _fixture_row_outgrown(repo: Any, org: str, ns: str) -> bool:
     the doc rows the probes need, so the namespace may now give probes of its own; one
     still too small is tried once a stamp, and one calibrated before its first index wrote
     a chunk stamp records `unstamped`, so it is tried once that index completes. A row with
-    no record, written before the source was recorded, is kept: an upgrade must not queue
-    every calibrated namespace ahead of the ones with no row."""
+    no record, written before the source was recorded, is kept: an upgrade must not
+    recalibrate every namespace calibrated before then, each up to ~4,000 embedding calls."""
     from server.code.domain.extract.extractor_stamp import stage_stamps
     from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 
@@ -145,7 +145,7 @@ async def _run(result: CodeCalibrationResult) -> None:
 
     def candidates() -> Any:
         yield from ((c, False) for c in configured_repos())
-        # Only when no namespace without a row is ready: an outgrown fixed-corpus row.
+        # Only when no namespace lacking a row under the served space is ready: outgrown rows.
         yield from ((c, True) for c in current)
 
     for cfg, outgrown in candidates():

@@ -666,7 +666,7 @@ async def _retire_refused(
     reaches the last path starts again from the first once
     `code_reconcile_interval_seconds` has passed (`_RETIRE_DONE_KEY`). A tombstone that
     fails is recorded in `result.errors`, and its path, still live and refused, is
-    retried by the next scan; it does not count toward the batch, so failing paths
+    retried by the next scan; it does not count toward the cap, so failing paths
     cannot hold the scan at their page. Dependents are recorded before each batch is
     written, as the reconcile records them. A pass that stopped after the last tombstone
     and before the dependents step left that record with no refused path to find, so the

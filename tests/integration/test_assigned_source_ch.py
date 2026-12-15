@@ -163,7 +163,8 @@ async def test_no_restore_check_counts_an_assignment(worker_source_org: Any) -> 
         await sources.insert_assigned_source(row)
         await sources.insert_source(dataclasses.replace(row, active=False))
         stored = await raw()
-        assert [r["active"] for r in stored] == [True, False]
+        # A merge may already have folded the two versions, keeping the newest.
+        assert [r["active"] for r in stored] in ([True, False], [False])
         assert org not in {named for named, _, _ in await sources.worker_restore_inventory()}
         assert await sources.worker_account_sources(org, [row.connection_id]) == []
         # Nothing written: a merge may fold the two versions since, and keeps the newest.
@@ -732,7 +733,9 @@ def _send(
 
 def _written(ch_client: Any, org: str) -> dict[str, list[tuple[Any, ...]]]:
     """What a call on a source of `org`'s home can leave behind: the registry rows with
-    their versions, the sync state rows, the audit rows and the org's replay rows."""
+    their versions, the sync state rows, the audit rows and the org's replay rows. An
+    op's audit row waits in the table's async insert queue, flushed first."""
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
     scope = "org = {org:String} AND namespace = {ns:String}"
     reads = {
         "registry": "SELECT name, version, active, items_json, config_json "

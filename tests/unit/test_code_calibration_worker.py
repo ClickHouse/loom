@@ -241,8 +241,9 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
 ) -> None:
     """The chunker fills the doc rows the namespace's own probes need: a row taken from the
     fixed corpus before then is tried again; one taken from the fixed corpus at the
-    running stamp, from the namespace, or written before its source was recorded is kept,
-    so an upgrade does not queue every calibrated namespace ahead of those with no row."""
+    running stamp or from the namespace is kept, and so is one written before its source
+    was recorded, so an upgrade does not recalibrate every namespace calibrated before the
+    source was recorded."""
     running = stage_stamps()["chunk"]
     at = {
         "unrecorded": {"extractor_stamp_chunk": running},
@@ -295,6 +296,23 @@ async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_
     )
     await _pass()
     assert world.calibrated == ["fixture"], "a no-row namespace still embedding holds nothing back"
+
+
+async def test_an_outgrown_fixture_row_waits_for_its_namespace_to_finish_embedding(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace with stubs left to embed keeps its outgrown fixed-corpus row: its own
+    probes would read a half-embedded index."""
+    running = stage_stamps()["chunk"]
+    outgrown = {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "older"}
+    _namespaces(
+        monkeypatch,
+        {"fixture": (3, 5)},
+        {"fixture": _stored(SERVED)},
+        index_state={"fixture": outgrown},
+    )
+    await _pass()
+    assert world.calibrated == []
 
 
 async def test_an_outgrown_fixture_row_in_a_gated_namespace_is_left_alone(
