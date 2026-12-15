@@ -13907,6 +13907,76 @@ fn code_why() {
     );
 }
 #[test]
+fn code_catch_up() {
+    let value: clickhouse_loom::CodeCatchUpInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeCatchUpOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["since_resolved"],
+        serde_json::from_str::<serde_json::Value>("\"default\"").unwrap(),
+        "code.catch_up:since_resolved"
+    );
+    assert_eq!(
+        encoded["since_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.catch_up:since_at"
+    );
+    assert_eq!(
+        encoded["until_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.catch_up:until_at"
+    );
+    assert_eq!(encoded["coverage"], serde_json::from_str::<serde_json::Value>("{\"pr_history\":\"off\",\"indexed\":false,\"pr_history_from\":\"\",\"receipts\":\"on\"}").unwrap(), "code.catch_up:coverage");
+    assert_eq!(
+        encoded["groups"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.catch_up:groups"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.catch_up:truncated"
+    );
+    assert_eq!(
+        encoded["next_since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.catch_up:next_since"
+    );
+    assert_eq!(
+        encoded["remembered"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.catch_up:remembered"
+    );
+    assert_eq!(
+        encoded["remember_cause"],
+        serde_json::from_str::<serde_json::Value>("\"not_requested\"").unwrap(),
+        "code.catch_up:remember_cause"
+    );
+    assert_eq!(
+        encoded["causes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.catch_up:causes"
+    );
+    assert_eq!(
+        encoded["repo"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.catch_up:repo"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.catch_up:namespace"
+    );
+    assert_eq!(
+        encoded["trace_run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.catch_up:trace_run_id"
+    );
+}
+#[test]
 fn code_branch_diff() {
     let value: clickhouse_loom::CodeBranchDiffInput =
         serde_json::from_str("{\"against\":\"sample\"}").unwrap();

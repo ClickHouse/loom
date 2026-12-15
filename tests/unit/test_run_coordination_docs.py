@@ -71,6 +71,8 @@ ACTIONS: dict[str, list[str]] = {
         "List the runs linked to merged pull requests",
         "Review an open pull request with its runs' evidence",
         "Why a line exists",
+        "Catch up on an area",
+        "Mark an area as caught up",
     ],
 }
 BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
@@ -83,7 +85,7 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Runs of a PR by number",
         "Across people: overlaps with a teammate's run in a namespace you do not read",
     ],
-    "history": ["Reading order of a review brief", "Why a line exists"],
+    "history": ["Reading order of a review brief", "Why a line exists", "Catch up on an area"],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {

@@ -5972,6 +5972,15 @@ full stop covers it.
      does not check this rule
      ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts)).
 
+310. **Catch-up is served by N only** (`code.catch_up`, no migration): N-1 answers 404
+     to it, which a client reads as a server that predates the op; `loom catch-up` checks
+     `ops.capabilities` first and exits 2 naming the op. A position N keeps is a row of
+     `loom.read_receipts` (migration 122) of kind `code_catch_up`, written only when the
+     call asks and only while every live replica can erase receipts, as every receipt is.
+     N-1 reads no position, and its erasure deletes the rows as any receipt, by the
+     reader's `actor` or the namespace. A rollback leaves the rows, which N-1 ignores and the
+     table's TTL expires. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

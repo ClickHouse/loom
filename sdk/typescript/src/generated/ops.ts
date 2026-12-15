@@ -869,6 +869,153 @@ export interface CodeCallersOutput {
   trace_run_id?: string;
 }
 
+export interface CodeCatchUpInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** owner/name, host/owner/name, a remote URL or a code namespace; '' reads `namespace` */
+  repo?: string;
+  /** a file, from the repository's root */
+  path?: string;
+  /** a folder; '/' is the whole repository */
+  prefix?: string;
+  /** a symbol; the files that define it are read */
+  symbol?: string;
+  /** last | YYYY-MM-DD[THH:MM[:SS]][Z] | a next_since token | a 7-40 hex commit */
+  since?: string;
+  /** '' = the indexed head; a date, a date and time, or a commit */
+  until?: string;
+  /** true only when the person asks to mark the area as read */
+  remember?: boolean;
+  limit?: number;
+}
+
+export interface CatchUpCoverage {
+  pr_history?: "on" | "off";
+  indexed?: boolean;
+  pr_history_from?: string;
+  receipts?: "on" | "off";
+}
+
+export interface CatchUpGroup {
+  module: string;
+  prs: CatchUpPr[];
+}
+
+export interface CatchUpPr {
+  pr_number: number;
+  title?: string;
+  author?: string;
+  merged_at?: string;
+  url?: string;
+  headline?: string;
+  brief_stored?: boolean;
+  callers_changed?: CatchUpCaller[];
+  runs?: LinkedRun[];
+  runs_left_out?: number;
+  decisions?: CodeDecisionRef[];
+  checks?: CatchUpChecks;
+}
+
+export interface CatchUpCaller {
+  symbol: string;
+  path: string;
+  fan_in?: number;
+}
+
+export interface LinkedRun {
+  run_id: string;
+  namespace: string;
+  pr_number?: number;
+  agent?: string;
+  client?: string;
+  started_by?: string;
+  started_at?: string;
+  outcome?: string;
+  presence_only?: boolean;
+  link_source?: string;
+  goal?: string | null;
+  summary?: RunSummary | null;
+  requirements?: LinkedRequirement[] | null;
+  checks?: CheckSummaryView[] | null;
+  decisions?: DecisionRow[] | null;
+}
+
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
+export interface LinkedRequirement {
+  id: string;
+  covered: boolean;
+  text?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface DecisionRow {
+  memory_key: string;
+  namespace?: string;
+  category?: string;
+  scenario?: string;
+  reasoning?: string;
+  outcome?: string;
+  alternatives?: string[];
+  confidence?: number | null;
+  decision_maker?: string;
+  run_id?: string;
+  realized_outcome?: string;
+  success?: boolean | null;
+  made_at?: string;
+  stage?: "decided" | "proposed";
+  similarity?: number;
+  answered_via?: string;
+  addressed_to?: string;
+  question_id?: string;
+  record_id?: string;
+}
+
+export interface CodeDecisionRef {
+  memory_key: string;
+  namespace: string;
+  kind?: "decision" | "constraint";
+  line?: string;
+  via?: "path" | "run";
+  run_id?: string;
+}
+
+export interface CatchUpChecks {
+  passed?: number;
+  failed?: number;
+  names?: string[];
+}
+
+export interface CodeCatchUpOutput {
+  since_resolved?: "receipt" | "date" | "commit" | "default";
+  since_at?: string;
+  until_at?: string;
+  coverage?: CatchUpCoverage;
+  groups?: CatchUpGroup[];
+  truncated?: boolean;
+  next_since?: string;
+  remembered?: boolean;
+  remember_cause?: "" | "not_requested" | "receipts_off" | "replicas_behind" | "nothing_returned" | "already_past" | "write_failed";
+  causes?: string[];
+  repo?: string;
+  namespace?: string;
+  trace_run_id?: string;
+}
+
 export interface CodeChangedPathsInput {
   org?: string;
   namespace?: string;
@@ -2421,66 +2568,6 @@ export interface CodeReviewBriefInput {
   order?: "stored" | "reading";
 }
 
-export interface LinkedRun {
-  run_id: string;
-  namespace: string;
-  pr_number?: number;
-  agent?: string;
-  client?: string;
-  started_by?: string;
-  started_at?: string;
-  outcome?: string;
-  presence_only?: boolean;
-  link_source?: string;
-  goal?: string | null;
-  summary?: RunSummary | null;
-  requirements?: LinkedRequirement[] | null;
-  checks?: CheckSummaryView[] | null;
-  decisions?: DecisionRow[] | null;
-}
-
-export interface RunSummary {
-  done?: string;
-  dropped?: string[];
-}
-
-export interface LinkedRequirement {
-  id: string;
-  covered: boolean;
-  text?: string | null;
-}
-
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
-}
-
-export interface DecisionRow {
-  memory_key: string;
-  namespace?: string;
-  category?: string;
-  scenario?: string;
-  reasoning?: string;
-  outcome?: string;
-  alternatives?: string[];
-  confidence?: number | null;
-  decision_maker?: string;
-  run_id?: string;
-  realized_outcome?: string;
-  success?: boolean | null;
-  made_at?: string;
-  stage?: "decided" | "proposed";
-  similarity?: number;
-  answered_via?: string;
-  addressed_to?: string;
-  question_id?: string;
-  record_id?: string;
-}
-
 export interface CodeReviewBriefOutput {
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
@@ -3022,15 +3109,6 @@ export interface WhyPr {
   url?: string;
   lines_blamed?: number;
   merge_sha?: string;
-}
-
-export interface CodeDecisionRef {
-  memory_key: string;
-  namespace: string;
-  kind?: "decision" | "constraint";
-  line?: string;
-  via?: "path" | "run";
-  run_id?: string;
 }
 
 export interface CodeWhyOutput {
@@ -18831,6 +18909,7 @@ export type OpName =
   | "code.calibrate"
   | "code.callees"
   | "code.callers"
+  | "code.catch_up"
   | "code.changed_paths"
   | "code.context_pack"
   | "code.context_packs"
@@ -19359,6 +19438,7 @@ export interface OpMap {
   "code.calibrate": { input: CodeCalibrateInput; output: CodeCalibrateOutput };
   "code.callees": { input: CodeCallersInput; output: CodeCallersOutput };
   "code.callers": { input: CodeCallersInput; output: CodeCallersOutput };
+  "code.catch_up": { input: CodeCatchUpInput; output: CodeCatchUpOutput };
   "code.changed_paths": { input: CodeChangedPathsInput; output: CodeChangedPathsOutput };
   "code.context_pack": { input: CodeContextPackInput; output: CodeContextPackOutput };
   "code.context_packs": { input: CodeContextPacksInput; output: CodeContextPacksOutput };
@@ -19887,6 +19967,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.callees", group: "code", method: "callees", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "code.catch_up", group: "code", method: "catchUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.changed_paths", group: "code", method: "changedPaths", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "code.context_packs", group: "code", method: "contextPacks", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },

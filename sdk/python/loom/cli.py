@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails | why`:
+learnings | stewardship | tasks | git-hook | runs | guardrails | why | catch-up`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -137,6 +137,10 @@ saves (`loom guardrails --help`).
 changed them, the runs you can read linked to each, with their goal, decisions and
 checks, and the decisions linked to the file (`loom why --help`).
 
+`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last
+catch-up there: the merged pull requests, oldest first by module, with the runs you can
+read behind each; at your terminal it remembers where you got to (`loom catch-up --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -190,6 +194,7 @@ from urllib.parse import parse_qsl, urlsplit
 from loom import (
     _person_only,
     cli_agent_use,
+    cli_catch_up,
     cli_copy_rule,
     cli_corrections,
     cli_curator,
@@ -263,6 +268,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
     ("why", cli_why),
+    ("catch-up", cli_catch_up),
 )
 
 COMMANDS = (

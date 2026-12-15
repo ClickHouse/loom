@@ -64,6 +64,7 @@ OpName = Literal[
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.catch_up",
     "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
@@ -592,6 +593,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.catch_up",
     "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
@@ -1337,6 +1339,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         400,
+        False,
+        True,
+    ),
+    "code.catch_up": OpSpec(
+        "code.catch_up",
+        "CodeCatchUpInput",
+        "CodeCatchUpBody",
+        "CodeCatchUpOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
         False,
         True,
     ),
@@ -8719,6 +8733,194 @@ class CrossRepoRow(TypedDict, total=False):
     hint: Required[str]
 
 
+class CodeCatchUpInput(TypedDict, total=False):
+    "What merged in an area since you last caught up there: the merged pull requests,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    prefix: NotRequired[str]
+    symbol: NotRequired[str]
+    since: NotRequired[str]
+    until: NotRequired[str]
+    remember: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeCatchUpBody(TypedDict, total=False):
+    "What merged in an area since you last caught up there: the merged pull requests,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    repo: NotRequired[str]
+    path: NotRequired[str]
+    prefix: NotRequired[str]
+    symbol: NotRequired[str]
+    since: NotRequired[str]
+    until: NotRequired[str]
+    remember: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class CodeCatchUpOutput(TypedDict, total=False):
+    since_resolved: NotRequired[Literal["receipt", "date", "commit", "default"]]
+    since_at: NotRequired[str]
+    until_at: NotRequired[str]
+    coverage: NotRequired["CatchUpCoverage"]
+    groups: NotRequired[list["CatchUpGroup"]]
+    truncated: NotRequired[bool]
+    next_since: NotRequired[str]
+    remembered: NotRequired[bool]
+    remember_cause: NotRequired[
+        Literal[
+            "",
+            "not_requested",
+            "receipts_off",
+            "replicas_behind",
+            "nothing_returned",
+            "already_past",
+            "write_failed",
+        ]
+    ]
+    causes: NotRequired[list[str]]
+    repo: NotRequired[str]
+    namespace: NotRequired[str]
+    trace_run_id: NotRequired[str]
+
+
+class CatchUpCoverage(TypedDict, total=False):
+    "What the answer could cover."
+
+    pr_history: NotRequired[Literal["on", "off"]]
+    indexed: NotRequired[bool]
+    pr_history_from: NotRequired[str]
+    receipts: NotRequired[Literal["on", "off"]]
+
+
+class CatchUpGroup(TypedDict, total=False):
+    "The pull requests of one module, oldest first."
+
+    module: Required[str]
+    prs: Required[list["CatchUpPr"]]
+
+
+class CatchUpPr(TypedDict, total=False):
+    "A merged pull request that changed the area."
+
+    pr_number: Required[int]
+    title: NotRequired[str]
+    author: NotRequired[str]
+    merged_at: NotRequired[str]
+    url: NotRequired[str]
+    headline: NotRequired[str]
+    brief_stored: NotRequired[bool]
+    callers_changed: NotRequired[list["CatchUpCaller"]]
+    runs: NotRequired[list["LinkedRun"]]
+    runs_left_out: NotRequired[int]
+    decisions: NotRequired[list["CodeDecisionRef"]]
+    checks: NotRequired["CatchUpChecks"]
+
+
+class CatchUpCaller(TypedDict, total=False):
+    "A definition the pull request changed, with its call sites."
+
+    symbol: Required[str]
+    path: Required[str]
+    fan_in: NotRequired[int]
+
+
+class LinkedRun(TypedDict, total=False):
+    "A run linked to a pull request or a direct push, as a code answer lists it."
+
+    run_id: Required[str]
+    namespace: Required[str]
+    pr_number: NotRequired[int]
+    agent: NotRequired[str]
+    client: NotRequired[str]
+    started_by: NotRequired[str]
+    started_at: NotRequired[str]
+    outcome: NotRequired[str]
+    presence_only: NotRequired[bool]
+    link_source: NotRequired[str]
+    goal: NotRequired[Optional[str]]
+    summary: NotRequired[Optional["RunSummary"]]
+    requirements: NotRequired[Optional[list["LinkedRequirement"]]]
+    checks: NotRequired[Optional[list["CheckSummaryView"]]]
+    decisions: NotRequired[Optional[list["DecisionRow"]]]
+
+
+class RunSummary(TypedDict, total=False):
+    done: NotRequired[str]
+    dropped: NotRequired[list[str]]
+
+
+class LinkedRequirement(TypedDict, total=False):
+    "A requirement of a linked run and whether it is covered."
+
+    id: Required[str]
+    covered: Required[bool]
+    text: NotRequired[Optional[str]]
+
+
+class CheckSummaryView(TypedDict, total=False):
+    "One check name of a run: its newest result and how many in a row ended the same."
+
+    name: Required[str]
+    latest: Required[str]
+    streak: Required[int]
+    failures: NotRequired[Optional[int]]
+    last_ran_at: NotRequired[Optional[str]]
+    requirements: NotRequired[Optional[list[str]]]
+
+
+class DecisionRow(TypedDict, total=False):
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    category: NotRequired[str]
+    scenario: NotRequired[str]
+    reasoning: NotRequired[str]
+    outcome: NotRequired[str]
+    alternatives: NotRequired[list[str]]
+    confidence: NotRequired[Optional[float]]
+    decision_maker: NotRequired[str]
+    run_id: NotRequired[str]
+    realized_outcome: NotRequired[str]
+    success: NotRequired[Optional[bool]]
+    made_at: NotRequired[str]
+    stage: NotRequired[Literal["decided", "proposed"]]
+    similarity: NotRequired[float]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    question_id: NotRequired[str]
+    record_id: NotRequired[str]
+
+
+class CodeDecisionRef(TypedDict, total=False):
+    "One decision or constraint a code answer cites: a row `memory.for_file` lists for a"
+
+    memory_key: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["decision", "constraint"]]
+    line: NotRequired[str]
+    via: NotRequired[Literal["path", "run"]]
+    run_id: NotRequired[str]
+
+
+class CatchUpChecks(TypedDict, total=False):
+    "The checks of the runs you can read linked to a pull request."
+
+    passed: NotRequired[int]
+    failed: NotRequired[int]
+    names: NotRequired[list[str]]
+
+
 class CodeChangedPathsInput(TypedDict, total=False):
     "Paths that differ between a commit the checkout holds and the indexed commit."
 
@@ -10954,72 +11156,6 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     runs: NotRequired[list["LinkedRun"]]
 
 
-class LinkedRun(TypedDict, total=False):
-    "A run linked to a pull request or a direct push, as a code answer lists it."
-
-    run_id: Required[str]
-    namespace: Required[str]
-    pr_number: NotRequired[int]
-    agent: NotRequired[str]
-    client: NotRequired[str]
-    started_by: NotRequired[str]
-    started_at: NotRequired[str]
-    outcome: NotRequired[str]
-    presence_only: NotRequired[bool]
-    link_source: NotRequired[str]
-    goal: NotRequired[Optional[str]]
-    summary: NotRequired[Optional["RunSummary"]]
-    requirements: NotRequired[Optional[list["LinkedRequirement"]]]
-    checks: NotRequired[Optional[list["CheckSummaryView"]]]
-    decisions: NotRequired[Optional[list["DecisionRow"]]]
-
-
-class RunSummary(TypedDict, total=False):
-    done: NotRequired[str]
-    dropped: NotRequired[list[str]]
-
-
-class LinkedRequirement(TypedDict, total=False):
-    "A requirement of a linked run and whether it is covered."
-
-    id: Required[str]
-    covered: Required[bool]
-    text: NotRequired[Optional[str]]
-
-
-class CheckSummaryView(TypedDict, total=False):
-    "One check name of a run: its newest result and how many in a row ended the same."
-
-    name: Required[str]
-    latest: Required[str]
-    streak: Required[int]
-    failures: NotRequired[Optional[int]]
-    last_ran_at: NotRequired[Optional[str]]
-    requirements: NotRequired[Optional[list[str]]]
-
-
-class DecisionRow(TypedDict, total=False):
-    memory_key: Required[str]
-    namespace: NotRequired[str]
-    category: NotRequired[str]
-    scenario: NotRequired[str]
-    reasoning: NotRequired[str]
-    outcome: NotRequired[str]
-    alternatives: NotRequired[list[str]]
-    confidence: NotRequired[Optional[float]]
-    decision_maker: NotRequired[str]
-    run_id: NotRequired[str]
-    realized_outcome: NotRequired[str]
-    success: NotRequired[Optional[bool]]
-    made_at: NotRequired[str]
-    stage: NotRequired[Literal["decided", "proposed"]]
-    similarity: NotRequired[float]
-    answered_via: NotRequired[str]
-    addressed_to: NotRequired[str]
-    question_id: NotRequired[str]
-    record_id: NotRequired[str]
-
-
 class CodeScipIngestInput(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -11768,17 +11904,6 @@ class WhyPr(TypedDict, total=False):
     url: NotRequired[str]
     lines_blamed: NotRequired[int]
     merge_sha: NotRequired[str]
-
-
-class CodeDecisionRef(TypedDict, total=False):
-    "One decision or constraint a code answer cites: a row `memory.for_file` lists for a"
-
-    memory_key: Required[str]
-    namespace: Required[str]
-    kind: NotRequired[Literal["decision", "constraint"]]
-    line: NotRequired[str]
-    via: NotRequired[Literal["path", "run"]]
-    run_id: NotRequired[str]
 
 
 class CollectionBudgetSetInput(TypedDict, total=False):

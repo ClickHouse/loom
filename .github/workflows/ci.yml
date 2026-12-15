@@ -1679,6 +1679,7 @@ jobs:
           tests/integration/test_code_linked_runs_live_ch.py
           tests/integration/test_code_why_live_ch.py
           tests/integration/test_questions.py
+          tests/integration/test_code_catch_up_live_ch.py
           tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py

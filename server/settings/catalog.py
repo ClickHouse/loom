@@ -7266,6 +7266,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,
+    # The caller's position (one key range of read_receipts) beside the scope's files,
+    # then one ledger read of at most 201 PRs; then at once, cut at the budget: the stored
+    # briefs (one statement), the linked runs with their checks and decisions (one link
+    # read, one statement per run slice and one decision read per namespace), one
+    # `memory.for_file` read per file for at most 20 files, and the ledger horizon (cached
+    # 10 min). With `remember`, one waited receipt insert.
+    "code.catch_up": 3000,
     # one cat-file and one diff --name-only on this host's mirror; cached per commit pair
     "code.changed_paths": 1500,
     # A task briefing is one code.search plus four bounded reads —

@@ -877,6 +877,42 @@ class CodeClient:
                 body[key] = value
         return await self._agent.transport.post("/v1/code.why", body)
 
+    async def catch_up(
+        self,
+        *,
+        path: str = "",
+        prefix: str = "",
+        symbol: str = "",
+        repo: str = "",
+        since: str = "last",
+        until: str = "",
+        remember: bool = False,
+        limit: int = 100,
+        namespace: str = "",
+    ) -> dict[str, Any]:
+        """What merged in an area since you last caught up there: the merged PRs that
+        touched a file (`path`), a folder (`prefix`, `/` for the whole repository) or a
+        `symbol`'s definition files, oldest first and grouped by module, each with its
+        stored brief's headline, the runs you can read linked to it, its decisions and a
+        checks summary. Name exactly one scope (ValueError otherwise). `since` is `last`
+        (after your position here, else the last 30 days), a date, a date and time, an
+        answer's `next_since` or a commit; `until` '' is the indexed head. `remember`
+        keeps the newest PR listed as your position: pass it only when the person asks to
+        mark the area as read. `repo` and `namespace` are sent only when given."""
+        scopes = {"path": path, "prefix": prefix, "symbol": symbol}
+        named = {key: value for key, value in scopes.items() if value}
+        if len(named) != 1:
+            raise ValueError("name exactly one of path, prefix or symbol")
+        body: dict[str, Any] = {**named, "limit": limit}
+        for key, value in (("repo", repo), ("until", until), ("namespace", namespace)):
+            if value:
+                body[key] = value
+        if since != "last":
+            body["since"] = since
+        if remember:
+            body["remember"] = True
+        return await self._agent.transport.post("/v1/code.catch_up", body)
+
     async def first_build(
         self,
         *,

@@ -1428,6 +1428,8 @@ async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
     await read_receipts.keys_read_in_session(
         ORG, NS, ["k1"], _DT, session_id="s1", run_id="-", ch=ch
     )
+    # A person's catch-up position in a code namespace (code.catch_up)
+    await read_receipts.cursor_watermark(ORG, NS, "code_catch_up", "prefix:src/", "alice", ch=ch)
     await namespaces.user_corrections_switch(ORG, NS, ch=ch)
     await user_corrections.corrections(
         ORG,
