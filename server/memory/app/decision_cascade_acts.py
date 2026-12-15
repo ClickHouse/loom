@@ -350,15 +350,21 @@ async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]
     """Phase 1 of each delete, never gated: stamp the key's unmarked live, retired and
     refused edges, own and earlier, with the privacy cause (state, `changed_at` and
     `judged_version` kept), then tombstone a standing head, so the decision leaves every
-    read at once. Answers the keys done; no audit row yet."""
+    read at once. Answers the keys done; no audit row yet. `privacy_retired` counts a key
+    only when this pass wrote its mark or its tombstone, not one waiting on its purge."""
     done: set[str] = set()
     for memory_key, verdict in deletes:
         try:
-            if await _mark(batch, memory_key, verdict.cause):
-                head = batch.heads.get(memory_key)
-                if head is not None and head.tombstoned_at is None:
-                    await _tombstone(head, cascade_privacy_trace(verdict.cause))
-                done.add(memory_key)
+            marked = await _mark(batch, memory_key, verdict.cause)
+            if marked is None:
+                continue  # an edge rewritten since the read: decided again next pass
+            wrote = marked > 0
+            head = batch.heads.get(memory_key)
+            if head is not None and head.tombstoned_at is None:
+                await _tombstone(head, cascade_privacy_trace(verdict.cause))
+                wrote = True
+            done.add(memory_key)
+            if wrote:
                 batch.counts["privacy_retired"] += 1
         except AdmissionContendedError:
             continue  # left with its mark
@@ -368,18 +374,23 @@ async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]
     return done
 
 
-async def _mark(batch: Batch, memory_key: str, cause: str) -> bool:
+async def _mark(batch: Batch, memory_key: str, cause: str) -> int | None:
+    """Stamp the key's markable edges that carry no privacy cause with `cause`. Answers
+    the edges stamped, 0 when every one already carried one; None when a write landed
+    on fewer edges than it was given."""
     groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
     for e in batch.edges[memory_key]:
         if e.state in MARKABLE_STATES and e.cause not in PRIVACY_CAUSES:
             groups[(e.state, e.kept_by)].append(e)
+    stamped = 0
     for (state, kept_by), edges in sorted(groups.items()):
         written = await store.set_edge_state(
             edges, state=state, cause=cause, kept_by=kept_by, pass_id=batch.pass_id
         )
         if written < len(edges):
-            return False
-    return True
+            return None
+        stamped += written
+    return stamped
 
 
 def due_by(batch: Batch, memory_keys: Iterable[str], now: datetime) -> datetime:

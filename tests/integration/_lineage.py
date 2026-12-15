@@ -33,6 +33,9 @@ DOC = (
     "A fourth failure is returned to the caller so it can decide.\n"
 )
 
+ANA = "ana@example.com"
+PERSON = f"human:{ANA}"
+
 # A Zoom meeting of one section: Ben's turn starts 12:34 into its one recording file, and
 # the fake model mines his line as the outcome and Ana's as the reason.
 MEETING_START = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
@@ -293,7 +296,7 @@ async def pin(org: str, namespace: str, key: str) -> None:
 
     ident = (org, namespace, EXTRACTOR_AGENT, "-", "-", key)
     row = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
-    with as_person(org, [namespace], "ana@example.com"):
+    with as_person(org, [namespace], ANA):
         await handle_memory_pin(
             MemorySetInput(
                 org=org,
@@ -350,8 +353,59 @@ async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = Fal
 async def release_privacy(org: str, namespace: str, uri: str) -> None:
     """The legal hold over the document's deferred privacy record is released: the record
     is `removed`, so the deletion it deferred is a privacy removal."""
+    await _end_deferral(org, namespace, uri, "removed")
+
+
+async def cancel_privacy(org: str, namespace: str, uri: str) -> None:
+    """The document's deferred privacy record is cancelled: no privacy removal follows."""
+    await _end_deferral(org, namespace, uri, "cancelled")
+
+
+async def _end_deferral(org: str, namespace: str, uri: str, state: str) -> None:
     from server.knowledge.app import document_removals
 
     record = await document_removals.removal_of(org, namespace, uri)
     assert record is not None and record.state == "deferred", record
-    assert await document_removals.set_state(org, namespace, [record], "removed")
+    assert await document_removals.set_state(org, namespace, [record], state)
+
+
+async def freeze(
+    org: str, namespace: str, key: str, memory_id: str, how: str, *, actor: str = PERSON
+) -> None:
+    """Freeze the extractor's row of `key` as `actor` (a person by default): `pinned`,
+    `attested` (`memory.verify`), `edited` (`memory.update_by_id`) or `outcome`
+    (`decision.outcome`). A recorded outcome rewrites the decision's text, so the frozen
+    rule reads a person's outcome as `edited`; recorded under an extractor's actor, only
+    its tag freezes the row."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryVerifyInput
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app.decision import handle_decision_outcome
+    from server.memory.app.update import handle_memory_update_by_id
+    from server.memory.app.verify import handle_memory_verify
+    from server.memory.domain.provenance import pipeline_actor
+
+    if how == "pinned":
+        await pin(org, namespace, key)
+    elif how == "attested":
+        with as_person(org, [namespace], actor.removeprefix("human:")):
+            out = await handle_memory_verify(MemoryVerifyInput(org=org, memory_id=memory_id))
+        assert out.changed, out
+    elif how == "edited":
+        with pipeline_actor(actor):
+            await handle_memory_update_by_id(
+                MemoryUpdateByIdInput(org=org, memory_id=memory_id, value="Kept for an hour.")
+            )
+    elif how == "outcome":
+        with pipeline_actor(actor):
+            out = await handle_decision_outcome(
+                DecisionOutcomeInput(
+                    org=org,
+                    namespace=namespace,
+                    memory_key=key,
+                    realized_outcome="Prices stayed fresh through the sale.",
+                    agent=EXTRACTOR_AGENT,
+                )
+            )
+        assert out.updated, out
+    else:
+        raise ValueError(how)

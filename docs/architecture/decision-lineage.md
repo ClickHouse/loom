@@ -103,13 +103,13 @@ A decision whose row a person or a process stands behind is frozen: the extracto
 not revise it from its document, and a removal of its document keeps it. The first match
 names the reason (`lineage.frozen_reason`):
 
-| Order | `kept_by`  | True when                                                                                                                    |
-| ----- | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 1     | `pinned`   | The row is pinned.                                                                                                           |
-| 2     | `attested` | `memory.verify` attests the row's current content.                                                                           |
-| 3     | `edited`   | The first version holding the row's current content was written by an actor other than the extractor's (`EXTRACTOR_ACTORS`). |
-| 4     | `outcome`  | `decision.outcome` recorded an outcome (`decision:outcome-known`).                                                           |
-| 5     | `restored` | The row's own edge is `kept` with `kept_by = restored`: a person restored the row after its document was removed.            |
+| Order | `kept_by`  | True when                                                                                                                                                |
+| ----- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | `pinned`   | The row is pinned.                                                                                                                                       |
+| 2     | `attested` | `memory.verify` attests the row's current content.                                                                                                       |
+| 3     | `edited`   | The first version holding the row's current content was written by an actor other than the extractor's (`EXTRACTOR_ACTORS`).                             |
+| 4     | `outcome`  | `decision.outcome` recorded an outcome (`decision:outcome-known`).                                                                                       |
+| 5     | `restored` | The row's own edge is `kept` with `kept_by = restored` while one of its own documents is gone: a person restored the row after its document was removed. |
 
 The author comes from `loom.memory_versions` (`decision_sources.content_authors`, the
 actor of the first version holding the head's `content_sha256`). `EXTRACTOR_ACTORS` is

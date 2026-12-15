@@ -1,16 +1,21 @@
 """The decision cascade on the real schema, under either memory authority: a document
 deleted by a person retires the decisions mined from it alone (a tombstone with the
-cascade's trace and no content refusal, edges `retired`), keeps the one a person pinned,
-lists the document as recently deleted with the decisions a restore brings back, and its
-restore brings them back with their ids; a privacy removal purges the unpinned decision
-and keeps the pinned one with no quote; `decisions_of` previews both counts. A
-document an older build deletes and restores (its own tombstone and row) retires and
-revives them; a move retires them as `moved`; a decision a person restores while its
-document is gone is kept; a restore past the window answers `expired`, and one whose key
-another writer took answers `replaced`. A key mined again from a second document follows
-that document, and a privacy removal of the first keeps a pinned row with the second's
-edge untouched. A privacy purge deferred behind running mutations takes the decision out
-of every read at once and purges it once they drain; a document whose TTL dropped its
+cascade's trace and no content refusal, edges `retired`), keeps each one a person stood
+behind (pinned, attested, edited, outcome recorded) with that reason and leaves another
+writer's decision citing it as it was, lists the document as recently deleted with the
+decisions a restore brings back, and its restore brings them back with their ids; a
+privacy removal purges the unpinned decision and keeps the pinned one with no quote;
+`decisions_of` and the namespace report count them. A delete under a deferred privacy
+record retires them as `deleted`, and once the record is cancelled the restore brings
+them back. A document an older build deletes and restores (its own tombstone and row)
+retires and revives them; a move retires them as `moved`; a decision a person restores
+while its document is gone is kept; a restore past the window answers `expired`, and one
+whose key another writer took answers `replaced`. A key mined again from a second
+document follows that document: a privacy removal of the first keeps a pinned row with
+the second's edge untouched, an erasure of the first's uploader purges the key, and a
+key an older build wrote again is retired with the second document. A privacy purge
+deferred behind running mutations takes the decision out of `memory.get` and
+`memory.search` at once and purges it once they drain; a document whose TTL dropped its
 rows retires its decisions as `ttl` (ClickHouse authority); a delete whose delivery is
 parked retires them only once the delivery lands (Postgres authority).
 
@@ -19,8 +24,10 @@ reads, the deleted list's reads), a retire that records a refusal or names anoth
 trace, a frozen decision retired, a restore that leaves a decision tombstoned or gives
 it a new id, a privacy removal that leaves a row or a quote, a preview that counts what
 a removal would not touch, a keep that empties the quotes of a live document, a key
-selected again once settled, a deferred purge that leaves the row served, and a cascade
-that acts on a document ClickHouse still serves.
+selected again once settled, a row the cascade writes for another writer, a deferred
+record read as a privacy removal, an earlier row's edge read as a person's restore, a
+deferred purge that leaves the row served, and a cascade that acts on a document
+ClickHouse still serves.
 
 Documents, decisions and the cascade run in-process on this process's stores. The
 cascade reads ClickHouse's copy of the rows and documents, so under the Postgres
@@ -32,7 +39,6 @@ LOOM_BASE_URL and LOOM_CH_HOST.
 from __future__ import annotations
 
 import asyncio
-import os
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -43,7 +49,7 @@ import pytest
 
 from server.core import pg
 from server.core.ch import get_client
-from server.knowledge.api.models_inspect import KnowledgeInspectInput
+from server.knowledge.api.models_inspect import CascadeCounts, KnowledgeInspectInput
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeRestoreInput
 from server.knowledge.app import document_state
 from server.knowledge.app.document_reads import handle_knowledge_list
@@ -53,15 +59,27 @@ from server.memory.app import decision_cascade
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import memory_rows_by_identity_keys
 from tests.integration import _lineage as lineage
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
 NS = "decisions"
 URI = "design/storage.md"
-ANA = "ana@example.com"
+ANA = lineage.ANA
 PAGE_OUTCOME = "Readers fetch one page of rows at a time."
 RETRY_OUTCOME = "Writes retry three times with backoff."
+PAGE_READS = "Storage > Page reads"  # the section the fake model names the decision by
+COPY = "design/storage-copy.md"
+# Four sections of two sentences each: the fake model mines one decision from each.
+FOUR_SECTIONS = lineage.DOC + (
+    "\n## Compaction\n\n"
+    "Parts merge once a night. "
+    "A merge in working hours would slow the readers down.\n\n"
+    "## Backups\n\n"
+    "Backups run every hour. "
+    "A daily backup would lose a day of writes.\n"
+)
 
 
 @pytest.fixture
@@ -106,13 +124,7 @@ async def _effects(org: str) -> tuple[int, int]:
 async def _refusals(org: str) -> int:
     """The org's content refusals, where the authority keeps them."""
     if pg.enabled():
-        import asyncpg
-
-        conn = await asyncpg.connect(os.environ["LOOM_PG_DSN"])
-        try:
-            n = await conn.fetchval("SELECT count(*) FROM loom.memory_refusals WHERE org = $1", org)
-        finally:
-            await conn.close()
+        n = await pg.fetchval("SELECT count(*) FROM loom.memory_refusals WHERE org = $1", org)
         return int(n or 0)
     row = await get_client().query_one(
         "SELECT count() AS n FROM loom.memory_refusals WHERE org = {org:String}", {"org": org}
@@ -135,6 +147,11 @@ async def _heads(org: str, keys: list[str], ns: str = NS) -> dict[str, dict[str,
     }
 
 
+def _section(row: dict[str, Any]) -> str:
+    """The section a mined row cites."""
+    return str(row["source_resource_id"]).rpartition("#")[2]
+
+
 def _by_key(edges: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list[dict[str, Any]]] = {}
     for e in edges:
@@ -155,9 +172,10 @@ def _as_ana(base: str, token: str, op: str, body: dict[str, Any]) -> dict[str, A
 async def test_a_delete_retires_the_decisions_and_a_restore_brings_them_back(
     org: str, control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """AC-G6 and AC-G7: the unpinned decision is retired with the cascade's trace and no
-    refusal, the pinned one is kept, the deleted list names what a restore brings back,
-    and the restore brings the retired one back under its own id."""
+    """AC-G6 and the pinned part of AC-G7: the unpinned decision is retired with the
+    cascade's trace and no refusal, the pinned one is kept, the namespace report counts
+    both, the deleted list names what a restore brings back, and the restore brings the
+    retired one back under its own id."""
     retired, pinned = await _mined(org)
     assert await _effects(org) == (2, 0)
     await lineage.pin(org, NS, pinned)
@@ -184,6 +202,8 @@ async def test_a_delete_retires_the_decisions_and_a_restore_brings_them_back(
     by_key = {e["memory_key"]: e for e in await lineage.edges(org, namespace=NS)}
     assert (by_key[retired]["state"], by_key[retired]["cause"]) == ("retired", "deleted")
     assert (by_key[pinned]["state"], by_key[pinned]["kept_by"]) == ("kept", "pinned")
+    report = await handle_knowledge_inspect(KnowledgeInspectInput(org=org, namespace=NS))
+    assert report.cascade == CascadeCounts(retired=1, kept=1), report.skipped
     # A second pass finds nothing to do.
     assert +await _pass(org) == Counter()
 
@@ -223,6 +243,70 @@ async def test_a_delete_retires_the_decisions_and_a_restore_brings_them_back(
     ).rows == []
 
 
+async def test_a_delete_keeps_each_decision_a_person_stood_behind_and_no_other_writer_s(
+    org: str,
+) -> None:
+    """AC-G7: of four decisions mined from the document, the pinned, the attested, the
+    edited and the one with a recorded outcome are each kept with that reason, and a
+    decision another agent recorded citing the document is left as it was. Fails when a
+    frozen decision is retired or kept under another reason, or when the cascade writes
+    a row or an edge for a writer other than the extractor."""
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import handle_decision_record
+
+    with lineage.as_person(org, [NS], ANA):
+        await lineage.add(org, NS, URI, FOUR_SECTIONS)
+    assert len(await lineage.mine(org, NS, URI)) == 4
+    rows = await lineage.rows(org, NS)
+    key_of = {_section(r): k for k, r in rows.items()}
+    reasons = {
+        "Storage > Page reads": "pinned",
+        "Storage > Retries": "attested",
+        "Storage > Compaction": "edited",
+        "Storage > Backups": "outcome",
+    }
+    for section, how in reasons.items():
+        key = key_of[section]
+        # A person's outcome reads `edited` (its text is theirs); the tag alone freezes one
+        # whose text is the extractor's.
+        actor = SYNC_WORKER_ACTOR if how == "outcome" else lineage.PERSON
+        await lineage.freeze(org, NS, key, rows[key]["memory_id"], how, actor=actor)
+    other = await handle_decision_record(
+        DecisionRecordInput(
+            org=org,
+            namespace=NS,
+            agent="planner",
+            category="design:fake",
+            scenario="Storage engine",
+            reasoning="The planner read the storage design.",
+            outcome="The store keeps every row in one table.",
+            confidence=0.9,
+            source_resource_id=f"knowledge:{NS}/{URI}#Storage",
+        )
+    )
+    planner = (org, NS, "planner", "-", "-", other.memory_key)
+    (before,) = (await memory_rows_by_identity_keys([planner], sequential=True)).values()
+
+    await lineage.delete(org, NS, URI)
+    want = {key_of[s]: [("kept", how, "deleted")] for s, how in reasons.items()}
+    for _ in range(30):  # a pass leaves a key whose author ClickHouse does not hold yet
+        await _pass(org)
+        edges = _by_key(await lineage.edges(org, namespace=NS))
+        got = {k: [(e["state"], e["kept_by"], e["cause"]) for e in edges[k]] for k in want}
+        if got == want:
+            break
+        await asyncio.sleep(0.5)
+    assert got == want
+    assert {e["agent"] for es in edges.values() for e in es} == {EXTRACTOR_AGENT}
+    heads = await _heads(org, list(want))
+    assert all(h["tombstoned_at"] is None for h in heads.values()), heads
+    found = await memory_rows_by_identity_keys([planner], sequential=True, include_tombstoned=True)
+    (after,) = found.values()
+    assert (after.version, after.tombstoned_at) == (before.version, None)
+    assert +await _pass(org) == Counter()
+
+
 async def test_a_privacy_removal_purges_the_unpinned_decision_and_keeps_no_quote(
     org: str,
 ) -> None:
@@ -250,6 +334,35 @@ async def test_a_privacy_removal_purges_the_unpinned_decision_and_keeps_no_quote
         KnowledgeRestoreInput(org=org, namespace=NS, source_uri=URI)
     )
     assert (out.restored, out.reason) == (False, "purged")
+
+
+async def test_a_delete_whose_privacy_removal_was_deferred_then_cancelled_restores_its_decisions(
+    org: str,
+) -> None:
+    """Deferred, then cancelled (R-G6): a legal hold defers the document's privacy
+    removal and a person deletes it. The pass retires both decisions as `deleted` and
+    purges nothing; once the record is cancelled, `knowledge.restore` brings both back
+    under their ids. Fails when a deferred record is read as a privacy removal."""
+    first, second = await _mined(org)
+    ids = {k: r["memory_id"] for k, r in (await lineage.rows(org, NS)).items()}
+    await lineage.privacy_remove(org, NS, URI, held=True)
+    await lineage.delete(org, NS, URI)
+    counts = await _pass(org)
+    assert (counts["retired"], counts["privacy_retired"]) == (2, 0)
+    edges = _by_key(await lineage.edges(org, namespace=NS))
+    assert {(e["state"], e["cause"]) for k in (first, second) for e in edges[k]} == {
+        ("retired", "deleted")
+    }
+    await lineage.cancel_privacy(org, NS, URI)
+    out = await handle_knowledge_restore(
+        KnowledgeRestoreInput(org=org, namespace=NS, source_uri=URI)
+    )
+    assert out.restored and out.decisions_restored == 2, out
+    heads = await _heads(org, [first, second])
+    assert {k: (h["tombstoned_at"], h["memory_id"]) for k, h in heads.items()} == {
+        k: (None, ids[k]) for k in (first, second)
+    }
+    assert +await _pass(org) == Counter()
 
 
 async def test_a_document_an_older_build_deletes_and_restores_retires_and_revives(
@@ -411,16 +524,14 @@ async def test_a_key_mined_again_from_another_document_follows_it_and_a_privacy_
     first, pinned = await _mined(org)
     await lineage.delete(org, NS, URI)
     assert (await _pass(org))["retired"] == 2
-    other = "design/storage-copy.md"
-    await lineage.add(org, NS, other)
-    assert sorted(await lineage.mine(org, NS, other)) == [first, pinned]
+    await lineage.add(org, NS, COPY)
+    assert sorted(await lineage.mine(org, NS, COPY)) == [first, pinned]
     rows = await lineage.rows(org, NS)
     edges = _by_key(await lineage.edges(org, namespace=NS))
     for key in (first, pinned):
         by_uri = {e["source_uri"]: e for e in edges[key]}
         assert (
-            by_uri[other]["state"] == "live"
-            and by_uri[other]["memory_id"] == rows[key]["memory_id"]
+            by_uri[COPY]["state"] == "live" and by_uri[COPY]["memory_id"] == rows[key]["memory_id"]
         )
         assert (
             by_uri[URI]["state"] == "retired" and by_uri[URI]["memory_id"] != rows[key]["memory_id"]
@@ -436,8 +547,8 @@ async def test_a_key_mined_again_from_another_document_follows_it_and_a_privacy_
             break
     assert first not in await lineage.rows(org, NS)
     by_uri = {e["source_uri"]: e for e in edges[pinned]}
-    assert (by_uri[other]["state"], by_uri[other]["cause"]) == ("live", "")
-    assert by_uri[other]["quotes"] != "[]"
+    assert (by_uri[COPY]["state"], by_uri[COPY]["cause"]) == ("live", "")
+    assert by_uri[COPY]["quotes"] != "[]"
     kept = by_uri[URI]
     assert (kept["state"], kept["kept_by"], kept["cause"], kept["quotes"]) == (
         "kept",
@@ -449,14 +560,119 @@ async def test_a_key_mined_again_from_another_document_follows_it_and_a_privacy_
     assert +await _pass(org) == Counter()
 
 
+async def test_a_key_an_older_build_writes_again_from_another_document_is_retired_with_it(
+    org: str,
+) -> None:
+    """Re-mined under N-1: K is mined from A and retired with it, then a build without
+    lineage writes K again citing B, with no edge. The backfill gives the new row a
+    `live` edge at B and leaves A's edge as it was, and B's delete retires the row (R10):
+    A's `retired` edge names the earlier row, so it is not read as a person's restore
+    (R7). Fails when the new row is kept, or A's edge is rewritten."""
+    await _mined(org)
+    rows = await lineage.rows(org, NS)
+    (key,) = [k for k, r in rows.items() if _section(r) == PAGE_READS]
+    await lineage.delete(org, NS, URI)
+    assert (await _pass(org))["retired"] == 2
+    await lineage.add(org, NS, COPY)
+    citation = f"knowledge:{NS}/{COPY}#{PAGE_READS}"
+    assert await lineage.record_as_extractor(org, NS, citation, PAGE_READS, PAGE_OUTCOME) == key
+    assert await lineage.backfill(org, NS) == 1
+    row = (await lineage.rows(org, NS))[key]
+    by_uri = {e["source_uri"]: e for e in _by_key(await lineage.edges(org, namespace=NS))[key]}
+    assert (by_uri[COPY]["state"], by_uri[COPY]["memory_id"]) == ("live", row["memory_id"])
+    assert (by_uri[URI]["state"], by_uri[URI]["cause"]) == ("retired", "deleted")
+    assert by_uri[URI]["memory_id"] != row["memory_id"]
+    earlier = by_uri[URI]["version"]
+    assert +await _pass(org) == Counter()
+
+    await lineage.delete(org, NS, COPY)
+    assert (await _pass(org))["retired"] == 1
+    head = (await _heads(org, [key]))[key]
+    assert (head["memory_id"], head["source_trace"]) == (
+        row["memory_id"],
+        "decision_cascade:deleted",
+    )
+    assert head["tombstoned_at"] is not None
+    by_uri = {e["source_uri"]: e for e in _by_key(await lineage.edges(org, namespace=NS))[key]}
+    assert (by_uri[COPY]["state"], by_uri[COPY]["cause"], by_uri[COPY]["kept_by"]) == (
+        "retired",
+        "deleted",
+        "",
+    )
+    assert by_uri[URI]["version"] == earlier
+
+
+async def test_an_erasure_of_the_first_document_s_uploader_purges_a_key_mined_again_elsewhere(
+    org: str,
+) -> None:
+    """Re-mined, then privacy, by an erasure: K is mined from A, retired with it, and
+    mined again from B. An erasure of A's uploader stamps A's edges `erasure` with no
+    quote, and the pass purges K though B is live (the mark): the row's words may repeat
+    the erased text. Fails when the erasure leaves A's quotes, or K stays served."""
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers as erasure
+
+    user = "u-cascade"
+    with lineage.as_person(org, [NS], ANA, user):
+        await lineage.add(org, NS, URI)
+    keys = sorted(await lineage.mine(org, NS, URI))
+    await lineage.delete(org, NS, URI)
+    assert (await _pass(org))["retired"] == 2
+    await lineage.add(org, NS, COPY)
+    assert sorted(await lineage.mine(org, NS, COPY)) == keys
+    out = await erasure.handle_erasure_request(
+        ErasureRequestInput(
+            org=org, scope_type="user_id", scope_value=user, requester="cascade-test"
+        )
+    )
+    assert out.status == "completed", out
+    first = [e for e in await lineage.edges(org, namespace=NS, source_uri=URI)]
+    assert {(e["memory_key"], e["cause"], e["quotes"]) for e in first} == {
+        (k, "erasure", "[]") for k in keys
+    }
+    # A purge waits for running mutations, and its edges for the purge's confirmation.
+    for _ in range(30):
+        await _pass(org)
+        left = await lineage.edges(org, namespace=NS)
+        if all(e["state"] == "deleted" for e in left):
+            break
+        await asyncio.sleep(0.5)
+    assert {(e["state"], e["quotes"]) for e in left} <= {("deleted", "[]")}, left
+    assert not set(keys) & set(await lineage.rows(org, NS))
+
+
 async def test_a_privacy_purge_deferred_behind_running_mutations_tombstones_at_once(
-    org: str, monkeypatch: pytest.MonkeyPatch
+    org: str,
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """While the mutation tables are behind, phase 1 alone runs: the decision leaves every
-    read at once (a tombstone with the privacy trace), its edges carry the cause and stay
-    selected, and the purge runs once the mutations drain. Fails when a deferred purge
-    leaves the row served, or the next pass does not purge it."""
+    read at once (`memory.get` finds no row and `memory.search` no hit, so no hit carries
+    its `use_guidance`; the tombstone has the privacy trace), its edges carry the cause
+    and stay selected, a pass that waits writes nothing and counts no phase 1 again, and
+    the purge runs once the mutations drain. Fails when a deferred purge leaves the row
+    served, or the next pass does not purge it.
+
+    The gate is stubbed: holding a real `loom.memory_versions` mutation open takes
+    `SYSTEM STOP MERGES` on a table every test of the suite writes, and
+    tests/unit/test_decision_purge.py reads the gate itself."""
     gone, _other = await _mined(org)
+    section = _section((await lineage.rows(org, NS))[gone])
+    query = {PAGE_READS: PAGE_OUTCOME, "Storage > Retries": RETRY_OUTCOME}[section]
+    token = mint_test_token(org=org, namespaces=[NS], roles=["writer"])
+
+    def served() -> tuple[bool, bool]:
+        """Whether memory.get and memory.search answer the decision."""
+        get = {"org": org, "namespace": NS, "agent": EXTRACTOR_AGENT, "memory_key": gone}
+        search = {"org": org, "namespace": NS, "agent": "*", "query": query, "top_k": 5}
+        hits = _as_ana(control_plane_url, token, "memory.search", search)["results"]
+        return (
+            bool(_as_ana(control_plane_url, token, "memory.get", get)["found"]),
+            any(h["memory_key"] == gone for h in hits),
+        )
+
+    wait_until(lambda: served() == (True, True), max_wait=60, description="the decision served")
     behind = [True]
 
     async def mutations_behind() -> bool:
@@ -469,10 +685,12 @@ async def test_a_privacy_purge_deferred_behind_running_mutations_tombstones_at_o
     head = (await _heads(org, [gone]))[gone]
     assert head["tombstoned_at"] is not None
     assert head["source_trace"] == "decision_cascade:privacy:retention"
+    assert served() == (False, False)
     (edge,) = _by_key(await lineage.edges(org, namespace=NS))[gone]
     assert (edge["state"], edge["cause"]) == ("live", "retention")
     # Still behind: the key stays selected and nothing more is written.
-    assert (await _pass(org))["purge_deferred"] == 2
+    counts = await _pass(org)
+    assert (counts["privacy_retired"], counts["purge_deferred"]) == (0, 2)
     behind[0] = False
     for _ in range(30):
         await _pass(org)

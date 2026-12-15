@@ -313,6 +313,28 @@ async def test_privacy_phase_one_stamps_every_unmarked_edge_and_tombstones_witho
     assert batch.subjects == [] and batch.counts == Counter(privacy_retired=1)
 
 
+@pytest.mark.asyncio
+async def test_a_key_waiting_on_its_purge_is_done_again_without_counting_a_phase_one(
+    fake: _Store,
+) -> None:
+    """Every edge already carries the privacy cause and the head is tombstoned: the key is
+    ready for its purge, and nothing was written, so `privacy_retired` stays 0. Fails when
+    each pass that waits on the mutations counts the key again."""
+    head = _head(tombstoned_at=T0, source_trace="decision_cascade:privacy:retention")
+    batch = _batch(head, [_edge("a.md", cause="retention")], gone={"a.md"})
+    done = await acts.retire_for_privacy(batch, [(KEY, Verdict("delete", "retention"))])
+    assert done == {KEY}
+    assert fake.calls == [] and batch.counts == Counter()
+
+
+@pytest.mark.asyncio
+async def test_a_privacy_mark_that_lands_short_leaves_the_key_uncounted(fake: _Store) -> None:
+    fake.short = True
+    batch = _batch(_head(), [_edge("a.md")], gone={"a.md"})
+    assert await acts.retire_for_privacy(batch, [(KEY, Verdict("delete", "retention"))]) == set()
+    assert fake.named("tombstone") == [] and batch.counts == Counter()
+
+
 def test_the_purge_is_due_by_the_record_s_deadline_else_the_tombstone_s() -> None:
     batch = _batch(_head(), [_edge("a.md")], gone={"a.md"}, causes={"a.md": ("retention", T0)})
     assert acts.due_by(batch, [KEY], NOW) == T0 + PURGE_DUE_BY

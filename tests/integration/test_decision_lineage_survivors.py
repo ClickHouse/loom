@@ -46,7 +46,6 @@ pytestmark = pytest.mark.asyncio
 
 NS = "lineage-world"
 SEED = 7
-PERSON = "human:ana@example.com"
 
 
 @dataclass(frozen=True)
@@ -88,39 +87,6 @@ async def org(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     return unique_org("lineage-world")
 
 
-async def _freeze(org: str, key: str, memory_id: str, how: str) -> None:
-    from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryVerifyInput
-    from server.memory.api.models_decision import DecisionOutcomeInput
-    from server.memory.app.decision import handle_decision_outcome
-    from server.memory.app.update import handle_memory_update_by_id
-    from server.memory.app.verify import handle_memory_verify
-    from server.memory.domain.provenance import pipeline_actor
-
-    if how == "pinned":
-        await lineage.pin(org, NS, key)
-    elif how == "attested":
-        with lineage.as_person(org, [NS], PERSON.removeprefix("human:")):
-            out = await handle_memory_verify(MemoryVerifyInput(org=org, memory_id=memory_id))
-        assert out.changed, out
-    elif how == "edited":
-        with pipeline_actor(PERSON):
-            await handle_memory_update_by_id(
-                MemoryUpdateByIdInput(org=org, memory_id=memory_id, value="Kept for an hour.")
-            )
-    elif how == "outcome":
-        with pipeline_actor(PERSON):
-            out = await handle_decision_outcome(
-                DecisionOutcomeInput(
-                    org=org,
-                    namespace=NS,
-                    memory_key=key,
-                    realized_outcome="Prices stayed fresh through the sale.",
-                    agent=EXTRACTOR_AGENT,
-                )
-            )
-        assert out.updated, out
-
-
 async def _check(org: str, keys: dict[str, str], step: str) -> list[int]:
     """The invariant over the world after `step`; the edge versions."""
     rows = await lineage.rows(org, NS)
@@ -152,7 +118,7 @@ async def test_the_backfill_keeps_exactly_the_frozen_decisions_whose_document_is
             steps.append(
                 (
                     f"freeze {doc.uri} {doc.freeze}",
-                    _bind(_freeze, org, key, rows[key]["memory_id"], doc.freeze),
+                    _bind(lineage.freeze, org, NS, key, rows[key]["memory_id"], doc.freeze),
                 )
             )
         if doc.gone:
@@ -272,7 +238,7 @@ def _cascade_steps(org: str, m: Model) -> list[tuple[str, Callable[[], Awaitable
         request = KnowledgeMoveInput(
             org=org, namespace=NS, to_namespace="elsewhere", source_uris=[uri]
         )
-        with lineage.as_person(org, [NS, "elsewhere"], PERSON.removeprefix("human:")):
+        with lineage.as_person(org, [NS, "elsewhere"], lineage.ANA):
             assert (await handle_knowledge_move(request)).results[0].moved
         gone(uri)
 
@@ -310,12 +276,12 @@ def _cascade_steps(org: str, m: Model) -> list[tuple[str, Callable[[], Awaitable
 
     async def freeze(uri: str, how: str) -> None:
         key = m.key_of[uri]
-        await _freeze(org, key, m.ids[key], how)
+        await lineage.freeze(org, NS, key, m.ids[key], how)
         m.frozen[key] = how
 
     async def unpin(uri: str) -> None:
         key = m.key_of[uri]
-        with lineage.as_person(org, [NS], PERSON.removeprefix("human:")):
+        with lineage.as_person(org, [NS], lineage.ANA):
             out = await handle_memory_unpin(
                 MemoryUnpinInput(org=org, namespace=NS, agent=EXTRACTOR_AGENT, memory_key=key)
             )
@@ -334,7 +300,7 @@ def _cascade_steps(org: str, m: Model) -> list[tuple[str, Callable[[], Awaitable
             session_id="-",
             memory_key=key,
         )
-        with lineage.as_person(org, [NS], PERSON.removeprefix("human:")):
+        with lineage.as_person(org, [NS], lineage.ANA):
             assert (await handle_memory_restore(restore)).restored
         m.frozen[key] = "restored"
 
