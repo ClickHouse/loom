@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=f7c2ea7b8d8a6cb2b377fff53917fe8a758e4660 model=claude-sonnet-5-5 -->
 > このページは[英語の原文](https://github.com/ClickHouse/loom/blob/main/README.md)の機械翻訳です。内容は英語の原文が優先されます。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -11,6 +11,8 @@
   <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm の TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
   <a href="../../LICENSE"><img alt="ライセンス：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
+
+ClickHouse Loom はコーディングエージェントのための記憶であり、あなたのコードに結びついている。コード索引と文書はその記憶を支え、動かすサーバーは一台。
 
 <p align="center">
   エージェントは正しいまま。セッションの費用は下がる。<br>
@@ -28,7 +30,7 @@
   <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="billing.py を編集する前に、Loom がその教訓を出し、あるコミット以降に変わったと印を付ける">
 </p>
 
-記憶、コード索引、文書。動かすサーバーは一台。一人は Loom Lite を localhost で動かし、Docker もログインも要らない。チームはアカウント付きで同じサーバーを動かす。
+一人は Loom Lite を localhost で動かし、Docker もログインも要らない。チームはアカウント付きで同じサーバーを動かす。
 
 <a id="try-it"></a>
 

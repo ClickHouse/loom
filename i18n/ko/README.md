@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=f7c2ea7b8d8a6cb2b377fff53917fe8a758e4660 model=claude-sonnet-5-5 -->
 > 이 페이지는 [영어 원문](https://github.com/ClickHouse/loom/blob/main/README.md)을 기계 번역한 것이며, 영어 원문이 기준입니다.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -11,6 +11,8 @@
   <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm 의 TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
   <a href="../../LICENSE"><img alt="라이선스: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
+
+ClickHouse Loom 은 코딩 에이전트를 위한 기억이며, 당신의 코드에 연결되어 있다. 코드 색인과 문서는 그 기억을 뒷받침하고, 서버는 직접 돌리는 하나다.
 
 <p align="center">
   에이전트는 맞게 유지된다. 세션 비용은 줄어든다.<br>
@@ -28,7 +30,7 @@
   <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="billing.py 를 고치기 전에 Loom 이 교훈을 출력하고, 어떤 커밋 이후 바뀌었다고 표시한다">
 </p>
 
-기억, 코드 색인, 문서. 서버는 직접 돌리는 하나다. 한 사람은 Loom Lite 를 로컬호스트에서 돌리며 Docker 도 로그인도 없다. 팀은 계정으로 같은 서버를 돌린다.
+한 사람은 Loom Lite 를 로컬호스트에서 돌리며 Docker 도 로그인도 없다. 팀은 계정으로 같은 서버를 돌린다.
 
 <a id="try-it"></a>
 

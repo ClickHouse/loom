@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=f7c2ea7b8d8a6cb2b377fff53917fe8a758e4660 model=claude-sonnet-5-5 -->
 > 本页由机器从[英文原文](https://github.com/ClickHouse/loom/blob/main/README.md)翻译，内容以英文原文为准。
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -11,6 +11,8 @@
   <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="npm 上的 TypeScript SDK" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
   <a href="../../LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
+
+ClickHouse Loom 是编程代理的记忆，链到你的代码。代码索引和文档为这份记忆服务，在你运行的一台服务器上。
 
 <p align="center">
   代理保持正确。会话花费更少。<br>
@@ -28,7 +30,7 @@
   <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="编辑 billing.py 之前，Loom 打印这条教训，并标出它自某次提交以来已变化">
 </p>
 
-记忆、代码索引和文档，在你运行的一台服务器上。一个人在本机运行 Loom Lite，无需 Docker，也无需登录。团队用账号运行同一台服务器。
+一个人在本机运行 Loom Lite，无需 Docker，也无需登录。团队用账号运行同一台服务器。
 
 <a id="try-it"></a>
 

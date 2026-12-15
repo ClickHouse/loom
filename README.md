@@ -8,6 +8,8 @@
   <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
+ClickHouse Loom is memory for coding agents, linked to your code. A code index and documents support that memory, on one server you run.
+
 <p align="center">
   Agents stay right. Sessions cost less.<br>
   ClickHouse Loom saves what your agent learns next to the function it is about, and warns the agent when that function has changed.
@@ -24,7 +26,7 @@ The problem. Rules in `CLAUDE.md` and architecture notes go stale as the code ch
   <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, Loom prints the lesson and marks it changed since a commit">
 </p>
 
-Memory, a code index and documents, on one server you run. One person runs Loom Lite on localhost, with no Docker and no login. A team runs the same server with accounts.
+One person runs Loom Lite on localhost, with no Docker and no login. A team runs the same server with accounts.
 
 ## Try it <a id="get-started"></a>
 

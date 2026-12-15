@@ -1,4 +1,4 @@
-<!-- i18n: source=README.md blob=42a86703521b28d00ec44f17dd3d1e76d1b482bd model=claude-sonnet-5-5 -->
+<!-- i18n: source=README.md blob=f7c2ea7b8d8a6cb2b377fff53917fe8a758e4660 model=claude-sonnet-5-5 -->
 > Esta página é uma tradução automática da [página em inglês](https://github.com/ClickHouse/loom/blob/main/README.md), que prevalece.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
@@ -11,6 +11,8 @@
   <a href="https://www.npmjs.com/package/@clickhouse/loom"><img alt="SDK TypeScript no npm" src="https://img.shields.io/npm/v/%40clickhouse%2Floom?label=typescript%20sdk"></a>
   <a href="../../LICENSE"><img alt="Licença: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
+
+O ClickHouse Loom é memória para agentes de código, ligada ao seu código. Um índice de código e documentos sustentam essa memória, num servidor que você executa.
 
 <p align="center">
   Os agentes continuam certos. As sessões custam menos.<br>
@@ -28,7 +30,7 @@ O problema. Regras no `CLAUDE.md` e notas de arquitetura envelhecem conforme o c
   <img src="../../docs/assets/readme/before-edit.gif" width="100%" alt="Antes de editar billing.py, o Loom imprime a lição e a marca como alterada desde um commit">
 </p>
 
-Memória, um índice de código e documentos, num servidor que você executa. Uma pessoa executa o Loom enxuto em localhost, sem Docker e sem login. Uma equipe executa o mesmo servidor com contas.
+Uma pessoa executa o Loom enxuto em localhost, sem Docker e sem login. Uma equipe executa o mesmo servidor com contas.
 
 <a id="try-it"></a>
 
