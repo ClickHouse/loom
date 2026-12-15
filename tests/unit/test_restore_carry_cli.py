@@ -2354,6 +2354,49 @@ def test_a_session_erasure_whose_last_census_is_before_the_point_runs_no_step(
     assert [name for name, _ in copy.issued] == ["erasure"] and len(unrun) == 1
 
 
+def test_a_session_erasure_runs_every_step_unless_the_copy_holds_its_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each step of a session saga checkpoints before its census. While the copy's ledger
+    can hold the saga's rows, one with no checkpoint from before the point naming every
+    step is from before the census, or the point is later than the backup's start, and
+    every step runs: so does one with a step left. Past that window the point decides.
+    The census is read against the point to the second, as the ledger stores it."""
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    names = [n for n, _ in SESSION_STEPS]
+    census = {"verified_at": _iso(POINT - timedelta(seconds=10))}
+
+    def applied(entry: dict[str, Any], rows: list[Any], point: datetime = POINT) -> list[str]:
+        trusted = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", rows)
+        copy = _Copy(monkeypatch, _copy(trusted))
+        unrun: list[str] = []
+
+        async def complete(*args: Any) -> None:
+            unrun.append("no step")
+
+        monkeypatch.setattr(saga, "complete_session_carried", complete)
+        assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch, point=point) == 0
+        return unrun + [name for name, _ in copy.issued]
+
+    held = {"saga_scope": "session"}
+    every = [_ledger("in_progress", names) | held]
+    young = _erasure(AFTER) | _SESSION | census
+    assert applied(young, every) == ["no step"]
+    assert applied(young, []) == ["erasure"]
+    assert applied(young, [_ledger("in_progress", names[1:]) | held]) == ["erasure"]
+    old = young | {"requested_at": _iso(NOW - timedelta(days=6, hours=1))}
+    assert applied(old, []) == ["no step"]
+    # Stored to the second: one `CLOCK_MARGIN_S` before the point's second is within it.
+    edge = young | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S))}
+    late = POINT + timedelta(milliseconds=700)
+    assert applied(edge, every, point=late) == ["erasure"]
+    within = young | {"verified_at": _iso(POINT - timedelta(seconds=CLOCK_MARGIN_S + 1))}
+    assert applied(within, every, point=late) == ["no step"]
+
+
 def test_a_skipped_session_erasure_is_required_while_the_ledger_holds_its_rows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

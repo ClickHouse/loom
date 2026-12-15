@@ -662,7 +662,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the saga, as after a completed row that failed, writes another, and the file holds the
   last: that run deleted the turns written to the session since the one before. Each
   names the time the run's census found the session empty, as the ledger's completed row
-  does, and the file carries it as the erasure's `verified_at`. The export also
+  does, and the file carries it as the erasure's `verified_at`; a receipt an older build
+  wrote names none. The export also
   refuses while the ledger no longer holds a session saga that wrote its `erasure.started`
   row and that no receipt closes: one whose receipt failed until the recovery worker
   abandoned it, one the ledger dropped unfinished, or a request that failed after the row,
@@ -743,8 +744,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   deleted. One whose last run's census, the file's `verified_at`, found the session empty
   more than 5 seconds, the bound on two clocks' skew, before `--point` runs no step: the
   copy holds that run's deletes and the turns written to the session since, which the
-  run kept. One within those 5 seconds, or while the backup ran from an earlier start,
-  runs every step again, which deletes a turn written since that the copy holds. The apply
+  run kept. Each step checkpoints before the census, so while the copy's ledger can hold
+  the saga's rows, 6 days from its request, the copy must also hold a checkpoint from
+  before `--point` naming every step; past them `--point` alone decides. A census 5
+  seconds or less before `--point`, or after it, or a copy without that checkpoint, runs
+  every step again, which deletes a turn written since that the copy holds. The apply
   writes its receipt and completed row in the copy, so the recovery worker resumes no
   checkpoint the backup copied, whose census would count those turns and run the steps
   again. A checkpoint after the backup's end says the store is not

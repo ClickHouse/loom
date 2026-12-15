@@ -1809,13 +1809,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     copied before it reached the ledger may lack a later step's deletes. A session saga's
     run skips none: it fences no write, so the turns written after a step ran are in the
     copy, and its last run deleted them. The copy's ledger row then reads completed, with
-    a census of the copy. A copy whose backup started after that run's census, which found
-    the session empty, holds its deletes and the turns written since, which it kept: no
-    step runs, and its receipt and completed row are written
-    (`saga.complete_session_carried`)."""
+    a census of the copy. A copy from after that run's census, which found the session
+    empty, holds its deletes and the turns written since, which it kept: no step runs,
+    and its receipt and completed row are written (`saga.complete_session_carried`)."""
     from server.erasure.app.saga import audit_namespace, complete_session_carried
     from server.erasure.store.ledger import trusted_row
-    from server.storage.retention_state import CLOCK_MARGIN_S
 
     org, erasure_id = str(e["org"]), str(e["id"])
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
@@ -1826,20 +1824,15 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
-    # The census saw the deletes land, so no write bound applies, only the clocks': its
-    # time is the server's, the point the backup's. One within that before the point runs
-    # the saga again, which deletes a turn written since that the backup holds.
-    verified = datetime.fromisoformat(e["verified_at"]) if e.get("verified_at") else None
-    if verified is not None and verified >= run.point - timedelta(seconds=CLOCK_MARGIN_S):
-        verified = None
+    census = _census_before_point(run, e, trusted)
     if not run.apply:
-        if verified is not None:
+        if census is not None:
             return f"{WOULD}, {_UNRUN}"
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
     input_obj, row = _ledger_row(e, run.actor)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
-    if verified is not None:
-        await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(verified))
+    if census is not None:
+        await complete_session_carried(input_obj, row, erasure_id, to_naive_utc(census))
         await _audit("erasure.request", org, namespace, input_obj)
         return f"{ISSUED}, {_UNRUN}"
     out = await _rerun(input_obj, row, done)
@@ -1847,6 +1840,34 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
     return f"{ISSUED}, residue {out.residue_count}"
+
+
+def _census_before_point(
+    run: _Apply, e: dict[str, Any], trusted: dict[str, Any] | None
+) -> datetime | None:
+    """When the copy holds what the last run of session erasure `e` deleted and no step of
+    it need run there, the time its census found the session empty; else None. The census
+    saw its deletes land, so no write bound applies, only the clocks' skew: its time is the
+    server's, the point the backup's, read to the second as `trusted_row` reads it. Each
+    step checkpoints before the census, so while the copy's ledger can hold the saga's
+    rows, one that holds no checkpoint from before the point naming every step is from
+    before the census, or the point is later than the backup's start: every step runs.
+    Past the ledger's window the point alone decides."""
+    from server.erasure.app.saga_steps import SESSION_STEPS
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
+    from server.storage.retention_state import CLOCK_MARGIN_S
+
+    if e["scope_type"] != "session" or not e.get("verified_at"):
+        return None
+    census = datetime.fromisoformat(e["verified_at"])
+    if census >= run.point.replace(microsecond=0) - timedelta(seconds=CLOCK_MARGIN_S):
+        return None
+    window = datetime.now(UTC) - timedelta(days=SESSION_ROW_DAYS)
+    if datetime.fromisoformat(e["requested_at"]) > window:
+        steps = {name for name, _ in SESSION_STEPS}
+        if trusted is None or not steps <= set(trusted["done"]):
+            return None
+    return census
 
 
 def _not_restored() -> set[str]:
