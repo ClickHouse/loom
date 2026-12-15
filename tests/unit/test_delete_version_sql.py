@@ -257,7 +257,7 @@ async def test_two_writes_lifted_over_one_delete_differ_under_clock_skew(
     # The deleting replica's clock runs ahead. Both writes read the fence before either
     # lands: each sits just above the tombstone, offset by a hash of its row. The versions
     # are fixed, so the offsets are too.
-    from server.memory.app.write_fence import lift_above_deletes
+    from server.memory.app.write_fence import lift_before_insert
 
     head = _FIXED_HEAD
     tombstone = {
@@ -266,8 +266,8 @@ async def test_two_writes_lifted_over_one_delete_differ_under_clock_skew(
     }
     await ch.insert("loom.memory", [tombstone])
     first, second = _row("one", head - 2), _row("two", head - 1)
-    await lift_above_deletes("o", "n", [first], [], ch=ch)
-    await lift_above_deletes("o", "n", [second], [], ch=ch)
+    await lift_before_insert("o", "n", [first], [], ch=ch)
+    await lift_before_insert("o", "n", [second], [], ch=ch)
     assert first["version"] != second["version"]
     assert min(first["version"], second["version"]) > head
     assert max(first["version"], second["version"]) <= head + 1_000
@@ -279,7 +279,7 @@ async def test_writes_drawn_on_a_microsecond_clock_lifted_together_differ(
 ) -> None:
     # A clock that reports microseconds draws versions 1,000 ns apart: their offsets come
     # from a hash of the row, not from the clock's last digits.
-    from server.memory.app.write_fence import lift_above_deletes
+    from server.memory.app.write_fence import lift_before_insert
 
     head = _FIXED_HEAD
     tombstone = {
@@ -289,7 +289,7 @@ async def test_writes_drawn_on_a_microsecond_clock_lifted_together_differ(
     await ch.insert("loom.memory", [tombstone])
     rows = [_row(str(i), head - 1_000 * (i + 1)) for i in range(4)]
     for row in rows:
-        await lift_above_deletes("o", "n", [row], [], ch=ch)
+        await lift_before_insert("o", "n", [row], [], ch=ch)
     assert len({r["version"] for r in rows}) == len(rows)
 
 
@@ -322,7 +322,7 @@ async def test_a_write_drawn_after_the_delete_stays_above_a_lifted_one(ch: KeptC
 
 @pytest.mark.asyncio
 async def test_a_fence_that_cannot_read_keeps_the_drawn_version() -> None:
-    from server.memory.app.write_fence import lift_above_deletes
+    from server.memory.app.write_fence import lift_before_insert
 
     class _Down:
         async def query_all(self, *_a: Any, **_k: Any) -> list[Any]:
@@ -332,7 +332,7 @@ async def test_a_fence_that_cannot_read_keeps_the_drawn_version() -> None:
 
     degradations.begin()
     row = _row("one", 7)
-    assert await lift_above_deletes("o", "n", [row], [], ch=_Down()) == {}
+    assert await lift_before_insert("o", "n", [row], [], ch=_Down()) == {}
     assert row["version"] == 7
     assert any("write_fence" in d for d in degradations.current())
 
@@ -655,7 +655,7 @@ async def test_a_batch_keeps_a_row_already_above_the_tombstone_where_it_is(
     # Two entries of one key straddle a delete: the earlier moves just above the
     # tombstone, the later keeps its version, so a delayed write drawn between them
     # stays under the batch's newest value.
-    from server.memory.app.write_fence import lift_above_deletes
+    from server.memory.app.write_fence import lift_before_insert
 
     delete_at = _FIXED_HEAD
     await ch.insert(
@@ -672,7 +672,7 @@ async def test_a_batch_keeps_a_row_already_above_the_tombstone_where_it_is(
         _row("Fridays", delete_at + 1_000_000),
     )
     vectors = [{**_ID, "memory_key": _KEY, "version": int(r["version"])} for r in (earlier, later)]
-    lifted = await lift_above_deletes("o", "n", [earlier, later], vectors, ch=ch)
+    lifted = await lift_before_insert("o", "n", [earlier, later], vectors, ch=ch)
     assert delete_at < earlier["version"] < delete_at + 1_000 + 1
     assert later["version"] == delete_at + 1_000_000 and list(lifted) == [
         (_KEY, delete_at - 1_000_000)
@@ -1143,7 +1143,7 @@ async def test_a_write_the_sweep_caught_stays_under_it(
     # A sweep removes the key after delete_version's check; a write drawn before the sweep's
     # tombstone (one the sweep caught) lands after the delete's tombstone. The sweep's own
     # tombstone still sits above it, so neither fence lifts it.
-    from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+    from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 
     head = time.time_ns() - 10_000_000_000
     checked_row = _row("Tuesdays", head)
@@ -1182,7 +1182,7 @@ async def test_a_write_the_sweep_caught_stays_under_it(
     assert above_sweep == [expected]
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     drawn = caught["version"]
-    assert await lift_above_deletes("o", "n", [caught], [], ch=ch) == {}
+    assert await lift_before_insert("o", "n", [caught], [], ch=ch) == {}
     await ch.insert("loom.memory", [caught])
     assert await lift_after_insert("o", "n", [caught], [], ch=ch) == {}
     assert caught["version"] == drawn and await _read_back(ch) is None
@@ -2224,7 +2224,7 @@ async def test_a_set_lands_above_a_label_of_the_row_it_replaces(
     head_row = _row("Tuesdays", _FIXED_HEAD)
     w = await _replacing(ch, head_row, sha=sha)
     label = await _label(ch, w.version + 5_000_000, **copy)
-    await set_commit._lift_above_deletes(w, ch)
+    await set_commit._lift_before_insert(w, ch)
     assert label["version"] < w.version == w.memory_row["version"]
     assert w.version <= label["version"] + 1_000
 
@@ -2283,7 +2283,7 @@ async def test_a_set_under_a_change_in_place_of_the_row_it_replaces_is_sent_back
     drawn = w.version
     changed = await _label(ch, drawn + 5_000_000, **change)
     with pytest.raises(ContendedBeforeCommitError):
-        await set_commit._lift_above_deletes(w, ch)
+        await set_commit._lift_before_insert(w, ch)
     await ch.insert("loom.memory", [w.memory_row])
     assert await set_commit._lift_after_insert(w, ch) == drawn
     got = await _read_back(ch)
@@ -2306,7 +2306,7 @@ async def test_a_set_stays_under_a_later_drawn_write_or_a_sweep(ch: KeptCH) -> N
     }
     for above in (swept, _row("Fridays", drawn + 5_000_000)):
         await ch.insert("loom.memory", [above])
-        await set_commit._lift_above_deletes(w, ch)
+        await set_commit._lift_before_insert(w, ch)
         assert w.version == drawn == w.memory_row["version"]
 
 
