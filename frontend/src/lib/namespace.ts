@@ -1,5 +1,4 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import type { CodeRepoSummary } from "../api/code";
 import { isServiceSubject } from "./grantSubject";
 import { parseChTime } from "./chTime";
 import { hasPlatformAdminClaim } from "./role";
@@ -116,23 +115,6 @@ export function kindOf(
   mine: readonly MyNamespaceEntry[] | null,
 ): MyNamespaceEntry["kind"] | undefined {
   return mine?.find((m) => m.namespace === namespace)?.kind;
-}
-
-/** A `code.repos` row's `repo` as `owner/name`: its last two `/`-separated parts, so a
- *  repository on another host reads as one on GitHub does. */
-export function repoLabel(repo: string): string {
-  return repo.split("/").slice(-2).join("/");
-}
-
-/** The repository whose trunk code namespace `namespace` is, as `owner/name`: the trunk's own
- *  `code.repos` row, which names itself as `primary_namespace` only when the caller reads it
- *  (a branch row names the trunk whether or not they do); "" for a branch namespace, a trunk
- *  the caller cannot read, or any other. */
-export function trunkRepository(namespace: string, repos: readonly CodeRepoSummary[] | undefined): string {
-  const row = namespace
-    ? repos?.find((r) => r.namespace === namespace && r.primary_namespace === namespace)
-    : undefined;
-  return row ? repoLabel(row.repo) : "";
 }
 
 /** True when `namespace` is a name a memory view may read from: non-empty

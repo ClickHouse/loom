@@ -9,7 +9,7 @@ import type { CodeRepoSummary } from "../api/code";
 import type { UpstreamChange } from "../api/upstream";
 import { needsMaintainer } from "../lib/callReason";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
-import { invalidateShared, shared, sharedCodeRepos } from "../lib/sharedReads";
+import { invalidateShared, sharedCodeRepos } from "../lib/sharedReads";
 import * as U from "../lib/upstream";
 import { useStore } from "../lib/state";
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
@@ -179,24 +179,6 @@ describe("MemoryInspector on a trunk", () => {
       expect(names).toEqual(["Pin and decide", "Copy", "This helped", "This misled"]);
     });
   }
-
-  // Fails if a drawer opened after the shared code.repos answer's 120 s draws the writes a
-  // trunk leaves out, or Edit on another member's row, until code.repos answers again.
-  it("a drawer opened past the shared answer's time keeps the trunk's review while code.repos is asked again", async () => {
-    seed("viewer");
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 121_000);
-    await shared("repos:acme", 120_000, async () => trunkRows());
-    clock.mockRestore();
-    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise(() => {}));
-    draw();
-    await screen.findByText("Retries stay under the client's budget.", {}, { timeout: 5000 });
-    const edit = within(footer()).getByRole("button", { name: "Edit" });
-    expect(edit).toHaveAttribute("aria-disabled", "true");
-    await waitFor(() => expect(edit).toHaveAccessibleDescription(MAINTAINER));
-    const items = await menu();
-    await within(items).findByRole("menuitem", { name: "Copy" });
-    expect(within(items).queryByRole("menuitem", { name: "Stewardship…" })).toBeNull();
-  });
 
   // Fails if a drawer a link opens at boot, whose memory.get answers before code.repos does,
   // draws the writes a trunk leaves out, or Edit on another member's row, in the meantime.

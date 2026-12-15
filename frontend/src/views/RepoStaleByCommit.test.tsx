@@ -8,7 +8,7 @@ import { needsMaintainer } from "../lib/callReason";
 import { ApiError } from "../lib/errors";
 import { needsRole, resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
-import { useTrunkWriterReason } from "../lib/trunkWriterReason";
+import { useTrunkWriterReason } from "../lib/trunkRepository";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
 import { groupByCommit, RepoStaleByCommit } from "./RepoStaleByCommit";

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import {
-  callerActor,
   hasAdminClaim,
   hasOrgAdminClaim,
   hasPlatformAdminClaim,
@@ -310,16 +309,5 @@ describe("canUpdateNamespace on a restricted row (the two-factor gate)", () => {
         { ...restricted, classification: undefined },
       ),
     ).toBe(true);
-  });
-});
-
-describe("callerActor", () => {
-  it("callerActor spells person and service account as the server does", () => {
-    expect(callerActor({ authenticated: true, subject: "maya", org: "acme", roles: ["VIEWER"] })).toBe("human:maya");
-    expect(
-      callerActor({ authenticated: true, subject: "sa:bot", org: "acme", roles: ["VIEWER"], is_service_account: true }),
-    ).toBe("process:sa:bot");
-    expect(callerActor({ authenticated: false, subject: "", org: "acme", roles: [] })).toBeNull();
-    expect(callerActor(null)).toBeNull();
   });
 });

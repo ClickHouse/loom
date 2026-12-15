@@ -18,9 +18,11 @@ vi.mock("../lib/sharedReads", async (importOriginal) => ({
 }));
 
 const NS = "code-shop";
+const BRANCH = "code-shop-b1";
 const TAG = "source-kind:pr_description";
 const ROWS = [
   { org: "acme", namespace: NS, repo: "github.com/acme/shop", branch: "main", primary_namespace: NS },
+  { org: "acme", namespace: BRANCH, repo: "github.com/acme/shop", branch: "b1", primary_namespace: NS },
 ] as CodeRepoSummary[];
 const ROW: MemoryListEntry = {
   memory_key: "decision/retry-budget",
@@ -50,23 +52,21 @@ const EMPTY = {
 let posts: { op: string; body: Record<string, unknown> }[] = [];
 let listed: MemoryListEntry[] = [];
 
-function seed(role: MyNamespaceEntry["role"]) {
+function seed(role: MyNamespaceEntry["role"], namespace = NS) {
   useStore.setState({
     authed: true,
-    whoami: { authenticated: true, subject: "maya", org: "acme", roles: [], namespaces: [NS] },
-    myNamespaces: [
-      {
-        namespace: NS,
-        role,
-        status: "active",
-        visibility: "private",
-        description: "",
-        joined_at: null,
-        is_new: false,
-        kind: "code",
-      },
-    ],
-    identity: { org: "acme", namespace: NS, agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "maya", org: "acme", roles: [], namespaces: [NS, BRANCH] },
+    myNamespaces: [NS, BRANCH].map((n) => ({
+      namespace: n,
+      role,
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      kind: "code",
+    })),
+    identity: { org: "acme", namespace, agent: "loom-ui" },
     view: "memories",
     inspectedMemoryKey: null,
     memoryTagFilter: null,
@@ -111,6 +111,30 @@ afterEach(() => {
 });
 
 describe("Memories on a trunk", () => {
+  // Fails if a trunk shows "is a repository index" before code.repos says it is one, or the
+  // page reads memories before it knows.
+  it("while code.repos loads, the page shows Loading memories and reads no memory", async () => {
+    let answer: (rows: CodeRepoSummary[]) => void = () => {};
+    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    seed("viewer");
+    render(<Recent />);
+    expect(await screen.findByText("Loading memories")).toBeInTheDocument();
+    expect(screen.queryByText(/is a repository index/)).toBeNull();
+    expect(lists()).toEqual([]);
+    await act(async () => answer(ROWS));
+    expect(await screen.findByRole("heading", { level: 1, name: "Memories in acme/shop" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(/is a repository index/)).toBeNull();
+  });
+
+  // Fails if a branch namespace, which the server does not serve as a trunk, opens the page.
+  it("a branch namespace keeps the repository-index page and reads no memory", async () => {
+    seed("viewer", BRANCH);
+    render(<Recent />);
+    expect(await screen.findByText(`${BRANCH} is a repository index`, {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Memories in/ })).toBeNull();
+    expect(lists()).toEqual([]);
+  });
+
   // Fails if a review link opens on every live row, or on a filter the page does not show.
   it("stage=proposed selects Status Undecided and tag= sets the tag filter", async () => {
     history.replaceState(null, "", `/memories?namespace=${NS}&stage=proposed&tag=${encodeURIComponent(TAG)}`);

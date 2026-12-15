@@ -83,14 +83,6 @@ export function canAdministerOrgs(whoami: WhoAmI | null): boolean {
   return !!whoami?.authenticated && hasPlatformAdminClaim(whoami);
 }
 
-/** The caller as the server stamps the rows it writes (`trust.actor_for`), which the code
- *  member rule compares a row's `actor` with (`member_writes.assert_own_row`); null with
- *  sign-in off or no subject, where no member rule applies. */
-export function callerActor(whoami: WhoAmI | null): string | null {
-  if (!whoami?.authenticated || !whoami.subject) return null;
-  return `${whoami.is_service_account === true ? "process:" : "human:"}${whoami.subject}`;
-}
-
 export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,

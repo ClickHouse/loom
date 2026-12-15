@@ -109,9 +109,9 @@ import {
   STILL_TRUE_TITLE,
   stillTrueMessage,
 } from "../lib/outOfDate";
-import { callerActor, hasWriterClaim } from "../lib/role";
+import { hasWriterClaim } from "../lib/role";
 import { prCitationUrl } from "../lib/prCitation";
-import { useTrunkRepository } from "../lib/trunkRepository";
+import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";

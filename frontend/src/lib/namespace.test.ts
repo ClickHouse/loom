@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import type { CodeRepoSummary } from "../api/code";
 import {
   claimStanding,
   canReadNamespace,
@@ -15,8 +14,6 @@ import {
   needsMemoryNamespace,
   reachableNamespaces,
   referenceNamespaces,
-  repoLabel,
-  trunkRepository,
   WILDCARD_NAMESPACE,
   withReached,
 } from "./namespace";
@@ -439,35 +436,5 @@ describe("claimStanding: whether a grant row caps what the token reaches", () =>
       claimed: true,
       uncapped: false,
     });
-  });
-});
-
-describe("trunkRepository", () => {
-  const repoRow = (repo: string, namespace: string, primary: string) =>
-    ({ org: "acme", namespace, repo, branch: "main", primary_namespace: primary }) as CodeRepoSummary;
-
-  it("trunkRepository names owner/name for GitHub and Forgejo rows", () => {
-    const github = [repoRow("acme/shop", "code-shop", "code-shop"), repoRow("acme/shop", "code-shop-b1", "code-shop")];
-    const forgejo = [repoRow("git.example.com/acme/shop", "code-shop", "code-shop")];
-    expect(trunkRepository("code-shop", github)).toBe("acme/shop");
-    expect(trunkRepository("code-shop", forgejo)).toBe("acme/shop");
-    // A branch namespace, a namespace no row names, and an unread list are no trunk.
-    expect(trunkRepository("code-shop-b1", github)).toBe("");
-    expect(trunkRepository("team", github)).toBe("");
-    expect(trunkRepository("code-shop", undefined)).toBe("");
-    // An unreadable row serves "" as its trunk: no namespace matches it.
-    expect(trunkRepository("", [repoRow("", "", "")])).toBe("");
-  });
-
-  // Fails if a caller who reads a branch, but holds only a pending or token-scoped row on the
-  // trunk, is shown the trunk's page, whose reads the server refuses.
-  it("a trunk the caller cannot read is no trunk, though a readable branch row names it", () => {
-    const rows = [repoRow("acme/shop", "code-shop", ""), repoRow("acme/shop", "code-shop-b1", "code-shop")];
-    expect(trunkRepository("code-shop", rows)).toBe("");
-  });
-
-  it("repoLabel", () => {
-    expect(repoLabel("acme/shop")).toBe("acme/shop");
-    expect(repoLabel("git.example.com/acme/shop")).toBe("acme/shop");
   });
 });

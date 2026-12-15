@@ -1,13 +1,14 @@
-/** Memories on a repository's trunk code namespace: the view mounts there for its review once
- *  `code.repos` names the namespace a trunk, says it is loading until then, and keeps the
- *  repository-index page on a branch namespace and for every other memory view. */
+/** Memories on a code namespace: the view mounts there and decides itself whether the
+ *  namespace is a repository's trunk (`Recent.trunk.test.tsx`); every other memory view, and
+ *  Memories on a tracker namespace, keep the page that says what the namespace is, with no
+ *  code.repos read. */
 import { Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "./api";
 import type { CodeRepoSummary } from "./api/code";
 import { sharedCodeRepos } from "./lib/sharedReads";
 import { type View, useStore } from "./lib/state";
-import { act, cleanup, render, screen } from "./test/rtl";
+import { cleanup, render, screen } from "./test/rtl";
 
 vi.mock("./lib/sharedReads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./lib/sharedReads")>()),
@@ -31,12 +32,8 @@ const ROWS = [
   },
 ] as CodeRepoSummary[];
 
-function on(namespace: string, view: View) {
-  useStore.setState({
-    view,
-    identity: { org: "acme", namespace, agent: "loom-ui" },
-    myNamespaces: [code("code-shop"), code("code-shop-b1")],
-  });
+function on(namespace: string, view: View, mine = [code("code-shop"), code("code-shop-b1")]) {
+  useStore.setState({ view, identity: { org: "acme", namespace, agent: "loom-ui" }, myNamespaces: mine });
   return render(
     <Suspense fallback={null}>
       <ViewSwitch view={view} />
@@ -53,25 +50,21 @@ describe("Memories on a trunk", () => {
     vi.clearAllMocks();
   });
 
-  it("memories on a trunk mounts Recent; on a branch shows MemoryScopeMissing", async () => {
+  // Fails if the shell keeps Memories off a code namespace, where a trunk shows its review.
+  it("memories on a code namespace mounts the page, which decides whether it is a trunk", async () => {
     on("code-shop", "memories");
     expect(await screen.findByRole("heading", { name: "Recent memories" })).toBeInTheDocument();
     cleanup();
     on("code-shop-b1", "memories");
-    expect(await screen.findByText("code-shop-b1 is a repository index")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Recent memories" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Recent memories" })).toBeInTheDocument();
+    expect(sharedCodeRepos).not.toHaveBeenCalled();
   });
 
-  // Fails if a trunk flashes "is a repository index" before code.repos says it is one.
-  it("while code.repos loads, the memories view shows Loading memories, never MemoryScopeMissing", async () => {
-    let answer: (rows: CodeRepoSummary[]) => void = () => {};
-    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    on("code-shop", "memories");
-    expect(await screen.findByText("Loading memories")).toBeInTheDocument();
-    expect(screen.queryByText(/is a repository index/)).toBeNull();
-    await act(async () => answer(ROWS));
-    expect(await screen.findByRole("heading", { name: "Recent memories" })).toBeInTheDocument();
-    expect(screen.queryByText(/is a repository index/)).toBeNull();
+  it("memories on a tracker namespace keeps MemoryScopeMissing", async () => {
+    // The tracker registry writes kind "qa" for a tracker namespace.
+    on("bugs", "memories", [{ ...code("bugs"), kind: "qa" }]);
+    expect(await screen.findByText("bugs is a tracker source")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Recent memories" })).toBeNull();
   });
 
   it("other views make no code.repos read", async () => {

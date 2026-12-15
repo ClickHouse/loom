@@ -27,7 +27,7 @@ import { docsText } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { mergeChecks, trustWord } from "../lib/trust";
-import { useTrunkWriterReason } from "../lib/trunkWriterReason";
+import { useTrunkWriterReason } from "../lib/trunkRepository";
 import { RepoStaleByCommit } from "./RepoStaleByCommit";
 
 const DocumentPanels = lazy(() =>

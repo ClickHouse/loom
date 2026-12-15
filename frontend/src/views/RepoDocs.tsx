@@ -19,7 +19,7 @@ import { deleteKnowledge, knowledgeReads, listKnowledge, type KnowledgeEntry } f
 import { ApiError } from "../lib/errors";
 import { committedAnyway, humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
-import { repoLabel } from "../lib/namespace";
+import { repoLabel } from "../lib/trunkRepository";
 import { confirmAction } from "../components/ConfirmDialog";
 import { Skeleton } from "../components/Skeleton";
 import { toast } from "../components/Toast";
