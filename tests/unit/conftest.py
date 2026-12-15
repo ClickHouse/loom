@@ -907,8 +907,6 @@ def seed_control(monkeypatch: pytest.MonkeyPatch) -> Any:
     fake = FakeControlState()
     monkeypatch.setattr("server.core.control_state.control_state", lambda ch=None: fake)
     seed_state.reset()
-    # the earlier-rows load reads a store the test has none of
-    monkeypatch.setattr(seed_state, "_loaded_earlier", True)
     return fake
 
 

@@ -57,6 +57,27 @@ _closing: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[Any]
 )
 _state_pid = os.getpid()
 
+# A check the control-state contract sets around its writes: run once the connection is
+# out of the pool and immediately before the statement is sent, so a fenced write is
+# refused at dispatch whatever a pool checkout or a tombstone read awaited.
+_send_check: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "pg_send_check", default=None
+)
+
+
+@contextmanager
+def send_check(check: Callable[[], None]) -> Iterator[None]:
+    token = _send_check.set(check)
+    try:
+        yield
+    finally:
+        _send_check.reset(token)
+
+
+def _check_send() -> None:
+    if (check := _send_check.get()) is not None:
+        check()
+
 
 def _check_process() -> None:
     global _state_pid
@@ -1491,6 +1512,7 @@ async def fetch(sql: str, *args: Any) -> list[Any]:
     _check_write(sql)
     async with connection() as conn:
         try:
+            _check_send()
             return list(await conn.fetch(sql, *args))
         except Exception as e:
             _raise_if_unavailable(e)
@@ -1595,6 +1617,7 @@ async def execute(sql: str, *args: Any) -> str:
     _check_write(sql)
     async with connection() as conn:
         try:
+            _check_send()
             return str(await conn.execute(sql, *args))
         except Exception as e:
             _raise_if_unavailable(e)

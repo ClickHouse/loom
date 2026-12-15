@@ -138,55 +138,6 @@ async def test_the_sweep_takes_a_done_document_of_a_namespace_with_no_head(
         assert seed_control.doc(ORG, kept), kept
 
 
-async def test_the_rows_an_earlier_build_kept_become_documents_once(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A published branch keeps its chunk-id seed; a build in flight is given up; what
-    another build finished and a choose with no candidates leave no document; a repeat
-    changes nothing."""
-    rows = {
-        "chunk_id_seed": {
-            (ORG, "code-pub"): "code-main",
-            (ORG, "code-mid"): "code-main",
-            (ORG, "code-n1"): "code-main",
-            (ORG, "code-choose"): "code-main",
-            (ORG, "code-own"): "code-own",
-        },
-        "seed_cursor": {
-            (ORG, "code-mid"): "heal",
-            (ORG, "code-n1"): "heal",
-            (ORG, "code-choose"): "choose",
-        },
-        "seed_from": {(ORG, "code-pub"): "code-main", (ORG, "code-mid"): "code-main"},
-        "seed_carried_from": {(ORG, "code-mid"): "code-main"},
-        "git_head": {(ORG, "code-pub"): "a" * 40, (ORG, "code-n1"): "a" * 40},
-    }
-
-    class _Repo:
-        async def state_values_for_keys(self, keys: list[str]) -> Any:
-            return {k: rows.get(k, {}) for k in keys}
-
-    from server.code.app.index import erasing
-
-    async def _not_erasing(org: str, ns: str, since_s: int) -> bool:
-        return False
-
-    monkeypatch.setattr(erasing, "erased_since", _not_erasing, raising=False)
-    monkeypatch.setattr(seed_state, "_loaded_earlier", False)
-    await seed_state.load_earlier(_Repo())
-    assert seed_control.doc(ORG, "code-pub")["phase"] == "done"
-    assert seed_control.doc(ORG, "code-pub")["chunk_id_seed"] == "code-main"
-    mid = seed_control.doc(ORG, "code-mid")
-    assert mid["phase"] == "giving_up" and mid["carried_from"] == "code-main"
-    for none in ("code-n1", "code-choose", "code-own"):
-        assert seed_control.doc(ORG, none) == {}, none
-
-    writes = len(seed_control.writes)
-    monkeypatch.setattr(seed_state, "_loaded_earlier", False)
-    await seed_state.load_earlier(_Repo())
-    assert len(seed_control.writes) == writes, "a strict create over a document changes nothing"
-
-
 async def test_the_publication_generation_differs_across_erase_and_recreate(
     seed_control: Any,
 ) -> None:
@@ -230,49 +181,6 @@ async def test_forget_retries_and_raises_when_the_delete_does_not_land(
     seed_control.delete_if = original
     await seed_state.forget(ORG, NS)
     assert _body(seed_control) == {}
-
-
-async def test_load_earlier_refuses_and_removes_documents_against_a_recorded_erasure(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.code.app.index import erasing
-
-    rows = {
-        "chunk_id_seed": {
-            (ORG, "code-erased"): "code-main",
-            (ORG, "code-raced"): "code-main",
-            (ORG, "code-ok"): "code-main",
-        },
-        "seed_cursor": {},
-        "seed_from": {},
-        "git_head": {
-            (ORG, "code-erased"): "a" * 40,
-            (ORG, "code-raced"): "a" * 40,
-            (ORG, "code-ok"): "a" * 40,
-        },
-    }
-
-    class _Repo:
-        async def state_values_for_keys(self, keys: list[str]) -> Any:
-            return {k: rows.get(k, {}) for k in keys}
-
-    seen: dict[str, int] = {}
-
-    async def erased_since(org: str, ns: str, since_s: int) -> bool:
-        if ns == "code-erased":
-            return True
-        if ns == "code-raced":
-            seen[ns] = seen.get(ns, 0) + 1
-            return seen[ns] > 1  # false before the create, true after it
-        return False
-
-    monkeypatch.setattr(erasing, "erased_since", erased_since, raising=False)
-    monkeypatch.setattr(seed_state, "_loaded_earlier", False)
-    await seed_state.load_earlier(_Repo())
-    for ns in ("code-erased", "code-raced"):
-        assert seed_state.key_for(ORG, ns) not in seed_control.docs, ns
-    assert seed_control.doc(ORG, "code-ok")["phase"] == "done"
-    assert seen.get("code-raced") == 2
 
 
 async def test_count_and_forget_org_seed_documents(seed_control: Any) -> None:
@@ -467,54 +375,3 @@ async def test_delete_verified_never_follows_a_changed_incarnation(
     assert key in seed_control.docs
     assert seed_control.docs[key][1] == "new-incarnation", "the replacement document survives"
     seed_control.docs.pop(key)
-
-
-async def test_load_earlier_binds_the_erasure_fence_to_the_snapshot(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.code.app.index import erasing
-
-    rows = {
-        "chunk_id_seed": {(ORG, "code-closed"): "code-main"},
-        "seed_cursor": {},
-        "seed_from": {},
-        "git_head": {(ORG, "code-closed"): "a" * 40},
-    }
-    clock = {"t": 1000}
-
-    class _Repo:
-        async def state_values_for_keys(self, keys: list[str]) -> Any:
-            clock["t"] = 2000  # the snapshot read happens after the fence's instant
-            return {k: rows.get(k, {}) for k in keys}
-
-    seen: list[int] = []
-
-    async def erased_since(org: str, ns: str, since_s: int) -> bool:
-        seen.append(since_s)
-        return True
-
-    monkeypatch.setattr(erasing, "erased_since", erased_since, raising=False)
-    monkeypatch.setattr("server.code.app.index.seed_state.time.time", lambda: clock["t"])
-    monkeypatch.setattr(seed_state, "_loaded_earlier", False)
-    await seed_state.load_earlier(_Repo())
-    assert seen and seen[0] == 1000, "the fence is bound to the snapshot instant, not now"
-    assert seed_control.doc(ORG, "code-closed") == {}
-    monkeypatch.setattr("server.code.app.index.seed_state.time.time", __import__("time").time)
-
-
-async def test_the_import_fence_reads_the_org_deletion_ledger(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.app.index import erasing
-    from server.erasure.app import ledger_reads
-    from server.erasure.store import org_deletions
-
-    async def unfinished(*_a: Any, **_k: Any) -> list[Any]:
-        return []
-
-    async def retired(orgs: list[str]) -> list[str]:
-        return list(orgs)
-
-    monkeypatch.setattr(ledger_reads, "unfinished_reaching", unfinished)
-    monkeypatch.setattr(org_deletions, "retired_orgs", retired)
-    assert await erasing.erased_since(ORG, "code-feat", 1000)

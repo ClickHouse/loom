@@ -296,13 +296,8 @@ async def _publication(
     no build from a base ever made one for. The document is written at every step of a
     seed, so the generation moves when a seed starts, goes on and ends, and not when an
     ingest pass moves the head. A namespace is seeding when its document holds copied rows
-    (`UNPUBLISHED`) and the namespace has no head.
-
-    A pair with no document falls back to the earlier build's `code_index_state` rows
-    (`seed_cursor`, `chunk_id_seed`, `seed_from`, `git_head`): a running cursor with no head
-    is held, so a rollout with a seed in flight cannot serve its copied rows before the
-    first pass imports the rows (`seed_state.load_earlier`). The heads (and the legacy rows
-    for the pairs with no document) are read in one statement for those pairs alone."""
+    (`UNPUBLISHED`) and the namespace has no head. The heads of those pairs alone are read
+    in one statement."""
     from server.code.app.index import seed_state
     from server.code.store.index import CodeRepo
 
@@ -312,34 +307,19 @@ async def _publication(
     docs = await seed_state.read_many(unique)
     generations: dict[tuple[str, str], tuple[str, int]] = {}
     open_: list[tuple[str, str]] = []
-    legacy: list[tuple[str, str]] = []
     for pair, doc in zip(unique, docs, strict=True):
         if doc is None:
-            legacy.append(pair)
+            generations[pair] = ("", 0)
             continue
         generations[pair] = seed_state.generation(doc)
         if doc.body.get("phase") in seed_state.UNPUBLISHED:
             open_.append(pair)
     states: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
-    if open_ or legacy:
-        read = list(dict.fromkeys([*open_, *legacy]))
-        keys = ["git_head"]
-        if legacy:
-            keys += ["seed_cursor"]
-        states = await CodeRepo().state_versions(read, keys)
+    if open_:
+        states = await CodeRepo().state_versions(open_, ["git_head"])
     held: set[tuple[str, str]] = set()
     for pair in open_:
         if not states.get(pair, {}).get("git_head", ("", 0))[0]:
-            held.add(pair)
-    for pair in legacy:
-        values = states.get(pair, {})
-        cursor, cursor_version = values.get("seed_cursor", ("", 0))
-        cursor_row = values.get("seed_cursor")
-        head = values.get("git_head", ("", 0))[0]
-        # The row's version moves on the clear too: a legacy seed that started and finished
-        # inside one read is a different generation even though its cursor reads '' again.
-        generations[pair] = ("legacy", cursor_version) if cursor_row is not None else ("", 0)
-        if cursor and cursor != seed_state.CHOOSE and not head:
             held.add(pair)
     return [pair for pair in unique if pair in held], generations
 

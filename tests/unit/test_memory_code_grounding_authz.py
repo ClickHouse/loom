@@ -242,7 +242,9 @@ def _base_only_definition(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.seeding_read
-async def test_a_target_mid_seed_grounds_no_base_only_definition(legs, monkeypatch) -> None:
+async def test_a_target_mid_seed_grounds_no_base_only_definition(
+    legs, monkeypatch, seed_control
+) -> None:
     """The target holds the base's copied rows until it publishes: the grounding reads
     none of them, whatever the principal may read, and the ask answers without it."""
 
@@ -251,7 +253,7 @@ async def test_a_target_mid_seed_grounds_no_base_only_definition(legs, monkeypat
 
     monkeypatch.setattr(authz, "row_reach", _allow)
     seen = _base_only_definition(monkeypatch)
-    _STATE["seed_cursor"] = "heal"
+    seed_control.seed(ORG, CODE_NS, phase="heal", epoch="e")
     pool = [_mem("see FooBar")]
     out = await g.apply_code_grounding("where is FooBar?", _input(), pool, _settings())
     assert out == pool and seen == []
@@ -266,7 +268,7 @@ async def test_a_published_target_grounds_the_definition_it_holds(legs, monkeypa
 
     monkeypatch.setattr(authz, "row_reach", _allow)
     seen = _base_only_definition(monkeypatch)
-    _STATE.update(seed_cursor="", git_head="a" * 40)
+    _STATE.update(git_head="a" * 40)
     hits = await g._inject_code_context("where is FooBar?", _input(), _settings())
     assert "symbol" in seen
     assert any("src/base_only.py:3" in h.content_excerpt for h in hits)

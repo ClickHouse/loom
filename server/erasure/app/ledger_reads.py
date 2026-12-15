@@ -18,7 +18,7 @@ from typing import Any
 
 from server.core import pg
 from server.erasure.domain.scopes import may_cover
-from server.erasure.store import census, ledger, org_deletions, pg_ledger, steps_pg
+from server.erasure.store import census, ledger, pg_ledger, steps_pg
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
@@ -58,12 +58,6 @@ async def open_session_sagas(
     """The session sagas that will still run of this session or of `requester`
     (`ledger.open_session_sagas`)."""
     return await ledger.open_session_sagas(org, namespace, session_id, requester=requester)
-
-
-async def retired_orgs(orgs: list[str]) -> list[str]:
-    """Those of `orgs` deleting or deleted in this deployment's own record
-    (`org_deletions.retired_orgs`)."""
-    return await org_deletions.retired_orgs(orgs)
 
 
 async def namespace_erasure_open_on(conn: Any, org: str, namespace: str) -> bool:

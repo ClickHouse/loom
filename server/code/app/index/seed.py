@@ -67,10 +67,6 @@ from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
 
-# The detail of the `git_head` row the seed's own finish writes (`bootstrap.finish_first_index`):
-# any other build that finishes the branch leaves its own, so a `finish` phase over a head
-# written by one of those is not the seed publishing (`publishing`).
-SEEDED_HEAD = "seeded"
 # Tries of the copy in one call while the base keeps moving under it; the next pass
 # tries again.
 _COPY_TRIES = 3
@@ -171,21 +167,13 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
 async def clear(org: str, ns: str) -> None:
     """Nothing of a build from a base outlives a build that is not the seed's: the phase,
     the carried-from marker, the inherited chunk-id seed and the copy's row mark. A build
-    that finds a seeded namespace and builds it in full (an N-1 replica after a rollout)
-    computes its rows under the namespace's own name; a seed left armed over those rows
-    sends the next ingest of every file it touches into the base's namespace, and each of
-    them is re-chunked (rolling-upgrades rule 4). The base stays in the document: it records
-    where the branch came from. One write."""
+    that finds a seeded namespace and builds it in full computes its rows under the
+    namespace's own name; a seed left armed over those rows sends the next ingest of every
+    file it touches into the base's namespace, and each of them is re-chunked
+    (rolling-upgrades rule 4). The base stays in the document: it records where the branch
+    came from. One write."""
     await seed_state.settle(org, ns)
     id_seed.remember(org, ns, "")
-
-
-async def publishing(repo: Any, org: str, ns: str) -> bool:
-    """Whether the head of `ns` was written by the seed's own finish. A build that is not the
-    seed's (an N-1 replica builds the branch in full and ignores the document) writes the head
-    with another detail, even at the head the seed reconciled."""
-    state = await repo.all_state(org, ns)
-    return str((state.get("git_head") or {}).get("detail") or "") == SEEDED_HEAD
 
 
 async def build_step(
@@ -222,13 +210,22 @@ async def _build_step(
     phase = str(detail.get("phase") or "")
     if phase in ("", seed_state.DONE):
         return None
+    observed_epoch = str(detail.get("epoch") or "")
     if _value(await repo.all_state(org, ns), SLICE_KEY):
         # A build that cannot read this row (or one that gave up) took the entry.
-        await _give_up(repo, cfg, "a full build is under way")
+        await _give_up(
+            repo, cfg, "a full build is under way", expect=(phase,), epoch=observed_epoch
+        )
         return None
     if phase == GIVING_UP:
         # A give-up that stopped before it ended: the discard may not have run.
-        await _give_up(repo, cfg, str(detail.get("full") or "an earlier give-up"))
+        await _give_up(
+            repo,
+            cfg,
+            str(detail.get("full") or "an earlier give-up"),
+            expect=(GIVING_UP,),
+            epoch=observed_epoch,
+        )
         return None
     if phase == CHOOSE:
         base = await _choose(repo, cfg, head, detail)
@@ -239,7 +236,7 @@ async def _build_step(
     # Before the copy and before every step a resume can start at, finish included: the
     # base may have stopped qualifying to seed the branch since the choice or the copy.
     if why := await _barred(cfg, base_ns):
-        await _give_up(repo, cfg, why)
+        await _give_up(repo, cfg, why, expect=(phase,), epoch=observed_epoch)
         return None
     if phase in (EDGES, DEPENDENTS, FINISH) and str(detail.get("head") or "") != head:
         # The branch moved after its heal: it is healed again at the head it is published at.
@@ -287,25 +284,56 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
     return await access_refusal(base, cfg)
 
 
-async def _give_up(repo: Any, cfg: Any, why: str, *, leftover: bool = False) -> None:
+_RESERVABLE = (CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
+
+
+async def _give_up(
+    repo: Any,
+    cfg: Any,
+    why: str,
+    *,
+    leftover: bool = False,
+    expect: tuple[str, ...] | None = None,
+    epoch: str = "",
+) -> None:
     """The branch takes the full build: its seed goes back to its own name. A build past
-    `choose`, or a choice that found live rows under the branch (`leftover`), first writes
-    the phase `giving_up`, which keeps the namespace unreadable while those rows go, and ends
-    the document (`done`, with why) as the last write: a call that dies in between leaves
+    `choose`, or a choice that found live rows under the branch (`leftover`), first reserves
+    the phase `giving_up` with one compare-and-set from the phase (and incarnation) it
+    observed; when the document has moved past it (`SeedMoved`: another seeder published, or
+    was cleared or given up meanwhile) the call stops with nothing discarded. Only the
+    reservation that landed writes the cursor back and discards the copy, and ends the
+    document (`done`, with why) as the last write: a call that dies in between leaves
     `giving_up`, and the next call runs the give-up again. Every caller returns None to the
     ingest pass in the same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
     logger.info("seed: %s is built in full: %s", cfg.label, why)
-    doc = await seed_state.body(cfg.org, cfg.namespace)
+    doc = await seed_state.read(cfg.org, cfg.namespace)
+    have = doc.body if doc else {}
+    phase = str(have.get("phase") or "")
+    observed_epoch = epoch or str(have.get("epoch") or "")
+    reservable = tuple(p for p in (expect if expect is not None else (phase,)) if p in _RESERVABLE)
     # Rows a choice found stay readable past the give-up, and the paths the new tree does not
     # cover with them until a later reconcile: they go behind the phase like a copy's.
-    if leftover or str(doc.get("phase") or "") not in ("", CHOOSE, seed_state.DONE):
-        await seed_state.note(cfg.org, cfg.namespace, phase=GIVING_UP, full=why)
+    if leftover or any(p != CHOOSE for p in reservable):
+        if not reservable:
+            logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
+            return
+        try:
+            await seed_state.advance(
+                cfg.org,
+                cfg.namespace,
+                GIVING_UP,
+                expect=reservable,
+                expect_epoch=observed_epoch,
+                full=why,
+            )
+        except seed_state.SeedMoved as e:
+            logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
+            return
         # The build left the choice, so what it copied is live under the branch and the
         # full build's manifest must not carry it. That holds when a slice cursor is
-        # already written too: it is either a writer that took the entry after the copy
-        # (an N-1 replica, which reads no seed document and walks only the branch's tree) or
+        # already written too: it is either a writer that took the entry after the copy or
         # this build's own resumed pass, and in both cases the rows about to go are the
         # copy's. The full build resumes from the file cursor, so that goes back before
         # the rows do: a discard that leaves it at its mark tombstones files the build
@@ -326,15 +354,24 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
     the re-extract of the files that depend on the differing ones grows with their number
     until it costs what the full build does (`code_seed_max_differing_share`)."""
     share = float(settings.code_seed_max_differing_share)
+    epoch = str(detail.get("epoch") or "")
     if await repo.seed_target_rows(cfg.org, cfg.namespace):
-        await _give_up(repo, cfg, "the branch already holds rows", leftover=True)
+        await _give_up(
+            repo, cfg, "the branch already holds rows", leftover=True, expect=(CHOOSE,), epoch=epoch
+        )
         return None
     if share <= 0:
-        await _give_up(repo, cfg, "seeding is off (code_seed_max_differing_share is 0)")
+        await _give_up(
+            repo,
+            cfg,
+            "seeding is off (code_seed_max_differing_share is 0)",
+            expect=(CHOOSE,),
+            epoch=epoch,
+        )
         return None
     best, best_diff, best_total, why = await _nearest(repo, cfg, head, detail)
     if not best:
-        await _give_up(repo, cfg, why)
+        await _give_up(repo, cfg, why, expect=(CHOOSE,), epoch=epoch)
         return None
     if best_diff > share * best_total:
         await _give_up(
@@ -342,6 +379,8 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
             cfg,
             f"{best} is the nearest base and {best_diff} of {best_total} files differ, over "
             f"the {share:.0%} a seed pays for (code_seed_max_differing_share)",
+            expect=(CHOOSE,),
+            epoch=epoch,
         )
         return None
     seed = (await seed_state.body(cfg.org, best)).get("chunk_id_seed") or best
@@ -418,7 +457,7 @@ async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | Non
     if outcome in ("busy", "moved"):
         return await _progress(repo, cfg, COPY, base_ns, partial=False, waiting=outcome)
     if outcome:
-        await _give_up(repo, cfg, outcome)
+        await _give_up(repo, cfg, outcome, expect=(COPY,))
         return _GAVE_UP
     from server.code.store.index.rows import version_now
 
@@ -568,6 +607,10 @@ async def _heal_phase(
     await _retire_error_payloads(repo, cfg, record)
 
     async def _record() -> None:
+        merged: dict[str, Any] = {
+            _UNINDEXABLE: unindexable,
+            _RETIRED: sorted(retired),
+        }
         await seed_state.advance(
             cfg.org,
             cfg.namespace,
@@ -575,7 +618,7 @@ async def _heal_phase(
             expect=(HEAL,),
             head=head,
             tries=tries,
-            **{_UNINDEXABLE: unindexable, _RETIRED: sorted(retired)},
+            **merged,
         )
 
     while True:
@@ -671,6 +714,8 @@ async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> N
     from server.code.app.index import reconcile
 
     mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
+    if mark <= 0:
+        raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
     paths = await repo.seed_error_payloads(cfg.org, cfg.namespace, mark)
     if not paths:
         return
@@ -793,7 +838,11 @@ async def _edges_phase(
     # The branch's own writes are the rows landed after the copy; a commit is no measure
     # of that (a file healed while the base was behind carries the heal's head, and one
     # the base's pass reached carries the branch head without the branch writing it).
-    mark = int((await seed_state.body(org, ns)).get("copy_mark") or 0)
+    body = await seed_state.body(org, ns)
+    mark = int(body.get("copy_mark") or 0)
+    if mark <= 0:
+        raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
+    epoch = str(body.get("epoch") or detail.get("epoch") or "")
     versions = await repo.file_versions(org, ns)
     paths = sorted(p for p, v in versions.items() if owed or v > mark)
     if not paths:
@@ -820,7 +869,9 @@ async def _edges_phase(
         cut = stop_after is not None and time.monotonic() >= stop_after
         untried = [p for p in done.retry_paths if p not in set(done.failed_paths)]
         if await _queue_failed(repo, cfg, head, list(done.failed_paths)):
-            await _give_up(repo, cfg, "the dependents queue is full")
+            await _give_up(
+                repo, cfg, "the dependents queue is full", expect=(HEAL, EDGES), epoch=epoch
+            )
             return None
         if cut:
             # The budget stopped the batch. Resuming at the first path it left undone keeps

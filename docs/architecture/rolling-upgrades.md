@@ -161,41 +161,24 @@ full stop covers it.
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
    The build-from-a-base state is one control-state document per namespace
-   (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`), N's, and an N-1 build reads none
-   of it. On a namespace N seeded, N-1 ignores the document and builds the branch in full over
-   the branch's tree: the files only the base carries are not in its walk and are not its to
-   retire, so their rows stay live; the rows N-1 writes are chunked from the namespace's name
-   where N chunks the branch from the base's seed, so each file it touches has the chunks the
-   copy brought tombstoned and written again under the namespace's ids; and its finish writes
-   `git_head` and ends no document, so the seed stays armed over rows that are not the base's.
-   What that costs is those rows and one re-chunk: the base-only rows stay live until the first
-   reconcile after publication retires them (`ingest_pass._tombstone_gone`), and each file N-1
-   touched is chunked once more under the base's ids. N settles it at the pass, not at the add,
-   where the read already is: `id_seed.refresh` reads every document with the heads, and a
-   namespace whose document holds copied rows (a phase from `copy` to `giving_up`) and carries a
-   `git_head` was finished by a build that is not the seed's, so its seed state is ended there
-   (`seed.clear`, one write: the phase `done`, the seed, the carried-from marker and the copy's
-   mark gone, the base kept as the record) and it drops out of the loaded map; a clear that
-   failed is taken again by the next refresh. A phase of `finish` is the seed's own publication
-   only over a head the seed's finish wrote (its detail, `seed.SEEDED_HEAD`); a build that is not
-   the seed's writes the head with another detail, at the same head or a later one, and its
-   namespace is ended like any other. A finish by a build that carries this rule needs no
-   repair: it ends the same state before it writes `git_head` (`bootstrap.finish_first_index`, by
-   the `seeded` its caller states), so a crash cannot leave the watermark published with the seed
-   still armed. A process reads the seed state an earlier build kept in `code_index_state` rows
-   (`seed_cursor`, `seed_from`, `seed_carried_from`, `chunk_id_seed`) once, and makes a document
-   from it for a namespace that has none (`seed_state.load_earlier`, a strict create): a branch
-   published from a base keeps its seed, and a build in flight is given up and the branch takes
-   the full build. A read of a namespace being seeded is refused (`gates.refuse_unpublished`),
-   and the answer of a read that a seed started, went on or ended under is dropped
-   (`gates.serve_published`, by the generation of the seed document: its `(epoch, rev)`, or
-   `("legacy", v)` from the earlier build's seed-cursor row for a namespace with no document
-   yet); this is the first build that
-   refuses such reads, and the full stop from 1.4 puts no earlier build beside it
-   ([upgrades](../operations/upgrades.md#the-full-stop-from-14)). The copy and its heal run
-   only while the base may still seed the branch (`seed._access_refusal`); the check runs at the
-   copy and before every later step a resume can start at, finish included, so a base that stops
-   qualifying during a seed discards the copy at the next step (`seed._give_up`).
+   (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`), N's. A published branch's
+   chunk-id seed stays in its document as long as the namespace lives on one authority.
+   The feature ships in the first release after 1.4: the full stop from 1.4 puts no
+   earlier build beside it ([upgrades](../operations/upgrades.md#the-full-stop-from-14)),
+   so the gate that guarded a reader beside an older build stays dropped, and no earlier
+   upstream build wrote the seed rows the document replaces. A read of a namespace being
+   seeded is refused (`gates.refuse_unpublished`), and the answer of a read that a seed
+   started, went on or ended under is dropped (`gates.serve_published`, by the generation
+   of the seed document: its `(epoch, rev)`). A finish by a build that carries this rule
+   ends the seed state before it writes `git_head` (`bootstrap.finish_first_index`, by the
+   `seeded` its caller states), so a crash cannot leave the watermark published with the
+   seed still armed; `id_seed.refresh` completes a `finish` only for the document it read
+   at its `(epoch, rev)` whose recorded head is the namespace's `git_head`. The copy and
+   its heal run only while the base may still seed the branch (`seed._access_refusal`);
+   the check runs at the copy and before every later step a resume can start at, finish
+   included, so a base that stops qualifying during a seed discards the copy at the next
+   step (`seed._give_up`), which reserves `giving_up` from the phase and incarnation it
+   observed before it discards anything.
    The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1

@@ -122,9 +122,14 @@ async def read_many(pairs: list[tuple[str, str]]) -> list[cs.Versioned | None]:
     return list(await asyncio.gather(*(state.read(key_for(o, n)) for o, n in pairs)))
 
 
+async def read_all_versioned() -> dict[tuple[str, str], cs.Versioned]:
+    """Every namespace's seed document with the revision it was read at."""
+    return {split_key(d.key): d for d in await cs.control_state().read_prefix(PREFIX)}
+
+
 async def read_all() -> dict[tuple[str, str], dict[str, Any]]:
     """Every namespace's document body."""
-    return {split_key(d.key): d.body for d in await cs.control_state().read_prefix(PREFIX)}
+    return {key: doc.body for key, doc in (await read_all_versioned()).items()}
 
 
 async def offer(org: str, ns: str, candidates: list[str]) -> None:
@@ -158,10 +163,19 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
         await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
-async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **detail: Any) -> int:
+async def advance(
+    org: str,
+    ns: str,
+    phase: str,
+    *,
+    expect: tuple[str, ...],
+    expect_epoch: str | None = None,
+    **detail: Any,
+) -> int:
     """Enter `phase` with `detail`, keeping what the base choice and the copy fixed
-    (`_STABLE`) and dropping the rest, when the document is in a phase of `expect`. Returns
-    the new `rev`; raises `SeedMoved` otherwise."""
+    (`_STABLE`) and dropping the rest, when the document is in a phase of `expect` and,
+    when `expect_epoch` is given, is the incarnation `expect_epoch` names. Returns the new
+    `rev`; raises `SeedMoved` otherwise."""
 
     def _merged(have: dict[str, Any]) -> dict[str, Any]:
         out = dict(detail)
@@ -181,6 +195,8 @@ async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **d
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         have = cur.body if cur else {}
+        if expect_epoch is not None and str(have.get("epoch") or "") != expect_epoch:
+            return cs.keep(False)
         have_phase = str(have.get("phase") or "")
         same_head = str(have.get("head") or "") == str(detail.get("head") or "")
         merged = _merged(have) if have_phase == phase and same_head else dict(detail)
@@ -192,6 +208,8 @@ async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **d
         elif have_phase not in expect:
             return cs.keep(False)
         kept = {k: have[k] for k in _STABLE if k in have}
+        if cur is None and "epoch" not in detail:
+            kept["epoch"] = _new_epoch()
         return cs.write({**kept, "phase": phase, **merged, "at": int(time.time())}, True)
 
     with _fenced_writes():
@@ -242,14 +260,31 @@ async def settle(org: str, ns: str, **fields: Any) -> None:
         await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
-async def complete(org: str, ns: str, **fields: Any) -> None:
+async def complete(
+    org: str,
+    ns: str,
+    *,
+    expect_generation: tuple[str, int] | None = None,
+    **fields: Any,
+) -> None:
     """The seed's own publication: phase `done`, the carried state released, the chunk-id
-    seed and the base kept."""
+    seed and the base kept. When `expect_generation` (`(epoch, rev)`) is given, only the
+    document observed at that generation completes: one another writer moved raises
+    `SeedMoved`."""
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         if cur is None:
             return cs.keep(False)
         have = cur.body
+        if (
+            expect_generation is not None
+            and (
+                str(have.get("epoch") or ""),
+                cur.rev,
+            )
+            != expect_generation
+        ):
+            return cs.keep(False)
         if have.get("phase") == DONE and all(have.get(k) == v for k, v in fields.items()):
             return cs.keep(True)
         if have.get("phase") not in RUNNING:
@@ -356,57 +391,9 @@ async def _is_dead(doc: cs.Versioned) -> bool:
 
 cs.register_dead(PREFIX, _is_dead)
 
-_loaded_earlier = False
-
-
-async def load_earlier(repo: Any) -> None:
-    """Bring the seed state a build kept in `loom.code_index_state` rows
-    (`seed_cursor`, `seed_from`, `seed_carried_from`, `chunk_id_seed`) into documents, once
-    per process: a namespace with no document gets one, made by a strict create, so a repeat
-    and a second process change nothing. A branch published from a base keeps its seed. A
-    build the rows left in a running phase, and no head, is given up: its copy is discarded
-    and the branch takes the full build, which costs the copy and loses no row, where
-    finishing it would need the code that wrote the rows. A branch another build finished
-    (it has a head and a running cursor), a `choose` the add never completed and a seed that
-    names the namespace itself leave no document."""
-    global _loaded_earlier
-    if _loaded_earlier:
-        return
-    snapshot_s = int(time.time())
-    keys = ["chunk_id_seed", "seed_cursor", "seed_from", "seed_carried_from", "git_head"]
-    rows = await repo.state_values_for_keys(keys)
-    state = cs.control_state()
-    from server.code.app.index import erasing
-
-    for (org, ns), seed in rows["chunk_id_seed"].items():
-        if not seed or seed == ns:
-            continue
-        cursor = rows["seed_cursor"].get((org, ns), "")
-        head = rows["git_head"].get((org, ns), "")
-        base = {
-            "base": rows["seed_from"].get((org, ns), ""),
-            "epoch": _new_epoch(),
-            "at": int(time.time()),
-        }
-        if head and cursor in ("", FINISH):  # published (a crash before the cursor cleared)
-            doc = {**base, "phase": DONE, "chunk_id_seed": seed}
-        elif cursor not in ("", CHOOSE) and not head:
-            carried = rows["seed_carried_from"].get((org, ns), "")
-            doc = {**base, "phase": GIVING_UP, "carried_from": carried, "full": "an earlier build"}
-        else:
-            continue
-        if await erasing.erased_since(org, ns, snapshot_s):
-            continue
-        if await state.create(key_for(org, ns), doc) and await erasing.erased_since(
-            org, ns, snapshot_s
-        ):
-            await forget(org, ns)
-    _loaded_earlier = True
-
 
 def reset() -> None:
-    """Test hook: load the earlier rows again and clear the head cache."""
-    global _loaded_earlier, _HEAD_WINDOW, _HEAD_QUERIES
-    _loaded_earlier = False
+    """Test hook: clear the head cache."""
+    global _HEAD_WINDOW, _HEAD_QUERIES
     _LIVE_HEADS.clear()
     _HEAD_WINDOW, _HEAD_QUERIES = 0, 0

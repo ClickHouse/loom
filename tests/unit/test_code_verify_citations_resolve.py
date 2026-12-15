@@ -198,14 +198,13 @@ async def _served(cfg: Any, **_k: Any) -> tuple[str, str]:
 
 
 class _StateRepo:
-    """The seed state rows `common.seeding_each` reads: a namespace in `seeding` is mid-copy
-    (cursor `copy`, no `git_head`), every other is published."""
+    """The `code_index_state` reads of the gate: a seeding namespace holds no `git_head`."""
 
     def __init__(self, seeding: set[str]) -> None:
         self.seeding = seeding
 
     def _of(self, ns: str) -> dict[str, Any]:
-        return {"seed_cursor": {"value": "copy"}} if ns in self.seeding else {}
+        return {}
 
     async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
         state = self._of(ns)
@@ -228,6 +227,18 @@ class _StateRepo:
 _SEEDING: set[str] = set()
 
 
+async def _read_many(pairs: list[tuple[str, str]]) -> list[Any]:
+    from server.code.app.index import seed_state
+    from server.core.control_state import Versioned
+
+    return [
+        Versioned(seed_state.key_for(o, n), 1, "g", "", {"phase": "copy"})
+        if n in _SEEDING
+        else None
+        for o, n in pairs
+    ]
+
+
 def _run(repo: _Repo, text: str, **kw: Any) -> Any:
     from server.code.api.models_verify import CodeVerifyCitationsInput
     from server.code.app import citations as h
@@ -236,6 +247,7 @@ def _run(repo: _Repo, text: str, **kw: Any) -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=repo),
             patch("server.code.store.index.CodeRepo", lambda: _StateRepo(_SEEDING)),
+            patch("server.code.app.index.seed_state.read_many", _read_many),
             patch.object(h, "index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch("server.code.domain.index.repos.repo_for_namespace", return_value=None),

@@ -51,11 +51,12 @@ answer and any other error is raised.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import random
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -375,6 +376,17 @@ class KeeperControlState:
         return await self.read(key) is None
 
 
+@contextlib.contextmanager
+def _send_fence(check: Callable[[], None] | None) -> Iterator[None]:
+    """Re-check `check` at the Postgres backend's dispatch, after its pool checkout and
+    before the statement is sent; the ClickHouse client checks its own attempts."""
+    if check is None:
+        yield
+        return
+    with pg.send_check(check):
+        yield
+
+
 @dataclass(frozen=True)
 class Change[T]:
     """What a decision hands back: the new body (None writes nothing; a body equal to the one
@@ -438,12 +450,14 @@ async def mutate[T](
         if before_write is not None:
             before_write()
         if cur is None:
-            written = await state.create(key, body)
+            with _send_fence(before_write):
+                written = await state.create(key, body)
             if written is not False:
                 return Done(change.result, written)
             landed, rev = False, 0
         else:
-            landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
+            with _send_fence(before_write):
+                landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
         if landed:
             return Done(change.result, rev)
         await asyncio.sleep(random.uniform(0.0, PAUSE_S * min(attempt + 1, 10)))

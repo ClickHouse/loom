@@ -51,12 +51,13 @@ def chunk_tables() -> list[str]:
 
 
 def served_chunk_tables(served_model: str) -> set[str]:
-    """The served model's chunk tables: the default table and its configured prefix
-    twins (a twin mirrors the served-label rows, not another model)."""
+    """The tables holding the served model's chunk rows: the table its label maps to
+    (`code_vector_table`) and its configured prefix twins (a twin mirrors the
+    served-label rows, not another model)."""
     from server.code.domain.index.prefix_twin import prefix_twins_for
-    from server.core.vectors.code_tables import DEFAULT_TABLE
+    from server.core.vectors.code_tables import code_vector_table
 
-    tables = {DEFAULT_TABLE}
+    tables = {code_vector_table(served_model)}
     for _label, _dim, table in prefix_twins_for(served_model):
         tables.add(table)
     return tables
@@ -175,15 +176,20 @@ class SeedCopyMixin(CodeRepoBase):
         the served model's rows of the default table alone. With `max_version`, only rows
         at or below it (the copy's mark): the heal's fresh rows of the same paths stay.
         With `include_served` False the served model's table (`served_model`) and its
-        prefix twins (the mirrors of the served-label rows) are left to the reconcile.
+        prefix twins (the mirrors of the served-label rows) are left to the reconcile: the
+        table `code_vector_table(served_model)` and the twins are skipped, and in the
+        default table only rows of other labels (`embedding_model != served_model`) are
+        retired, so an alternate label stored there still goes with the file.
         Returns the rows tombstoned.
         """
+        from server.core.vectors.code_tables import DEFAULT_TABLE
+
         if not paths:
             return 0
         tables = chunk_tables()
+        served = served_chunk_tables(served_model) if not include_served else set()
         if not include_served:
-            served = served_chunk_tables(served_model)
-            tables = [t for t in tables if t not in served]
+            tables = [t for t in tables if t == DEFAULT_TABLE or t not in served]
         total = 0
         for table in tables:
             params = {"org": org, "ns": ns, "paths": paths, "v": version_now()}
@@ -191,10 +197,14 @@ class SeedCopyMixin(CodeRepoBase):
             if max_version is not None:
                 ceiling = " AND version <= {max_v:UInt64}"
                 params["max_v"] = int(max_version)
+            by_model = ""
+            if not include_served and table == DEFAULT_TABLE:
+                by_model = " AND embedding_model != {served_model:String}"
+                params["served_model"] = served_model
             inner = (
                 f"SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
-                " AND tombstoned_at IS NULL" + ceiling
+                " AND tombstoned_at IS NULL" + by_model + ceiling
             )
             row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
             n = int(row["n"]) if row else 0

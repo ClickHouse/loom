@@ -339,3 +339,13 @@ async def test_a_losing_add_writes_no_offer(monkeypatch: pytest.MonkeyPatch) -> 
         await repo_admin._register(**_register_args(bases=["code-app"]))
     assert not [e for e in events if e.startswith("offer")]
     assert "row" not in events
+
+
+async def test_a_plain_add_offers_no_bases_and_clears_a_stale_seed_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plain add (`bases=None`) still writes the offer with no candidates, which
+    deletes any seed document a failed add or a removed namespace left."""
+    events, repo_admin = _register_world(monkeypatch, taken=False)
+    await repo_admin._register(**_register_args(bases=None))
+    assert events.index("taken") < events.index("offer:") < events.index("row")

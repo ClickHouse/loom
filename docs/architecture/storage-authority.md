@@ -2817,6 +2817,9 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 races two writers on each. A build of a branch from a base keeps its phase, its base and the
 branch's chunk-id seed in one document per namespace, `seed/<org>:<namespace>`
 (`server/code/app/index/seed_state.py`); the seed of a published branch stays in its document for as
-long as the namespace lives, and a namespace's erasure deletes it. A deployment that moves from the ClickHouse authority to Postgres
-with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
-classes the table empty by design) nor the new table until its feature writes them again.
+long as the namespace lives on one authority, and a namespace's erasure deletes it. The
+authority mover does not carry it: a branch moved to another authority re-chunks the files
+it touches until its feature writes the document again. A deployment that moves from the
+ClickHouse authority to Postgres with documents in the KeeperMap table has them in neither
+the mover's copy (`authority_copy` classes the table empty by design) nor the new table
+until its feature writes them again.

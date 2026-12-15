@@ -460,11 +460,14 @@ class FilesMixin(CodeRepoBase):
 
     async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
         """Paths whose row carries an `index_error` at a version above `mark` while the
-        chunks under it sit at or below it: the ingest that failed wrote the error over
-        the copy's row and the payload it could not replace is still the copy's, live
-        under the branch's head. A path whose chunks came after the mark was re-chunked
-        by a build that is not this seed's, and its payload is not this build's to take.
-        """
+        copy's payload under it is still live: at least one chunk row in any configured
+        chunk table, or a symbol row, sits at or below the mark. The ingest that failed
+        wrote the error over the copy's row and the payload it could not replace is still
+        the copy's, live under the branch's head. A path whose payload was already retired
+        (a spent try's tombstone) has no live row at or below the mark and is not returned
+        again; one whose chunks came after the mark is not this build's to take."""
+        from server.code.store.index.seed_copy import chunk_tables
+
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL
@@ -476,17 +479,22 @@ class FilesMixin(CodeRepoBase):
         paths = sorted({str(r["path"]) for r in rows})
         if not paths:
             return []
-        held = await self._ch.query_all(
-            """
-            SELECT path, max(version) AS v FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-            GROUP BY path
-            """,
-            {"org": org, "ns": ns, "paths": paths},
+        parts = [
+            f"SELECT path FROM {table} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND tombstoned_at IS NULL AND version <= {mark:UInt64}"
+            for table in chunk_tables()
+        ]
+        parts.append(
+            "SELECT path FROM loom.code_symbols FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND tombstoned_at IS NULL AND version <= {mark:UInt64}"
         )
-        after = {str(r["path"]) for r in held if int(r.get("v") or 0) > mark}
-        return [p for p in paths if p not in after]
+        held = await self._ch.query_all(
+            f"SELECT DISTINCT path FROM ({' UNION ALL '.join(parts)})",
+            {"org": org, "ns": ns, "paths": paths, "mark": mark},
+        )
+        return sorted(str(r["path"]) for r in held)
 
     async def file_manifest(
         self,

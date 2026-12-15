@@ -330,14 +330,13 @@ def _bp(n: int, branch: str, state: str) -> dict[str, Any]:
 
 
 class _StateRepo:
-    """The seed state rows `common.seeding_each` reads: a namespace in `seeding` is mid-copy
-    (cursor `copy`, no `git_head`), every other is published."""
+    """The `code_index_state` reads of the gate: a seeding namespace holds no `git_head`."""
 
     def __init__(self, seeding: set[str]) -> None:
         self.seeding = seeding
 
     def _of(self, ns: str) -> dict[str, Any]:
-        return {"seed_cursor": {"value": "copy"}} if ns in self.seeding else {}
+        return {}
 
     async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
         state = self._of(ns)
@@ -391,6 +390,18 @@ def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
 
     seeding: set[str] = set()
     monkeypatch.setattr(store, "CodeRepo", lambda: _StateRepo(seeding))
+    from server.code.app.index import seed_state
+    from server.core.control_state import Versioned
+
+    async def read_many(pairs: list[tuple[str, str]]) -> list[Any]:
+        return [
+            Versioned(seed_state.key_for(o, n), 1, "g", "", {"phase": "copy"})
+            if n in seeding
+            else None
+            for o, n in pairs
+        ]
+
+    monkeypatch.setattr(seed_state, "read_many", read_many)
     _use.seeding = seeding  # type: ignore[attr-defined]
     return _use
 

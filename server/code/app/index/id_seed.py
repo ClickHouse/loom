@@ -78,28 +78,19 @@ def remember(org: str, ns: str, seed: str) -> None:
 async def refresh(repo: Any) -> None:
     """Load every namespace's seed in one read of the seed documents, with the heads that
     say whether the seed is still the build's. A namespace whose document is gone (its
-    erasure deleted it) goes back to its own name. The first refresh of a process brings the
-    seed state an earlier build kept in `code_index_state` rows into documents
-    (`seed_state.load_earlier`).
+    erasure deleted it) goes back to its own name.
 
-    A namespace that carries a head and a phase that holds copied rows was finished by a
-    build that is not the seed's — an N-1 replica after a rollout reads no seed document,
-    builds the branch in full under the namespace's own name and ends none — so its seed state
-    goes here, where the read already is (`seed.clear`, one write): left armed over those rows
-    it would send the next ingest of every file it touches into the base's namespace
-    (rolling-upgrades rule 4). The copy and its heal run only while the base may still seed
-    the branch (`seed._access_refusal`).
+    A `finish` document whose head was written is a publication the seed's finish did not
+    complete: the call died between `git_head` and the document's completion. The refresh
+    completes it (`seed_state.complete`) only when the document is still the one it read
+    (`(epoch, rev)`), carries a head and that head is the namespace's `git_head`: a document
+    another writer moved, or a publication the document did not record, is left alone.
 
-    A phase of `finish` is the seed's own build publishing only when the head was written
-    by that build (`seed.publishing`): the document completes and its seed stays. An older
-    build that took the branch after the phase was written and built it in full looks the
-    same from the phase, so the writer of the head tells them apart. The map is built aside
-    and swapped in, with the loaded flag, as the last step, after every awaited write has
-    finished. A read or a write that fails logs a warning and leaves the in-memory state as
-    it was: the seeds already loaded stand, and a process that has loaded none is still
-    unknown."""
+    The map is built aside and swapped in, with the loaded flag, as the last step, after
+    every awaited write has finished. A read or a write that fails logs a warning and
+    leaves the in-memory state as it was: the seeds already loaded stand, and a process
+    that has loaded none is still unknown."""
     from server.code.app.index import seed_state
-    from server.code.app.index.seed import clear, publishing
 
     global _loaded, _unknown
     snapshot = _SEQ
@@ -107,30 +98,27 @@ async def refresh(repo: Any) -> None:
     try:
         async with _refresh_lock():
             try:
-                await seed_state.load_earlier(repo)
-                docs = await seed_state.read_all()
+                docs = await seed_state.read_all_versioned()
                 heads = (await repo.state_values_for_keys(["git_head"]))["git_head"]
                 fresh = {
-                    key: str(doc["chunk_id_seed"])
+                    key: str(doc.body["chunk_id_seed"])
                     for key, doc in docs.items()
-                    if doc.get("chunk_id_seed") and doc["chunk_id_seed"] != key[1]
+                    if doc.body.get("chunk_id_seed") and doc.body["chunk_id_seed"] != key[1]
                 }
                 for (org, ns), doc in docs.items():
-                    if doc.get("phase") not in seed_state.UNPUBLISHED or not heads.get((org, ns)):
+                    body = doc.body
+                    if body.get("phase") != seed_state.FINISH:
                         continue
-                    if doc["phase"] == seed_state.FINISH and await publishing(repo, org, ns):
-                        with contextlib.suppress(seed_state.SeedMoved):
-                            await seed_state.complete(
-                                org, ns, built_from=str(doc.get("base") or "")
-                            )
+                    head = str(heads.get((org, ns)) or "")
+                    if not head or head != str(body.get("head") or ""):
                         continue
-                    logger.info(
-                        "chunk id seed: %s/%s was finished by another build; its seed state goes",
-                        org,
-                        ns,
-                    )
-                    await clear(org, ns)
-                    fresh.pop((org, ns), None)
+                    with contextlib.suppress(seed_state.SeedMoved):
+                        await seed_state.complete(
+                            org,
+                            ns,
+                            expect_generation=seed_state.generation(doc),
+                            built_from=str(body.get("base") or ""),
+                        )
             except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until next run
                 logger.warning("chunk id seeds not read: %s", e)
                 _unknown = not _loaded

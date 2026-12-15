@@ -65,11 +65,11 @@ def _world(
     monkeypatch.setattr(store, "CodeRepo", lambda: repo)
 
     async def read_many(pairs: list[tuple[str, str]]) -> list[Any]:
-        """The seed documents of the namespaces, from the `seed_cursor` entry a test holds
+        """The seed documents of the namespaces, from the `seed_doc` entry a test holds
         for each: its value is the document's phase and its version the document's `rev`."""
         out: list[Any] = []
         for org, ns in pairs:
-            row = repo._of(ns).get("seed_cursor")
+            row = repo._of(ns).get("seed_doc")
             phase, rev = (
                 (str(row.get("value") or ""), int(row.get("version", 0))) if row else ("", 0)
             )
@@ -96,7 +96,7 @@ def _input(**kw: Any) -> Any:
 async def test_a_namespace_between_its_copy_and_its_head_is_seeding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _world(monkeypatch, {"seed_cursor": {"value": "heal"}})
+    _world(monkeypatch, {"seed_doc": {"value": "heal"}})
     assert await common.seeding("o", "code-feat")
 
 
@@ -104,8 +104,8 @@ async def test_a_namespace_between_its_copy_and_its_head_is_seeding(
     "state",
     [
         {},
-        {"seed_cursor": {"value": "choose"}},
-        {"seed_cursor": {"value": "heal"}, "git_head": {"value": "a" * 40}},
+        {"seed_doc": {"value": "choose"}},
+        {"seed_doc": {"value": "heal"}, "git_head": {"value": "a" * 40}},
     ],
 )
 async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
@@ -116,7 +116,7 @@ async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
 
 
 async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     with pytest.raises(BackendUnavailableError):
         await gates.refuse_unpublished(_op(), _input())
 
@@ -124,7 +124,7 @@ async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.Monk
 async def test_every_namespace_of_a_fan_out_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _world(
         monkeypatch,
-        by_ns={"code-feat": {"seed_cursor": {"value": "copy"}}, "code-main": {}},
+        by_ns={"code-feat": {"seed_doc": {"value": "copy"}}, "code-main": {}},
     )
     inp = SimpleNamespace(org="o", namespace="", namespaces=["code-main", "code-feat"])
     with pytest.raises(BackendUnavailableError, match="code-feat"):
@@ -133,14 +133,14 @@ async def test_every_namespace_of_a_fan_out_is_checked(monkeypatch: pytest.Monke
 
 
 async def test_the_status_ops_and_writes_still_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     await gates.refuse_unpublished(_op("code.index_status"), _input())
     await gates.refuse_unpublished(_op("code.refresh", read_only=False), _input())
     await gates.refuse_unpublished(_op("memory.search"), _input())
 
 
 async def test_a_published_namespace_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    _world(monkeypatch, {"seed_cursor": {"value": ""}, "git_head": {"value": "a" * 40}})
+    _world(monkeypatch, {"seed_doc": {"value": ""}, "git_head": {"value": "a" * 40}})
     await gates.refuse_unpublished(_op(), _input())
 
 
@@ -151,7 +151,7 @@ async def test_a_call_that_names_no_namespace_is_gated_on_the_default(
     does: a seed of the default is refused to a call that omits the name."""
     repos = importlib.import_module("server.code.domain.index.repos")
     monkeypatch.setattr(repos, "default_code_namespace", lambda org: "code-main")
-    _world(monkeypatch, by_ns={"code-main": {"seed_cursor": {"value": "heal"}}})
+    _world(monkeypatch, by_ns={"code-main": {"seed_doc": {"value": "heal"}}})
     for name in ("code.grep", "code.search"):
         with pytest.raises(BackendUnavailableError, match="code-main"):
             await gates.refuse_unpublished(
@@ -164,7 +164,7 @@ async def test_a_removed_and_added_namespace_is_not_read_as_published_from_the_c
 ) -> None:
     """The as-of cache is per process and keyed by name: a name published, removed and
     added again within its TTL holds copied rows its entry still calls published."""
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     common._AS_OF_CACHE.put(("o", "code-feat"), ({"git_head": "a" * 40}, ""))
     assert await common.seeding("o", "code-feat")
     with pytest.raises(BackendUnavailableError):
@@ -178,8 +178,8 @@ async def test_require_published_refuses_the_first_seeding_namespace_in_one_read
         monkeypatch,
         by_ns={
             "code-a": {},
-            "code-b": {"seed_cursor": {"value": "heal"}},
-            "code-c": {"seed_cursor": {"value": "copy"}},
+            "code-b": {"seed_doc": {"value": "heal"}},
+            "code-c": {"seed_doc": {"value": "copy"}},
         },
     )
     with pytest.raises(BackendUnavailableError, match="code-b"):
@@ -232,7 +232,7 @@ async def test_the_http_transport_refuses_a_seeding_namespace_before_the_handler
 
     from server.transport import http
 
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
     ran: list[Any] = []
     op = _recording_grep(ran)
@@ -250,7 +250,7 @@ async def test_the_mcp_transport_refuses_a_seeding_namespace_before_the_handler(
     """`mcp_call._handle` is the MCP call's one way to the handler: it passes the gate."""
     from server.transport import mcp_call
 
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     ran: list[Any] = []
     op = _recording_grep(ran)
     payload = op.input_model.model_construct(org="o", namespace="code-feat")
@@ -287,7 +287,7 @@ def _authorizing_search(ran: list[Any]) -> Any:
 
 _BY_NS: dict[str, dict[str, Any]] = {
     "code-main": {"git_head": {"value": "a" * 40}},
-    "code-feat": {"seed_cursor": {"value": "copy"}},
+    "code-feat": {"seed_doc": {"value": "copy"}},
 }
 
 # (the names the caller cannot read, the refusal, its HTTP status): a caller that cannot
@@ -576,7 +576,7 @@ async def test_the_gate_checks_a_seeding_namespace_given_a_blank_repo_group(
     the same, or the copied rows of a seeding namespace are served before publication."""
     from server.code.api.models_grep import CodeGrepInput
 
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     inp = CodeGrepInput.model_construct(
         org="o", namespace="code-feat", namespaces=[], repo_group=blank
     )
@@ -587,7 +587,7 @@ async def test_the_gate_checks_a_seeding_namespace_given_a_blank_repo_group(
 async def test_the_gate_still_leaves_a_named_group_to_its_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    repo = _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    repo = _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     inp = SimpleNamespace(org="o", namespace="code-feat", namespaces=[], repo_group=" g ")
     await gates.refuse_unpublished(_op("code.search"), inp)
     assert repo.reads == []
@@ -600,7 +600,7 @@ async def test_the_http_transport_refuses_a_seeding_namespace_given_a_blank_repo
 
     from server.transport import http
 
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
     ran: list[Any] = []
     op = _recording_grep(ran)
@@ -617,7 +617,7 @@ async def test_the_mcp_transport_refuses_a_seeding_namespace_given_a_blank_repo_
 ) -> None:
     from server.transport import mcp_call
 
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     ran: list[Any] = []
     op = _recording_grep(ran)
     payload = op.input_model.model_construct(org="o", namespace="code-feat", repo_group="  ")
@@ -712,7 +712,7 @@ async def test_a_read_that_crosses_the_transition_to_copying_is_refused(
 
     def copy_starts() -> None:
         repo.state.pop("git_head")
-        repo.state["seed_cursor"] = {"value": "copy", "version": 5}
+        repo.state["seed_doc"] = {"value": "copy", "version": 5}
 
     ran: list[Any] = []
     op = _flipping_grep(ran, copy_starts)
@@ -731,7 +731,7 @@ async def test_a_read_that_outlasts_a_whole_seed_is_refused(
     repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
 
     def seed_ran_and_published() -> None:
-        repo.state["seed_cursor"] = {"value": "", "version": 9}
+        repo.state["seed_doc"] = {"value": "", "version": 9}
         repo.state["git_head"] = {"value": "b" * 40}
 
     op = _flipping_grep([], seed_ran_and_published)
@@ -747,7 +747,7 @@ async def test_a_read_over_an_unchanged_generation_is_served(
     """The head moving under a read (an ingest pass publishing a commit) is no seed."""
     repo = _world(
         monkeypatch,
-        {"seed_cursor": {"value": "", "version": 4}, "git_head": {"value": "a" * 40}},
+        {"seed_doc": {"value": "", "version": 4}, "git_head": {"value": "a" * 40}},
     )
 
     def head_moves() -> None:
@@ -774,7 +774,7 @@ async def test_a_fan_out_member_that_starts_copying_mid_read_refuses_the_answer(
 
     async def handler(inp: Any) -> Any:
         await search_fanout.authorize(inp.org, list(inp.namespaces), op=op.name)
-        repo.by_ns["code-feat"] = {"seed_cursor": {"value": "copy", "version": 3}}
+        repo.by_ns["code-feat"] = {"seed_doc": {"value": "copy", "version": 3}}
         return op.output_model.model_construct()
 
     op = dataclasses.replace(op, handler=handler)
@@ -796,7 +796,7 @@ async def test_a_namespace_the_input_does_not_name_is_bound_where_the_handler_re
     ran: list[Any] = []
 
     def trunk_starts_copying() -> None:
-        repo.by_ns["code-main"] = {"seed_cursor": {"value": "copy", "version": 6}}
+        repo.by_ns["code-main"] = {"seed_doc": {"value": "copy", "version": 6}}
 
     op = _flipping_grep(ran, trunk_starts_copying, name="code.grep")
 
@@ -822,7 +822,7 @@ async def test_a_caller_in_process_is_bound_by_the_request_it_runs_in(
     ran: list[Any] = []
 
     def code_starts_copying() -> None:
-        repo.by_ns["code-feat"] = {"seed_cursor": {"value": "heal", "version": 2}}
+        repo.by_ns["code-feat"] = {"seed_doc": {"value": "heal", "version": 2}}
 
     op = _flipping_grep(ran, code_starts_copying, name="memory.ask")
 
@@ -841,22 +841,24 @@ async def test_a_caller_in_process_is_bound_by_the_request_it_runs_in(
 async def test_a_call_that_checks_no_publication_reads_none_after_the_handler(
     monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
-    repo = _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    repo = _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     op = _flipping_grep([], lambda: None, name="code.index_status")
     payload = op.input_model.model_construct(org="o", namespace="code-feat")
     await _serve(monkeypatch, transport, op, payload)
     assert repo.reads == []
 
 
-async def test_a_namespace_with_legacy_cursor_rows_and_no_document_is_held(
+async def test_a_namespace_with_cursor_rows_and_no_document_is_not_held(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Only a seed document holds a namespace back: a name with no document and only
+    `code_index_state` rows is not seeding."""
     from server.code.app.index import seed_state
 
     _world(
         monkeypatch,
         {
-            "seed_cursor": {"value": "heal"},
+            "seed_doc": {"value": "heal"},
             "chunk_id_seed": {"value": "code-main"},
             "seed_from": {"value": "code-main"},
             "git_head": {"value": ""},
@@ -867,71 +869,13 @@ async def test_a_namespace_with_legacy_cursor_rows_and_no_document_is_held(
         return [None for _ in pairs]
 
     monkeypatch.setattr(seed_state, "read_many", no_docs)
-    assert await common.seeding_each([("o", "code-feat")]) == [("o", "code-feat")]
-    with pytest.raises(BackendUnavailableError):
-        await gates.refuse_unpublished(_op(), _input())
+    assert await common.seeding_each([("o", "code-feat")]) == []
+    await gates.refuse_unpublished(_op(), _input())
 
 
-async def test_the_publication_bound_check_holds_a_legacy_seed_that_starts_during_the_read(
+async def test_the_publication_read_asks_only_for_the_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index import seed_state
-
-    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
-
-    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
-        return [None for _ in pairs]
-
-    monkeypatch.setattr(seed_state, "read_many", no_docs)
-
-    async def read() -> str:
-        await common.seeding_each([("o", "code-feat")])
-        repo.state.clear()
-        repo.state.update(
-            {
-                "seed_cursor": {"value": "heal"},
-                "chunk_id_seed": {"value": "code-main"},
-                "seed_from": {"value": "code-main"},
-            }
-        )
-        return "answer"
-
-    with pytest.raises(BackendUnavailableError):
-        await common.bound_to_publication(read)
-
-
-async def test_the_publication_check_sees_a_legacy_seed_that_starts_and_clears_during_the_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.app.index import seed_state
-
-    repo = _world(monkeypatch, {})
-
-    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
-        return [None for _ in pairs]
-
-    monkeypatch.setattr(seed_state, "read_many", no_docs)
-
-    async def read() -> str:
-        await common.seeding_each([("o", "code-feat")])
-        # a legacy seed starts and finishes, leaving the cursor row cleared at a new version
-        repo.state["seed_cursor"] = {"value": "", "version": 7}
-        return "answer"
-
-    with pytest.raises(BackendUnavailableError):
-        await common.bound_to_publication(read)
-
-
-async def test_the_legacy_publication_read_asks_only_for_the_rows_it_uses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.app.index import seed_state
-
-    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
-
-    async def no_docs(pairs: list[tuple[str, str]]) -> list[None]:
-        return [None for _ in pairs]
-
-    monkeypatch.setattr(seed_state, "read_many", no_docs)
+    repo = _world(monkeypatch, {"seed_doc": {"value": "heal"}})
     await common._publication([("o", "code-feat")])
-    assert repo.version_keys == [["git_head", "seed_cursor"]]
+    assert repo.version_keys == [["git_head"]]

@@ -38,28 +38,6 @@ async def being_erased(org: str, namespace: str) -> bool:
     return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows)
 
 
-async def erased_since(org: str, namespace: str, since_s: int) -> bool:
-    """`being_erased` bound to a snapshot taken at `since_s`: an erasure that had not
-    finished by then (including one completed since) or an org in deletion/deleted in the
-    org-deletion ledger (a different ledger from a namespace erasure) may have purged rows
-    the snapshot read. The ledger cannot be read: skipped."""
-    from server.erasure.app import ledger_reads
-    from server.erasure.domain.scopes import may_cover
-
-    since, margin = int(since_s), ledger_reads.LEDGER_CLOCK_MARGIN_S
-    try:
-        rows = await ledger_reads.unfinished_reaching(
-            org, namespace, "", since, margin, skip_abandoned=True
-        )
-        retired = await ledger_reads.retired_orgs([org])
-    except Exception as e:  # noqa: BLE001 — no work starts that the purge may miss
-        log.warning("%s/%s: erasure ledger not read, skipped: %s", org, namespace, type(e).__name__)
-        return True
-    if retired:
-        return True
-    return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in rows)
-
-
 async def _pass_begun_before(recorded: datetime) -> str:
     """A code worker whose newest pass row finished an interval (none after a failure) before
     the erasure, so its next pass may have begun by then, and whose deadline is not past. An

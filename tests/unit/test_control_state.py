@@ -955,3 +955,60 @@ async def test_pg_delete_if_reads_back_only_when_no_row_comes_back(
     monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
     assert await PgControlState().delete_if("f:k", 1, "g1") is False
     assert calls == [pg_control_state.TOMBSTONE_UPDATE, f"{pg_control_state.READ} WHERE key = $1"]
+
+
+async def test_a_postgres_revival_rechecks_the_fence_at_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Postgres backend runs the caller's fence after its pool checkout and before
+    each statement, the revival included: a lost lease refuses the statement, not sends it."""
+    import contextlib
+
+    from server.core import pg
+    from server.core.pg_control_state import PgControlState
+
+    log: list[str] = []
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if sql.startswith("INSERT"):
+                log.append("send:insert")
+                return []
+            if sql.startswith("UPDATE"):
+                log.append("send:revive")
+                return [{"rev": 3}]
+            self.reads += 1
+            if self.reads == 1:
+                return []
+            log.append("send:read")
+            return [{"key": "f:k", "rev": 2, "gen": "g1", "by": "b", "body": cs.TOMBSTONE_BODY}]
+
+    conn = _Conn()
+
+    @contextlib.asynccontextmanager
+    async def connection() -> Any:
+        log.append("conn")
+        yield conn
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg, "write_deadline", pg.write_deadline)
+    seen: list[str] = []
+
+    def before() -> None:
+        seen.append("check")
+        log.append("check")
+
+    async def create(cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write({"n": 1}, "made")
+
+    # the outer read is not fenced; the create's write dispatch is
+    done = await cs.mutate(PgControlState(), "f:k", create, before_write=before)
+    assert done == cs.Done("made", 3)
+    assert seen == ["check", "check", "check", "check"]
+    insert_at = log.index("send:insert")
+    revive_at = log.index("send:revive")
+    assert log[insert_at - 2] == "conn" and log[insert_at - 1] == "check"
+    assert log[revive_at - 2] == "conn" and log[revive_at - 1] == "check"
