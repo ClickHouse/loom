@@ -6198,6 +6198,28 @@ full stop covers it.
      `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
      The mixed-version gate does not check this rule.
 
+320. **The decision cascade, the deleted list and the decisions a restore brings back**
+     (no migration): N's `decision_cascade` worker retires, purges, keeps and revives
+     mined decisions whose document left every read, whichever build wrote the
+     tombstone: a document N-1 deleted is read through its tombstone, and one N-1
+     restored brings its decisions back at N's next pass (R3). A retire is a memory
+     tombstone with no content refusal, which N-1 reads and restores as any tombstone; a
+     decision N-1 restores on its own while its document is gone is kept (`restored`).
+     The phase-1 tombstone of a privacy removal carries the reserved trace
+     `decision_cascade:privacy:<cause>`, which N's dashboard offers no restore for; a row
+     either build restores anyway keeps its edges' stamped cause, so N's next pass
+     tombstones and purges it again. `knowledge.list` `deleted_only` and
+     `knowledge.inspect` `decisions_of` are new fields: N-1 serves the ordinary listing
+     and report and names the field in `ignored_args`, which the SDKs raise as
+     `NotAppliedError`, the CLI refuses with exit 2 and the dashboard reads as the
+     feature missing. An N-1 `memory.list` row carries no `memory_id`, so the dashboard
+     offers a retired decision's own restore only. `knowledge.restore`'s
+     `decisions_restored` reads 0 from N-1, whose restore brings no decision back until
+     N's next pass revives them. `decision_cascade_enabled` off stops the cascade; a
+     rollback leaves the retired edges, which N-1 neither reads nor writes, and the
+     tombstoned decisions restorable for 14 days. The mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

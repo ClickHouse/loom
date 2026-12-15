@@ -40,9 +40,10 @@ serve "the decisions of a document" and "the edge of a row".
 | `deleted` | The row was purged. The edge holds no quote, flag, section, address or uploader: `source_uri` and `doc_user_id` are ''. |
 | `refused` | The decision's content was refused. No extractor write, drop or backfill touches it.                                    |
 
-The extractor and the lineage worker write `live` and `kept` edges, and the decision
-purge (below) writes `deleted`. Nothing in this build writes `retired` or `refused`; the
-store's `set_edge_state` writes every state, and every reader above handles them.
+The extractor writes `live` edges; the lineage worker's backfill writes `live` and
+`kept`, its cascade (below) `retired`, `kept` and `live`; the decision purge writes
+`deleted`. No writer sets `refused` yet; the store's `set_edge_state` writes every state,
+and every reader above handles them.
 
 ## Writers and the version rule
 
@@ -167,10 +168,152 @@ A decision whose own edge is `kept` reads as standing while its source is gone:
   `source_gone` ([a cited document](curator.md#a-cited-document)), read from the
   namespace's kept edges of served rows.
 
-Nothing in this build turns a `kept` edge back to `live`: the extractor leaves a row's own
-kept edge, and the backfill skips a row that has one. A decision whose document is
-restored or written again after the backfill kept its edge goes on reading "source
-gone".
+The extractor leaves a row's own kept edge, and the backfill skips a row that has one;
+the cascade turns it back to `live` once a document it cites is live again.
+
+## The cascade
+
+A mined decision answers for its document: once the document leaves every read, the
+decisions mined from it alone go too, and a document restored within 14 days brings
+them back. This is the extractor contracting its own rows (the belief-revision lens:
+Contract), so the cascade touches only extractor decisions, and never a row a person
+stood behind. It runs in the `decision_cascade` worker after the backfill, as a sweep
+over the edges rather than a hook in each removal path: a document leaves through
+`knowledge.delete`, `bulk_delete`, `move`, a sync's retirement, a source's removal, a
+TTL, an N-1 replica's delete or a privacy removal, and one reader of the edges sees all
+of them, whichever build or authority wrote the tombstone.
+
+### Candidates
+
+One statement per namespace (`decision_sources.candidates`) selects the keys with work,
+at most 2,001 so a cut page is seen, fresh keys first (an own `live` edge whose document
+is gone) and the rest in an order that changes every five minutes, so a cut never
+starves the same keys. It joins the namespace's edges that are not `deleted` to the
+documents they cite, the key's head and the privacy records of the cited addresses, and
+selects a key when:
+
+- an own `live` edge cites a gone document;
+- a privacy removal reaches the key: an own `refused`, `retired` or `kept` edge, a `live`
+  edge of a standing row that is not served, or an earlier edge in any state;
+- an edge carries a privacy cause it has not acted on (the mark, below);
+- a `kept` edge's document is live again, or the row changed since it was judged;
+- an own `retired` edge's row is standing again, or its document is live again within
+  14 days while the row is tombstoned.
+
+Each arm selects only keys with work, and acting removes the key from every arm, so in
+steady state the statement selects nothing: a key the cascade judged (`judge`, below)
+records the head version on its edges and is selected again only once the row moves.
+
+### Deciding
+
+`lineage.decide` is pure (`server/memory/domain/lineage.py`): it takes the head, the
+frozen reason (the frozen rule above), and each edge with whether its document is live
+and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`,
+`revive`, `release`, `judge`, `drop` or `none`. Its rules, first match:
+
+| Rule     | When                                                                                                 | Verdict                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                   | `delete` under a privacy removal, else `judge`                              |
+| R1, R2   | No row is left.                                                                                      | `delete` under a privacy removal, else `drop`                               |
+| R2p      | The row is tombstoned and the mark reaches it.                                                       | `delete`                                                                    |
+| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days. | `revive`; `none` while another writer holds the key (R3r)                   |
+| R3p      | The row is tombstoned and every own document was removed, one for privacy.                           | `delete`                                                                    |
+| R4       | Another hand tombstoned it.                                                                          | `drop` (own `live` edges only)                                              |
+| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.           | `retire` with no memory write                                               |
+| R6p, R6  | A standing row that is not served (superseded, duplicate).                                           | `delete` under privacy; `release` once its documents are back; else `judge` |
+| R7       | Served, every own document gone, an own edge `retired`: a person restored the row.                   | `keep` (`restored`)                                                         |
+| R8       | Served and frozen, every own document gone or the mark reaches it.                                   | `keep` with the frozen reason                                               |
+| R9       | Served, not frozen, every own document gone with one removed for privacy, or the mark reaches it.    | `delete`                                                                    |
+| R10      | Served, every own document gone.                                                                     | `retire`                                                                    |
+| R11      | Served, every own document live, an own edge `kept` or `retired`.                                    | `release`                                                                   |
+| R12, R13 | Otherwise.                                                                                           | `none`                                                                      |
+
+A decision that still has one live own document stays. Only own edges decide the
+document set: an earlier incarnation's edge is a record, and counts only through the
+mark (`M`): a privacy cause on it, or a privacy removal of its document, purges the key
+whatever its row cites now, since the row's words may repeat the removed text. A row
+written by an agent other than the extractor under the same key (`other_writer`) is
+never revived over.
+
+### Causes
+
+Each gone edge gets one cause (`decision_causes.py`), first match: the edge's own privacy
+cause; a privacy removal record of the gone head's `doc_id` (any document's when no row
+is left); a restorable removal record of that `doc_id` (`source_retired`,
+`store_retired`); the address's newest delete or move audit row within 60 seconds of the
+tombstone (`moved`, or `store_retired` for the sync's own delete); any other tombstone
+(`deleted`); no row: `ttl` where documents expire, else `unknown`. A `deferred` privacy
+record is never a privacy cause: a held document stays restorable, and its decisions
+retire like any deleted document's. `copy_expired` and `excluded` are causes only the
+deleted list reads (`knowledge.list` `deleted_only`).
+
+### Acting
+
+- **Retire** tombstones the row with trace `decision_cascade:<cause>`, exactly over the
+  head it read, with no content refusal: a restored or re-uploaded document is mined
+  again. Own edges go `retired` with the version tombstoned as `judged_version`.
+- **Keep** writes own edges `kept` with the frozen reason; under a privacy cause their
+  quotes and check flags are emptied (section and address stay), and each earlier edge
+  the mark names is kept with its own cause.
+- **Revive** restores the row through `memory.restore` and turns its retired edges
+  `live`. **Release** turns kept and retired own edges `live`. **Judge** records the
+  head version on own edges. **Drop** deletes own `live` edges, each up to the version
+  read.
+- **Delete** runs in two phases. Phase 1, in the same pass and never gated: every
+  unmarked `live`, `retired` and `refused` edge of the key, own and earlier, is stamped
+  with the privacy cause (state and `changed_at` kept), then a standing row is
+  tombstoned with trace `decision_cascade:privacy:<cause>`, so the decision leaves every
+  read at once and no person can restore it. Phase 2 calls `purge_decisions` with the
+  vector copies left to the purge window, due 22 hours after the privacy record (or
+  after the phase-1 tombstone for an erasure's mark). While `mutations_behind()` says a
+  table holds two unfinished mutations, phase 2 waits for a later pass; the stamped
+  cause keeps the key selected.
+
+Every edge write passes the edges as read, versions included, and lands only over that
+version; a short answer leaves the key for the next pass. Each action writes one audit
+subject (`decision.cascade`, actor `worker:decision-cascade`) with the memory id, the
+action, `reason: source_removed:<cause>` or `source_restored`, and the address's hash,
+never the address.
+
+### Sweeping
+
+A namespace is swept when its write mark moved, the newest version or row count of the
+documents its edges cite moved (`document_fingerprints`, one read per org), its last
+sweep left work, or six hours went by; otherwise it costs no statement. A sweep reads at
+most 2,000 keys in batches of 500. A cut page or a key left (a contended write, a
+deferred or unconfirmed purge, an author not read) keeps the namespace behind, swept at
+the next pass whatever its fingerprint; a cut page also marks the pass behind, so the
+supervisor runs it again after `decision_cascade_behind_interval_seconds`.
+`decision_cascade_enabled` (live) off stops the cascade at the next pass; the backfill
+goes on.
+
+### Restore
+
+`knowledge.restore` of a document restores, after the document, every decision the
+cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`),
+counted in namespaces the caller may read: `decisions_restored` counts them, and
+`decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
+ago; `replaced`: a newer row or another writer's holds the key, or a person deleted it
+since). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
+never restored. A decision restored on its own (`memory.restore`) while its document is
+gone is kept with `kept_by = restored`.
+
+`knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
+per address, the served decisions mined from it alone that a removal would retire or
+delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
+namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
+count the cascade's edges by state.
+
+### Metrics
+
+`loom.decision.cascade` counts decisions acted on by action. `loom.decision.cascade.lag_s`
+is the oldest of: a gone document a served decision still answers for, a namespace left
+with work, a namespace no pass reached since its last visit. `loom.decision.purge.lag_s`
+is the longest wait of a decision removed for privacy for its purge. M1, the served
+extractor decisions with an own `live` edge whose every own document is gone, is
+`decision_sources.orphans(org)` (namespace → count); it should read 0 once a pass ran.
+Under Postgres `loom.documents` lags the heads by the delivery time: read it twice a
+pass apart before trusting a count above 0.
 
 ## Erasure
 
@@ -413,4 +556,5 @@ reads, the worker and the erasure steps run on build N only; a build N-1 neither
 nor writes the table, and the worker backfills the rows N-1 mined
 ([rolling upgrades](rolling-upgrades.md), rule 296). `loom.document_removals` is in
 ClickHouse under both authorities; the removal records, the document purge and the purge
-window are N's (rule 311).
+window are N's (rule 311). The cascade, the deleted list and the decisions a restore
+brings back are N's (rule 320).

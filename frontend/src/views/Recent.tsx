@@ -17,7 +17,6 @@ import { Select } from "@clickhouse/click-ui/Select";
 import {
   getMemory,
   pinMemory,
-  restoreMemory,
   isAuthDisabled,
   storedToken,
   type Identity,
@@ -35,13 +34,12 @@ import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
-import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowSkeleton } from "../components/Skeleton";
 import { toast, toastErrorLine } from "../components/Toast";
 import { CHANGE, NARROWED_CHANGE } from "../lib/bulkChangeWords";
 import { toastCommitted } from "../lib/errorWords";
-import { dayLabel, restoreText, displayAgent, DASHBOARD_AGENT, SENTINEL_AGENTS } from "../lib/format";
+import { dayLabel, displayAgent, DASHBOARD_AGENT, SENTINEL_AGENTS } from "../lib/format";
 import { AddMemoryDialog } from "../flows/AddMemoryDialog";
 import type { ReviewRow } from "../flows/ApplyReview";
 import type { ApplyAction } from "../flows/ApplyRowsTable";
@@ -52,6 +50,8 @@ import { MemoryTabs } from "../components/MemoryTabs";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
+import { cascadeKind } from "../lib/deletedDocuments";
+import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMemoryFooter";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
@@ -727,6 +727,14 @@ function MemoryList({
   const pageList = useMemo(
     () => (listFiltered && !searchActive ? flatList.slice(page * pageSize, (page + 1) * pageSize) : flatList),
     [flatList, listFiltered, searchActive, page, pageSize],
+  );
+  // A decision the cascade retired with its document maps to that document while it can
+  // still bring the decision back: read once, when one is listed and Restore is open.
+  const decisionDocs = useDocumentsOfDecisions(
+    identity.org,
+    identity.namespace,
+    showDeleted && restoreReason === null && pageList.some((e) => cascadeKind(e.source_trace) === "retired"),
+    memoriesVersion,
   );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
   // A search's chunk preview has no writer or revision to act on, so it has no box.
@@ -1431,37 +1439,13 @@ function MemoryList({
                           aside={searchAsides.get(rowId)}
                         />
                         {isTombstoned && (
-                          <div className="flex items-center justify-between mt-1 py-1 text-xs text-text-muted">
-                            <span>
-                              Deleted <ListTime time={e.tombstoned_at} quiet /> · {restoreText(e.tombstoned_at)}
-                            </span>
-                            <Unavailable reason={restoreReason}>
-                              <Button
-                                type="empty"
-                                htmlType="button"
-                                className="list-row-control"
-                                onClick={async (ev) => {
-                                  ev.stopPropagation();
-                                  // Identity carries only (org, namespace, agent);
-                                  // pass user_id/session_id alongside the key.
-                                  const r = await restoreMemory({ ...identity, agent: e.agent || "-" }, e.memory_key, {
-                                    user_id: e.user_id || "-",
-                                    session_id: e.session_id || "-",
-                                  });
-                                  if (r.restored) {
-                                    toast(`Restored ${e.memory_key}`, "ok");
-                                    bumpMemoriesVersion();
-                                  } else if (r.expired) {
-                                    toast("Outside the 14-day grace window — can't restore", "error");
-                                  } else {
-                                    toast("Nothing to restore", "info");
-                                  }
-                                }}
-                              >
-                                Restore
-                              </Button>
-                            </Unavailable>
-                          </div>
+                          <DeletedMemoryFooter
+                            entry={e}
+                            place={identity}
+                            restoreReason={restoreReason}
+                            docs={decisionDocs}
+                            onRestored={bumpMemoriesVersion}
+                          />
                         )}
                       </ListRow>
                     );

@@ -1953,6 +1953,15 @@ from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-r
 and the decision reads its outcome quote in `quote`
 ([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).
 
+A decision mined only from documents that have all left every read (deleted, moved to
+another namespace, retired by a sync or a source's removal, expired) is retired by the
+same worker at its next pass: tombstoned with no content refusal, so the document mined
+again brings it back as a new row. A frozen decision stays with a `kept` edge. A
+decision whose document was removed for privacy is purged instead, every version and
+copy, frozen or not when no person stood behind it
+([the cascade](../architecture/decision-lineage.md#the-cascade)).
+`decision_cascade_enabled` off stops the retirements; the edges are still written.
+
 The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
 in `loom.agent_events`). Before each document the pass reads the namespace's spend: one
 whose spend on these calls in the last 24 hours reached
@@ -4048,19 +4057,19 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 
 ## Replacing, editing and deleting
 
-| You want to                                                 | Use                                                                                       | What happens                                                                                                                                                         |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Replace a changed document                                  | `knowledge.upsert` (same `source_uri`)                                                    | New chunks are written; the previous version's chunks are marked superseded and kept for history.                                                                    |
-| Replace a document only if its revision is the one you read | `knowledge.upsert` with `expected_revision`                                               | Stored only over the revision you read; otherwise `outcome: conflict` and nothing is stored ([below](#concurrent-edits)).                                            |
-| Record the documents a page was built from                  | `knowledge.upsert` with `derived_from`                                                    | The page is marked when one of them changes or is deleted ([built from](./living-documents.md#built-from)).                                                          |
-| Supersede other documents                                   | `knowledge.upsert` with `replaces`                                                        | Their marks close, and reads name this one in `replaced_by` ([replaces](./living-documents.md#replaces-and-renames)).                                                |
-| Load a corpus again                                         | `knowledge.bulk_add` with `replace=true`                                                  | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)).                                                                |
-| Change the title, tags or blurb                             | `knowledge.update_metadata`                                                               | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it.                                                                |
-| Rename a document                                           | `knowledge.upsert` at the new URI with `replaces`, then `knowledge.delete` of the old one | `source_uri` is the identity agents cite, so it is not editable; a get of the old address names the new one ([renames](./living-documents.md#replaces-and-renames)). |
-| Remove a document                                           | `knowledge.delete`                                                                        | Chunks and the document row are superseded; searches stop returning them at once.                                                                                    |
-| Bring a deleted document back                               | `knowledge.restore`                                                                       | The deleted version and its chunks are live again ([below](#restoring-a-deleted-document)).                                                                          |
-| Move documents to another collection                        | `knowledge.move`                                                                          | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                                                                        |
-| Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)                                    | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                                                                   |
+| You want to                                                 | Use                                                                                       | What happens                                                                                                                                                          |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Replace a changed document                                  | `knowledge.upsert` (same `source_uri`)                                                    | New chunks are written; the previous version's chunks are marked superseded and kept for history.                                                                     |
+| Replace a document only if its revision is the one you read | `knowledge.upsert` with `expected_revision`                                               | Stored only over the revision you read; otherwise `outcome: conflict` and nothing is stored ([below](#concurrent-edits)).                                             |
+| Record the documents a page was built from                  | `knowledge.upsert` with `derived_from`                                                    | The page is marked when one of them changes or is deleted ([built from](./living-documents.md#built-from)).                                                           |
+| Supersede other documents                                   | `knowledge.upsert` with `replaces`                                                        | Their marks close, and reads name this one in `replaced_by` ([replaces](./living-documents.md#replaces-and-renames)).                                                 |
+| Load a corpus again                                         | `knowledge.bulk_add` with `replace=true`                                                  | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)).                                                                 |
+| Change the title, tags or blurb                             | `knowledge.update_metadata`                                                               | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it.                                                                 |
+| Rename a document                                           | `knowledge.upsert` at the new URI with `replaces`, then `knowledge.delete` of the old one | `source_uri` is the identity agents cite, so it is not editable; a get of the old address names the new one ([renames](./living-documents.md#replaces-and-renames)).  |
+| Remove a document                                           | `knowledge.delete`                                                                        | Chunks and the document row are superseded; searches stop returning them at once. Decisions mined from it alone are retired ([below](#restoring-a-deleted-document)). |
+| Bring a deleted document back                               | `knowledge.restore`                                                                       | The deleted version and its chunks are live again ([below](#restoring-a-deleted-document)).                                                                           |
+| Move documents to another collection                        | `knowledge.move`                                                                          | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                                                                         |
+| Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)                                    | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                                                                    |
 
 `knowledge.add` at a `source_uri` that holds a document replaces it for search under
 both storage authorities, as `knowledge.upsert` and each `knowledge.bulk_add` entry do:
@@ -4473,6 +4482,46 @@ is written before the first write of the restore: when the row cannot be written
 call answers 503 `BACKEND_UNAVAILABLE`, nothing is restored, and calling it again is
 safe. A call that restores nothing records `restored: false` with its `reason`. A read
 at a record time between `deleted_at` and the restore answers the document as deleted.
+
+A restore also brings back the decisions mined from the document that the decision
+cascade retired when it was deleted, within 14 days of their retirement, after the
+document is live again: `decisions_restored` counts them in the namespaces the caller
+may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
+newer row or another writer's took the key, or a person deleted it since) and `expired`
+(retired more than 14 days ago). A decision purged after a privacy removal never comes
+back.
+
+Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
+per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
+those it would keep because a person stood behind them (`decisions_frozen`); it reads
+no other section.
+
+`knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
+restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
+document removed for privacy is not listed. It combines with no filter, order or
+delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
+carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
+removal deleted it, answered to the namespace's writers ('' for other callers and for a
+sync's own delete); `deleted_source`; `decisions_retired`, the decisions the cascade
+retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
+the ones a restore now brings back, with `decisions_restorable_until` and
+`decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
+
+| `deleted_reason` | Meaning                                                  | Restore                                                                                     |
+| ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `excluded`       | Its source's exclusion list names it (`deleted_source`). | Let it back in: `knowledge.source.exclude` with `remove`; a restored copy is deleted again. |
+| `moved`          | A move wrote it to another namespace.                    | `knowledge.restore` brings it back here; the moved copy stays.                              |
+| `person`         | A person deleted it.                                     | `knowledge.restore`.                                                                        |
+| `source_retired` | Its source was removed with its documents.               | `knowledge.restore`.                                                                        |
+| `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                            |
+| `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                            |
+| `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                        |
+
+`loom docs deleted [PREFIX]` prints the list, one line per document with why it was
+deleted and what a restore brings back, then the `loom call knowledge.restore` command
+that restores it, or the `loom call knowledge.source.exclude` command that lets an
+excluded copy back in; `--cursor` continues from the `more:` line it prints. It exits 0
+when a document was listed, 1 when none was, 2 when it could not run.
 
 ### Reading a document at a past time
 

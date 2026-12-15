@@ -55,6 +55,7 @@ import { HeldCases } from "../components/SuiteHoldNotice";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
+import { cascadeLine } from "../lib/deletedDocuments";
 import { heldWords } from "../views/admin/ProposalChecksCell";
 import { SlackNotice } from "./SlackNotice";
 
@@ -454,6 +455,7 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
+          {cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>}
           {detail.kind === "slack" && !hidden && <SlackChannelsSection detail={detail} />}
           {heldTotal > 0 && (
             <section>

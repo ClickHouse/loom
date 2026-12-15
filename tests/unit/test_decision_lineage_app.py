@@ -5,6 +5,7 @@ do to their decisions."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -334,3 +335,34 @@ async def test_removal_effects_count_what_a_removal_would_do(
 async def test_removal_effects_name_at_most_a_thousand_documents() -> None:
     with pytest.raises(ValueError):
         await decision_lineage.removal_effects("o", "docs", [f"{i}.md" for i in range(1001)])
+
+
+async def test_restorable_counts_read_the_naive_times_clickhouse_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a retired edge's `changed_at` or the deletion time, both naive UTC as
+    ClickHouse answers them, is compared with an aware clock (a TypeError), or when a
+    retirement past the window, a privacy-marked edge or a namespace the caller may not
+    read counts as restorable."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    fresh = _edge(_row("decision:fresh"), state="retired", changed_at=now - timedelta(days=2))
+    old = _edge(_row("decision:old"), state="retired", changed_at=now - timedelta(days=20))
+    live = _edge(_row("decision:live", memory_id=M1))
+    marked = _edge(_row("decision:marked"), state="retired", cause="retention", changed_at=now)
+    hidden = _edge(_row("decision:hidden", namespace="secret"), state="retired", changed_at=now)
+
+    async def edges_of_documents(org: str, dns: str, uris: Any, **kw: Any) -> Any:
+        return [fresh, old, live, marked, hidden]
+
+    async def in_scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+        return ns != "secret"
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
+    monkeypatch.setattr(decision_lineage, "row_in_scope", in_scope)
+    deleted_at = now - timedelta(days=1)
+    got = (await decision_lineage.restorable_counts("o", "docs", {"a.md": deleted_at}))["a.md"]
+    assert (got.retired, got.restorable) == (2, 2)
+    assert got.ids == tuple(sorted({M1, M2}))
+    assert got.until == (fresh.changed_at + decision_lineage.MEMORY_RESTORE_WINDOW).replace(
+        tzinfo=UTC
+    )

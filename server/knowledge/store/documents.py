@@ -1348,6 +1348,48 @@ async def list_with_chunk_counts(
     return await _with_chunk_counts(org, page, ch)
 
 
+async def list_deleted(
+    org: str,
+    namespace: str,
+    *,
+    window_start: datetime,
+    before: tuple[datetime, str] | None,
+    uri_prefixes: Sequence[str] = (),
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    limit: int = 50,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's deleted documents deleted since `window_start`, newest deletion
+    first (then address, descending), from past `before` (deleted_at, source_uri); a
+    mirrored copy is left out. `exclude` as `list_with_chunk_counts` takes it. No text and
+    no preview is read."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "window_start": window_start,
+        "lim": int(limit),
+    }
+    where = prefixes_sql(params, uri_prefixes)
+    if before is not None:
+        params["c_at"], params["c_uri"] = before
+        where += " AND (superseded_at, source_uri) < ({c_at:DateTime}, {c_uri:String})"
+    where += excluded_sql(params, exclude)
+    return await (ch or _default_client()).query_all(
+        f"""SELECT namespace, source_uri, title, description, tags, ingested_at,
+               superseded_at AS deleted_at, toString(doc_id) AS doc_id,
+               blob_path != '' AS has_blob, blob_size,
+               toString(blob_content_type) AS blob_content_type, original_filename,
+               source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at
+        FROM loom.documents FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}
+          AND NOT arrayExists(t -> startsWith(t, 'source-id:'), tags){where}
+        ORDER BY superseded_at DESC, source_uri DESC
+        LIMIT {{lim:UInt32}}""",
+        params=params,
+    )
+
+
 class DirectoryEntry(NamedTuple):
     """One entry of a folder listing."""
 

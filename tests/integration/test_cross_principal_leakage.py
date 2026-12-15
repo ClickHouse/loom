@@ -3712,6 +3712,39 @@ def test_positive_control_tenant_a_reads_its_cited_document(
         assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
 
 
+def test_the_deleted_list_and_the_removal_preview_stay_in_their_namespace(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """Tenant A's deleted document is listed in namespace A with who deleted it to A's
+    writer alone, and neither `knowledge.list` `deleted_only` nor `knowledge.inspect`
+    `decisions_of` of namespace A answers another principal anything of it."""
+    here = {"org": seed.org, "namespace": seed.ns_a}
+    listing = {**here, "deleted_only": True, "limit": 200}
+
+    def _row(token: str) -> dict[str, Any] | None:
+        r = _past_own_pace(control_plane_url, token, "knowledge.list", listing)
+        assert r.status_code == 200, r.text
+        rows = [x for x in r.json()["rows"] if x["source_uri"] == seed.stale_cited_uri]
+        return rows[0] if rows and rows[0]["deleted_reason"] else None
+
+    row = wait_until(
+        lambda: _row(tokens["a_writer"]), max_wait=30, description="the deleted document listed"
+    )
+    assert (row["deleted_reason"], row["deleted_by"]) == ("person", "alice")
+    viewer = mint_test_token(org=seed.org, namespaces=[seed.ns_a], roles=["viewer"], subject="vic")
+    seen = _row(viewer)
+    assert seen is not None and seen["deleted_by"] == ""
+    preview = {**here, "decisions_of": [seed.stale_cited_uri]}
+    r = _past_own_pace(control_plane_url, tokens["a_writer"], "knowledge.inspect", preview)
+    assert r.status_code == 200, r.text
+    assert [e["source_uri"] for e in r.json()["removal_effects"]] == [seed.stale_cited_uri]
+    for who in ("b_writer", "b_viewer", "other_org"):
+        for op, body in (("knowledge.list", listing), ("knowledge.inspect", preview)):
+            r = _past_own_pace(control_plane_url, tokens[who], op, body)
+            assert r.status_code in (403, 404), f"{who} {op}: {r.status_code} {r.text[:300]}"
+            assert not seed.leaked(r.text), f"{who} {op}: {seed.leaked(r.text)}"
+
+
 def test_a_reviewer_is_told_nothing_of_a_cited_document_they_cannot_read(
     control_plane_url, mint_test_token
 ) -> None:

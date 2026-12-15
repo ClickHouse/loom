@@ -6,19 +6,28 @@ through the store."""
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
-from typing import Any
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Final, Literal
 
 from server.auth.authz import row_in_scope
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.errors import LoomServerError
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
+    CASCADE_ACTOR,
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
+    EXTRACTOR_AGENT,
     FLAGS_MAX,
+    MEMORY_RESTORE_WINDOW,
     QUOTES_MAX,
     CheckFlag,
     LineageEdge,
@@ -36,12 +45,16 @@ from server.memory.domain.lineage import (
     source_name_of,
 )
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import MemoryRow, memory_rows_by_identity_keys
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
 from server.memory.store import decision_sources as store
+from server.observability import audit
 from server.operations.base import Role
 
 # not a setting: a removal preview names at most this many documents (one dialog's page)
 REMOVAL_EFFECTS_MAX = 1000
+RESTORE_DECISIONS_MAX: Final = 200  # not a setting: a request's bound
+RESTORE_CONCURRENCY: Final = 8  # not a setting: memory.restore calls at once
+RESTORABLE_IDS_MAX: Final = 50  # not a setting: the ids one deleted document's row names
 # The edge states a removal acts on: the others are not served.
 _SERVED_EDGES = ("live", "kept")
 
@@ -285,3 +298,219 @@ async def _live_elsewhere(
         found = await document_state.head_facts(org, ns, uris)
         live |= {(ns, uri) for uri, facts in found.items() if not facts.deleted}
     return {k for k, refs in other.items() if any(ref in live for ref in refs)}
+
+
+@dataclass(frozen=True, slots=True)
+class CascadeTally:
+    """Decisions the cascade retired, deleted or kept after their document was removed."""
+
+    retired: int = 0
+    deleted: int = 0
+    kept: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SourceTally:
+    """Decisions with a live edge to a source's documents, by what a removal would do."""
+
+    unfrozen: int = 0
+    frozen: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RestorableCounts:
+    """What a restore of one deleted document brings back: the decisions the cascade
+    retired for it (any age), those a restore now restores (`ids`, at most
+    RESTORABLE_IDS_MAX), and when the first of those stops being restorable."""
+
+    retired: int = 0
+    restorable: int = 0
+    until: datetime | None = None
+    ids: tuple[str, ...] = ()
+
+
+def _tally(counts: Mapping[str, int]) -> CascadeTally:
+    return CascadeTally(
+        retired=counts.get("retired", 0),
+        deleted=counts.get("deleted", 0),
+        kept=counts.get("kept", 0),
+    )
+
+
+async def cascade_counts(org: str, namespace: str) -> CascadeTally:
+    """Extractor decisions of `namespace` retired, deleted or kept, from their edges (one
+    per edge)."""
+    return _tally(await store.cascade_counts(org, namespace))
+
+
+async def cascade_by_source(org: str, namespace: str, source_name: str) -> CascadeTally:
+    """The same, for edges to that source's documents in `namespace`."""
+    return _tally(await store.cascade_counts(org, namespace, source_name=source_name))
+
+
+async def source_decisions(org: str, namespace: str, source_name: str) -> SourceTally:
+    """Decisions with a live edge to the source's documents (approximate: an edit by a
+    person is not read)."""
+    unfrozen, frozen = await store.source_decisions(org, namespace, source_name)
+    return SourceTally(unfrozen=unfrozen, frozen=frozen)
+
+
+async def _readable(org: str, namespaces: Collection[str]) -> set[str]:
+    """The namespaces the caller may read: a count never names a decision it may not."""
+    return {
+        ns
+        for ns in sorted(namespaces)
+        if await row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
+    }
+
+
+async def restorable_counts(
+    org: str, doc_namespace: str, deleted: Mapping[str, datetime]
+) -> dict[str, RestorableCounts]:
+    """uri → what restoring that deleted document (`deleted`: uri → when it was deleted)
+    brings back, over the decisions in namespaces the caller may read: its `retired`
+    edges (any age; those retired within MEMORY_RESTORE_WINDOW are restorable) and its
+    `live` edges (not retired yet, restorable until the deletion plus the window). An
+    edge marked for privacy is purged, never restored, and counts in neither."""
+    if not deleted:
+        return {}
+    edges = [
+        e
+        for e in await store.edges_of_documents(org, doc_namespace, list(deleted))
+        if e.state in ("retired", "live") and e.cause not in PRIVACY_CAUSES
+    ]
+    readable = await _readable(org, {e.key[0] for e in edges})
+    now = utc_now()
+    by_uri: dict[str, list[tuple[LineageEdge, datetime | None]]] = defaultdict(list)
+    for e in edges:
+        if e.key[0] not in readable:
+            continue
+        # ClickHouse answers naive UTC times; every time here is compared aware.
+        if e.state == "live":
+            by_uri[e.source_uri].append(
+                (e, as_aware_utc(deleted[e.source_uri]) + MEMORY_RESTORE_WINDOW)
+            )
+        elif e.changed_at is not None:
+            end = as_aware_utc(e.changed_at) + MEMORY_RESTORE_WINDOW
+            by_uri[e.source_uri].append((e, end if end > now else None))
+        else:
+            by_uri[e.source_uri].append((e, None))
+    out: dict[str, RestorableCounts] = {}
+    for uri, got in by_uri.items():
+        ends = [end for _e, end in got if end is not None]
+        out[uri] = RestorableCounts(
+            retired=sum(e.state == "retired" for e, _end in got),
+            restorable=len(ends),
+            until=min(ends, default=None),
+            ids=tuple(sorted(e.memory_id for e, end in got if end is not None))[
+                :RESTORABLE_IDS_MAX
+            ],
+        )
+    return out
+
+
+RestoreOutcome = Literal["restored", "replaced", "expired"]
+
+
+async def restore_for_document(
+    org: str, doc_namespace: str, source_uri: str
+) -> tuple[int, int, int]:
+    """(restored, replaced, expired) of the decisions the cascade retired for this
+    document, counted for readable decision namespaces only (every one is restored). Reads
+    only `retired` edges (never a refused one) and skips those with their own privacy
+    cause, which the cascade purges. An earlier incarnation's edge counts `replaced`:
+    memory.restore restores the key's head, a later row mined from another document."""
+    edges = [
+        e
+        for e in await store.edges_of_documents(org, doc_namespace, [source_uri])
+        if e.state == "retired" and e.cause not in PRIVACY_CAUSES
+    ][:RESTORE_DECISIONS_MAX]
+    if not edges:
+        return 0, 0, 0
+    readable = await _readable(org, {e.key[0] for e in edges})
+    heads = await memory_rows_by_identity_keys(
+        [(org, *e.key) for e in edges], sequential=True, include_tombstoned=True
+    )
+    sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
+    versions: dict[MemoryKey, int] = {}
+
+    async def one(e: LineageEdge) -> RestoreOutcome:
+        head = heads.get((org, *e.key))
+        if head is None or str(head.memory_id) != e.memory_id:
+            return "replaced"  # an earlier edge, or the row is gone
+        async with sem:
+            return await _restore_one(org, e, versions)
+
+    results = await asyncio.gather(*(one(e) for e in edges))
+    restored = [e for e, r in zip(edges, results, strict=True) if r == "restored"]
+    # Conditional on each edge's read version: one stamped since the read stays as
+    # stored, and the cascade judges it.
+    await store.set_edge_state(
+        restored, state="live", judged_version={e.key: versions.get(e.key, 0) for e in restored}
+    )
+    await _audit_restored(org, restored)
+    counted = [r for e, r in zip(edges, results, strict=True) if e.key[0] in readable]
+    return counted.count("restored"), counted.count("replaced"), counted.count("expired")
+
+
+async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int]) -> RestoreOutcome:
+    """memory.restore of the edge's row, unless another writer holds a live record of
+    the key (restoring would serve the decision twice)."""
+    from server.memory.api.models_crud import MemoryRestoreInput
+    from server.memory.app.restore import handle_memory_restore
+
+    ns, key = e.key[0], e.key[4]
+    writer = await records.live_writer_record(org, ns, key)
+    if writer is not None and (writer.agent, writer.user_id, writer.session_id) != (
+        EXTRACTOR_AGENT,
+        "-",
+        "-",
+    ):
+        return "replaced"
+    try:
+        out = await handle_memory_restore(
+            MemoryRestoreInput(
+                org=org,
+                namespace=ns,
+                agent=EXTRACTOR_AGENT,
+                user_id="-",
+                session_id="-",
+                memory_key=key,
+            )
+        )
+    except LoomServerError:  # a content refusal: a person deleted it
+        return "replaced"
+    if out.expired:
+        return "expired"
+    # Restored here, or found live under the same row (another restore got there first).
+    if out.restored or (out.memory_id == e.memory_id and not out.redacted):
+        versions[e.key] = int(out.version or 0)
+        return "restored"
+    return "replaced"
+
+
+async def _audit_restored(org: str, edges: Sequence[LineageEdge]) -> None:
+    """One `decision.cascade` row per decision namespace, action `restored`."""
+    from server.memory.app.provenance import writer_actor
+
+    by_ns: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in edges:
+        by_ns[e.key[0]].append(
+            {
+                "memory_id": e.memory_id,
+                "action": "restored",
+                "reason": "source_restored",
+                "cause": e.cause,
+                "address_sha256": address_sha256(e.source_uri),
+                "doc_namespace": e.doc_namespace,
+                "pass_id": "",
+            }
+        )
+    for ns, subjects in sorted(by_ns.items()):
+        await audit.emit_many(
+            "decision.cascade",
+            org=org,
+            namespace=ns,
+            actor=writer_actor(CASCADE_ACTOR),
+            subjects=subjects,
+        )
