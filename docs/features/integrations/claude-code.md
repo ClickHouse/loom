@@ -142,10 +142,10 @@ end of this section are the exceptions. The plugin sends:
   address the command names, such as `git -c user.email=…`) made since the run began
   that the trunk (`origin/HEAD`) does not hold, at most 50; and after a `gh pr create`,
   the number of the pull request it printed, when that pull request is in the run's
-  repository, with the branch. The plugin reads no pull request's body. Readers of the
-  run's namespace see the commits and the pull request numbers
-  ([commits and pull requests](../runs.md#commits-and-pull-requests)). A session off the
-  record sends none, and one that went off the record sends no commits at a push or at its
+  repository, with the head branch the call names, else the checkout's. The plugin reads
+  no pull request's body. Readers of the run's namespace see the commits and the pull
+  request numbers ([commits and pull requests](../runs.md#commits-and-pull-requests)). A
+  session off the record sends none, and one that went off the record sends no commits at a push or at its
   end, and after a commit only one made after it came back (`LOOM_RUN_LEDGER=off` stops
   all of it);
 - a session brief at each compaction and at session end: the client's compaction summary

@@ -100,7 +100,7 @@ test("a cd is followed to the one directory it names, a Git Bash drive path as W
 test("a commit, a push and a pull request are read from the command, and only from a call that passed", () => {
   const cwd = path.resolve("/work/api");
   const sig = (command, extra) => codeSignalOf(extra?.event ?? "PostToolUse", bash(command, { cwd, ...extra }));
-  const only = (kinds) => ({ commit: false, push: false, pr: false, ...kinds, dir: cwd, committers: [] });
+  const only = (kinds) => ({ commit: false, push: false, pr: false, ...kinds, dir: cwd, committers: [], head: "" });
   assert.deepEqual(sig('git commit -m "fix && test"'), only({ commit: true }));
   assert.deepEqual(
     sig("git add -A && git commit -m x && git push -u origin HEAD && gh pr create --fill"),
@@ -127,10 +127,17 @@ test("a commit, a push and a pull request are read from the command, and only fr
   const committed = "GIT_COMMITTER_EMAIL=b@x git commit -m 'GIT_COMMITTER_EMAIL=c@x'";
   assert.deepEqual(sig(`${rebased} && ${committed}`).committers, ["agent@x.dev", "b@x"]);
   assert.deepEqual(sig("git -c committer.email=d@x push").committers, ["d@x"]);
+  // The head branch a pull request names: the last one, as gh reads it, without a fork's owner.
+  assert.equal(sig("gh pr create --head fix/a --fill").head, "fix/a");
+  assert.equal(sig("gh pr create -H forker:fix/a").head, "fix/a");
+  assert.equal(sig("gh pr create --head=fix/a -Hfix/b").head, "fix/b");
+  assert.equal(sig("gh pr create -H=fix/a --title 'x -H y'").head, "fix/a");
   // A call that failed, by its event or its exit status, made nothing.
   assert.equal(sig("git commit -m x", { event: "PostToolUseFailure" }), null);
   assert.equal(sig("git commit -m x", { tool_response: { exit_code: 1 } }), null);
   assert.ok(sig("git commit -m x", { tool_response: { exit_code: 0 } }));
+  // One that did not end in the foreground has no status: what it made is read back.
+  assert.ok(sig("git commit -m x", { event: "PostToolUseFailure", error: "Command timed out after 2m 0s" }));
   // Other git calls and other tools: nothing.
   assert.equal(sig("git status && git log -1"), null);
   assert.equal(sig("echo git commit"), null);
@@ -284,6 +291,21 @@ test("a commit another person committed is not the run's, whatever a pull or a m
   assert.deepEqual(ownCommitsSince(repo.dir, start, { since: began }), []);
 });
 
+test("the cap counts the run's commits alone, under the address the commit holds", (t) => {
+  const repo = checkout(t);
+  const start = repo.commit("base");
+  const ours = repo.commit("ours");
+  for (const n of [1, 2, 3]) repo.commit(`theirs ${n}`, undefined, TEAMMATE);
+  // A .mailmap that maps the checkout's committer elsewhere changes nothing.
+  fs.writeFileSync(path.join(repo.dir, ".mailmap"), "Other <other@example.com> <t@example.com>\n");
+  const own = (opts) => commitsSince(repo.dir, start, { by: ["t@example.com"], ...opts }).map((c) => c.sha);
+  assert.deepEqual(own({ max: 1 }), [ours]);
+  assert.deepEqual(
+    ownCommitsSince(repo.dir, start).map((c) => c.sha),
+    [ours],
+  );
+});
+
 test("a commit made under an identity the command names is the run's, where the checkout names none", (t) => {
   const repo = checkout(t);
   const start = repo.commit("base");
@@ -413,6 +435,20 @@ test("the pull request is the last one gh printed, and only in the run's reposit
   assert.equal(prNumberOf("https://github.com/acme/api/pull/3000000000", canonical), 0);
   assert.equal(prNumberOf("", canonical), 0);
   assert.equal(prNumberOf(created, ""), 0);
+});
+
+test("a pull request goes with the head branch its call names, else the checkout's", (t) => {
+  const repo = checkout(t);
+  repo.commit("ours");
+  const printed = { stdout: "https://github.com/acme/api/pull/812\n" };
+  const opened = (command) =>
+    codeFields("PostToolUse", bash(command, { cwd: repo.dir, tool_response: printed }), {
+      root: repo.dir,
+      scope: SCOPE,
+    });
+  assert.deepEqual(opened("gh pr create --fill"), { pr_number: 812, branch: "fix/parser" });
+  assert.deepEqual(opened("gh pr create --fill --head fix/other"), { pr_number: 812, branch: "fix/other" });
+  assert.deepEqual(opened("gh pr create -H forker:fix/other"), { pr_number: 812, branch: "fix/other" });
 });
 
 test("the bodies the wire fixture records for commits, a pull request, the close and a brief are the ones the plugin builds", (t) => {

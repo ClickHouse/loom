@@ -18,9 +18,8 @@
 
 import path from "node:path";
 
-import { isErrorEvent } from "./after-tool.mjs";
 import { checkoutDir, checkoutRemote, git, gitToplevel, redactHead, repoIdentity } from "./loom-client.mjs";
-import { exitCode } from "./run-checks.mjs";
+import { callFailed } from "./run-checks.mjs";
 import { COMMIT_ID } from "./run-hook.mjs";
 import {
   cdTarget,
@@ -48,6 +47,9 @@ const PR_NUMBER_MAX = 2_147_483_647;
 const LOG = ["log", "--decorate=short", "--no-show-signature", "--format=%H%x1f%cI%x1f%ce%x1f%D%x1f%s"];
 // A pull request's web address: host, owner, name and number.
 const PR_URL = /https?:\/\/([^\s/"'<>]+)\/([^\s/"'<>]+)\/([^\s/"'<>]+)\/pull\/(\d+)/g;
+// gh's option naming a pull request's head branch, as `--head x`, `--head=x`,
+// `-H x`, `-Hx` or `-H=x`.
+const PR_HEAD = /^(?:--head(?:=|$)|-H=?)/;
 // What names the committer address of a git call's commits: a `-c` setting
 // (its keys are case-insensitive), and an assignment before the program.
 const COMMITTER_CONFIG = /^(?:user|committer)\.email=(.+)$/i;
@@ -58,14 +60,20 @@ const COMMITTER_ENV = /^GIT_COMMITTER_EMAIL=(.+)$/;
 const opensPr = (words) =>
   path.basename(words[0] || "") === "gh" && words[1] === "pr" && (words[2] === "create" || words[2] === "new");
 
-/** Whether the call failed, as far as its host tells: a failure event, or a
- *  non-zero exit status in its result. Codex tells neither, and a call sent
- *  to the background has no status yet, so both read as passed: what a
- *  commit read back sends is checked instead (`codeFields`). */
-const failed = (event, payload) => {
-  const status = exitCode(payload);
-  return isErrorEvent(event, payload) || (status !== null && Number(status) !== 0);
-};
+/** The head branch the words of a `gh pr create` name (`--head`, the last
+ *  one as gh reads it), without the `owner:` of a fork's; "" for none, which
+ *  opens the pull request from the checkout's branch. */
+function prHeadOf(words) {
+  let head = "";
+  for (let i = 3; i < words.length; i += 1) {
+    const flag = PR_HEAD.exec(words[i])?.[0];
+    if (flag === undefined) continue;
+    const joined = flag.length < words[i].length;
+    head = joined ? words[i].slice(flag.length) : (words[i + 1] ?? "");
+    if (!joined) i += 1;
+  }
+  return head.slice(head.indexOf(":") + 1).slice(0, BRANCH_MAX);
+}
 
 /** The committer addresses the git call `call` of the command part `part`
  *  names for its commits, lower-cased: a `-c user.email=…` or `-c
@@ -85,18 +93,22 @@ function namedCommitters(part, call) {
  * What the shell call of `payload` did that its run's report carries at once:
  * a `git commit`, a `git push`, a `gh pr create`, the directory the last
  * commit or push ran in (else the pull request's), as the command's `cd`
- * parts, git's `-C` and Codex's `workdir` place it, and the committer
- * addresses its git calls name (`committers`, namedCommitters). Null for a
- * failed call, another tool, or a command that did none of them. A git call
- * after a `cd` whose directory the shell would work out (cdTarget: `cd ~/x`,
- * `cd "$DIR"`, `cd -`) is not read. Read from the payload alone: it runs on
- * every tool call's host path.
+ * parts, git's `-C` and Codex's `workdir` place it, the committer addresses
+ * its git calls name (`committers`, namedCommitters) and the head branch its
+ * pull request names (`head`, prHeadOf). Null for a call that failed
+ * (callFailed, with a missing status read as a pass: Codex tells none, and a
+ * call that did not end in the foreground has none, so what a commit read
+ * back sends is checked instead), another tool, or a command that did none of
+ * them. A git call after a `cd` whose
+ * directory the shell would work out (cdTarget: `cd ~/x`, `cd "$DIR"`,
+ * `cd -`) is not read. Read from the payload alone: it runs on every tool
+ * call's host path.
  */
 export function codeSignalOf(event, payload) {
-  if (normalizeToolName(payload.tool_name || "") !== "Bash" || failed(event, payload)) return null;
+  if (normalizeToolName(payload.tool_name || "") !== "Bash" || callFailed(event, payload, true) === true) return null;
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
   let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
-  const signal = { commit: false, push: false, pr: false, dir: "", committers: [] };
+  const signal = { commit: false, push: false, pr: false, dir: "", committers: [], head: "" };
   for (const { part } of listParts(commandText(input))) {
     const words = programWords(part);
     if (words[0] === "cd") {
@@ -113,6 +125,7 @@ export function codeSignalOf(event, payload) {
     } else if (opensPr(words)) {
       signal.pr = true;
       signal.dir ||= dir;
+      signal.head = prHeadOf(words);
     }
   }
   return signal.commit || signal.push || signal.pr ? signal : null;
@@ -192,7 +205,15 @@ export function commitsSince(dir, startHead, { by = null, since = 0, max = COMMI
     const ms = until - Date.now();
     return ms > 0 ? git(args, dir, { timeoutMs: ms, fallback }) : fallback;
   };
-  const range = [...LOG, `--max-count=${max}`, "HEAD", `^${startHead}`];
+  // git leaves out others' commits before it counts `max`, so that many of
+  // theirs a pull brought in do not push the run's out of the read. An address
+  // matches whole, in any case, as the commit holds it (`%ce`): a .mailmap
+  // rewrites none.
+  const committers =
+    by === null
+      ? []
+      : ["--no-use-mailmap", "--fixed-strings", "--regexp-ignore-case", ...by.map((a) => `--committer=<${a}>`)];
+  const range = [...LOG, ...committers, `--max-count=${max}`, "HEAD", `^${startHead}`];
   // A checkout whose remote names no default branch: the range alone.
   const out = read([...range, "^refs/remotes/origin/HEAD"], null) ?? read(range, "");
   return loggedCommits(out, { by, since });
@@ -257,9 +278,10 @@ function inRunRepository(dir, payload, { root, scope, timeoutMs }) {
  * after a push, the commits since the run's start (`startHead`,
  * commitsSince) too, where `ranges` allows a range (a session that never went
  * off the record); after a pull request opened in the run's repository, its
- * number with the branch. A commit or push in a checkout of another
- * repository adds nothing. `root`, `scope`: the session's checkout
- * (lookupCheckout).
+ * number with its branch: the head the call names, else the checkout's, as
+ * the server links the run's commits on that branch to it. A commit or push
+ * in a checkout of another repository adds nothing. `root`, `scope`: the
+ * session's checkout (lookupCheckout).
  */
 export function codeFields(
   event,
@@ -281,8 +303,11 @@ export function codeFields(
   const n = signal.pr ? prNumberOf(visibleOutput(payload), scope.repo?.canonical) : 0;
   if (n) {
     fields.pr_number = n;
-    const head = "branch" in fields ? null : commitOf(signal.dir, { timeoutMs });
-    if (head) fields.branch = head.branch;
+    if (signal.head) fields.branch = signal.head;
+    else if (!("branch" in fields)) {
+      const head = commitOf(signal.dir, { timeoutMs });
+      if (head) fields.branch = head.branch;
+    }
   }
   return fields;
 }

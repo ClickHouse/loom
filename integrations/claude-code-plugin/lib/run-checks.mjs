@@ -262,7 +262,7 @@ const responseOf = (payload) =>
   payload.tool_response && typeof payload.tool_response === "object" ? payload.tool_response : {};
 
 /** The exit status the host gave in the call's result, null for none. */
-export function exitCode(payload) {
+function exitCode(payload) {
   const r = responseOf(payload);
   return r.exit_code ?? r.exitCode ?? null;
 }
@@ -298,7 +298,7 @@ function statusIsLastPart(parts, failed) {
  *  foreground has no status: one sent to the background, moved there by the
  *  person or at its timeout (`backgroundTaskId`, `timedOutAfterMs`),
  *  interrupted, or ended at its timeout. */
-function callFailed(event, payload, statusByEvent) {
+export function callFailed(event, payload, statusByEvent) {
   const r = responseOf(payload);
   const stopped = payload.tool_input?.run_in_background || payload.is_interrupt || r.interrupted;
   if (stopped || r.backgroundTaskId || r.timedOutAfterMs || TIMED_OUT.test(String(payload.error || ""))) return null;

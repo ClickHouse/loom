@@ -708,12 +708,13 @@ its `run.begin` reported) did not, at most 50, which also catches what a rebase 
 script committed. Another person's commit, one made before the run began and one on the
 remote's default branch (`origin/HEAD`) are left out, so others' work that a rebase, a
 merge, a pull or a checkout brought in is not reported as the run's. After a
-`gh pr create` they send the number of the pull request it printed, with the branch,
-when that pull request is in the run's repository; the plugins read no pull request's
-body. The run's repository prefers an `upstream` remote, so on a fork checkout a pull
-request opened on the fork is not sent. Codex tells its hooks no exit status, so a Codex
-session reads HEAD back after every `git commit`, and a commit that made nothing leaves
-a HEAD older than the run, which is not sent. A commit or push in a checkout of another
+`gh pr create` they send the number of the pull request it printed, with the head
+branch the call names (`--head`), else the checkout's, when that pull request is in the
+run's repository; the plugins read no pull request's body. The run's repository prefers
+an `upstream` remote, so on a fork checkout a pull request opened on the fork is not
+sent. Codex tells its hooks no exit status, so a Codex session reads HEAD back after
+every `git commit`, and a commit that made nothing leaves a HEAD older than the run,
+which is not sent. A commit or push in a checkout of another
 repository is not reported (a checkout other than the session's is the run's repository
 only by its own remotes, whatever `LOOM_REPO_REMOTE` names), nor is a git call that
 names its repository with `--git-dir` or `--work-tree` or runs after a `cd` the shell
