@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
-from server.core import org_registry, pg, pg_lease
+from server.core import election_fence, org_registry, pg, pg_lease
 from server.core.error_summary import error_summary
 
 log = logging.getLogger(__name__)
@@ -169,11 +169,14 @@ _LEFT_S = (
 # that run's lease, and a running job's row holds its serial key. A kind's own delete of its
 # jobs (`server/memory/store/pg_delete_checks.py`) binds $2 the same way.
 QUIET = f"coalesce({_LEFT_S} + $2::float8, 0) <= 0"
+# The sweeps are leader-only (`LEADER_WRITES`): each is fenced by the workers election's
+# term, its last two arguments.
 _SWEEP_FINISHED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1 AND j.state = ANY($3::text[])
       AND j.finished_at < now() - make_interval(secs => $4) AND {QUIET}
       AND j.finished_at >= coalesce($6::timestamptz, '-infinity')
+      AND {election_fence.fence(7, 8)}
     ORDER BY j.finished_at LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING finished_at)
 SELECT count(*), max(finished_at) FROM gone
 """
@@ -183,7 +186,7 @@ _SWEEP_EXPIRED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
       AND (j.payload->>'expires_at')::timestamptz < now() - make_interval(secs => $3)
-      AND {QUIET}
+      AND {QUIET} AND {election_fence.fence(5, 6)}
     ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING 1)
 SELECT count(*) FROM gone
 """
@@ -192,6 +195,7 @@ WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
       AND j.created_at < now() - make_interval(secs => $3) AND {QUIET}
       AND j.created_at >= coalesce($5::timestamptz, '-infinity')
+      AND {election_fence.fence(6, 7)}
     ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING created_at)
 SELECT count(*), max(created_at) FROM gone
 """
@@ -677,7 +681,7 @@ async def sweep(
     if not set(states) <= set(FINISHED):
         raise ValueError(f"only finished jobs are swept by when they finished: {sorted(states)}")
     args = (kind, pg.insert_bound_s(), list(states), float(keep_s), int(limit), after)
-    row = await pg.fetchrow(_SWEEP_FINISHED, *args)
+    row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 
@@ -689,7 +693,7 @@ async def sweep_enqueued(
     time after its enqueue; returns how many, and the latest enqueue deleted. A job a run
     may still send under is left to a later pass."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit), after)
-    row = await pg.fetchrow(_SWEEP_ENQUEUED, *args)
+    row = await pg.fetchrow(_SWEEP_ENQUEUED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 
@@ -698,7 +702,7 @@ async def sweep_expired(kind: str, keep_s: float, *, limit: int) -> int:
     `keep_s` ago, whatever their state, oldest first, except one a run may still send
     under; returns how many."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
-    return int(await pg.fetchval(_SWEEP_EXPIRED, *args) or 0)
+    return int(await pg.fetchval(_SWEEP_EXPIRED, *args, *election_fence.fence_args()) or 0)
 
 
 async def _fence(conn: Any, org: str, locked: Sequence[Any], scrub: str, part: Any) -> Fenced:
