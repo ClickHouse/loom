@@ -427,6 +427,7 @@
  "pg_payload_restore_horizon_minutes",
  "pg_publish_interval_ms",
  "pg_sweep_rescan_seconds",
+ "platform_public_email_domains",
  "policy_namespace_rows_ttl_seconds",
  "provider_check_timeout_s",
  "ratelimit_subject_fraction",

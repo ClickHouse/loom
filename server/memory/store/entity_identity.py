@@ -24,9 +24,11 @@ from typing import Any, Final
 
 from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.repo_base import _CHClient
-from server.memory.domain.entity_blocking import WINDOW_KINDS, name_keys
+from server.memory.domain.entity_blocking import TOKEN_SPLIT, WINDOW_KINDS, name_keys
 from server.memory.domain.entity_identity import PERSON_KINDS, Decision, MapRow
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.trust import fold_principal
+from server.memory.store import fact_relations
 from server.memory.store.graph_support import read_once_sql
 
 DECISIONS = "loom.entity_decisions"
@@ -60,6 +62,11 @@ class DecisionRow:
     reason: str = ""
     revoked_by: str = ""
     revoke_reason: str = ""
+    source_class: str = ""
+    # The row a listing read the decision by (`history_page`), and whether a `same` in
+    # force names the pair of an `upgrade_separated` entry.
+    name: str = ""
+    restored: bool = False
 
     def decision(self) -> Decision:
         """The decision as reads apply it."""
@@ -132,7 +139,7 @@ _COLUMNS = (
     "toString(decision_id) AS decision_id, toString(kind) AS kind, entity, other, keep, "
     "actor, decided_at"
 )
-_DETAIL = ", gate_reason, reason, revoked_by, revoke_reason"
+_DETAIL = ", gate_reason, reason, revoked_by, revoke_reason, source_class"
 
 
 async def decisions_naming(
@@ -220,6 +227,139 @@ async def pass_summary(ch: _CHClient, *, org: str, namespace: str) -> DecisionRo
     return DecisionRow(**row) if row else None
 
 
+async def decision_by_id(
+    ch: _CHClient, *, org: str, namespace: str, decision_id: str
+) -> DecisionRow | None:
+    """The person decision `decision_id` (lowercase UUID text, as `_COLUMNS` selects it),
+    in force or revoked, with its words; None when the namespace holds none. Reads the
+    namespace's decision rows (by id, not by name)."""
+    row = await ch.query_one(
+        f"""
+        SELECT {_COLUMNS}, revoked_at, version{_DETAIL}
+        FROM {DECISIONS} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND decision_id = {{id:String}} AND kind IN {{kinds:Array(String)}}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace, "id": decision_id, "kinds": list(PERSON_KINDS)},
+    )
+    return DecisionRow(**row) if row else None
+
+
+# Every pair a `same` in force names, smaller name first: the restored pairs of the
+# `upgrade_separated` list. One constant, so `restored` and `exclude_restored` name the
+# identical subquery and ClickHouse builds one set for both.
+_RESTORED = f"""
+    SELECT least(entity, other), greatest(entity, other) FROM {DECISIONS} FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND kind = 'same' AND revoked_at IS NULL"""
+_PAIR = "(least(entity, other), greatest(entity, other))"
+
+
+def _matches(column: str) -> str:
+    """Whether the name in `column` starts with `{p:String}`, or one of its parts between
+    separators does: `entity_blocking.token_keys`' rule, tested on the rows read."""
+    split = TOKEN_SPLIT.pattern
+    return (
+        f"(startsWith({column}, {{p:String}}) OR "
+        f"arrayExists(t -> startsWith(t, {{p:String}}), splitByRegexp('{split}', {column})))"
+    )
+
+
+def _listed(prefix: str | None) -> str:
+    """The one row of a decision a listing reads: the `name = entity` row, or under a
+    prefix the row whose name it matches, the smaller name when both do."""
+    if prefix is None:
+        return "name = entity"
+    other = "if(name = entity, other, entity)"
+    return f"{_matches('name')} AND NOT ({_matches(other)} AND {other} < name)"
+
+
+def _history_where(*, gate_reason: str | None, prefix: str | None, exclude_restored: bool) -> str:
+    """The filters of a listing of decisions; `kinds` and `include_revoked` are bound."""
+    where = [
+        "org = {org:String} AND namespace = {ns:String}",
+        "kind IN {kinds:Array(String)}",
+        "(revoked_at IS NULL OR {include_revoked:UInt8})",
+        _listed(prefix),
+    ]
+    if gate_reason is not None:
+        where.append("gate_reason = {gate_reason:String}")
+    if exclude_restored:
+        where.append(f"{_PAIR} NOT IN ({_RESTORED})")
+    return " AND ".join(where)
+
+
+async def history_page(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespace: str,
+    kinds: Sequence[str],
+    prefix: str | None,
+    include_revoked: bool,
+    gate_reason: str | None = None,
+    exclude_restored: bool = False,
+    after: tuple[str, str] | None,
+    limit: int,
+) -> list[DecisionRow]:
+    """One page of the namespace's decisions of `kinds`, one row per decision, in
+    `(name, decision_id)` order past `after`: the `name = entity` row, or under `prefix`
+    (lowercase) the row whose name the prefix matches. An `upgrade_separated` page also
+    says whether a `same` in force restores each pair. Reads the namespace's decision
+    rows whatever the number of names."""
+    restored = f", {_PAIR} IN ({_RESTORED}) AS restored" if "upgrade_separated" in kinds else ""
+    where = _history_where(
+        gate_reason=gate_reason, prefix=prefix, exclude_restored=exclude_restored
+    )
+    if after is not None:
+        where += " AND (name, decision_id) > ({after_n:String}, {after_id:String})"
+    rows = await ch.query_all(
+        f"""
+        SELECT {_COLUMNS}, name, revoked_at, version{_DETAIL}{restored}
+        FROM {DECISIONS} FINAL
+        WHERE {where}
+        ORDER BY name, decision_id
+        LIMIT {{limit:UInt32}}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kinds": list(kinds),
+            "include_revoked": int(include_revoked),
+            "gate_reason": gate_reason or "",
+            "p": prefix or "",
+            "after_n": after[0] if after else "",
+            "after_id": after[1] if after else "",
+            "limit": limit,
+        },
+    )
+    return [DecisionRow(**{**r, "restored": bool(r.get("restored", False))}) for r in rows]
+
+
+async def history_counts(
+    ch: _CHClient, *, org: str, namespace: str, prefix: str | None, exclude_restored: bool
+) -> dict[str, int]:
+    """The `upgrade_separated` entries per gate reason, over the rows `history_page`
+    lists under every filter but the gate reason and the cursor."""
+    where = _history_where(gate_reason=None, prefix=prefix, exclude_restored=exclude_restored)
+    rows = await ch.query_all(
+        f"""
+        SELECT gate_reason, count() AS n FROM {DECISIONS} FINAL
+        WHERE {where}
+        GROUP BY gate_reason
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kinds": ["upgrade_separated"],
+            "include_revoked": 1,
+            "p": prefix or "",
+        },
+    )
+    return {str(r["gate_reason"]): int(r["n"]) for r in rows}
+
+
 _MAP_COLUMNS = "mention_text, canonical_text, strategy, confidence, created_at"
 
 
@@ -271,6 +411,56 @@ async def namespace_joins(ch: _CHClient, *, org: str, namespace: str) -> dict[st
     return _map_rows(rows)
 
 
+async def joins_window_end(ch: _CHClient, *, org: str, namespace: str, scan: int = 100_000) -> str:
+    """The mention `scan` map rows into the namespace, '' when it holds fewer: the end of
+    the window `joins_page` lists. Read without FINAL, so it counts unmerged versions and
+    differs by replica; a listing reads it on its first page and keeps it."""
+    row = await ch.query_one(
+        f"""
+        SELECT mention_text FROM {MAP}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        ORDER BY mention_text LIMIT 1 OFFSET {{scan:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "scan": scan},
+    )
+    return str(row["mention_text"]) if row else ""
+
+
+async def joins_page(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespace: str,
+    end: str,
+    after: tuple[float, str] | None,
+    limit: int,
+) -> list[MapRow]:
+    """One page of the namespace's joins in `(confidence, mention)` order past `after`,
+    lowest confidence first, among the mentions before `end` (every mention when it is
+    '')."""
+    window = " AND mention_text < {end:String}" if end else ""
+    past = " AND (confidence, mention_text) > ({after_c:Float32}, {after_m:String})"
+    rows = await ch.query_all(
+        f"""
+        SELECT {_MAP_COLUMNS}
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{window}
+          AND tombstoned_at IS NULL AND mention_text != canonical_text{past if after else ""}
+        ORDER BY confidence, mention_text
+        LIMIT {{limit:UInt32}}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "end": end,
+            "after_c": after[0] if after else 0.0,
+            "after_m": after[1] if after else "",
+            "limit": limit,
+        },
+    )
+    return list(_map_rows(rows).values())
+
+
 async def taxonomy_versions(ch: _CHClient, *, org: str, namespace: str) -> tuple[int, int, int]:
     """The namespace's newest memory, map and decision versions, 0 for a table that holds
     none of its rows: the key of `namespace.taxonomy`'s memo. A decision, a revoke and a
@@ -308,6 +498,101 @@ async def degree(
         params={"org": org, "ns": namespace, "names": list(names)},
     )
     return {str(r["entity"]): int(r["n"]) for r in rows}
+
+
+async def link_counts(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> dict[str, tuple[int, int]]:
+    """Each of `names`' (triples, rows): the triple rows naming it as subject or object,
+    and the memory rows whose entity edges name it. A name with neither is absent."""
+    if not names:
+        return {}
+    rows = await ch.query_all(
+        """
+        SELECT name, sum(triples) AS triples, sum(memories) AS memories FROM (
+            SELECT name, uniqExact(memory_id, subject, relation, object) AS triples,
+                   0 AS memories
+            FROM (
+                SELECT subject AS name, memory_id, subject, relation, object
+                FROM loom.entity_triple_rows
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND subject IN {names:Array(String)}
+                UNION ALL
+                SELECT object AS name, memory_id, subject, relation, object
+                FROM loom.entity_triple_rows
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND object IN {names:Array(String)})
+            GROUP BY name
+            UNION ALL
+            SELECT name, 0 AS triples, uniqExact(memory_id) AS memories
+            FROM (
+                SELECT entity_a AS name, memory_id FROM loom.entity_edge_rows
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND entity_a IN {names:Array(String)}
+                UNION ALL
+                SELECT entity_b AS name, memory_id FROM loom.entity_edge_rows
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND entity_b IN {names:Array(String)})
+            GROUP BY name)
+        GROUP BY name
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {str(r["name"]): (int(r["triples"]), int(r["memories"])) for r in rows}
+
+
+# not a setting: the relations of a decision's names a preview judges
+SUBJECT_FACTS_CAP: Final = 10_000
+
+
+async def subject_facts(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str], supported: bool
+) -> list[tuple[str, str, str, datetime]]:
+    """The relations `facts.list` serves now whose subject is one of `names`: (subject,
+    relation, object, last seen), read by its own statement
+    (`fact_relations.list_sql`), at most `SUBJECT_FACTS_CAP` + 1, so a caller can tell a
+    full read from a cut one. `supported`: only those a live row stands behind, as
+    `facts.list` reads them once the relink pass has gone past the namespace."""
+    if not names:
+        return []
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "subject IN {names:Array(String)}",
+        fact_relations.interval_sql(past=False),
+    ]
+    rows = await ch.query_all(
+        fact_relations.list_sql(where, having="", sort_by="recency", supported=supported),
+        params={"org": org, "ns": namespace, "names": list(names), "lim": SUBJECT_FACTS_CAP + 1},
+    )
+    return [(str(r["subject"]), str(r["relation"]), str(r["object"]), r["last_seen"]) for r in rows]
+
+
+# not a setting: the rows a preview reads for the residue of one pair
+RESIDUE_CAP: Final = 10_000
+
+
+async def pair_residue_heads(
+    ch: _CHClient, *, org: str, namespace: str, pair: tuple[str, str]
+) -> list[tuple[str, list[str]]]:
+    """(value, entities) of every served head whose key has a version naming either name
+    of `pair` in its entities, at most `RESIDUE_CAP` + 1: first the sort keys without
+    FINAL, which the `entities_skip` index prunes, then their heads under FINAL."""
+    rows = await ch.query_all(
+        f"""
+        SELECT value, entities
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key FROM loom.memory
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND hasAny(entities, {{pair:Array(String)}}))
+        WHERE tombstoned_at IS NULL AND {served_status_sql()}
+        LIMIT {RESIDUE_CAP + 1}
+        """,
+        params={"org": org, "ns": namespace, "pair": list(pair)},
+    )
+    return [(str(r["value"]), [str(e) for e in r["entities"]]) for r in rows]
 
 
 # The members of each head from `by_canonical`, read once: no FINAL, so a mention appears
@@ -448,12 +733,17 @@ async def candidates_by_point(
     return [(str(r["kind"]), str(r["key"]), int(r["clen"]), str(r["name"])) for r in rows]
 
 
+def _like_escaped(text: str) -> str:
+    """`text` with the characters `LIKE` reads as patterns escaped."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 async def candidates_by_range(
     ch: _CHClient, *, org: str, namespace: str, prefix: str, cap: int = RANGE_CAP
 ) -> list[str]:
     """The names filed under an `i` key that continues `prefix` with no `/` after it (a
     fixed prefix, so a primary-key range), the first `cap` in key order."""
-    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    escaped = _like_escaped(prefix)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT key, clen, name FROM {KEYS}
@@ -471,6 +761,31 @@ async def candidates_by_range(
         },
     )
     return [str(r["name"]) for r in rows]
+
+
+async def prefix_names(
+    ch: _CHClient, *, org: str, namespace: str, kind: str, prefix: str, limit: int
+) -> list[str]:
+    """The names filed under a `kind` key (`w`, the whole name; `t`, one of its parts)
+    that starts with `prefix` (lowercase), the first `limit` rows in key order, each
+    name once."""
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT key, clen, name FROM {KEYS}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND kind = {{kind:String}} AND key LIKE {{like:String}}
+        ORDER BY key, clen, name
+        LIMIT {{limit:UInt32}}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kind": kind,
+            "like": f"{_like_escaped(prefix)}%",
+            "limit": limit,
+        },
+    )
+    return list(dict.fromkeys(str(r["name"]) for r in rows))
 
 
 async def insert_keys(ch: _CHClient, rows: list[dict[str, Any]]) -> None:

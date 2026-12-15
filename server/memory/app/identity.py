@@ -494,15 +494,25 @@ async def resolve_stored(
     names: Sequence[str],
     *,
     slice_s: float = SLICE_S,
+    strict: bool = False,
     op: str,
     ch: Any = None,
 ) -> EntityIdentity:
     """The identity of stored names, each gathered as it is stored and in no other
-    spelling: the names an aggregate ranked (`per_cluster`). None of them is asked, so
-    the identity lists no entry."""
+    spelling: the names an aggregate ranked (`per_cluster`), the matches of a name
+    prefix, the names a decision names. None of them is asked, so the identity lists no
+    entry. `strict` reads as `resolve_many` does."""
     start = list(dict.fromkeys(n for n in names if n))
     found = await _gathered(
-        org, [namespace], start, (), (), strict=False, slice_s=slice_s, op=op, ch=ch
+        org,
+        [namespace],
+        start,
+        (),
+        (),
+        strict=strict,
+        slice_s=SLICE_DECIDE_S if strict else slice_s,
+        op=op,
+        ch=ch,
     )
     return found[namespace]
 
@@ -662,12 +672,18 @@ async def widen(
 
 
 async def hidden_among(
-    identity: EntityIdentity, names: Iterable[str], *, op: str, ch: Any = None
+    identity: EntityIdentity,
+    names: Iterable[str],
+    *,
+    op: str,
+    ch: Any = None,
+    strict: bool = False,
 ) -> frozenset[str]:
     """Those of `names` a person hides: the far side of a read, read for the names its
     gather did not reach in the identity's consistency mode. An identity no key read set
     reads its key beside the names, and the names again sequentially when the key is in
-    the window. A failed read hides nothing and notes `identity_unavailable`."""
+    the window. A failed read hides nothing and notes `identity_unavailable`; under
+    `strict` it raises `IdentityUnavailable` instead."""
     wanted = {n for n in names if n}
     known = {n for n in wanted if identity.hidden(n)}
     unknown = sorted(n for n in wanted if n not in identity.by_name)
@@ -681,12 +697,22 @@ async def hidden_among(
             found = await reads.hidden(unknown, sequential=bool(identity.sequential))
             if keys is not None and await _in_window(keys, identity.namespace):
                 found = await reads.hidden(unknown, sequential=True)
-    except Exception as e:  # noqa: BLE001 — an unread far side hides nothing
+    except Exception as e:  # re-raised under strict; else an unread far side hides nothing
+        if strict:
+            raise IdentityUnavailable(type(e).__name__) from e
         degradations.partial(op, "identity_unavailable", e)
         return frozenset(known)
     finally:
         _drop(keys)
     return frozenset(known | found)
+
+
+async def decisions_in_window(org: str, namespace: str, *, ch: Any = None) -> bool:
+    """Whether a read of `namespace`'s decisions reads with sequential consistency: its
+    identity key landed within the window, or could not be read. False with
+    read-your-writes off. One Keeper read."""
+    keys = _keys_read(org, [namespace], ch or get_client())
+    return keys is not None and await _in_window(keys, namespace)
 
 
 async def _fresh[T](org: str, namespace: str, read: Callable[[], Awaitable[T]], ch: Any) -> T:

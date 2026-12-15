@@ -378,6 +378,18 @@ type AuditListRow struct {
 	RowHash   *string `json:"row_hash,omitempty"`
 }
 
+// AutomaticJoin is a model used by Loom operations.
+type AutomaticJoin struct {
+	Mention        string                      `json:"mention"`
+	Canonical      string                      `json:"canonical"`
+	Strategy       string                      `json:"strategy"`
+	StrategyLabel  string                      `json:"strategy_label"`
+	Confidence     float64                     `json:"confidence"`
+	ConfidenceBand string                      `json:"confidence_band"`
+	CreatedAt      Optional[string]            `json:"created_at,omitempty"`
+	PersonDecision Optional[PersonDecisionRef] `json:"person_decision,omitempty"`
+}
+
 // AutomaticOut is a model used by Loom operations.
 type AutomaticOut struct {
 	Allowed     bool            `json:"allowed"`
@@ -1031,6 +1043,25 @@ type CloseOut struct {
 	Commit       *string                 `json:"commit,omitempty"`
 	CommitAuthor *string                 `json:"commit_author,omitempty"`
 	ReplacedBy   Optional[ReplacedByOut] `json:"replaced_by,omitempty"`
+}
+
+// ClusterMember is a model used by Loom operations.
+type ClusterMember struct {
+	Name           string              `json:"name"`
+	Source         Optional[string]    `json:"source,omitempty"`
+	StrategyLabel  Optional[string]    `json:"strategy_label,omitempty"`
+	ConfidenceBand Optional[string]    `json:"confidence_band,omitempty"`
+	Confidence     Optional[float64]   `json:"confidence,omitempty"`
+	DecisionID     Optional[string]    `json:"decision_id,omitempty"`
+	Hidden         Optional[HiddenRef] `json:"hidden,omitempty"`
+	Degree         *int64              `json:"degree,omitempty"`
+}
+
+// ClusterView is a model used by Loom operations.
+type ClusterView struct {
+	DisplayName  string           `json:"display_name"`
+	Members      *[]ClusterMember `json:"members,omitempty"`
+	MembersTotal *int64           `json:"members_total,omitempty"`
 }
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
@@ -5728,6 +5759,20 @@ type DecisionTotals struct {
 	AllDocuments Optional[DocumentDecisions] `json:"all_documents,omitempty"`
 }
 
+// DecisionView is a model used by Loom operations.
+type DecisionView struct {
+	DecisionID   string           `json:"decision_id"`
+	Decision     string           `json:"decision"`
+	Names        []string         `json:"names"`
+	DisplayName  Optional[string] `json:"display_name,omitempty"`
+	Reason       *string          `json:"reason,omitempty"`
+	Actor        string           `json:"actor"`
+	DecidedAt    string           `json:"decided_at"`
+	RevokedBy    Optional[string] `json:"revoked_by,omitempty"`
+	RevokedAt    Optional[string] `json:"revoked_at,omitempty"`
+	RevokeReason Optional[string] `json:"revoke_reason,omitempty"`
+}
+
 // DedupCluster is a model used by Loom operations.
 type DedupCluster struct {
 	CanonicalID    string            `json:"canonical_id"`
@@ -6033,6 +6078,88 @@ type DraftOut struct {
 	CreatedAt         string           `json:"created_at"`
 	UpdatedAt         string           `json:"updated_at"`
 	Content           Optional[string] `json:"content,omitempty"`
+}
+
+// EntityDecideInput is the request to entity.decide.
+type EntityDecideInput struct {
+	Org                     string           `json:"org"`
+	Namespace               string           `json:"namespace"`
+	Decision                string           `json:"decision"`
+	Entity                  *string          `json:"entity,omitempty"`
+	Other                   *string          `json:"other,omitempty"`
+	Keep                    Optional[string] `json:"keep,omitempty"`
+	DecisionID              Optional[string] `json:"decision_id,omitempty"`
+	Reason                  *string          `json:"reason,omitempty"`
+	DryRun                  *bool            `json:"dry_run,omitempty"`
+	AllowIdentifierMismatch *bool            `json:"allow_identifier_mismatch,omitempty"`
+	AllowUnknown            *bool            `json:"allow_unknown,omitempty"`
+}
+
+// EntityDecideOutput is the response from entity.decide.
+type EntityDecideOutput struct {
+	IgnoredArgs               *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean                *map[string][]string            `json:"did_you_mean,omitempty"`
+	Mirrored                  *bool                           `json:"mirrored,omitempty"`
+	Degraded                  *[]string                       `json:"degraded,omitempty"`
+	DryRun                    bool                            `json:"dry_run"`
+	DecisionID                Optional[string]                `json:"decision_id,omitempty"`
+	Applied                   *bool                           `json:"applied,omitempty"`
+	Next                      *string                         `json:"next,omitempty"`
+	Known                     *map[string]bool                `json:"known,omitempty"`
+	Decision                  Optional[DecisionView]          `json:"decision,omitempty"`
+	ClusterBefore             Optional[ClusterView]           `json:"cluster_before,omitempty"`
+	ClusterAfter              Optional[ClusterView]           `json:"cluster_after,omitempty"`
+	FactsByName               Optional[map[string]FactCounts] `json:"facts_by_name,omitempty"`
+	FactsNoLongerCurrent      *[]NoLongerCurrent              `json:"facts_no_longer_current,omitempty"`
+	FactsNoLongerCurrentTotal Optional[int64]                 `json:"facts_no_longer_current_total,omitempty"`
+	RowsNotSeparated          Optional[int64]                 `json:"rows_not_separated,omitempty"`
+	TypeConflict              Optional[map[string][]string]   `json:"type_conflict,omitempty"`
+	PreviewIncomplete         *[]string                       `json:"preview_incomplete,omitempty"`
+	Warnings                  *[]string                       `json:"warnings,omitempty"`
+}
+
+// EntityHistoryInput is the request to entity.history.
+type EntityHistoryInput struct {
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Entity          Optional[string] `json:"entity,omitempty"`
+	Prefix          Optional[string] `json:"prefix,omitempty"`
+	DecidedBy       Optional[string] `json:"decided_by,omitempty"`
+	GateReason      Optional[string] `json:"gate_reason,omitempty"`
+	ExcludeRestored *bool            `json:"exclude_restored,omitempty"`
+	ExcludeDecided  *bool            `json:"exclude_decided,omitempty"`
+	IncludeRevoked  *bool            `json:"include_revoked,omitempty"`
+	Only            Optional[string] `json:"only,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          Optional[string] `json:"cursor,omitempty"`
+}
+
+// EntityHistoryOutput is the response from entity.history.
+type EntityHistoryOutput struct {
+	IgnoredArgs            *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                        `json:"mirrored,omitempty"`
+	Degraded               *[]string                    `json:"degraded,omitempty"`
+	Entity                 Optional[EntityView]         `json:"entity,omitempty"`
+	Matches                Optional[[]NameMatch]        `json:"matches,omitempty"`
+	Decisions              *[]DecisionView              `json:"decisions,omitempty"`
+	AutomaticJoins         Optional[[]AutomaticJoin]    `json:"automatic_joins,omitempty"`
+	AutomaticJoinsCapped   *bool                        `json:"automatic_joins_capped,omitempty"`
+	UpgradeSeparated       Optional[[]UpgradeSeparated] `json:"upgrade_separated,omitempty"`
+	UpgradeSeparatedCounts Optional[map[string]int64]   `json:"upgrade_separated_counts,omitempty"`
+	NextCursor             Optional[string]             `json:"next_cursor,omitempty"`
+}
+
+// EntityView is a model used by Loom operations.
+type EntityView struct {
+	Name         string                    `json:"name"`
+	DisplayName  string                    `json:"display_name"`
+	Known        Optional[bool]            `json:"known,omitempty"`
+	Hidden       Optional[HiddenRef]       `json:"hidden,omitempty"`
+	EntityType   *string                   `json:"entity_type,omitempty"`
+	Degree       *int64                    `json:"degree,omitempty"`
+	Members      Optional[[]ClusterMember] `json:"members,omitempty"`
+	MembersTotal Optional[int64]           `json:"members_total,omitempty"`
 }
 
 // ErasureExportInput is the request to erasure.export.
@@ -6380,6 +6507,12 @@ type ExtractorRoute struct {
 	Setting    string         `json:"setting"`
 	Formats    *[]string      `json:"formats,omitempty"`
 	HiddenText Optional[bool] `json:"hidden_text,omitempty"`
+}
+
+// FactCounts is a model used by Loom operations.
+type FactCounts struct {
+	Triples *int64 `json:"triples,omitempty"`
+	Rows    *int64 `json:"rows,omitempty"`
 }
 
 // FactRow is a model used by Loom operations.
@@ -6917,6 +7050,14 @@ type HiddenReasonCount struct {
 	Excluded  bool      `json:"excluded"`
 	Documents int64     `json:"documents"`
 	Samples   *[]string `json:"samples,omitempty"`
+}
+
+// HiddenRef is a model used by Loom operations.
+type HiddenRef struct {
+	DecisionID string  `json:"decision_id"`
+	By         string  `json:"by"`
+	At         string  `json:"at"`
+	Reason     *string `json:"reason,omitempty"`
 }
 
 // HiddenTextTotals is a model used by Loom operations.
@@ -13933,6 +14074,22 @@ type ModelNamespaceGuideGetOutput struct {
 	Coverage     Optional[Coverage] `json:"coverage,omitempty"`
 }
 
+// NameMatch is a model used by Loom operations.
+type NameMatch struct {
+	Name         string                 `json:"name"`
+	DisplayName  string                 `json:"display_name"`
+	Degree       *int64                 `json:"degree,omitempty"`
+	Hidden       *bool                  `json:"hidden,omitempty"`
+	Members      Optional[[]NameMember] `json:"members,omitempty"`
+	MembersTotal Optional[int64]        `json:"members_total,omitempty"`
+}
+
+// NameMember is a model used by Loom operations.
+type NameMember struct {
+	Name   string `json:"name"`
+	Hidden *bool  `json:"hidden,omitempty"`
+}
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding struct {
 	Kind            string                        `json:"kind"`
@@ -14837,6 +14994,14 @@ type NamespaceWorklistOutput struct {
 	FallbackProblem Optional[string]     `json:"fallback_problem,omitempty"`
 }
 
+// NoLongerCurrent is a model used by Loom operations.
+type NoLongerCurrent struct {
+	Subject      string `json:"subject"`
+	Relation     string `json:"relation"`
+	LosingValue  string `json:"losing_value"`
+	WinningValue string `json:"winning_value"`
+}
+
 // NotLive is a model used by Loom operations.
 type NotLive struct {
 	Key          string           `json:"key"`
@@ -15108,6 +15273,79 @@ type OrgDeleteInput struct {
 
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = OrgHTTPResponse
+
+// OrgDomain is a model used by Loom operations.
+type OrgDomain struct {
+	Domain     string `json:"domain"`
+	VerifiedAt string `json:"verified_at"`
+}
+
+// OrgDomainAddInput is the request to org.domain.add.
+type OrgDomainAddInput struct {
+	Org    string `json:"org"`
+	Domain string `json:"domain"`
+}
+
+// OrgDomainAddOutput is the response from org.domain.add.
+type OrgDomainAddOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domain      string             `json:"domain"`
+	TxtName     string             `json:"txt_name"`
+	TxtValue    string             `json:"txt_value"`
+}
+
+// OrgDomainListInput is the request to org.domain.list.
+type OrgDomainListInput struct {
+	Org string `json:"org"`
+}
+
+// OrgDomainListOutput is the response from org.domain.list.
+type OrgDomainListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domains     []OrgDomain        `json:"domains"`
+}
+
+// OrgDomainRemoveInput is the request to org.domain.remove.
+type OrgDomainRemoveInput struct {
+	Org    string `json:"org"`
+	Domain string `json:"domain"`
+}
+
+// OrgDomainRemoveOutput is the response from org.domain.remove.
+type OrgDomainRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domain      string             `json:"domain"`
+	Removed     bool               `json:"removed"`
+}
+
+// OrgDomainVerifyInput is the request to org.domain.verify.
+type OrgDomainVerifyInput struct {
+	Org    string `json:"org"`
+	Domain string `json:"domain"`
+}
+
+// OrgDomainVerifyOutput is the response from org.domain.verify.
+type OrgDomainVerifyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domain      string             `json:"domain"`
+	VerifiedAt  string             `json:"verified_at"`
+}
 
 // OrgGetInput is the request to org.get.
 type OrgGetInput struct {
@@ -15513,6 +15751,14 @@ type PendingForMeEntry struct {
 	RequestedRole string           `json:"requested_role"`
 	PendingSince  Optional[string] `json:"pending_since,omitempty"`
 	HasAdmin      *bool            `json:"has_admin,omitempty"`
+}
+
+// PersonDecisionRef is a model used by Loom operations.
+type PersonDecisionRef struct {
+	DecisionID string `json:"decision_id"`
+	Decision   string `json:"decision"`
+	Actor      string `json:"actor"`
+	DecidedAt  string `json:"decided_at"`
 }
 
 // PlaceOut is a model used by Loom operations.
@@ -19888,6 +20134,17 @@ type UIVitalsOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Recorded    *bool              `json:"recorded,omitempty"`
 	Route       *string            `json:"route,omitempty"`
+}
+
+// UpgradeSeparated is a model used by Loom operations.
+type UpgradeSeparated struct {
+	DecisionID      string                      `json:"decision_id"`
+	Mention         string                      `json:"mention"`
+	FormerCanonical string                      `json:"former_canonical"`
+	GateReason      string                      `json:"gate_reason"`
+	SeparatedAt     string                      `json:"separated_at"`
+	Joinable        bool                        `json:"joinable"`
+	Restored        Optional[PersonDecisionRef] `json:"restored,omitempty"`
 }
 
 // UpstreamChange is a model used by Loom operations.

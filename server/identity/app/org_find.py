@@ -104,7 +104,7 @@ async def _mail_orgs(email: str) -> None:
     """Mail `email` the sign-in link of each org where the index lists an account of it,
     and nothing when there is none. A failure is only logged, as the page is sent."""
     try:
-        rows = await identity_index.lookup(email)
+        rows = (await identity_index.lookup(email)).orgs
     except Exception as e:  # noqa: BLE001 — the answer is sent; the person asks again
         log.warning("org find: the email-to-org index did not answer: %s", _named(e))
         return

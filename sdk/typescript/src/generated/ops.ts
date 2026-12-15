@@ -4319,6 +4319,167 @@ export interface DecisionRecordOutput {
   next?: string;
 }
 
+export interface EntityDecideInput {
+  org: string;
+  namespace: string;
+  decision: "same" | "different" | "not_entity" | "revoke";
+  entity?: string;
+  other?: string;
+  keep?: string | null;
+  decision_id?: string | null;
+  reason?: string;
+  dry_run?: boolean;
+  allow_identifier_mismatch?: boolean;
+  allow_unknown?: boolean;
+}
+
+export interface DecisionView {
+  decision_id: string;
+  decision: "same" | "different" | "not_entity";
+  names: string[];
+  display_name?: string | null;
+  reason?: string;
+  actor: string;
+  decided_at: string; // date-time
+  revoked_by?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
+}
+
+export interface ClusterView {
+  display_name: string;
+  members?: ClusterMember[];
+  members_total?: number;
+}
+
+export interface ClusterMember {
+  name: string;
+  source?: "automatic" | "person" | null;
+  strategy_label?: string | null;
+  confidence_band?: "high" | "medium" | "low" | null;
+  confidence?: number | null;
+  decision_id?: string | null;
+  hidden?: HiddenRef | null;
+  degree?: number;
+}
+
+export interface HiddenRef {
+  decision_id: string;
+  by: string;
+  at: string; // date-time
+  reason?: string;
+}
+
+export interface FactCounts {
+  triples?: number;
+  rows?: number;
+}
+
+export interface NoLongerCurrent {
+  subject: string;
+  relation: string;
+  losing_value: string;
+  winning_value: string;
+}
+
+export interface EntityDecideOutput {
+  dry_run: boolean;
+  decision_id?: string | null;
+  applied?: boolean;
+  next?: string;
+  known?: Record<string, boolean>;
+  decision?: DecisionView | null;
+  cluster_before?: ClusterView | null;
+  cluster_after?: ClusterView | null;
+  facts_by_name?: Record<string, FactCounts> | null;
+  facts_no_longer_current?: NoLongerCurrent[];
+  facts_no_longer_current_total?: number | null;
+  rows_not_separated?: number | null;
+  type_conflict?: Record<string, string[]> | null;
+  preview_incomplete?: Array<"facts_by_name" | "facts_no_longer_current" | "rows_not_separated" | "type_conflict">;
+  warnings?: Array<"identifier_mismatch" | "unknown_name" | "type_conflict" | "identity_capped">;
+  did_you_mean?: Record<string, string[]>;
+}
+
+export interface EntityHistoryInput {
+  org: string;
+  namespace: string;
+  entity?: string | null;
+  prefix?: string | null;
+  decided_by?: "person" | "automatic" | "all" | null;
+  gate_reason?: "digit_runs" | "file_paths" | "urls" | "error_names" | "identifiers" | null;
+  exclude_restored?: boolean;
+  exclude_decided?: boolean;
+  include_revoked?: boolean;
+  only?: "decisions" | "automatic_joins" | "upgrade_separated" | "matches" | null;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface EntityView {
+  name: string;
+  display_name: string;
+  known?: boolean | null;
+  hidden?: HiddenRef | null;
+  entity_type?: string;
+  degree?: number;
+  members?: ClusterMember[] | null;
+  members_total?: number | null;
+}
+
+export interface NameMatch {
+  name: string;
+  display_name: string;
+  degree?: number;
+  hidden?: boolean;
+  members?: NameMember[] | null;
+  members_total?: number | null;
+}
+
+export interface NameMember {
+  name: string;
+  hidden?: boolean;
+}
+
+export interface AutomaticJoin {
+  mention: string;
+  canonical: string;
+  strategy: string;
+  strategy_label: string;
+  confidence: number;
+  confidence_band: "high" | "medium" | "low";
+  created_at?: string | null;
+  person_decision?: PersonDecisionRef | null;
+}
+
+export interface PersonDecisionRef {
+  decision_id: string;
+  decision: "same" | "different" | "not_entity";
+  actor: string;
+  decided_at: string; // date-time
+}
+
+export interface UpgradeSeparated {
+  decision_id: string;
+  mention: string;
+  former_canonical: string;
+  gate_reason: string;
+  separated_at: string; // date-time
+  joinable: boolean;
+  restored?: PersonDecisionRef | null;
+}
+
+export interface EntityHistoryOutput {
+  entity?: EntityView | null;
+  matches?: NameMatch[] | null;
+  decisions?: DecisionView[];
+  automatic_joins?: AutomaticJoin[] | null;
+  automatic_joins_capped?: boolean;
+  upgrade_separated?: UpgradeSeparated[] | null;
+  upgrade_separated_counts?: Record<string, number> | null;
+  next_cursor?: string | null;
+}
+
 export interface ErasureExportInput {
   org: string;
   scope_type: "user_id" | "namespace" | "namespace_list";
@@ -14918,6 +15079,71 @@ export interface Org {
   deleted_at?: string | null;
 }
 
+export interface OrgDomainAddInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainAddOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** The DNS name to publish the TXT record at. */
+  txt_name: string;
+  /** The TXT record's value; then call org.domain.verify with the same domain. */
+  txt_value: string;
+}
+
+export interface OrgDomainListInput {
+  /** The org whose verified domains to list: the caller's own. */
+  org: string;
+}
+
+export interface OrgDomain {
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
+}
+
+export interface OrgDomainListOutput {
+  org: string;
+  /** The org's verified domains, by name. */
+  domains: OrgDomain[];
+}
+
+export interface OrgDomainRemoveInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainRemoveOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** Whether the org held the domain. */
+  removed: boolean;
+}
+
+export interface OrgDomainVerifyInput {
+  /** The org whose domain this is: the caller's own. */
+  org: string;
+  /** A mail domain, such as example.com; an internationalized one is taken too. */
+  domain: string;
+}
+
+export interface OrgDomainVerifyOutput {
+  org: string;
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
+}
+
 export interface OrgGetInput {
   /** The org's name. */
   name: string;
@@ -17951,6 +18177,8 @@ export type OpName =
   | "decision.outcome"
   | "decision.precedents"
   | "decision.record"
+  | "entity.decide"
+  | "entity.history"
   | "erasure.export"
   | "erasure.list"
   | "erasure.request"
@@ -18226,6 +18454,10 @@ export type OpName =
   | "ops.projection_failures.retry"
   | "org.create"
   | "org.delete"
+  | "org.domain.add"
+  | "org.domain.list"
+  | "org.domain.remove"
+  | "org.domain.verify"
   | "org.get"
   | "org.issuers.delete"
   | "org.issuers.get"
@@ -18463,6 +18695,8 @@ export interface OpMap {
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
+  "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
+  "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
   "erasure.list": { input: ErasureListInput; output: ErasureListOutput };
   "erasure.request": { input: ErasureRequestInput; output: ErasureRequestOutput };
@@ -18738,6 +18972,10 @@ export interface OpMap {
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
+  "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
+  "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
+  "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
+  "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
   "org.get": { input: OrgGetInput; output: Org };
   "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
   "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
@@ -18975,6 +19213,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"namespaces": ""} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": ""} },
+  { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
@@ -19250,6 +19490,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },

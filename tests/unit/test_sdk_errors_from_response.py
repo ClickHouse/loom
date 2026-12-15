@@ -212,6 +212,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORG_EXISTS": PreconditionFailed,
     "CELL_FULL": PreconditionFailed,
     "OWNER_CLAIM_SPENT": PreconditionFailed,
+    "DOMAIN_CLAIMED": PreconditionFailed,  # another org verified the mail domain
     # An org at its limit on what it holds: 409s with no SDK class, mapped by status.
     "QUOTA_EXCEEDED": PreconditionFailed,
     "REPO_QUOTA": PreconditionFailed,
