@@ -1,21 +1,44 @@
-"""The three layers that keep a held document: the ops' refusal and its wording, the
-funnel's backstop under every tombstone, and the internal callers that keep the
-document on the backstop's error."""
+"""The three layers that keep a held document: the ops' refusal and its wording (a
+write that drops a held source tag before its claim and again under it, a move over a
+held deleted document), the funnel's backstop under every tombstone, and the callers
+that keep the document on the backstop's error (a move's delete, a restore's undo, the
+sync's and a repository's retirements)."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import leases
 from server.core.errors import HoldsUnreadableError, LegalHoldError
-from server.knowledge.app import legal_holds, source_claims, writes
+from server.knowledge.api.models_knowledge import (
+    KnowledgeAddInput,
+    KnowledgeBulkAddInput,
+    KnowledgeBulkDeleteInput,
+    KnowledgeDeleteInput,
+    KnowledgeRestoreInput,
+    KnowledgeUpdateMetadataInput,
+    KnowledgeUpsertInput,
+)
+from server.knowledge.app import legal_holds, move, restore, source_claims, writes
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents
+from server.knowledge.store.documents import DocumentRow
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
+from tests.unit.test_knowledge_delete_looks_again import _Deletes
+from tests.unit.test_knowledge_move import URI as MOVED
+from tests.unit.test_knowledge_move import _doc as move_doc
+from tests.unit.test_knowledge_move import _run as run_move
+from tests.unit.test_knowledge_move import store as store  # the fixture
+from tests.unit.test_knowledge_restore import _AT as AT
+from tests.unit.test_knowledge_restore import _doc as deleted_doc
+from tests.unit.test_knowledge_restore import _World as RestoreWorld
 
 
 @pytest.fixture
@@ -134,8 +157,6 @@ def no_claims(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_delete_and_bulk_delete_refuse_first(held: HoldsWorld, no_claims: None) -> None:
-    from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput, KnowledgeDeleteInput
-
     with pytest.raises(LegalHoldError):
         asyncio.run(
             writes.handle_knowledge_delete(
@@ -316,3 +337,273 @@ def test_a_repository_retirement_keeps_a_held_document(
     cfg = SimpleNamespace(org=ORG, namespace=NS)
     assert asyncio.run(repo_documents._retire(cfg, "docs://a/1")) is False
     assert delete_refused == ["docs://a/1"]
+
+
+# ---- the writes' retag checks, before the claim and under it ----
+
+
+def _entry(uri: str, tags: list[str], content: str = "new text") -> dict[str, Any]:
+    return {"source_uri": uri, "content": content, "title": "T", "tags": tags}
+
+
+@pytest.fixture
+def written(held: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> _Deletes:
+    """The held documents as the document store keeps them: docs://a/1 written by the
+    sync of source a, docs://a/2 (source a) and docs://free (source b) by a person. A
+    rewrite of new text makes its writer the author, so the sync's tag lock
+    (SOURCE_TAGS_LOCKED) does not answer for docs://a/1."""
+    docs = _Deletes(monkeypatch)
+    entries = [
+        _entry("docs://a/1", ["source:a"], "text"),
+        _entry("docs://a/2", ["source:a"], "text"),
+        _entry("docs://free", ["source:b"], "text"),
+    ]
+    body = KnowledgeBulkAddInput(org=ORG, namespace=NS, entries=entries)
+    asyncio.run(writes.handle_knowledge_bulk_add(body))
+    synced = docs.documents["docs://a/1"]
+    docs.documents["docs://a/1"] = synced.model_copy(update={"actor": SYNC_WORKER_ACTOR})
+    return docs
+
+
+def _add(uri: str, tags: list[str]) -> Any:
+    body = KnowledgeAddInput(
+        org=ORG, namespace=NS, source_uri=uri, content="new text", title="T", tags=tags
+    )
+    return writes.handle_knowledge_add(body)
+
+
+def _upsert(uri: str, tags: list[str]) -> Any:
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=uri, content="new text", title="T", tags=tags
+    )
+    return writes.handle_knowledge_upsert(body)
+
+
+def _bulk_add(*entries: dict[str, Any]) -> Any:
+    body = KnowledgeBulkAddInput(org=ORG, namespace=NS, entries=list(entries))
+    return writes.handle_knowledge_bulk_add(body)
+
+
+def _metadata(uri: str, **edit: Any) -> Any:
+    body = KnowledgeUpdateMetadataInput(org=ORG, namespace=NS, source_uri=uri, **edit)
+    return writes.handle_knowledge_update_metadata(body)
+
+
+def _done(docs: _Deletes) -> tuple[int, int, int]:
+    """What the store saw: document rows written, texts embedded, claims taken."""
+    return docs.document_inserts, len(docs.embedder.texts), len(docs.claims.takes)
+
+
+@pytest.mark.parametrize("write", [_add, _upsert])
+def test_a_rewrite_that_drops_a_held_source_tag_writes_nothing(
+    written: _Deletes, write: Any
+) -> None:
+    before = _done(written)
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(write("docs://a/1", ["team"]))
+    assert e.value.message.endswith(
+        "its source tags can't be removed while the hold covers it. Keep them in the write."
+    )
+    assert e.value.extra["held"] == ["docs://a/1"]
+    assert _done(written) == before  # refused before its embedding and its claim
+    assert written.documents["docs://a/1"].tags == ["source:a"]
+    with pytest.raises(LegalHoldError):
+        asyncio.run(
+            writes.handle_knowledge_delete(
+                KnowledgeDeleteInput(org=ORG, namespace=NS, source_uri="docs://a/1")
+            )
+        )
+
+
+@pytest.mark.parametrize("write", [_add, _upsert])
+@pytest.mark.parametrize("tags", [["source:a"], ["source:a", "team"]])
+def test_a_rewrite_that_keeps_or_adds_a_source_tag_is_written(
+    written: _Deletes, write: Any, tags: list[str]
+) -> None:
+    asyncio.run(write("docs://a/1", tags))
+    assert written.documents["docs://a/1"].tags == tags
+
+
+def test_a_metadata_edit_that_drops_a_held_source_tag_writes_nothing(written: _Deletes) -> None:
+    before = _done(written)
+    with pytest.raises(LegalHoldError):
+        asyncio.run(_metadata("docs://a/2", tags=["team"]))
+    assert _done(written) == before
+    asyncio.run(_metadata("docs://a/2", tags=["source:a", "team"]))
+    assert written.documents["docs://a/2"].tags == ["source:a", "team"]
+
+
+def test_a_bulk_add_with_one_retag_writes_nothing(written: _Deletes) -> None:
+    before = _done(written)
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(
+            _bulk_add(
+                _entry("docs://a/1", []),
+                _entry("docs://a/2", ["source:a"]),
+                _entry("docs://free", ["source:b"]),
+            )
+        )
+    assert e.value.extra["held"] == ["docs://a/1"] and e.value.extra["held_count"] == 1
+    assert _done(written) == before
+
+
+# A write that drops docs://a/1's (or docs://a/2's) tag, run while no hold covers it.
+DROPS = {
+    "add": lambda: _add("docs://a/1", []),
+    "bulk_add": lambda: _bulk_add(_entry("docs://a/1", []), _entry("docs://free", ["source:b"])),
+    "update_metadata": lambda: _metadata("docs://a/2", tags=[]),
+}
+
+
+@pytest.mark.parametrize("write", list(DROPS))
+def test_a_hold_placed_before_the_claim_refuses_under_it(
+    held: HoldsWorld, written: _Deletes, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    held.rows.clear()  # the check before the claim reads no hold
+    take = written.claims.holding_all
+
+    @asynccontextmanager
+    async def placed_meanwhile(names: Any, **kw: Any) -> Any:
+        held.seed(7, ("source", "a"))
+        async with take(names, **kw) as ok:
+            yield ok
+
+    monkeypatch.setattr(leases, "holding_all", placed_meanwhile)
+    inserts, _, takes = _done(written)
+    with pytest.raises(LegalHoldError):
+        asyncio.run(DROPS[write]())
+    assert written.document_inserts == inserts and len(written.claims.takes) == takes + 1
+
+
+# A write that keeps every source tag of docs://a/1 (or docs://a/2).
+KEEPS = {
+    "add": lambda: _add("docs://a/1", ["source:a"]),
+    "bulk_add": lambda: _bulk_add(_entry("docs://a/1", ["source:a", "team"])),
+    "update_metadata": lambda: _metadata("docs://a/2", title="New"),
+}
+
+
+@pytest.mark.parametrize("write", list(KEEPS))
+def test_a_write_that_keeps_its_source_tags_reads_no_hold(
+    held: HoldsWorld, written: _Deletes, write: str
+) -> None:
+    held.unreadable = True  # a read of the holds, before the claim or under it, would refuse
+    inserts = written.document_inserts
+    asyncio.run(KEEPS[write]())
+    assert written.document_inserts == inserts + 1
+
+
+# ---- a move ----
+
+
+async def test_a_move_with_one_held_document_moves_nothing(
+    held: HoldsWorld, store: dict[str, Any]
+) -> None:
+    uris = ["doc://1", "doc://2", "doc://3"]
+    store["src"] = {u: move_doc("src", u, tags=[]) for u in uris}
+    held.doc("doc://2", ns="src")
+    held.seed(4, ("document", "doc://2"), ns="src")
+    with pytest.raises(LegalHoldError) as e:
+        await run_move(uris=uris)
+    assert e.value.extra["held"] == ["doc://2"]
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+@pytest.mark.parametrize("error", [LegalHoldError, HoldsUnreadableError])
+async def test_a_hold_placed_before_the_moves_delete_takes_its_copy_back(
+    held: HoldsWorld,
+    store: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[Exception],
+) -> None:
+    async def refused(doc: DocumentRow) -> None:  # the funnel's backstop
+        raise error("held")
+
+    monkeypatch.setattr(move, "_delete_source", refused)
+    with pytest.raises(error):
+        await run_move()
+    assert store["copied"] == [MOVED] and store["taken_back"] == [MOVED]
+    assert store["deleted"] == []
+
+
+DELETED_AT = datetime(2026, 12, 4, 10)
+
+
+@pytest.fixture
+def held_there(held: HoldsWorld, store: dict[str, Any]) -> HoldsWorld:
+    """A deleted document at the moved one's address in the destination, which carries
+    source:a, a source a hold there covers."""
+    store["dst"][MOVED] = move_doc("dst", MOVED, tags=["source:a"], superseded_at=DELETED_AT)
+    held.doc(MOVED, "a", ns="dst", deleted=True)
+    held.seed(5, ("source", "a"), ns="dst")
+    return held
+
+
+async def test_a_move_over_a_held_deleted_document_that_drops_its_tag_moves_nothing(
+    held_there: HoldsWorld, store: dict[str, Any]
+) -> None:
+    with pytest.raises(LegalHoldError) as e:
+        await run_move()
+    assert e.value.extra["held"] == [MOVED]
+    assert store["originals"] == [] and store["copied"] == [] and store["deleted"] == []
+
+
+async def test_a_move_that_keeps_the_held_deleted_documents_tag_moves(
+    held_there: HoldsWorld, store: dict[str, Any]
+) -> None:
+    store["src"][MOVED] = move_doc("src", MOVED, tags=["source:a", "team"])
+    await run_move()
+    assert store["copied"] == [MOVED] and store["deleted"] == [MOVED]
+
+
+async def test_a_hold_placed_on_the_deleted_document_there_refuses_under_the_claims(
+    held_there: HoldsWorld, store: dict[str, Any]
+) -> None:
+    held_there.rows.clear()  # the call's check reads no hold
+    store["on_claim"] = lambda: held_there.seed(5, ("source", "a"), ns="dst")
+    with pytest.raises(LegalHoldError):
+        await run_move()
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+# ---- a restore's undo ----
+
+
+def _undo_refused(monkeypatch: pytest.MonkeyPatch, w: RestoreWorld) -> restore._Call:
+    """The caller leaves once the restored row is in, so the restore is taken back; the
+    funnel refuses the undo's retired row (a hold placed meanwhile)."""
+    call = restore._Call(asyncio.Event())
+    insert = restore.documents_repo.insert_one
+
+    async def refused_undo(row: dict[str, Any], **kw: Any) -> None:
+        if w.inserted:
+            raise LegalHoldError("held")
+        await insert(row, **kw)
+        call.caller_gone.set()
+
+    monkeypatch.setattr(restore.documents_repo, "insert_one", refused_undo)
+    return call
+
+
+def _restore_with(call: restore._Call) -> Any:
+    body = KnowledgeRestoreInput(org="acme", namespace="team", source_uri="doc://a")
+    return asyncio.run(restore._restore(body, call))
+
+
+def test_a_restore_whose_undo_a_hold_refuses_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = RestoreWorld(monkeypatch, deleted_doc())
+    live = deleted_doc(version=8, superseded_at=None)
+    w.reads = [deleted_doc(), deleted_doc(), live]  # the first read, the claim's, the undo's
+    out = _restore_with(_undo_refused(monkeypatch, w))
+    assert out.restored is True
+    (row,) = w.inserted
+    assert row["superseded_at"] is None and w.retired_again == []  # its chunks stay live
+
+
+def test_a_refused_undo_over_a_retired_row_retires_the_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = RestoreWorld(monkeypatch, deleted_doc())  # the undo reads the row retired already
+    out = _restore_with(_undo_refused(monkeypatch, w))
+    assert (out.restored, out.reason) == (False, "not_restorable")
+    assert w.retired_again == [(41, AT)]

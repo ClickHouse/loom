@@ -50,8 +50,9 @@ preserves what the address holds when it is placed, and the text of a rewrite ma
 the hold is already gone.
 
 A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
-`knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`)
-is refused like a delete, since the hold would stop covering it. Each checks before it
+`knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
+and a `knowledge.move` whose copy replaces a deleted document at its destination) is
+refused like a delete, since the hold would stop covering it. Each checks before it
 claims the source and again under the claim. An ingest job whose publish would drop the
 tag fails with `error_code` `legal_hold`, worded for any reader of the job's status.
 

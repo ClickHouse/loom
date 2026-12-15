@@ -161,10 +161,12 @@ describe("the list", () => {
     await waitFor(() =>
       expect(vi.mocked(getLegalHold)).toHaveBeenCalledWith(
         { org: "acme", namespace: "b" },
-        { hold_id: "H-1" },
+        { hold_id: "H-1", documents: true, limit: 100 },
         expect.anything(),
       ),
     );
+    // One read per load: the answer with the documents carries the hold too.
+    expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -285,16 +285,15 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
     (signal, live) => {
       setError(null);
       setDocError(null);
-      getLegalHold(scope, { hold_id: holdId }, { signal })
-        .then((r) => live() && setHold(r.hold))
-        .catch((e) => live() && setError(e));
+      // One read: the answer with the first page of documents carries the whole hold.
       getLegalHold(scope, { hold_id: holdId, documents: true, limit: DOCUMENTS_PAGE }, { signal })
         .then((r) => {
           if (!live()) return;
+          setHold(r.hold);
           setDocuments(r.documents);
           setCursor(r.next_cursor);
         })
-        .catch((e) => live() && setDocError(e));
+        .catch((e) => live() && setError(e));
     },
     [identity.org, namespace, holdId, reload],
   );

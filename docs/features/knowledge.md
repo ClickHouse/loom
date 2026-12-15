@@ -4443,7 +4443,9 @@ document:
 - `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`,
   `knowledge.update_metadata` and `knowledge.ingest` answer 423 when they would drop the
   document's `source:<name>` tag, which the hold covers it by. Keep the tag in the write.
-  An ingest job whose publish would drop it fails with `error_code` `legal_hold`.
+  An ingest job whose publish would drop it fails with `error_code` `legal_hold`. A
+  `knowledge.move` whose copy would replace a held deleted document at the same address
+  in the destination answers 423 too.
 - A sync leaves a held document that is gone from its source as it is, and a removed
   source's retirement skips held documents.
 - An interrupted `knowledge.restore` of a held document stays restored.

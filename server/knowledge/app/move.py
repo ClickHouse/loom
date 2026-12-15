@@ -135,7 +135,14 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         started = await blobs.ch_now_s()
         read = await documents_repo.get_many_by_uris(input.org, input.namespace, uris)
         docs = {d.source_uri: d for d in read}
-        await _judge_move(input.org, input.namespace, to, read)
+        there = await _rows_there(input.org, to, read)
+        await _judge_move(input.org, input.namespace, to, read, there)
+        # A copy over a deleted document there writes the moved document's tags over its
+        # own: one that drops a source tag a hold covers it by refuses the call, and
+        # nothing moves. Checked again under the claims (`_claimed`).
+        await legal_holds.assert_tags_kept(
+            input.org, to, {u: (t, docs[u].tags) for u, t in there.items() if not _live(t)}
+        )
         # One read of the required regression suites where the documents go, before the
         # first is moved: one held document refuses the call, and nothing moves. A
         # document written after this read answers busy (`_claimed`), so no row the
@@ -189,24 +196,36 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     )
 
 
-async def _judge_move(org: str, src: str, dst: str, docs: list[DocumentRow]) -> None:
+async def _rows_there(org: str, dst: str, docs: list[DocumentRow]) -> dict[str, DocumentRow]:
+    """The rows, live or deleted, at the addresses of `docs` in `dst`."""
+    # not served: the rows a move writes over; the move serves no text
+    if not docs:
+        return {}
+    uris = [d.source_uri for d in docs]
+    rows = await documents_repo.get_many_by_uris(org, dst, uris, include_superseded=True)
+    return {d.source_uri: d for d in rows}
+
+
+async def _judge_move(
+    org: str, src: str, dst: str, docs: list[DocumentRow], there: dict[str, DocumentRow]
+) -> None:
     """The review of the whole call before anything moves: each document leaves `src`
-    and arrives at the same address in `dst`, over what is there. One refused act refuses
-    the call (423); what is in `dst` is read only for an agent, whom it can refuse."""
+    and arrives at the same address in `dst`, over what is there (`there`). One refused
+    act refuses the call (423); what is in `dst` is judged only for an agent, whom it can
+    refuse."""
     # not served: the rows the review judges; the review serves no text
     actor = document_rules.review_actor()
-    uris = [d.source_uri for d in docs]
     await document_rules.judge_all(
         _ROUTE, org=org, namespace=src, targets=[(d.source_uri, d) for d in docs], actor=actor
     )
-    if not uris or document_review.is_person(actor):
+    if not docs or document_review.is_person(actor):
         return
-    there = {
-        d.source_uri: d
-        for d in await documents_repo.get_many_by_uris(org, dst, uris, include_superseded=True)
-    }
     await document_rules.judge_all(
-        _ROUTE, org=org, namespace=dst, targets=[(u, there.get(u)) for u in uris], actor=actor
+        _ROUTE,
+        org=org,
+        namespace=dst,
+        targets=[(d.source_uri, there.get(d.source_uri)) for d in docs],
+        actor=actor,
     )
 
 
@@ -333,6 +352,8 @@ async def _claimed(
     # now and is written again on a later call.
     if not copying and (now_there is None or await _earlier_copy(doc, now_there) != "whole"):
         return "busy"
+    if copying and not _live(now_there):  # a hold placed since the call's check
+        await legal_holds.assert_tags_kept(org, dst, {uri: (now_there, doc.tags)})
     copy = await _copy(doc, dst, there, originals, admission) if copying else None
     try:
         # An erasure registered since the call's first read may have passed the copy, this

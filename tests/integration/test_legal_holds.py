@@ -40,7 +40,7 @@ COLUMNS = [
 def _seed(
     ch_client: Any, ns: str, no: int, *targets: tuple[str, str], state: str = "active"
 ) -> None:
-    """One version of a hold, every column as the server writes it."""
+    """One version of a hold: the columns a hold needs; the rest take their defaults."""
     now = datetime.now(UTC).replace(tzinfo=None)
     ch_client.insert(
         "loom.legal_holds",
