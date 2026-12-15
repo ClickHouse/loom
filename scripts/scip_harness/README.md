@@ -349,24 +349,32 @@ spelling, one branch for both:
   `}`, the next statement of a class or object body, a `static {` block).
   A definition after a `{`, `}` or `;` on its line, as in
   `object Main { def helper() = 1`, has the rest of that line as its body:
-  the line's indentation is the enclosing block's. No edge when any other
-  definition lies between them (a field initializer), when the callable
-  shares its position with another definition (an implicit constructor at
-  its class's name), without the source, or for a reference outside every
-  span of a document that carries enclosing ranges, nor in a document
-  holding a line end other than LF and CRLF that Python's `splitlines` or a
-  producer honours (a lone CR, which scalameta before 4.9 does not count; FF
-  and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
-  U+2029), whose line numbers can differ from the producer's, or any other
-  C0 control but tab (NUL from a UTF-16 or UTF-32 source, ESC from an
-  ISO-2022-JP one, encodings that do not read an ASCII line one character a
-  byte), nor for a definition whose line holds a character other than ASCII:
-  the producer counts that line's columns in UTF-16 units of the text its
-  compiler decoded in the declared encoding (`project.build.sourceEncoding`
-  or a plugin's `-encoding`), which need not be the UTF-8 the converter
-  reads, and only an ASCII line reads the same in every ASCII-compatible
-  encoding. Every doubt loses the edge rather than guessing one; targets the
-  pass index defines nowhere (the JDK, a dependency) emit no edge. Two common
+  the line's indentation is the enclosing block's. The fallback emits no
+  edge in any of these cases:
+  - another definition lies between the callable and the reference (a
+    field initializer);
+  - the callable shares its position with another definition (an implicit
+    constructor at its class's name);
+  - the converter has no source for the document;
+  - the document carries enclosing ranges and the reference lies outside
+    every span;
+  - the document holds a line end other than LF and CRLF that Python's
+    `splitlines` or a producer honours, so its line numbers can differ from
+    the producer's: a lone CR, which scalameta before 4.9 does not count; FF
+    and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
+    U+2029;
+  - the document holds any other C0 control but tab (NUL from a UTF-16 or
+    UTF-32 source, ESC from an ISO-2022-JP one: encodings that do not read
+    an ASCII line one character a byte);
+  - the callable's definition line holds a character other than ASCII. The
+    producer counts that line's columns in UTF-16 units of the text its
+    compiler decoded in the declared encoding (`project.build.sourceEncoding`
+    or a plugin's `-encoding`), which need not be the UTF-8 the converter
+    reads; only an ASCII line reads the same in every ASCII-compatible
+    encoding.
+
+  Every doubt loses the edge rather than guessing one; targets the pass
+  index defines nowhere (the JDK, a dependency) emit no edge. Two common
   layouts lose every such edge: Allman braces put a method's `{` on its own
   line at the method's indent, and scalafmt's default dangling `)` puts a
   multi-line signature's `): T = {` at the def's indent, so in both the next

@@ -976,17 +976,18 @@ class _OverloadsIncomplete(Exception):
     document may declare the type's only constructor, so the call's edge is unknown."""
 
 
-# What leaves no line of a document read here the JVM producer's, by number or by
-# column. Line ends: the ones `str.splitlines` and every JVM producer agree on are LF and
-# CRLF. Below any other character one of them ends a line at, the split list can number
-# lines apart from the producer: javac and scalameta from 4.9 (semanticdb-scalac's line
-# index) end one at a lone CR and earlier scalameta does not, Scala 3 also ends one at
-# FF and SU, and `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and
-# U+2029. Encodings: any other C0 control but tab, which the text read as UTF-8 holds
-# when the compiler decodes its bytes in an encoding that is not ASCII-compatible, UTF-16
-# or UTF-32 (NUL) or a stateful 7-bit one such as ISO-2022-JP (ESC, SO, SI): there an
-# ASCII line is not one character a byte, and a UTF-16 character can hold a line end's
-# byte. A character other than ASCII misplaces the columns of its own line alone, which
+# In a document holding one of these characters, the lines read here may not match the
+# JVM producer's lines, in number or in columns. Line ends: `str.splitlines` and every
+# JVM producer agree only on LF and CRLF. After any other character that one of them
+# ends a line at, the split list can number the following lines apart from the
+# producer's: javac and scalameta from 4.9 (semanticdb-scalac's line index) end a line
+# at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU, and
+# `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
+# Encodings: any other C0 control but tab, which the text read as UTF-8 holds when the
+# compiler decodes its bytes in an encoding that is not ASCII-compatible, UTF-16 or
+# UTF-32 (NUL) or a stateful 7-bit one such as ISO-2022-JP (ESC, SO, SI): there an ASCII
+# line is not one character a byte, and a UTF-16 character can hold a line end's byte. A
+# character other than ASCII misplaces the columns of its own line alone, which
 # `_jvm_in_body` refuses.
 _UNALIGNED_RE = re.compile("\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
 
@@ -996,8 +997,8 @@ class _SourceLines:
     text before the type token on its line, and the source bounds every JVM fallback
     call edge (`_jvm_in_body`). `None` for a file the root does not hold, and for every
     file without a readable root: the converter then emits no factory constructor
-    edge, and a JVM document no fallback call edge. `unaligned`: the paths read whose
-    text holds an `_UNALIGNED_RE` character, which leaves none of its lines a JVM
+    edge, and a JVM document no fallback call edge. `unaligned`: the paths whose text
+    holds an `_UNALIGNED_RE` character, so no line read from them is known to match the
     producer's (read with `newline=""`, so a lone CR stays visible)."""
 
     def __init__(self, root: Path | None) -> None:
