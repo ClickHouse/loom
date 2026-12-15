@@ -363,6 +363,9 @@ async def test_impact_dispatch_missing_without_override_edges(intel, monkeypatch
         # a function of a script module is no override: its scope is the module
         ("source.core.ky::ky", False),
         ("pkg.mod::helper", False),
+        # the TypeScript tier writes a colliding top-level function with an ordinal, as ky#2
+        ("source.core.ky::ky#2", False),
+        ("pkg.mod::helper#3", False),
         # a method of a script class may override a base the tier cannot show
         ("source.core.Ky::Ky::request", True),
         ("pkg.mod::Widget::draw", True),
