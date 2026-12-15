@@ -164,8 +164,9 @@ def test_the_repository_a_worktree_names_is_mounted_read_only(tmp_path: Path) ->
     build reads it and never writes it."""
     repo = tmp_path / "checkout-repo.git"
     readonly = _module_args(tmp_path, "", "--readonly", str(repo), mounts="readonly")
-    assert str(repo) in readonly
-    assert str(tmp_path / "checkout" / ".git") in readonly
+    # nothing else: the relay step is an inline shell script, and run_job mounts the
+    # server's python itself
+    assert readonly == [str(tmp_path / "checkout" / ".git"), str(repo)]
     again = tmp_path / "again"
     again.mkdir()
     assert str(repo) not in _module_args(again, "", "--readonly", str(repo))

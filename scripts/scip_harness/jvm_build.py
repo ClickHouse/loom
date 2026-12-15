@@ -130,11 +130,7 @@ def main() -> int:
 
     cwd, checkout = Path(args.cwd), Path(args.checkout)
     writable = [checkout, *(Path(p) for p in args.writable)]
-    readonly = [
-        checkout / ".git",
-        *(Path(p) for p in args.readonly),
-        Path(__file__).resolve().parent,
-    ]
+    readonly = [checkout / ".git", *(Path(p) for p in args.readonly)]
     env = build_env(os.environ)
     # Every build in the pass shares one local repository: the root
     # `mvn install` publishes sibling artifacts there for module builds to
