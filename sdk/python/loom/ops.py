@@ -14689,7 +14689,7 @@ class ErasureListRow(TypedDict, total=False):
 
 
 class WaitingOnHold(TypedDict, total=False):
-    hold_id: Required[str]
+    hold_id: Required[Optional[str]]
     namespace: Required[str]
     documents: Required[int]
     turns: NotRequired[int]

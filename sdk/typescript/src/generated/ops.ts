@@ -5032,7 +5032,7 @@ export interface ErasureListRow {
 }
 
 export interface WaitingOnHold {
-  hold_id: string;
+  hold_id: string | null;
   namespace: string;
   documents: number;
   turns?: number;
