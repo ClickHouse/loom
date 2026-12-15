@@ -444,6 +444,13 @@ _PAST_THE_BOUND: dict[str, tuple[dict[str, str], str]] = {
         "memory 33333333-3333-3333-3333-333333333333 ('k'): its value is nested deeper "
         "than Loom reads",
     ),
+    # An object value as a snapshot holds it, the JSON column being the same text: the
+    # value is judged first, so the refusal names the memory.
+    "value-objects-in-both-columns": (
+        {"value": _objects(101), "value_json": _objects(101)},
+        "memory 33333333-3333-3333-3333-333333333333 ('k'): its value is nested deeper "
+        "than Loom reads",
+    ),
     "value_json": ({"value_json": _objects(101)}, "value_json is nested deeper than Loom reads"),
 }
 

@@ -269,8 +269,10 @@ def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         sha = r.get("content_sha256") or ""
         if sha not in ("", "0") and not is_content_hash(sha):
             raise ValidationError("content_sha256 is not 64 lowercase hex characters")
-        _json_object(r.get("value_json"))
+        # The value first: a snapshot holds an object value in both columns, and the
+        # value's refusal is the one that names the memory.
         refuse_unreadable_value(r["value"], memory_id=r["memory_id"], memory_key=r["memory_key"])
+        _json_object(r.get("value_json"))
         for col, v in r.items():
             if isinstance(v, datetime) and not fits_datetime_column(v):
                 raise ValidationError(f"{col} is outside 1970-2106, which loom.memory cannot hold")
