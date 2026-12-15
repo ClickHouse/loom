@@ -1,16 +1,16 @@
-"""The privacy removal and purge of documents on the real schema: a removed document
-leaves every read at once, a purge batch deletes every version and copy of it in every
-table that holds one, its original and, at the purge window's rebuild, its vector copies,
-`knowledge.restore` answers `purged`, and the audit trail names the document by its
-address hash alone.
+"""The privacy removal and purge of documents on the real schema, under either storage
+authority (CI runs the file in the ClickHouse parts and in `integration-postgres`): a
+removed document leaves every read at once, a purge batch deletes every version and copy
+of it in every table that holds one, its original and, at the purge window's rebuild,
+its vector copies, `knowledge.restore` answers `purged`, and the audit trail names the
+document by its address hash alone.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
 document written again at the address losing its live version (before the purge or while
 it runs), a re-upload queued since the removal losing its job, a live head still carrying
-the removed `doc_id` read as written again, a record
-marked `purged` while a row is left, and an audit row that carries the title or the
-address.
+the removed `doc_id` read as written again, a record marked `purged` while a row is left,
+and an audit row that carries the title or the address.
 
 Each case runs the worker's batch on its own records, not a pass, so another test's
 records are left alone. Skips without LOOM_CH_HOST.
@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeRestoreInput,
@@ -36,7 +37,7 @@ from server.knowledge.app import document_removals, ingest_jobs, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.removals import NoHolds, Removal
-from server.knowledge.store import blobs, document_purge, documents, ingestions
+from server.knowledge.store import blobs, document_purge, documents, ingestions, pg_jobs
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.workers import document_purge as worker
 from tests.integration._eventually import wait_until
@@ -388,10 +389,20 @@ async def _queue(org: str, ns: str, uri: str) -> str:
     return str(row["ingestion_id"])
 
 
+async def _fail(org: str, ns: str, ingestion_id: str) -> None:
+    """End the Postgres job as a run that failed it does."""
+    lease = await pg_jobs.take(org, ns, ingestion_id, ttl_s=60)
+    assert lease is not None
+    saved = await pg_jobs.save(ingestions.ingestion_row(lease.row, state="failed"), lease.token)
+    assert saved == "saved"
+
+
 def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -> None:
     """The job queued before the removal goes with the document; a re-upload queued after
     the removal, before the pass or while the purge runs, has no `loom.documents` row yet
-    and keeps its job. The record still reads `purged`."""
+    and keeps its job. The record still reads `purged`. Under the Postgres authority the
+    job queued before the removal stays while it is open and holds the record `removed`;
+    once it failed, the next batch takes it."""
     org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
     purge_slice = document_purge._purge_slice
     queued: list[str] = []
@@ -408,8 +419,15 @@ def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -
 
     run(write_queue_remove_queue)
     monkeypatch.setattr(document_purge, "_purge_slice", queue_then_purge)
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    batch = run(lambda: _purge(org, ns))
+    monkeypatch.setattr(document_purge, "_purge_slice", purge_slice)
     before, after, during = queued
+    if pg.enabled():
+        assert batch == (0, 1)
+        assert run(lambda: ingest_jobs.get(org, ns, before)) is not None
+        run(lambda: _fail(org, ns, before))
+        batch = run(lambda: _purge(org, ns))
+    assert batch == (1, 0)
     jobs = {i: run(lambda i=i: ingest_jobs.get(org, ns, i)) for i in queued}
     assert jobs[before] is None
     assert jobs[after] is not None and jobs[during] is not None

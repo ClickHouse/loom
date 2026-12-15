@@ -331,8 +331,8 @@ async def run_pass() -> dict[str, Any]:
             pass_context.set_cursor(_encode(START, swept))
         elif stopped != "mutations":
             # The cursor moved past every batch handled, a failed one included. A failed
-            # selection of finished records, read again at the next pass, keeps the
-            # partial wait: it reads every org's records.
+            # selection or delete of finished records, run again at the next pass, keeps
+            # the interval: the selection reads every org's records.
             pass_context.mark_behind(despite_failures=swept_ok)
         if not batches and not cleared:
             pass_context.mark_idle()

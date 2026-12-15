@@ -291,10 +291,12 @@ per slice of addresses that fits one form field:
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
-mark or an open job) keeps the whole floor for its derived rows: a write over no head
-numbers revision 1, like the rows a purge may have left, so no revision tells them
-apart. Its `loom.documents` delete is skipped when the Postgres transaction or the check
-before step 6 finds it written since.
+mark or an open job) keeps the whole floor: a write over no head numbers revision 1, like
+the rows a purge may have left, so no revision tells them apart. When the Postgres
+transaction finds it written, every floor of it drops to 0 and no later step names it.
+Otherwise its `loom.documents` delete is skipped when the check before step 6 finds it
+written since, and a write that lands after the transaction, or under the ClickHouse
+authority after the read, can lose its chunks and parses until it is written again.
 
 Each delete names literal keys or a floor read before the first delete, so a repeat is a
 no-op. `document_purge.residue_by_uri` counts what is left by the same floors in
@@ -308,10 +310,11 @@ An HNSW index holds a copy of each vector until it is built again. An automatic 
 joins the namespace's purge window (`index_state.request_purge_within`): the first
 request writes a `purge_due` row whose window closes 12 hours later, or at the caller's
 `due_by` when that is sooner, and later requests write nothing while that window closes
-in time. The write itself keeps a pending window's close while it is still to come, so a
-writer that could not read the state never pushes the rebuild later. The first audit
-after the window closes rebuilds the index once for every purge of the window, and the
-rebuild drops the partition holding the copies. The worker passes `due_by` as its
+in time. The write itself keeps a pending window's close while it is still to come, so
+two writers that read the state at once never push the rebuild later, and a writer that
+cannot read the state writes a `purge` row, which the next audit answers. The first
+audit after the window closes rebuilds the index once for every purge of the window, and
+the rebuild drops the partition holding the copies. The worker passes `due_by` as its
 batch's oldest removal plus 22 hours, the 24 hours less an audit period and a rebuild. A
 caller that asks for its copies to go now writes a `purge` row, which the next audit
 answers.

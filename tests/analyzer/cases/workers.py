@@ -472,7 +472,7 @@ _PURGE_ROWS = rows_by_substring(
         ],
         "AS pfloor": [{"source_uri": "doc://a", "pfloor": 3}],
         "SELECT DISTINCT source_uri, doc_version": [{"source_uri": "doc://a", "doc_version": 4}],
-        "SELECT DISTINCT dataset_id": [{"dataset_id": "ds-1"}],
+        "SELECT DISTINCT source_uri, dataset_id": [{"source_uri": "doc://a", "dataset_id": "ds-1"}],
         "SELECT sha FROM (": [{"sha": "sha-a"}],
     }
 )

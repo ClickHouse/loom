@@ -58,6 +58,10 @@ def _writes(ch: RecordingCH) -> list[Any]:
     return [s for s in ch.statements(kind="execute") if "'purge_due'" in s.sql]
 
 
+def _purges(ch: RecordingCH) -> list[Any]:
+    return [s for s in ch.statements(kind="execute") if "'purge'" in s.sql]
+
+
 async def test_the_first_request_after_the_rebuild_opens_a_window(held: list[IndexState]) -> None:
     ch = RecordingCH()
     await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
@@ -155,7 +159,7 @@ _CLOSES_IN = (
     ids=[
         "a pending close stays",
         "an empty slot opens the window",
-        "a close already past opens the window",
+        "a close a rebuild answered opens the window",
         "a sooner due_by pulls it in",
         "a later due_by keeps the pending close",
     ],
@@ -163,9 +167,11 @@ _CLOSES_IN = (
 def test_the_write_keeps_a_pending_window_that_closes_sooner(
     tmp_path: Path, held_s: int | None, due_by_s: int | None, closes_s: int
 ) -> None:
-    """Run on clickhouse-local: a writer that could not read the state never pushes a
-    window later. The write keeps a held close still to come, and opens the window from
-    now for an empty slot or a close already past; `due_by` only ever pulls it in."""
+    """Run on clickhouse-local: a writer that read the state before another wrote a
+    sooner close never pushes that window later. The write keeps a held close still to
+    come and opens the window from now for an empty slot or a past close, which a writer
+    that read the state writes over only once a rebuild answered it; `due_by` only ever
+    pulls it in."""
     run([ddl("chunk_vector_state")], "SELECT 1", path=tmp_path)
     if held_s is not None:
         run([], _HELD, {"ahead": held_s}, path=tmp_path)
@@ -186,7 +192,14 @@ def test_the_write_keeps_a_pending_window_that_closes_sooner(
     assert float(row["s"]) == pytest.approx(closes_s, abs=60)
 
 
-async def test_an_unreadable_state_writes_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("due_by_h", [None, 3])
+async def test_an_unreadable_state_asks_for_the_rebuild_now(
+    monkeypatch: pytest.MonkeyPatch, due_by_h: int | None
+) -> None:
+    """The state it cannot read may hold a window that closed after the last build
+    started, its rebuild still owed: a `purge_due` row would move that close out, a
+    `purge` row has the next audit answer it and this request."""
+
     async def has_method(spec: Any, org: str, ns: str) -> bool:
         return True
 
@@ -196,8 +209,11 @@ async def test_an_unreadable_state_writes_the_request(monkeypatch: pytest.Monkey
     monkeypatch.setattr(index_state, "_has_method", has_method)
     monkeypatch.setattr(index_state, "build_state", unreadable)
     ch = RecordingCH()
-    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
-    assert len(_writes(ch)) == 1
+    due_by = None if due_by_h is None else utc_now() + timedelta(hours=due_by_h)
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", due_by=due_by, ch=ch)
+    assert _writes(ch) == []
+    (write,) = _purges(ch)
+    assert write.sql == index_state.sql(DOCUMENT_INDEX).write_purge
 
 
 async def test_an_index_turned_off_or_without_a_method_writes_nothing(

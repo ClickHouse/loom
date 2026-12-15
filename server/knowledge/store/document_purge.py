@@ -16,12 +16,13 @@ revision, in every table of `PURGED_TABLES`, the Postgres authority first and
 (docs/architecture/decision-lineage.md, "Purge"). Each delete names literal keys or a
 floor read before the first delete, so a repeat is a no-op. A floor never passes what
 step 0 read: a whole purge goes up to one past the highest revision it saw, so a version
-written while the purge runs numbers above it and stays. Of the ingestion jobs and
-drafts, which a new write at the address reaches first, it takes only those written
-before the address's removal. A live head is never purged, and a live head still
-carrying a removed `doc_id` is never treated as written again: it is answered in
-`PurgeResult.unremoved` for its caller to tombstone. `residue` counts what a purge
-leaves, by the same floors.
+written while the purge runs numbers above it and stays. An address it saw nothing of
+has every version as its floor, lowered to 0 when the Postgres head lock finds it
+written since. Of the ingestion jobs and drafts, which a new write at the address
+reaches first, it takes only those written before the address's removal. A live head is
+never purged, and a live head still carrying a removed `doc_id` is never treated as
+written again: it is answered in `PurgeResult.unremoved` for its caller to tombstone.
+`residue` counts what a purge leaves, by the same floors.
 """
 
 from __future__ import annotations
@@ -261,6 +262,17 @@ class _Plan:
         floors = dict(zip(self.uris, self.revs, strict=True))
         return {u: 0 if floors[u] == FULL else floors[u] for u in self.whole}
 
+    def keep(self, written: Collection[str]) -> set[str]:
+        """Lower to 0 every floor of each address step 0 found nothing of that is in
+        `written`, and take it out of `whole`: each row of it is a new write's. Answers
+        those addresses."""
+        kept = {u for u, f in zip(self.uris, self.revs, strict=True) if f == FULL and u in written}
+        for i, uri in enumerate(self.uris):
+            if uri in kept:
+                self.revs[i] = self.vers[i] = self.pvers[i] = 0
+        self.whole = [u for u in self.whole if u not in kept]
+        return kept
+
 
 def _checked(
     uris: Sequence[str],
@@ -273,9 +285,10 @@ def _checked(
     if len(wanted) > MAX_ADDRESSES:
         raise ValueError(f"a purge takes at most {MAX_ADDRESSES} addresses a call")
     if below_revision is not None:
-        missing = next((u for u in wanted if u not in below_revision), None)
-        if missing is not None:
-            raise ValueError(f"below_revision names no floor for {missing!r}")
+        # a floor of FULL purges whole, which needs the removal's doc_ids and time
+        bad = next((u for u in wanted if below_revision.get(u, FULL) >= FULL), None)
+        if bad is not None:
+            raise ValueError(f"below_revision names no floor below FULL for {bad!r}")
     elif not ((removed_doc_ids or {}).keys() & (removed_at or {}).keys()).issuperset(wanted):
         raise ValueError("a whole purge names the removed doc_ids and the removal of each address")
     return wanted
@@ -417,14 +430,14 @@ async def purge_documents(
     ch: _CHClient | None = None,
 ) -> PurgeResult:
     """Purge these addresses of one namespace, at most `MAX_ADDRESSES`. With
-    `below_revision`, every version below each address's floor (lowered to a live head's
-    revision); without, every version and copy of each address, which needs, for every
-    address, `removed_doc_ids`, the doc_ids the removal recorded, and `removed_at`, when
-    it removed them (naive UTC, as a ClickHouse time reads): an ingestion or a draft
-    written since stays. `vectors`: `window` joins the namespace's purge window, closed
-    no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
-    names literal keys or a floor read before the first, so a repeat is a no-op. An
-    exception propagates; the deletes sent before it stand."""
+    `below_revision`, every version below each address's floor, which is below `FULL`
+    (lowered to a live head's revision); without, every version and copy of each
+    address, which needs, for every address, `removed_doc_ids`, the doc_ids the removal
+    recorded, and `removed_at`, when it removed them (naive UTC, as a ClickHouse time
+    reads): an ingestion or a draft written since stays. `vectors`: `window` joins the
+    namespace's purge window, closed no later than `due_by`; `now` asks for the rebuild
+    at the next audit. Each delete names literal keys or a floor read before the first,
+    so a repeat is a no-op. An exception propagates; the deletes sent before it stand."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
@@ -468,13 +481,14 @@ async def _purge_slice(
                 )
             }
         )
-        dataset_ids = sorted(
-            str(r["dataset_id"])
+        datasets = {
+            (str(r["source_uri"]), str(r["dataset_id"]))
             for r in await ch.query_all(
-                f"SELECT DISTINCT dataset_id FROM loom.datasets WHERE {_SCOPE} AND {REV}",
+                f"SELECT DISTINCT source_uri, dataset_id FROM loom.datasets WHERE {_SCOPE}"
+                f" AND {REV}",
                 plan.bind(org, namespace, "revs"),
             )
-        )
+        }
     sent = 2
     # the whole purge's addresses written since step 0: by the Postgres head lock, then
     # by a read of `loom.documents` before step 8
@@ -491,6 +505,12 @@ async def _purge_slice(
             removed_at=[removed_at.get(u) for u in plan.uris],
         )
         sent += 1
+        # an address step 0 found nothing of that the head lock finds written: no
+        # delete below names it, so the new write keeps its derived rows
+        if kept := plan.keep(since):
+            versions = [v for v in versions if v[0] not in kept]
+            datasets = {d for d in datasets if d[0] not in kept}
+    dataset_ids = sorted({i for _, i in datasets})
     scope = {"org": org, "ns": namespace}
     for part in ch_params.chunks(versions):
         # 2: the chunk rows, then their postings (chunks.delete_versions sends both)

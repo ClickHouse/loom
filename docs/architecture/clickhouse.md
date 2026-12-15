@@ -1629,10 +1629,12 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   caller asks for the copies to go now. The first windowed request writes a `purge_due`
   row whose `due_at` is 12 hours later (`PURGE_WINDOW_SECONDS`), or the caller's
   `due_by` when that is sooner; a later request writes nothing while a window newer
-  than the build's start closes in time, or a `purge` row is pending. The first audit
-  after `due_at` builds the index again, once for every purge of the window, so a copy
-  leaves at worst about 13.5 hours after its request: the window, an audit period and
-  the rebuild. The document purge joins the window of `chunk_vector_state` the same way.
+  than the build's start closes in time, or a `purge` row is pending. A request that
+  cannot read the state writes a `purge` row, so a window that closed unanswered is never
+  moved later. The first audit after `due_at` builds the index again, once for every
+  purge of the window, so a copy leaves at worst about 13.5 hours after its request: the
+  window, an audit period and the rebuild. The document purge joins the window of
+  `chunk_vector_state` the same way.
 - The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume. An index row carries its source row's retention stamps. Under the Postgres

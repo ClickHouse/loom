@@ -56,6 +56,7 @@ class FakeRemovals:
     tombstone_answer: list[str] | None = None  # None: every address asked
     deleted_finished: list[tuple[str, str, int, datetime]] = field(default_factory=list)
     selections: int = 0
+    fail_select: bool = False
     fail_delete: bool = False
 
     def add_removed(self, org: str, ns: str, uris: Sequence[str], at: datetime) -> None:
@@ -127,6 +128,8 @@ class FakeRemovals:
         self, *, limit: int = removals_store.FINISHED_PAGE
     ) -> tuple[datetime, list[removals_store.FinishedKey]]:
         self.selections += 1
+        if self.fail_select:
+            raise RuntimeError("the selection failed")
         cut = self.clock.now() - removals_store.FINISHED_KEPT
         page = sorted((k for k in self.finished if k.changed_at < cut), key=lambda k: k.changed_at)
         return cut, page[:limit]

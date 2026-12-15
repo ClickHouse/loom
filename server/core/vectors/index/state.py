@@ -200,8 +200,8 @@ class StateSql(NamedTuple):
     write_size: str
     # A `purge_due` row of the namespace, newer than the one it holds, whose `detail`
     # holds `due_at`: the window's length from now, or `due_by` or the held row's
-    # `due_at` still to come when sooner, on ClickHouse's clock, so a writer that could
-    # not read the state never pushes a window later.
+    # `due_at` still to come when sooner, on ClickHouse's clock, so a writer that read
+    # the state before another wrote a sooner close never pushes that window later.
     write_purge_due: str
 
 
@@ -774,7 +774,13 @@ async def request_purge(
     failed write raises, so the caller's delete is not answered as done."""
     if not await _has_method(spec, org, namespace):
         return
-    await (ch or _default_client()).execute(
+    await _write_purge(spec, org, namespace, actor=actor, ch=ch or _default_client())
+
+
+async def _write_purge(
+    spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient
+) -> None:
+    await ch.execute(
         sql(spec).write_purge,
         params={"org": org, "ns": namespace, "detail": "{}", "actor": actor},
         settings=STATE_WRITE_SETTINGS,
@@ -797,24 +803,26 @@ async def request_purge_within(
     with None). Else one `purge_due` row whose window closes `PURGE_WINDOW_SECONDS` from
     now, or at `due_by` or the pending row's close when that is sooner: a window is only
     ever pulled in. `due_by` may be naive UTC, as a ClickHouse time reads. A state that
-    cannot be read writes the row; a failed write raises."""
+    cannot be read writes a `purge` row, which the next audit answers: a window it could
+    not read may have closed with its rebuild still owed. A failed write raises."""
     if not await _has_method(spec, org, namespace):
         return
     client = ch or _default_client()
     try:
         with own_write_reads():
             held = await build_state(spec, org, namespace, ch=client)
-    except Exception as e:  # noqa: BLE001 — an unread state writes the request
+    except Exception as e:  # noqa: BLE001 — an unread state asks for the rebuild now
         log.warning("purge window of %s/%s not read: %s", log_value(org), log_value(namespace), e)
-    else:
-        if due_by is None:
-            if held.purge_pending():
-                return
-        elif held.purged_since_start() or held.purge_due_by(
-            # a time read from ClickHouse is naive UTC
-            int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
-        ):
+        await _write_purge(spec, org, namespace, actor=actor, ch=client)
+        return
+    if due_by is None:
+        if held.purge_pending():
             return
+    elif held.purged_since_start() or held.purge_due_by(
+        # a time read from ClickHouse is naive UTC
+        int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
+    ):
+        return
     await client.execute(
         sql(spec).write_purge_due,
         params={

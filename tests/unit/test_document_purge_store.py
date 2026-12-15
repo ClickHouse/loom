@@ -75,12 +75,15 @@ def _client(world: _World, *, versions: int = 1, blobs: bool = True) -> Recordin
             {"source_uri": u, "doc_version": v} for u in params["uris"] for v in range(versions)
         ]
 
+    def datasets(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"source_uri": u, "dataset_id": f"ds-{u}"} for u in params["uris"]]
+
     ch = RecordingCH()
     ch.on("AS vfloor", per_uri)
     ch.on("SELECT DISTINCT source_uri FROM loom.documents", written)
     ch.on("FROM loom.document_parses", [])
     ch.on("FROM loom.chunks WHERE", chunk_versions)
-    ch.on("SELECT DISTINCT dataset_id", [{"dataset_id": "ds1"}])
+    ch.on("SELECT DISTINCT source_uri, dataset_id", datasets)
     original = ch.execute
 
     async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
@@ -211,6 +214,21 @@ async def test_per_document_floors_bind_one_statement_per_table(world: _World) -
         await document_purge.purge_documents(
             ORG, NS, ["a.md", "c.md"], below_revision={"a.md": 4}, vectors="window", ch=ch
         )
+
+
+async def test_a_floor_of_full_is_refused_before_any_statement(world: _World) -> None:
+    """A floor of `FULL` would purge the address whole, which needs the removal's doc_ids
+    and time."""
+    world.heads = {"a.md": _head(4, "A", live=False)}
+    ch = _client(world)
+    for floor in (FULL, FULL + 1):
+        with pytest.raises(ValueError, match="a.md"):
+            await document_purge.purge_documents(
+                ORG, NS, ["a.md"], below_revision={"a.md": floor}, vectors="window", ch=ch
+            )
+        with pytest.raises(ValueError, match="a.md"):
+            await document_purge.residue(ORG, NS, ["a.md"], below_revision={"a.md": floor}, ch=ch)
+    assert ch.calls == []
 
 
 async def test_a_floor_above_the_live_head_is_lowered_to_it(world: _World) -> None:
@@ -398,8 +416,9 @@ async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A write committed to Postgres since step 0 and not yet in ClickHouse: the head lock
-    answers it, so the tables with no revision column leave the address and an address
-    step 0 found nothing of keeps its `loom.documents` rows."""
+    answers it, so the tables with no revision column leave the address, and an address
+    step 0 found nothing of keeps every row: no ClickHouse delete names its chunk
+    versions or datasets, and each floor it binds is 0."""
     world.heads = {"a.md": _head(3, "A", live=False)}
     sent: list[dict[str, Any]] = []
 
@@ -423,6 +442,18 @@ async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(
     assert call["removed_at"] == [REMOVED, REMOVED]
     for table in document_purge.WHOLE_ONLY:
         assert ch.statements(f"DELETE FROM {table}")[0].params["full"] == ["a.md"]
+    assert world.versions == [[("a.md", 0)]]
+    for table, floor in (
+        ("loom.document_parses", "revs"),
+        ("loom.discussion_turns", "revs"),
+        ("loom.document_anchors", "pvers"),
+        ("loom.datasets", "revs"),
+        ("loom.documents", "revs"),
+    ):
+        (delete,) = ch.statements(f"DELETE FROM {table}")
+        assert dict(zip(delete.params["uris"], delete.params[floor], strict=True))["gone.md"] == 0
+    (rows,) = ch.statements("DELETE FROM loom.dataset_rows")
+    assert rows.params["ids"] == ["ds-a.md"] and rows.params["vers"][1] == 0
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [4, 0]
 
 

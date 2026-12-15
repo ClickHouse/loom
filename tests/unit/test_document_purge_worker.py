@@ -173,15 +173,21 @@ async def test_a_pass_cut_past_a_failing_batch_runs_again_soon(
     assert ran.after[0] == "o15" and ran.wait == 30
 
 
-async def test_a_failed_selection_keeps_the_interval_of_a_cut_pass(
-    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+@pytest.mark.parametrize("failing", ["fail_select", "fail_delete"])
+async def test_a_failed_finished_records_sweep_keeps_the_interval_of_a_cut_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: FakeClock,
+    removals: FakeRemovals,
+    purge: FakePurge,
+    failing: str,
 ) -> None:
-    """The finished-records selection reads every org's records and runs again at the
-    next pass after a failure: that pass comes after the interval, not 30 s later."""
+    """The finished-records selection reads every org's records, and after a failed
+    selection or delete it runs again at the next pass: that pass comes after the
+    interval, not 30 s later."""
     for n in range(20):
         removals.add_removed("acme", f"ns{n:02d}", _uris(f"n{n}", 2), clock.now())
     removals.add_finished("acme", "team", 1000, age_days=121)
-    removals.fail_delete = True
+    setattr(removals, failing, True)
     run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
     ran = await run()
     assert ran.behind and ran.failures == ["finished removal records"]
