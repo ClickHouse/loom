@@ -62,6 +62,8 @@ ACTIONS: dict[str, list[str]] = {
         "Change the deployment's run settings",
         "Record what a run is changing and hear of overlaps",
         "Find the runs of a pull request",
+        "Close a run with a summary, checks and commits",
+        "Fill a run's summary from a saved brief",
     ],
     "history": [
         "Read a review brief in call order",
