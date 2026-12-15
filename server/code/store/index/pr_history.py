@@ -23,6 +23,7 @@ from server.code.store.index.sql import (
     _head_bound_having,
     _hex,
 )
+from server.core.repo_base import query_all_sliced
 
 
 class PrFacts(TypedDict):
@@ -60,6 +61,61 @@ class PrHistoryMixin(CodeRepoBase):
             {"org": org, "ns": ns, "prs": nums},
         )
         return {int(r["pr_number"]): _hex(r.get("sha")) for r in rows or [] if r.get("sha")}
+
+    async def prs_by_head_refs(
+        self, org: str, ns: str, branches: Sequence[str], since: datetime
+    ) -> list[dict[str, Any]]:
+        """The PRs merged at or after `since` from one of `branches`, which come lower-cased:
+        `pr_number`, `branch_key` (ClickHouse's `lower(head_ref)`), `opened_at`, `merged_at`
+        and `merge_commit_sha` (hex, '' for none). The whole ledger, as the link resolver
+        reads it: a PR merged past the indexed head merged all the same. The names are
+        bound a slice at a time, and each row depends on one name."""
+        rows = await query_all_sliced(
+            self._ch,
+            """
+            SELECT pr_number, lower(head_ref) AS branch_key, opened_at, merged_at,
+                   merge_commit_sha
+            FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND lower(head_ref) IN {branches:Array(String)} AND merged_at >= {since:DateTime}
+              AND tombstoned_at IS NULL
+            LIMIT 5000
+            """,
+            {"org": org, "ns": ns, "branches": sorted({b for b in branches if b}), "since": since},
+            "branches",
+        )
+        return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
+
+    async def pr_merges(
+        self, org: str, ns: str, *, prs: Sequence[int], shas: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        """The merge commit, time and head branch of each PR among `prs`, and of each PR
+        whose merge commit is among `shas`: `pr_number`, `merge_commit_sha` (hex, '' for
+        none), `merged_at`, `head_ref` ('' for a fork's). The whole ledger, as
+        `prs_by_head_refs`. A resolver pass binds the PRs its pending links may name and
+        the trunk's shas among them, at most 500 of each, one field each; `run.get` and a
+        run's report bind PR numbers alone. An empty list binds no arm: the merge commit
+        is no key column, so its arm reads the namespace's whole ledger, where PR numbers
+        alone read their own granules."""
+        nums, heads = sorted(set(prs)), sorted(set(shas))
+        arms = []
+        if nums:
+            arms.append("pr_number IN {prs:Array(UInt32)}")
+        if heads:
+            arms.append("merge_commit_sha IN {shas:Array(String)}")
+        if not arms:
+            return []
+        rows = await self._ch.query_all(
+            f"""
+            SELECT pr_number, merge_commit_sha, merged_at, head_ref
+            FROM loom.code_pr_history FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND ({" OR ".join(arms)})
+            LIMIT 5000
+            """,
+            {"org": org, "ns": ns, "prs": nums, "shas": heads},
+        )
+        return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
 
     async def pr_numbers_merged_on(self, org: str, ns: str, day: date) -> set[int]:
         """The PRs the ledger holds merged on one UTC day, tombstoned ones too, so the

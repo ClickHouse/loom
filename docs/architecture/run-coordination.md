@@ -9,22 +9,27 @@ run's namespace read both with `run.get`, which computes a state label from them
 with `run.active`, which lists many runs with theirs; nothing outside the namespace reads
 them. A run's intents are what it reports changing, the files and symbols, in
 `loom.run_intents`; `run.intent` writes them and answers the other live runs on the same
-code in the namespaces the caller reads. This page describes the tables, the version rule
-every live-state write follows, how a call names its run, how the state is computed, how
+code in the namespaces the caller reads. A run's links tie the commits it made to the
+pull requests they landed in, one row a commit in `loom.code_run_links`, which the PR
+history worker resolves. This page describes the tables, the version rule every
+live-state write follows, how a call names its run, how the state is computed, how
 checks are summed up and cover requirements, how one read lists the runs of several
-namespaces, how a decision records the way its answer came and whom it was for, how
-intents meet, the erasure of the rows and how two builds serve the tables side by side.
-What a caller sends and reads is in [live state](../features/runs.md#live-state),
-[checks](../features/runs.md#checks), [active runs](../features/runs.md#active-runs) and
-[intents and overlaps](../features/runs.md#intents-and-overlaps).
+namespaces, how commits are linked to pull requests, how a decision records the way its
+answer came and whom it was for, how intents meet, the erasure of the rows and how two
+builds serve the tables side by side. What a caller sends and reads is in
+[live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
+[active runs](../features/runs.md#active-runs),
+[intents and overlaps](../features/runs.md#intents-and-overlaps) and
+[commits and pull requests](../features/runs.md#commits-and-pull-requests).
 
 ## Tables
 
-| Table              | Holds                                                                                                                                                                               | Key                                                                    | Why this key                                                                                                                                                                                                                                                                                                    |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.run_state`   | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing                                                                                 | `(org, namespace, run_id)`                                             | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix                                                                                                                                                                                       |
-| `loom.run_checks`  | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran                                                                       | `(org, namespace, run_id, check_id)`                                   | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                                                                                      |
-| `loom.run_intents` | one row a key a run reports changing, for each principal that reports it: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind, actor)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, and the caller's reach is applied after the read; `actor` last keeps each principal's rows its own for a user erasure |
+| Table                 | Holds                                                                                                                                                                               | Key                                                                    | Why this key                                                                                                                                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run_state`      | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing                                                                                 | `(org, namespace, run_id)`                                             | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix                                                                                                                                                                                       |
+| `loom.run_checks`     | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran                                                                       | `(org, namespace, run_id, check_id)`                                   | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                                                                                      |
+| `loom.run_intents`    | one row a key a run reports changing, for each principal that reports it: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind, actor)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, and the caller's reach is applied after the read; `actor` last keeps each principal's rows its own for a user erasure |
+| `loom.code_run_links` | one row a commit a run reported, and one marker a pull request the run named or a trailer named it in                                                                               | `(org, repo_id, pr_number, namespace, run_id, sha)`                    | the resolver and every PR read are of one repository's pull requests or its pending commits (`pr_number` 0), a key prefix; a run's own read goes through a bloom index on `run_id`                                                                                                                              |
 
 `loom.run_state` is a `ReplacingMergeTree(version)`
 (`schemas/migrations/233_run_state.sql`). It has no partition: a partition on a time
@@ -409,6 +414,140 @@ answers. Only own rows carry `cwd`. `mine` with no spelling, or `repos`
 that resolve to no id, match no run and send no statement. Closed runs are listed for
 at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's.
 
+## Links from commits to runs
+
+```mermaid
+flowchart LR
+    P["run.progress, run.complete<br/>(commits, pr_number)"] -->|"record"| L["loom.code_run_links"]
+    B["a merged PR's body<br/>(Loom-Run: trailer)"] -->|"record_trailers, at ingest"| L
+    H["PR history, items,<br/>the repository's mirror"] --> R["resolve_pending,<br/>each code_pr_history pass"]
+    L -->|"pending commits"| R
+    R -->|"linked, moved, direct"| L
+    L -->|"for_run"| G["run.get code"]
+    L -->|"for_prs, direct_for_shas"| V["views_for_links"]
+```
+
+A link row ties one commit of one run to one pull request of one repository. A commit
+row has `pr_number` 0 and state `pending` until it is resolved; then it gets a `linked`
+row under its pull request and a newer version of its pending row with state `moved`,
+which every reader leaves out, or becomes `direct` in place for a push straight to the
+trunk. A marker row has `sha` `''` and names a pull request for the run: `explicit` when
+the run named it with `pr_number`, `trailer` when a merged PR's body named the run.
+`source_class` is `asserted` for the run's or the PR's own word and `derived` for what the
+resolver matched (`SOURCE_CLASS` in `server/code/domain/run_links.py`), lowered as a
+request's `source_trace` declares.
+
+**The person is the run's, not the writer's.** Every other write path sets `actor` from
+the token. A link row copies it from the run's live state (`run_state.actor`, the run's
+person), and copies the run's client and presence choice with it. Commits and a pull
+request are accepted from any writer of the run's namespace: a CI job, a service token
+or the worker resolving a pending row, so the token's principal is often not the run's
+person. The copy is what lets the person's user erasure reach every link of their run
+through the `actor` arm of `CODE_CALLER`, and what a linked run shows as `started_by`.
+It is still set by the server: from the stored run row, never from the body, on a call
+authorized as a writer of the namespace. A run with no live-state row takes the writer's
+`label_actor()`, and a trailer marker the worker writes carries `''`.
+
+**The key starts with the repository.** `run_state` and `run_checks` start with the
+namespace because each read is of one run. The links are read by repository: the
+resolver reads one repository's pending commits (`pr_number` 0), and a pull request's
+linked runs can sit in any namespace of the org. With the namespace first, either read
+would scan every namespace's rows. A run's own read (`for_run`) pays instead: it filters
+`org` and the run's `repo_id`, from its live state, and finds the run through a bloom
+index on `run_id`; a run whose live-state row has expired reads the org's links through
+the same index.
+
+**One partition a key.** The table is partitioned by the month a link was first recorded,
+and every version of a key copies the `recorded_at` of its first write: `record` reads
+the run's rows of the call's shas under `own_write_reads()` and never writes a stored sha
+again, and the resolver copies the pending row's time. The pending scan
+(`server/code/store/run_links.py`, `pending`) filters the last 30 days of `recorded_at`
+under `FINAL` with `do_not_merge_across_partitions_select_final`: under a `FINAL` that
+merges across partitions ClickHouse prunes no partition by a column outside the key. Over
+502,000 link rows in 13 monthly partitions, 22,949 of them at `pr_number` 0 in the last
+30 days (`bench/run_coordination_seed.py --table code_run_links --runs 5000
+--commits-per-run 50 --pending 2000 --days 365`), a page of 500 read 69,523 rows from 4
+parts with the setting and 488,799 rows from 53 parts without. A run's own read through
+the bloom index read about 24,600 rows, three granules, in 9 ms at the median.
+
+**Writes.** `record` in `server/code/app/run_links.py` enters `own_write_reads()` itself,
+since it runs in the progress task group after the handler's own scope has closed. It
+reads only what it builds on: the run's rows of the call's shas, its markers and, with a
+`pr_number`, its pending commits. Those come last, oldest first, so a run with more links
+than the read's 1,000 rows loses only its newest pending commits from it, never a held
+sha. It writes a pending row for each sha the run does not hold, or a linked row when
+exactly one pull request the run named can hold the commit (`holds`): one of its branch,
+or of an unknown one, that had not merged before it. The merge time comes from the PR
+history (`pr_merges`, by PR number), else from the marker, and only where the deployment
+keeps PR history and the writer reads the repository's code namespace: for any other
+writer no merge time is known, since the links `run.get` shows would tell it when a pull
+request merged. While the registry or the PR history cannot be read, or the writer's
+grant on that namespace cannot be verified, which is no refusal, the commit waits for the
+resolver, which reads the PR history every pass. For a `pr_number` it writes the run's
+marker once. When that pull request is the only one the run named that can hold a pending
+commit (`marked_pr`, the rule a new commit follows), the commit gets a linked row and then
+its `moved` version, in the same insert block, so no reader sees it pending and linked at
+once. An explicit marker over the run's trailer marker keeps that marker's `recorded_at`
+and merge facts. `run.complete` records its links before it closes the run or counts
+usage, so a failed insert closes nothing and a retry stores no sha twice.
+
+**Trailers.** A pull request's full body is in hand only while the `code_pr_history`
+worker syncs it (`_sync_repo`, `walk_window`); the ledger keeps an excerpt. There
+`record_trailers` reads at most five run ids a body, finds each run's namespace
+(`run_sessions`), and writes a marker for a run held by one namespace that has none on
+the pull request. A run id more than one namespace holds, such as an SDK run's fixed id,
+names neither run; the pass counts it as `trailers_ambiguous`, and the markers it writes
+as `trailer_markers`. The marker has version 1 (`TRAILER_MARKER_VERSION`) and the merge
+time as `recorded_at`, so a sync of the same pull request writes the same row, an
+explicit marker (versioned by the clock) replaces it, and it never replaces one. It
+carries the run's agent, user and session but no person, client or presence: the worker
+has no token and reads no live state, so a run linked only by a trailer is never shown
+by presence. Readers group a run's rows on a pull request (`LINK_GROUP_COLUMNS`) and take
+the person, client and presence from its non-trailer rows, never with `any()`.
+
+**Resolution.** Each pass, `resolve_pending` runs once a repository, on its trunk entry,
+after the ledger and the PR heads are current. It reads a page of 500 pending commits from
+a cursor (`run_links_cursor` in `loom.code_index_state`, the last row's `(recorded_at,
+namespace, run_id, sha)`), the run's markers, the merged PRs of the commits' branches, the
+PRs whose head is a commit, and from the mirror the pull heads, the trunk's first-parent
+chain and the trailers of the commits that landed PRs; a mirror without the trunk branch
+gives its pull heads alone, and the other rules still decide. Its reads start a day before
+the oldest commit's time, and `record_links` keeps a reported `committed_at` only from 30
+days before the call to 5 minutes after it (`commit_time`), so a client's zero time cannot
+stretch them over the whole history. `decide` in `server/code/domain/run_links.py` applies
+the rules in order and a rule with two candidates matches nothing. A marker, the run's own
+or a trailer, counts for a commit only when its pull request is of the commit's branch
+(any branch when the marker's is unknown, as a fork's) and did not merge before the
+commit: a run goes on committing once its pull request merged, on a new branch or one of
+the same name, and the git hook puts the run's trailer on every commit of the run, so a
+pull request the run merged earlier, or from another branch, names the run but holds none
+of its later commits. The run's own marker counts while its pull request's merge is
+unknown, and takes the merge time from the PR history; a trailer counts only once it is
+known. A trunk commit's trailer takes its pull request's branch and merge time from the PR
+history, so it counts once the history holds that pull request, and, as a body's does,
+names a run only when one namespace holds the run id. The branch rule takes the first PR
+merged at or after the commit, not one open at the time: a commit pushed before its PR was
+opened belongs to it, and a PR on a reused branch name that merged before the commit is
+left out. The pass checks its lease before it writes, and two overlapping passes write the
+same keys. A failure is the pass's error and leaves the commits pending.
+
+`run.get` reads the run's links (`for_run`), each commit and pull request named with its
+repository, and for a repository whose code namespace the caller reads, the merge facts
+of their pull requests from the PR history (`pr_merges`, by repository and number). Of
+any other repository it answers only what the run recorded itself (`_as_recorded`): the
+resolver decides from that repository's PR history, items and mirror, and a trailer
+marker comes from a pull request's body, so a commit the resolver decided (`resolved_at`
+set) reads as `pending` with cause `repo_not_indexed`, as for a repository the registry
+lacks, a trailer marker is left out, and no row keeps merge facts. A writer can begin a
+run in a repository it cannot read (`repo_ref.resolve` keeps the id of one it may not
+read), so otherwise its guessed branches and shas would read back that repository's
+pull requests.
+
+`for_prs` and `direct_for_shas` answer one row a run and pull request for the code reads
+that list linked runs, which `views_for_links` in `server/tasks/app/linked_runs.py` turns
+into `LinkedRun` entries: a run in a namespace the caller reads is listed whole, any other is
+left out and counted in `hidden`.
+
 ## Answer provenance
 
 A decision's record says how its answer reached Loom and whom it was for, in three
@@ -627,12 +766,12 @@ answers either way.
 ## Erasure
 
 The rows carry the run's identity tuple, copied from its `agent_runs` row. A live-state
-row carries the run's person in `actor`; a check the principal that reported it, the
-run's person or a CI job's token; and an intent the principal that reported it, which is
-the run's person except on a service run, each principal's report of a key in a row of
-its own. The step `run_ledger.delete`
+row and a link carry the run's person in `actor`; a check the principal that reported
+it, the run's person or a CI job's token; and an intent the principal that reported it,
+which is the run's person except on a service run, each principal's report of a key in a
+row of its own. The step `run_ledger.delete`
 (`server/erasure/store/steps_ledgers.py`, over `_RUN_LEDGER_TABLES`) deletes the rows of
-the three tables in each scope:
+the four tables in each scope:
 
 - **Namespace:** every row of the namespace.
 - **User:** `CODE_CALLER` (`server/erasure/store/predicates.py`): the rows filed under the
@@ -640,12 +779,14 @@ the three tables in each scope:
   `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicates
   bound it in time, so a person who keeps running agents still passes the residue
   census: `RUN_STATE_CALLER_UP_TO` by `updated_at`, `RUN_ROW_CALLER_UP_TO` by the
-  `recorded_at` of a check, and `RUN_INTENT_CALLER_UP_TO` by the `first_seen` of an
-  intent, since an intent row first seen after the step was written after it. A check a
-  CI job reported on a person's run carries the job's principal, so the person's user
-  erasure reaches it only when the run is filed under their user id. A coding plugin's
-  run is filed under none: the erasure of its session and of its namespace find such a
-  check.
+  `recorded_at` of a check or a link, and `RUN_INTENT_CALLER_UP_TO` by the `first_seen`
+  of an intent, since an intent row first seen after the step was written after it. A
+  link copies the run's person whoever reported it, so the person's user erasure reaches
+  every link but a trailer marker, which carries no person and is reached only when the
+  run is filed under their user id. A check a CI job reported on a person's run carries
+  the job's principal, so the person's user erasure reaches it only when the run is
+  filed under their user id. A coding plugin's run is filed under none: the erasure of
+  its session and of its namespace find such a check.
 - **Session:** the rows of the session (`SESSION_TABLES` in
   `server/erasure/domain/scopes.py`).
 
@@ -657,6 +798,7 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - [A run's live state is written by N only](rolling-upgrades.md#the-rules)
 - [Checks are recorded by N only](rolling-upgrades.md#the-rules)
 - [The fleet read is served by N only](rolling-upgrades.md#the-rules)
+- [Commit and PR links are written and resolved by N only](rolling-upgrades.md#the-rules)
 - [Decision provenance is stored by N only](rolling-upgrades.md#the-rules): an outcome
   the previous build records rewrites the record without the provenance fields.
 - [Intents are recorded by N only, and the plugins call `run.intent` only when health advertises it](rolling-upgrades.md#the-rules)
@@ -691,11 +833,18 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   `actor` and carries a `LIMIT`; the overlap read keeps only the rows of live runs.
 - The code index adds to an intent only for a caller who reads the repository's code
   namespace, and a code-index read never fails `run.intent`.
+- A link row copies its person, client and presence from the run's live state, never
+  from the body or the writer's token; every version of a link key keeps the
+  `recorded_at` of its first write, and a `moved` version follows its linked row in the
+  same insert.
+- No reader aggregates link rows with `any()`: a trailer row never decides a run's
+  person, client or presence.
 
 ## Source entry points
 
 - `schemas/migrations/233_run_state.sql`, `schemas/migrations/239_run_checks.sql`,
-  `schemas/migrations/243_run_intents.sql` — the tables.
+  `schemas/migrations/243_run_intents.sql`, `schemas/migrations/246_code_run_links.sql`
+  — the tables.
 - `server/tasks/store/run_checks.py` — `counts`, `insert_checks`, `recent`,
   `summaries`.
 - `server/tasks/store/run_state.py` — `fetch_state`, `states_of`, `namespace_states`,
@@ -704,12 +853,21 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   `signal_gap`, `state_writer_ok`, `touched`, `check_ran_at`, `derived_check_id`,
   `check_summaries`, `coverage`.
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
-  `write_close_state`, `state_facts`, `summary_views`, `task_inbox_of`, `check_drafts`,
+  `write_close_state`, `state_facts`, `task_inbox_of`, `check_drafts`,
   `admit_checks`, `check_rows`, `close_checks`, `run_story`.
 - `server/tasks/app/run_active.py` — `handle_run_active`, the fleet read.
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on, and
   `requested_run_id`; `run_person`, the person of a run;
   `server/observability/run_context.py` — `claimed_run`, `set_claimed_run`.
+- `server/code/domain/run_links.py` — `RunRef`, `trailer_run_ids`, `strongest_source`,
+  `branches_match`, `decide`.
+- `server/code/store/run_links.py` — `link_set`, `for_run`, `for_prs`, `direct_for_shas`,
+  `markers_for_runs`, `markers_for_prs`, `pending`, `insert_links`.
+- `server/code/app/run_links.py` — `record`, `for_run`, `for_prs`, `direct_for_shas`,
+  `linked_runs`, `record_trailers`, `mirror_trailers`, `resolve_pending`.
+- `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
+  `LinkedRun`.
+- `server/tasks/app/run_progress.py` — `record_links`, `record_close_links`.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.
 - `server/memory/app/answer_provenance.py` — `transport_override`, `record_provenance`.

@@ -214,9 +214,9 @@ def _submodule(
 
 
 # TypeScript and JavaScript specifiers that name a repository file whether or not one
-# matches: relative and absolute ones, and the root aliases, subpath imports and
-# SvelteKit's `$lib` that a bundler or `package.json` maps.
-_LOCAL_SPECS = (".", "/", "#", "$lib", *_ROOT_ALIASES)
+# matches: absolute ones, and the root aliases, subpath imports and SvelteKit's `$lib`
+# that a bundler or `package.json` maps.
+_LOCAL_SPECS = ("/", "#", "$lib", *_ROOT_ALIASES)
 # The head of a path alias, which names no directory: `@app/`, `~/`, `#`, `$lib/`.
 _ALIAS_HEAD = re.compile(r"@[^/]*/|[~#]/?|\$lib/")
 

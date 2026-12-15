@@ -93,6 +93,9 @@ export const OP_MIN_ROLE = {
   // The Review queue badge counts the skill drafts that wait only for a role that decides
   // on them, and the queue's Skills tab lists them for the same role.
   "skill.decide": ADMIN,
+  // The badge counts the document drafts that wait for a role that publishes them, and the
+  // Library's draft review and the queue's Document drafts tab offer the decision to it.
+  "knowledge.draft_decide": WRITER,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
   // The header bell polls `task.counts` only for a known role.

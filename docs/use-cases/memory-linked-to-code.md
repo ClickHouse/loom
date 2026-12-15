@@ -26,6 +26,43 @@ the `memory_code_links` worker that keeps the links is on by default.
 To see the change in a read response, [save a lesson, edit its source and check the
 reported commit](#check-a-lesson-after-a-code-edit).
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do I detect stale memories in a coding agent after a refactor?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when coding agents share a codebase and a saved lesson must not come back as a description of the code as it is now after that code moves, changes, or disappears. A link reads fresh, moved, changed (naming the commit), unresolved or missing. The namespace policy code_change_policy is retire_removed (the default), flag or revise. retire_removed leaves a memory whose code is all gone out of search and flags changed code. flag only flags. revise also asks a model whether a changed claim still holds: one that holds is re-anchored, and a contradicted one gets a suggested correction. No policy rewrites the memory. A memory a person pinned, locked or verified is never left out. On Loom's own stale-recall run (exposure tier, five cases of one repository, 120 notes, no model call), recall showed 59 of 60 stale notes and all 24 deleted notes. A note drops out only when every code link is missing. The score is whether the excerpt is printed, not whether an agent avoids acting on a stale note. Stale recall of code-linked notes. ClickHouse Loom links coding agents' memories to the functions, classes and files they name, follows them through refactors, and flags a memory when its code changes. Team decisions saved as memories use the same links. By default, search leaves out a memory whose code is all gone unless a person pinned, locked or verified it, and every read that serves a lesson says when its code changed or is gone. It runs over MCP, HTTP and the SDKs on the repositories a self-hosted Loom indexes (the code index), and the memory_code_links worker that keeps the links is on by default. To see the change in a read response, save a lesson, edit its source and check the reported commit."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What happens to a memory when the function it names is deleted?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "With the default retire_removed, search leaves out a memory whose code links are all missing unless a person pinned, locked or verified it."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom when the lesson names no code. No code change can flag it. Uncommitted work in a checkout is not in the index. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+      }
+    }
+  ]
+}
+</script>
+
 ## What you get
 
 - **Lessons attached to the code they are about.** A memory tagged `repo:<id>` (the Claude

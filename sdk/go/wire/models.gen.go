@@ -3776,6 +3776,14 @@ type CollectionMoveOutput struct {
 	Moved       bool               `json:"moved"`
 }
 
+// CommitIn is a model used by Loom operations.
+type CommitIn struct {
+	SHA         string           `json:"sha"`
+	Branch      *string          `json:"branch,omitempty"`
+	Subject     *string          `json:"subject,omitempty"`
+	CommittedAt Optional[string] `json:"committed_at,omitempty"`
+}
+
 // CompareBlock is a model used by Loom operations.
 type CompareBlock struct {
 	SessionID string     `json:"session_id"`
@@ -6020,11 +6028,13 @@ type DocumentPassage struct {
 
 // DocumentRevision is a model used by Loom operations.
 type DocumentRevision struct {
-	DocVersion int64            `json:"doc_version"`
-	Revision   int64            `json:"revision"`
-	RecordedAt string           `json:"recorded_at"`
-	RetiredAt  Optional[string] `json:"retired_at,omitempty"`
-	Passages   int64            `json:"passages"`
+	DocVersion  int64            `json:"doc_version"`
+	Revision    int64            `json:"revision"`
+	RecordedAt  string           `json:"recorded_at"`
+	RetiredAt   Optional[string] `json:"retired_at,omitempty"`
+	Passages    int64            `json:"passages"`
+	ChangeNote  *string          `json:"change_note,omitempty"`
+	PublishedBy *string          `json:"published_by,omitempty"`
 }
 
 // DocumentRulesOut is a model used by Loom operations.
@@ -6058,26 +6068,39 @@ type DocumentTotals struct {
 
 // DraftOut is a model used by Loom operations.
 type DraftOut struct {
-	DraftID           string           `json:"draft_id"`
-	Namespace         string           `json:"namespace"`
-	SourceURI         string           `json:"source_uri"`
-	Title             string           `json:"title"`
-	Author            string           `json:"author"`
-	AuthorKind        string           `json:"author_kind"`
-	SessionID         string           `json:"session_id"`
-	BaseRevision      int64            `json:"base_revision"`
-	ContentSHA256     string           `json:"content_sha256"`
-	ChangeNote        *string          `json:"change_note,omitempty"`
-	State             string           `json:"state"`
-	Note              *string          `json:"note,omitempty"`
-	DecidedBy         *string          `json:"decided_by,omitempty"`
-	DecidedChannel    *string          `json:"decided_channel,omitempty"`
-	DecidedAt         Optional[string] `json:"decided_at,omitempty"`
-	PublishedRevision *int64           `json:"published_revision,omitempty"`
-	Bytes             *int64           `json:"bytes,omitempty"`
-	CreatedAt         string           `json:"created_at"`
-	UpdatedAt         string           `json:"updated_at"`
-	Content           Optional[string] `json:"content,omitempty"`
+	DraftID           string                   `json:"draft_id"`
+	Namespace         string                   `json:"namespace"`
+	SourceURI         string                   `json:"source_uri"`
+	Title             string                   `json:"title"`
+	Author            string                   `json:"author"`
+	AuthorKind        string                   `json:"author_kind"`
+	SessionID         string                   `json:"session_id"`
+	BaseRevision      int64                    `json:"base_revision"`
+	ContentSHA256     string                   `json:"content_sha256"`
+	ChangeNote        *string                  `json:"change_note,omitempty"`
+	State             string                   `json:"state"`
+	Note              *string                  `json:"note,omitempty"`
+	DecidedBy         *string                  `json:"decided_by,omitempty"`
+	DecidedChannel    *string                  `json:"decided_channel,omitempty"`
+	DecidedAt         Optional[string]         `json:"decided_at,omitempty"`
+	PublishedRevision *int64                   `json:"published_revision,omitempty"`
+	Bytes             *int64                   `json:"bytes,omitempty"`
+	CreatedAt         string                   `json:"created_at"`
+	UpdatedAt         string                   `json:"updated_at"`
+	Content           Optional[string]         `json:"content,omitempty"`
+	Review            Optional[DraftReviewOut] `json:"review,omitempty"`
+}
+
+// DraftReviewOut is a model used by Loom operations.
+type DraftReviewOut struct {
+	ClearsMarks         *[]MarkRef       `json:"clears_marks,omitempty"`
+	AfterDraftMarks     *[]MarkRef       `json:"after_draft_marks,omitempty"`
+	Outdates            *[]OpenDraftOut  `json:"outdates,omitempty"`
+	SyncedFrom          *string          `json:"synced_from,omitempty"`
+	LiveRevision        *int64           `json:"live_revision,omitempty"`
+	PublishedAuthor     *string          `json:"published_author,omitempty"`
+	PublishedAuthorKind *string          `json:"published_author_kind,omitempty"`
+	PublishedAt         Optional[string] `json:"published_at,omitempty"`
 }
 
 // EntityDecideInput is the request to entity.decide.
@@ -8729,6 +8752,7 @@ type KnowledgeListEntry struct {
 	TracksCodeIn         *[]string                   `json:"tracks_code_in,omitempty"`
 	Steward              Optional[string]            `json:"steward,omitempty"`
 	Responsible          Optional[string]            `json:"responsible,omitempty"`
+	OpenDrafts           Optional[[]OpenDraftOut]    `json:"open_drafts,omitempty"`
 	HiddenChecked        Optional[bool]              `json:"hidden_checked,omitempty"`
 	HoldsHiddenText      *bool                       `json:"holds_hidden_text,omitempty"`
 	HiddenNewSinceReview *bool                       `json:"hidden_new_since_review,omitempty"`
@@ -15150,6 +15174,7 @@ type NamespaceWorklistInput struct {
 	Limit       *int64             `json:"limit,omitempty"`
 	Kinds       Optional[[]string] `json:"kinds,omitempty"`
 	UpstreamKey Optional[string]   `json:"upstream_key,omitempty"`
+	CountOnly   *bool              `json:"count_only,omitempty"`
 }
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
@@ -15275,6 +15300,18 @@ type OpCapability struct {
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
+}
+
+// OpenDraftOut is a model used by Loom operations.
+type OpenDraftOut struct {
+	DraftID      string    `json:"draft_id"`
+	Author       string    `json:"author"`
+	AuthorKind   string    `json:"author_kind"`
+	AgeS         int64     `json:"age_s"`
+	ClearsMarks  *[]string `json:"clears_marks,omitempty"`
+	ChangeNote   *string   `json:"change_note,omitempty"`
+	BaseRevision *int64    `json:"base_revision,omitempty"`
+	BytesDelta   *int64    `json:"bytes_delta,omitempty"`
 }
 
 // OpsCapabilitiesInput is the request to ops.capabilities.
@@ -17257,6 +17294,27 @@ type RunBeginOutput struct {
 	Next        *string            `json:"next,omitempty"`
 }
 
+// RunCode is a model used by Loom operations.
+type RunCode struct {
+	Commits *[]RunCommit  `json:"commits,omitempty"`
+	Prs     *[]RunPr      `json:"prs,omitempty"`
+	Pending *[]RunPending `json:"pending,omitempty"`
+}
+
+// RunCommit is a model used by Loom operations.
+type RunCommit struct {
+	SHA         string  `json:"sha"`
+	RepoID      string  `json:"repo_id"`
+	Branch      *string `json:"branch,omitempty"`
+	Subject     *string `json:"subject,omitempty"`
+	CommittedAt *string `json:"committed_at,omitempty"`
+	PrNumber    *int64  `json:"pr_number,omitempty"`
+	State       string  `json:"state"`
+	Source      *string `json:"source,omitempty"`
+	Merged      *bool   `json:"merged,omitempty"`
+	MergedAt    *string `json:"merged_at,omitempty"`
+}
+
 // RunCompareRevisionsCost is a model used by Loom operations.
 type RunCompareRevisionsCost struct {
 	AgentExecutionUsd Optional[float64] `json:"agent_execution_usd,omitempty"`
@@ -17399,6 +17457,8 @@ type RunCompleteInput struct {
 	Retain            *string                     `json:"retain,omitempty"`
 	Summary           Optional[RunSummary]        `json:"summary,omitempty"`
 	Checks            *[]CheckIn                  `json:"checks,omitempty"`
+	Commits           *[]CommitIn                 `json:"commits,omitempty"`
+	PrNumber          Optional[int64]             `json:"pr_number,omitempty"`
 }
 
 // RunCompleteOutput is the response from run.complete.
@@ -17424,6 +17484,7 @@ type RunCompleteOutput struct {
 	Demoted               *int64             `json:"demoted,omitempty"`
 	Expiring              *int64             `json:"expiring,omitempty"`
 	ChecksRecorded        *int64             `json:"checks_recorded,omitempty"`
+	CommitsRecorded       *int64             `json:"commits_recorded,omitempty"`
 }
 
 // RunGetInput is the request to run.get.
@@ -17459,6 +17520,7 @@ type RunGetOutput struct {
 	CheckRuns       *[]CheckRowView        `json:"check_runs,omitempty"`
 	Intents         *[]IntentView          `json:"intents,omitempty"`
 	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
+	Code            *RunCode               `json:"code,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -17556,6 +17618,23 @@ type RunListOutput struct {
 	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
 
+// RunPending is a model used by Loom operations.
+type RunPending struct {
+	SHA    string `json:"sha"`
+	RepoID string `json:"repo_id"`
+	Cause  string `json:"cause"`
+}
+
+// RunPr is a model used by Loom operations.
+type RunPr struct {
+	RepoID   string  `json:"repo_id"`
+	PrNumber int64   `json:"pr_number"`
+	Source   *string `json:"source,omitempty"`
+	Merged   *bool   `json:"merged,omitempty"`
+	MergedAt *string `json:"merged_at,omitempty"`
+	MergeSHA *string `json:"merge_sha,omitempty"`
+}
+
 // RunProgressInput is the request to run.progress.
 type RunProgressInput struct {
 	Org        string           `json:"org"`
@@ -17574,19 +17653,22 @@ type RunProgressInput struct {
 	BaseCommit Optional[string] `json:"base_commit,omitempty"`
 	TaskID     Optional[string] `json:"task_id,omitempty"`
 	Checks     *[]CheckIn       `json:"checks,omitempty"`
+	Commits    *[]CommitIn      `json:"commits,omitempty"`
+	PrNumber   Optional[int64]  `json:"pr_number,omitempty"`
 }
 
 // RunProgressOutput is the response from run.progress.
 type RunProgressOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	RunID          string             `json:"run_id"`
-	StateRecorded  *bool              `json:"state_recorded,omitempty"`
-	ChecksRecorded *int64             `json:"checks_recorded,omitempty"`
-	LiveSignalAt   *string            `json:"live_signal_at,omitempty"`
-	Skipped        *[]string          `json:"skipped,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	RunID           string             `json:"run_id"`
+	StateRecorded   *bool              `json:"state_recorded,omitempty"`
+	ChecksRecorded  *int64             `json:"checks_recorded,omitempty"`
+	CommitsRecorded *int64             `json:"commits_recorded,omitempty"`
+	LiveSignalAt    *string            `json:"live_signal_at,omitempty"`
+	Skipped         *[]string          `json:"skipped,omitempty"`
 }
 
 // RunReflection is a model used by Loom operations.
@@ -19035,6 +19117,7 @@ type StewardshipItem struct {
 	LastReview           Optional[StewardshipReview] `json:"last_review,omitempty"`
 	RewrittenSinceReview *bool                       `json:"rewritten_since_review,omitempty"`
 	OpenMarks            Optional[int64]             `json:"open_marks,omitempty"`
+	OpenDrafts           Optional[int64]             `json:"open_drafts,omitempty"`
 }
 
 // StewardshipListInput is the request to stewardship.list.
@@ -21272,6 +21355,7 @@ type WorklistEntry struct {
 	Upstream                  Optional[UpstreamChange] `json:"upstream,omitempty"`
 	UpstreamChangedRows       Optional[int64]          `json:"upstream_changed_rows,omitempty"`
 	UpstreamDependentsFlagged Optional[int64]          `json:"upstream_dependents_flagged,omitempty"`
+	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 
 // WorklistItem is a model used by Loom operations.

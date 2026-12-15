@@ -12,8 +12,8 @@ left to embed, and one live chunk carries a vector under the served label. Only 
 namespace without such a row is ready, it takes the first that has finished embedding
 and whose row is recorded as taken from the fixed corpus before its chunks reached the
 running chunk-stage stamp, so a release that moves that stamp queues no namespace ahead
-of a ready one with no row. A row written before its probe source was recorded is kept.
-Only one namespace is calibrated a pass, so the cost stays bounded.
+of a ready one without such a row. A row written before its probe source was recorded is
+kept. Only one namespace is calibrated a pass, so the cost stays bounded.
 
 Which namespace is due is read from storage each pass, so a restart or a second replica
 repeats nothing: the namespace's row, once written, answers it. The one thing a process
@@ -100,8 +100,8 @@ async def _fixture_row_outgrown(repo: Any, org: str, ns: str) -> bool:
     the doc rows the probes need, so the namespace may now give probes of its own; one
     still too small is tried once a stamp, and one calibrated before its first index wrote
     a chunk stamp records `unstamped`, so it is tried once that index completes. A row with
-    no record, written before the source was recorded, is kept: an upgrade must not queue
-    every calibrated namespace ahead of the ones with no row."""
+    no record, written before the source was recorded, is kept: an upgrade must not
+    recalibrate every namespace calibrated before then, each up to ~4,000 embedding calls."""
     from server.code.domain.extract.extractor_stamp import stage_stamps
     from server.code.domain.index.state import CALIBRATION_SOURCE_KEY
 

@@ -36,10 +36,11 @@ from server.auth import revocation
 from server.auth.machines import fleet_at
 from server.core import org_registry
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
+from server.knowledge.app import drafts as draft_reads
 from server.knowledge.app.report_counts import open_report_counts
 from server.memory.app import curator_gates, finding_counts, stewardship
 from server.memory.domain import reminders as rules
@@ -94,11 +95,14 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     times in epoch seconds (`copy_freshness.waiting_counts`), both absent when no source
     is withheld. `stale_sections` is the number of open marks on document sections and
     `stale_sections_oldest_days` the whole days the oldest that alarms has (one whose
-    open parts are all back to the text does not), zero included. The seven are read side
-    by side. A count that cannot be read raises, and nothing is posted from a partial
-    read."""
+    open parts are all back to the text does not), zero included.
+    `document_drafts_pending` is the number of agents' document drafts waiting for a
+    person, as the worklist counts them (none at a withheld copy), zero included, and
+    `document_drafts_oldest_days` the whole days the oldest has waited, present when it
+    has waited at least a day. The eight are read side by side. A count that cannot be
+    read raises, and nothing is posted from a partial read."""
     # Nested: one gather keeps the types of at most six reads.
-    (queue, reports, drafts, alert, checks, sources), stale = await asyncio.gather(
+    (queue, reports, drafts, alert, checks, sources), stale, held = await asyncio.gather(
         asyncio.gather(
             curator_store.proposal_queue(org, namespace),
             open_report_counts(org, namespace),
@@ -110,7 +114,9 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
             copy_freshness.waiting_counts(org, namespace, now),
         ),
         marks_read.open_summary(org, namespace, now),
+        draft_reads.waiting_counts(org, [namespace]),
     )
+    held_count, held_oldest = held[namespace]
     counts = {
         "proposals_pending": queue["pending"],
         "proposals_oldest_days": queue["oldest_days"],
@@ -119,7 +125,12 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
         "drafts_pending": sum(int(row["pending"]) for row in drafts),
         "stale_sections": stale[0],
         "stale_sections_oldest_days": stale[1],
+        "document_drafts_pending": held_count,
     }
+    if held_oldest is not None:
+        days = max((as_aware_utc(now) - as_aware_utc(held_oldest)).days, 0)
+        if days > 0:
+            counts["document_drafts_oldest_days"] = days
     if alert is not None:
         counts["findings_not_stored"] = int(alert.stale)
         # A report that did not run sends no number: an absent key is not a zero.

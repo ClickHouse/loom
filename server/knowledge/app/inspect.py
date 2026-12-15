@@ -106,7 +106,7 @@ from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.mark_notes import ReaderVerdict
 from server.knowledge.store import chunk_terms as chunk_terms_store
-from server.knowledge.store import document_parses, pg_documents
+from server.knowledge.store import document_drafts, document_parses, pg_documents
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
@@ -1190,14 +1190,22 @@ class _Inspect:
         i = self.inp
         uris = [d.source_uri for d in listed]
 
-        async def read() -> tuple[list[dict[str, Any]], dict[tuple[str, int], Any]]:
+        async def read() -> tuple[
+            list[dict[str, Any]], dict[tuple[str, int], Any], dict[tuple[str, int], tuple[str, str]]
+        ]:
             rows = await past_store.document_ingestions(i.org, i.namespace, uris)
-            return rows, await past_store.retirements(i.org, i.namespace, uris)
+            retired = await past_store.retirements(i.org, i.namespace, uris)
+            # The live revision's note from its row; earlier ones from the drafts kept.
+            published, head = await asyncio.gather(
+                document_drafts.published_notes(i.org, i.namespace, uris),
+                store.head_notes(i.org, i.namespace, uris),
+            )
+            return rows, retired, published | head
 
         found = await self.guarded("revisions", read, None)
         if found is None:
             return
-        rows, retired = found
+        rows, retired, notes = found
         cut = 0
         for doc in listed:
             own = [r for r in rows if str(r["source_uri"]) == doc.source_uri]
@@ -1213,6 +1221,7 @@ class _Inspect:
                         else as_aware_utc(at)
                     ),
                     passages=int(r["passages"]),
+                    **_revision_note(notes, doc.source_uri, int(r["revision"])),
                 )
                 for r in own[: past_store.REVISIONS_LISTED]
             ]
@@ -1729,3 +1738,10 @@ async def _extractor_configured() -> bool:
 
 async def _embedder_model() -> str:
     return str(get_embedder().model_name)
+
+
+def _revision_note(
+    notes: dict[tuple[str, int], tuple[str, str]], source_uri: str, revision: int
+) -> dict[str, str]:
+    note, by = notes.get((source_uri, revision), ("", ""))
+    return {"change_note": note, "published_by": by}

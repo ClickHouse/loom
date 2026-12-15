@@ -124,6 +124,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_pr_reviews": ("gap", "code"),
     "code_repos": ("gap", "code"),
     "code_review_briefs": ("gap", "code"),
+    "code_run_links": ("builder", "test_run_links_store.py"),
     "code_scip_batches": ("gap", "code"),
     "code_search_memo": ("gap", "code"),
     "code_summaries": ("gap", "code"),

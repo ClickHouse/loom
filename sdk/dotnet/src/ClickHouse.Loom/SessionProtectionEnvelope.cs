@@ -15,9 +15,6 @@ internal static class SessionProtectionEnvelope
     /// <summary>The UTF-8 bytes of text blocks one answer's walk reads.</summary>
     internal const int TextByteLimit = 4 * 1024 * 1024;
 
-    /// <summary>The arrays and objects an answer, or the object a text block holds, nests inside one another.</summary>
-    internal const int DepthLimit = 512;
-
     // An answer is UTF-8 or it is refused: an invalid byte throws, and a byte order mark is not
     // stripped, so it reaches the parse, which refuses it.
     private static readonly UTF8Encoding Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -143,7 +140,7 @@ internal static class SessionProtectionEnvelope
             // such escape is read as U+FFFD.
             text = Escape.Replace(text, match => match.Groups[1].Success ? "\\ufffd" : match.Value);
         }
-        using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = DepthLimit });
+        using var doc = JsonDocument.Parse(text, Json.Document);
         return doc.RootElement.Clone();
     }
 }

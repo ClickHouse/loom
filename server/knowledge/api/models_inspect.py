@@ -290,6 +290,11 @@ class DocumentRevision(BaseModel):
     retired_at: datetime | None = None
     # Its chunks under the embedding model it was written with.
     passages: int
+    # What the revision's write changes and why, as sent, and the person who published
+    # it from an agent's draft ('' for a direct write): the live revision's, and an
+    # earlier one's while its published draft is kept (30 days).
+    change_note: str = ""
+    published_by: str = ""
 
 
 class InspectDocument(BaseModel):

@@ -457,7 +457,7 @@ public sealed class LoomClient : IDisposable
         }
         try
         {
-            using var doc = JsonDocument.Parse(text);
+            using var doc = JsonDocument.Parse(text, Json.Document);
             return doc.RootElement.Clone();
         }
         catch (JsonException)
