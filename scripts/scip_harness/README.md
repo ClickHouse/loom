@@ -338,7 +338,12 @@ An upload applies only when the `code_scip_apply` worker runs — enable it
 (`code_scip_apply_enabled`, off by default), or the harness uploads its
 batches, waits out the status poll and exits nonzero with nothing applied.
 
-In `DELTA_OUT` mode the server's `run_harness` marks the invocation as a repository job, so the whole pass already runs inside the sandbox and the builds run directly. A standalone `DELTA_OUT` run has no outer sandbox: the builds go through `jvm_build.py` just like upload mode, and an operator's `LOOM_CODE_SANDBOX_REQUIRED` is honoured.
+No worker of this deployment runs the JVM harness. In either mode every build
+goes through `jvm_build.py` as a repository job, and an operator's
+`LOOM_CODE_SANDBOX_REQUIRED` is honoured. The delta is `delta_version` 3: a
+server that applies versions 1 and 2 only refuses the batch instead of applying
+it as the C++ tier's. The path lists are NUL-separated, as every harness's are
+(`git_paths`).
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the
 pass BEFORE anything uploads — nothing advances, the next pass retries the
@@ -354,7 +359,8 @@ watermark still advances. A full backfill emits only the tracked JVM files
 sources, and those rows would never be re-emitted or tombstoned. A JVM
 source outside every module's tree (a stray, or a build the Maven harness
 does not index) fails the pass rather than advancing over it. The `MODULES`
-env runs named modules only (exempt from the stray check).
+env runs named modules only (exempt from the stray check), in `DELTA_OUT` mode
+only: an upload refuses it, since the watermark would pass the other modules.
 Measured on a public Scala tree (Apache Spark's sql/catalyst module: 431
 files): 293,714 occurrences convert in ~3 s; the delta applied 19,078
 symbols and 126k call edges. The pass needs `mvn`, a JDK 11+, and the

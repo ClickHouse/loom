@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Run one JVM build command as a repository job.
 
-The upload-mode harness executes the repository's own Maven build plugins,
+The JVM harness executes the repository's own Maven build plugins,
 so the build is a repository job: `run_job` puts it inside the sandbox when
 the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
 the host does not. The whole checkout is mounted writable so a module build
 can read its parent pom and sibling modules, with its `.git` read-only. The
 caller passes an already allowlisted environment (no writer token, no
-deployment credentials); this module never widens it. The worker path does
-not use this helper — `run_harness` already sandboxes the entire pass.
+deployment credentials); this module never widens it.
 
     jvm_build.py --cwd DIR --checkout DIR --writable DIR --m2 DIR
         --timeout SECONDS -- <command> [args...]

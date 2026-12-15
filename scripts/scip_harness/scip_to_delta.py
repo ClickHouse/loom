@@ -2081,8 +2081,9 @@ def main() -> int:
         "--delta-version",
         type=int,
         default=1,
-        help="1 for every tier but the JVM, whose version-2 batches an older "
-        "apply worker rejects during a rolling upgrade",
+        help="the lowest version the delta carries: 3 for the JVM tier, whose batches "
+        "a server that applies versions 1 and 2 only refuses during a rolling upgrade; "
+        "1 for every other tier (a delta that lists skipped files is at least 2)",
     )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():

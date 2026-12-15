@@ -190,7 +190,9 @@ def test_a_maven_index_prepares_as_jvm_and_converts():
         _document("src/main/java/example/App.java", app),
         _document("src/main/java/example/Greeter.java", greeter, _GREETER_TABLE),
     )
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     assert run.is_jvm
     # the map is keyed by descriptor chain — either producer's spelling of a
     # symbol lands on one entry
@@ -251,7 +253,9 @@ def test_the_converter_output_scheme_prepares_as_jvm_too():
         _occ("local0", 4, 4, 8, 1),
     ]
     data = _index(_document("src/main/scala/example/User.scala", scala))
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     assert run.is_jvm
     out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
@@ -269,7 +273,9 @@ def test_a_non_maven_index_leaves_no_jvm_map_behind():
             [_occ("scip-python python project version `pkg.app`/helper().", 0, 0, 6, 1)],
         )
     )
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     assert not run.is_jvm
     assert c._JVM is None
 
@@ -283,7 +289,14 @@ def test_a_prefixed_index_scopes_qualified_names_under_the_module_dir():
         _document("src/main/java/example/App.java", app),
         _document("src/main/java/example/Greeter.java", greeter),
     )
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="java-mod")
+    run = c._prepare(
+        data,
+        pb,
+        source_root=None,
+        exclude_generated=False,
+        path_prefix="java-mod",
+        skips=c._Skips(),
+    )
     assert run.is_jvm
     assert c._JVM["example/App#"] == ("java-mod.src.main.java.example.App::App", "class")
     assert c._JVM["example/Greeter#greet()."] == (
@@ -330,7 +343,9 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings():
         _document("src/main/scala/example/User.scala", scala),
         _document("src/main/java/example/Greeter.java", java),
     )
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     assert run.is_jvm
     out = c._convert_document(_document("src/main/scala/example/User.scala", scala), run)
     (edge,) = out["edges"]
@@ -363,7 +378,9 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
         _document("two/src/main/java/example/App.java", m2_app),
         _document("two/src/main/java/example/Driver.java", m2_driver),
     )
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
     out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
@@ -375,16 +392,17 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision():
     assert edge["to_qualified_name"] == "two.src.main.java.example.App::App.main"
 
 
-def test_the_jvm_batch_carries_version_two():
-    """Version 2 is the marker that keeps JVM batches out of an older apply
-    worker's reach during a rolling upgrade: a v1-only worker rejects the
-    batch instead of advancing the C++ watermark on a producer it does not
-    know. Other producers stay on version 1."""
+def test_the_jvm_batch_carries_version_three():
+    """Version 3 keeps JVM batches out of the reach of an apply worker that applies
+    versions 1 and 2 only during a rolling upgrade: it refuses the batch instead of
+    advancing the C++ watermark on a producer it does not know. Other producers stay
+    on version 1, or 2 for a delta that lists skipped files."""
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"))
-    delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=2)
-    assert delta["delta_version"] == 2
+    delta = c.convert("/dev/null", set(), [], "c" * 40, "", delta_version=3)
+    assert delta["delta_version"] == 3
+    assert c.convert("/dev/null", set(), [], "c" * 40, "")["delta_version"] == 1
 
 
 def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
@@ -400,7 +418,9 @@ def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
     ]
     doc = _document("src/main/java/example/A.java", occs)
     data = _index(doc)
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     out = c._convert_document(doc, run)
     assert out["edges"] == []  # no enclosing callable for the initializer call
 
@@ -418,7 +438,9 @@ def test_same_line_methods_attribute_calls_by_column():
     ]
     doc = _document("src/main/java/example/A.java", occs)
     data = _index(doc)
-    run = c._prepare(data, pb, source_root=None, exclude_generated=False, path_prefix="")
+    run = c._prepare(
+        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    )
     out = c._convert_document(doc, run)
     (edge,) = out["edges"]
     assert edge["from_qualified_name"].endswith("::A.a")

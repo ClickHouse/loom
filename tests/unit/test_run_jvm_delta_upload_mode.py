@@ -19,7 +19,11 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-if [[ "$1" == *jvm_settings.py ]]; then exec "__REAL_PYTHON__" "$@"; fi
+# the path-list filter and the settings resolve are real; the converters, the
+# build job and the identity query are stubbed
+case "$1" in
+  *utf8_paths.py | *jvm_settings.py) exec "__REAL_PYTHON__" "$@" ;;
+esac
 if [[ "$1" == *jvm_build.py ]]; then
   # Model the repository job without bwrap: the harness's own allowlisted
   # environment is already in place. A required-but-unavailable sandbox is
@@ -46,8 +50,9 @@ if [[ "$1" == "-" ]]; then
 fi
 echo "py $(basename "$1") $*" >>"$(dirname "$0")/../calls"
 while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "--changed-files" ]]; then sed 's/^/changed /' "$2" >>"$(dirname "$0")/../calls"; fi
-  if [[ "$1" == "--deleted-files" ]]; then sed 's/^/deleted /' "$2" >>"$(dirname "$0")/../calls"; fi
+  # the lists are NUL-separated: one logged line a path
+  if [[ "$1" == "--changed-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/changed /' >>"$(dirname "$0")/../calls"; fi
+  if [[ "$1" == "--deleted-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/deleted /' >>"$(dirname "$0")/../calls"; fi
   shift
 done
 """
@@ -328,6 +333,70 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
         repo_registry.reset_for_tests()
 
     assert capsys.readouterr().out.split()[-1] == "go"
+
+
+def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) -> None:
+    """This host holds no mirror and no checkout of an entry another Loom instance
+    indexes: the identity read exits non-zero before the script reaches git."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from tests.unit.code_fixtures import repo_config
+
+    repo = AsyncMock()
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    cfg = repo_config(org="org", namespace="code-x", scip_producer="jvm", indexer="external")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    with pytest.raises(SystemExit, match=r"^run_jvm_delta: .* is indexed by another Loom"):
+        exec(_ident_snippet(), {})
+    repo.get_state.assert_not_called()
+
+
+def test_a_name_holding_a_newline_reaches_the_converter_whole(tmp_path: Path) -> None:
+    """The path lists are NUL-separated end to end: a tracked source whose name holds
+    a newline is one name in the converter's list, not two."""
+    work = tmp_path / "w"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "root"))
+    (work / "A.java").write_text("class A {}\n")
+    (work / "odd\nname.java").write_text("class B {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(work, "rev-parse", "HEAD")
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    keep_list = _FAKE_PYTHON.replace(
+        'echo "py $(basename "$1") $*"',
+        'for a in "$@"; do [[ "$prev" == "--changed-files" ]] && cp "$a" "$(dirname "$0")/../changed.list"; prev=$a; done\n'
+        'echo "py $(basename "$1") $*"',
+    )
+    for name, body in (("python", keep_list), ("scip-java", _FAKE_SCIP_JAVA), ("mvn", _FAKE_MVN)):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    listed = (tmp_path / "changed.list").read_bytes()
+    assert sorted(n for n in listed.split(b"\0") if n) == [b"A.java", b"odd\nname.java"]
 
 
 def test_a_failed_identity_read_stops_the_script_before_indexing(repos) -> None:
@@ -1289,7 +1358,7 @@ def test_every_sandbox_setting_is_resolved_before_the_environment_is_cleared() -
         assert any(line.startswith(name + "=") for line in done.stdout.splitlines()), name
 
 
-def _delta_out_build(tmp_path: Path, server_job: bool):
+def _delta_out_build(tmp_path: Path):
     work = tmp_path / "w"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1316,10 +1385,6 @@ def _delta_out_build(tmp_path: Path, server_job: bool):
         "MAVEN": str(bins / "mvn"),
         "DELTA_OUT": str(tmp_path / "delta.json"),
     }
-    if server_job:
-        env["LOOM_REPO_JOB_HARNESS"] = "1"
-    else:
-        env.pop("LOOM_REPO_JOB_HARNESS", None)
     done = subprocess.run(
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env=env,
@@ -1331,16 +1396,9 @@ def _delta_out_build(tmp_path: Path, server_job: bool):
 
 
 def test_a_standalone_offline_run_still_sandboxes_its_build(tmp_path: Path) -> None:
-    """DELTA_OUT is documented for standalone offline use. Without the
-    server's repository-job marker the harness must not assume an outer
-    sandbox — every build goes through jvm_build.py."""
-    assert "JVM BUILD JOB" in _delta_out_build(tmp_path, server_job=False)
-
-
-def test_a_server_owned_run_does_not_nest_a_sandbox(tmp_path: Path) -> None:
-    """run_harness marks the server-owned invocation; the whole pass is
-    already inside the repository-job sandbox, so builds run directly."""
-    assert "JVM BUILD JOB" not in _delta_out_build(tmp_path, server_job=True)
+    """DELTA_OUT is offline output: no worker of this deployment runs the harness
+    inside a repository job, so every build goes through jvm_build.py."""
+    assert "JVM BUILD JOB" in _delta_out_build(tmp_path)
 
 
 def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_path: Path) -> None:
@@ -1422,7 +1480,6 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1485,7 +1542,6 @@ def test_cleanup_keeps_a_tracked_fixture_but_purges_stale_target_output(tmp_path
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1524,7 +1580,6 @@ mkdir -p child/target/classes/META-INF/semanticdb
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1552,7 +1607,6 @@ def test_a_failed_settings_resolve_refuses_the_build(tmp_path: Path) -> None:
             **os.environ,
             "LOOM_SETTINGS_FILE": str(tmp_path / "missing.yaml"),
             "LOOM_ENV_FILE": "",
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(tmp_path / "calls"),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1586,7 +1640,6 @@ mkdir -p target/classes/META-INF/semanticdb/a
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1629,7 +1682,6 @@ mkdir -p parent/target/classes/META-INF/semanticdb
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1666,7 +1718,6 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
@@ -1711,7 +1762,6 @@ mkdir -p target/classes/META-INF/semanticdb
         ["bash", str(_SCRIPT), str(work), "--full", head],
         env={
             **os.environ,
-            "LOOM_REPO_JOB_HARNESS": "1",
             "CALLS": str(calls),
             "PYTHON": str(bins / "python"),
             "SCIP_JAVA": str(bins / "scip-java"),
