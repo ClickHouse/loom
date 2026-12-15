@@ -767,3 +767,191 @@ async def test_a_raising_delete_if_does_not_pin_the_sweep_cursor(
     assert deleted == ["f:k0"]
     assert await cs.sweep_dead(max_docs=2, budget_s=30) == 1
     assert deleted == ["f:k0", "f:k2"]
+
+
+async def test_a_slow_page_does_not_leave_the_sweep_at_the_same_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page fetch has its own budget: a fetch that takes a whole `budget_s` still
+    leaves the document work its own budget, so the pass advances past the page instead of
+    returning at the cursor it started from."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    now = [0.0]
+    deleted: list[str] = []
+
+    class _SlowPage:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            now[0] += 1.0  # the fetch consumes the whole document budget
+            return [cs.Versioned("f:k0", 1, "g0", "x", {"dead": True})]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _SlowPage())
+    monkeypatch.setattr(cs.time, "monotonic", lambda: now[0])
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return True
+
+    cs.register_dead("f:", is_dead)
+    assert await cs.sweep_dead(max_docs=1, budget_s=1.0) == 1
+    assert deleted == ["f:k0"]
+    assert cs._sweep_cursor == (0, "f:k0")
+
+
+async def test_mutate_reports_the_written_revision_when_a_later_write_advanced_the_key() -> None:
+    class _Developed:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        async def read(self, key: str) -> cs.Versioned | None:
+            self.reads += 1
+            if self.reads == 1:
+                return None
+            return cs.Versioned(key, 9, "g2", "later", {"n": 9})
+
+        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+            return 3
+
+        async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+            raise AssertionError("no cas")
+
+    keys = _Developed()
+
+    async def revive(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is None
+        return cs.write({"n": 1}, "revived")
+
+    assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 3)
+    assert keys.reads == 1, "the confirmed create is answered without a second read"
+
+
+async def test_mutate_keeps_a_confirmed_create_when_a_followup_read_would_fail() -> None:
+    class _ReadFailsAfterCreate:
+        def __init__(self) -> None:
+            self.created = False
+
+        async def read(self, key: str) -> cs.Versioned | None:
+            if not self.created:
+                return None
+            raise RuntimeError("connection reset")
+
+        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
+            self.created = True
+            return 4
+
+        async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+            raise AssertionError("no cas")
+
+    keys = _ReadFailsAfterCreate()
+
+    async def revive(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is None
+        return cs.write({"n": 1}, "revived")
+
+    assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 4)
+
+
+async def test_a_refused_insert_is_not_read_back_or_revived() -> None:
+    from server.core.errors import RequestDeadlineError
+
+    reads = 0
+
+    class _Refused:
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            raise RequestDeadlineError("a ClickHouse insert was not started")
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            nonlocal reads
+            reads += 1
+            return {
+                "key": "f:k",
+                "rev": 4,
+                "gen": "old-gen",
+                "by": "x",
+                "body": cs.TOMBSTONE_JSON,
+            }
+
+    state = cs.KeeperControlState(_Refused())
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    assert reads == 0, "a refused insert could not have landed; no read-back, no revive"
+
+
+async def test_a_revive_after_the_write_deadline_passes_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+
+    class _Tombstone:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            self.sent.append(sql)
+            if sql == cs.INSERT:
+                raise RuntimeError("Node exists")
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            return {
+                "key": "f:k",
+                "rev": 4,
+                "gen": "old-gen",
+                "by": "x",
+                "body": cs.TOMBSTONE_JSON,
+            }
+
+    ch = _Tombstone()
+    state = cs.KeeperControlState(ch)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    assert ch.sent == [cs.INSERT], "no REVIVE after the write deadline passed"
+
+
+async def test_pg_delete_if_returns_true_on_its_returning_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    calls: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        calls.append(sql)
+        if sql == pg_control_state.TOMBSTONE_UPDATE:
+            return {"rev": 2}
+        raise AssertionError("a RETURNING row needs no read-back")
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    assert await PgControlState().delete_if("f:k", 1, "g1") is True
+    assert calls == [pg_control_state.TOMBSTONE_UPDATE]
+
+
+async def test_pg_delete_if_reads_back_only_when_no_row_comes_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    calls: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        calls.append(sql)
+        if sql == pg_control_state.TOMBSTONE_UPDATE:
+            return None
+        return {
+            "key": "f:k",
+            "rev": 3,
+            "gen": "g2",
+            "by": "x",
+            "body": {"n": 2},
+        }
+
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    assert await PgControlState().delete_if("f:k", 1, "g1") is False
+    assert calls == [pg_control_state.TOMBSTONE_UPDATE, f"{pg_control_state.READ} WHERE key = $1"]

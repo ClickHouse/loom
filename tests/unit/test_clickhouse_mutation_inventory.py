@@ -81,6 +81,9 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/store/graph_projections.py", "graph_projections", "UPDATE"): 1,
         # The leader's hourly sweep of the slot keys of projections that died.
         ("server/core/leases.py", "graph_projections", "DELETE"): 1,
+        # Control state's KeeperMap compare-and-set, revive and tombstone (`UPDATE`, `REVIVE`,
+        # `TOMBSTONE_UPDATE`): KeeperMap keys, never a MergeTree part.
+        ("server/core/control_state.py", "control_state", "UPDATE"): 3,
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
