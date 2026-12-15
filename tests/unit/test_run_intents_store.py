@@ -68,7 +68,10 @@ def _state(run_id: str, ns: str = NS, **over: Any) -> dict[str, Any]:
 
 
 async def _kept(tmp_path: Path, *states: dict[str, Any]) -> KeptCH:
-    ch = KeptCH(tmp_path, ddl("run_intents"), ddl("run_state"), ddl("run_checks"))
+    # code_run_links: a user erasure's run ledger step deletes its rows too.
+    ch = KeptCH(
+        tmp_path, ddl("run_intents"), ddl("run_state"), ddl("run_checks"), ddl("code_run_links")
+    )
     if states:
         await ch.insert("loom.run_state", list(states))
     return ch

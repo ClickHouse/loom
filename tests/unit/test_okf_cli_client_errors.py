@@ -114,7 +114,7 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
         payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
         return concept, {**payload, "tags": []}
 
-    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", no_links=True)
+    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
     args.prune = False
     c = _client(_handler)
     try:
@@ -130,7 +130,7 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
     assert f"content hash {sha} " in line
     # The capped line alone would not have carried it.
     assert sha not in str(refusal.message)[:200]
-    okf._print_import_summary(n, args, "o", 2, 0, 0, prune_skipped=False, waiting=[])
+    okf._print_import_summary(n, args, 2, 0, 0, prune_skipped=False, waiting=[])
     assert "1 failed (1 refused by a required suite)" in capsys.readouterr().out
 
 
@@ -171,18 +171,18 @@ async def test_a_write_over_an_accepted_fact_is_counted_apart(
         finally:
             await c.close()
 
-    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", no_links=True)
+    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
     args.prune = False
     n = await _imported("fact", "coffee")
     assert (n["failed"], n["over_fact"], n["written"]) == (1, 1, 1)
     err = capsys.readouterr().err
     assert err == f"  ✗ ops/fact.md: memory.set → HTTP 409 KEY_HOLDS_FACT: {message}\n"
-    okf._print_import_summary(n, args, "o", 2, 0, 0, prune_skipped=False, waiting=[])
+    okf._print_import_summary(n, args, 2, 0, 0, prune_skipped=False, waiting=[])
     assert ", 1 failed (1 over an accepted fact) (" in capsys.readouterr().out
 
     n = await _imported("held", "fact", "coffee")
     assert (n["failed"], n["checks_required"], n["over_fact"], n["written"]) == (2, 1, 1, 1)
-    okf._print_import_summary(n, args, "o", 3, 0, 0, prune_skipped=False, waiting=[])
+    okf._print_import_summary(n, args, 3, 0, 0, prune_skipped=False, waiting=[])
     out = capsys.readouterr().out
     assert ", 2 failed (1 refused by a required suite, 1 over an accepted fact) (" in out
 

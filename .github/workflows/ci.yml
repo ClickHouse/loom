@@ -1674,6 +1674,7 @@ jobs:
           tests/integration/test_consolidation_run_ids.py
           tests/integration/test_run_summary.py
           tests/integration/test_decision_provenance.py
+          tests/integration/test_code_linked_runs_live_ch.py
           tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
@@ -1688,6 +1689,7 @@ jobs:
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
+          tests/integration/test_discussion_turns.py::test_a_postgres_authority_write_keeps_its_turn_map
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py

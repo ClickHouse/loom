@@ -1804,6 +1804,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, or the PR's diff when the brief… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 | `order` | `Literal['stored', 'reading']` | The order the symbols section was served in: `reading` when the request asked for it and the section was served (its `steps`), else `stored`, which is left off the wire. |
+| `runs` | `list[LinkedRun]` | The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or its head) in namespaces the caller reads, ordered by start, at most 10: each with its summary, its requirements and whether checks cover them, its check… |
 
 ## `code.scip_ingest`
 

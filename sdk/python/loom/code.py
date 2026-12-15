@@ -721,7 +721,10 @@ class CodeClient:
         order (entry points, their callees depth first, then the PR's test files), the
         first step on each file with the decisions and conventions on it; the answer's
         `order` says which order was served. Raises `NotAppliedError` when the server
-        names `order` in `ignored_args` (a server that does not serve it)."""
+        names `order` in `ignored_args` (a server that does not serve it).
+        `runs` lists the runs linked to the PR that the caller reads, with their summary,
+        requirement coverage, checks and decisions, and `sections.rationale.run_rows`
+        cites those decisions; a server that predates them answers neither key."""
         body: dict[str, Any] = {"pr_number": pr_number, "tier": tier, "sections": sections or []}
         for key, value in (
             ("merge_sha", merge_sha),
@@ -758,7 +761,8 @@ class CodeClient:
         """The merged PRs that last touched a symbol or path, newest first: `limit`
         (at most 50) of them after skipping `offset`; each row carries up to
         `reviews_per_pr` (server default 3, max 10, 0 = none) human review comments
-        on that file and `review_count`."""
+        on that file and `review_count`, and `runs`, up to 5 runs linked to the PR that
+        the caller reads, each with its goal (absent from a server that predates it)."""
         body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "path": path, "limit": limit}
         if offset:
             body["offset"] = offset

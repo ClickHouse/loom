@@ -755,6 +755,11 @@ module ClickHouse
       CODE = "NO_SUCH_CELL"
     end
 
+    # `ONE_REPO_REQUIRED`: HTTP 422. 422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several: name exactly the one repository the pull request belongs to.
+    class OneRepoRequired < Error
+      CODE = "ONE_REPO_REQUIRED"
+    end
+
     # `OP_NOT_ON_MCP`: Server code
     class OpNotOnMcp < Error
       CODE = "OP_NOT_ON_MCP"
@@ -1447,6 +1452,7 @@ module ClickHouse
       "NO_ROOT_SECRET" => NoRootSecret,
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
+      "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,

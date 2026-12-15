@@ -32,6 +32,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
@@ -250,6 +251,17 @@ async def _step_release_erased(org: str, namespace: _NS) -> int:
     return marked + await ledger_steps.scrub_released_holds_by_namespace(
         org, namespace, placed_before=cut
     )
+
+
+async def _step_delete_discussion_turns_by_user(org: str, user_id: str) -> int:
+    """The turn maps of the documents the user wrote, by whole key, under any spelling the
+    directory ties to the user."""
+    return await discussion_turn_steps.delete_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_discussion_turns_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's turn maps."""
+    return await discussion_turn_steps.delete_by_namespace(org, namespace)
 
 
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
@@ -832,6 +844,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # After the documents: a parse that read a document before its delete and wrote
     # after this step is residue the census finds, and a resumed saga runs it again.
     ("living_documents.delete", _step_delete_living_documents_by_user),
+    # After the documents, as the step above: a map written by a write that read its
+    # document before the tombstone is residue the census finds.
+    ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
     ("grants.revoke", _step_revoke_grants_by_user),
@@ -920,6 +935,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),
+    ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.

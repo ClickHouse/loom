@@ -103,6 +103,21 @@ def test_show_prints_the_hold_and_how_to_list_its_documents(
     assert op == "knowledge.legal_hold.get" and body["hold_id"] == "h-7"
 
 
+def test_show_prints_what_the_server_left_out_after_the_hold(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The text goes to stdout and the answer's notes to stderr after it; under --json
+    the notes stay in the answer."""
+    degraded = ["identity: holds_unverified"]
+    answer = {"hold": HOLD, "documents": [], "next_cursor": None, "degraded": degraded}
+    wired((200, answer), (200, answer))
+    code, out, err = _run(capsys, "show", "h-7", "--namespace", "legal")
+    assert code == 0 and out.startswith("H-7 · legal · Matter 2026-14")
+    assert err.splitlines() == ["degraded: identity: holds_unverified"]
+    code, out, err = _run(capsys, "show", "h-7", "--namespace", "legal", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["degraded"] == degraded
+
+
 def test_a_release_with_nothing_waiting_applies_at_once(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
