@@ -276,9 +276,10 @@ it advances only when the whole window's batch applied — a partial
 application cannot strand an un-indexed module. scip-java drives a single
 module's Maven build (from a multi-module root it builds the reactor but
 writes no index), so the pass runs it once per `pom.xml` directory and
-merges each module's output into the pass index through
+writes each module's output to a part of the pass index of its own through
 `semanticdb_to_scip.py --merge-from --prefix <dir>`, the module's directory
-prefixed onto every document path. A root `mvn install -DskipTests` first
+prefixed onto every document path; one `--merge-from` run over every part
+builds the pass index at the end. A root `mvn install -DskipTests` first
 puts sibling artifacts in the local repository where a module's own build
 resolves them. mvn, scip-java and the git checkout never see
 `LOOM_API_KEY` — the writer credential stays with the uploader.
@@ -348,8 +349,17 @@ An upload applies only when the `code_scip_apply` worker runs — enable it
 batches, waits out the status poll and exits nonzero with nothing applied.
 
 No worker of this deployment runs the JVM harness. In either mode every build
-goes through `jvm_build.py` as a repository job, and an operator's
-`LOOM_CODE_SANDBOX_REQUIRED` is honoured. The delta is `delta_version` 3: a
+goes through `jvm_build.py` as a repository job, which the harness runs from the
+Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
+wherever the harness was started, and an operator's
+`LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
+harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `LANG`,
+`TMPDIR` and the proxy variables) and may write only the worktree, its own
+temporary directory and the Maven cache, never the pass's lists or index. Inside
+the sandbox its one route out is the job's relay: Maven reads no proxy variable,
+so the job writes the relay into a `settings.xml` of its own `HOME` and points
+`user.home` there. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
+job may run (default 7200). The delta is `delta_version` 3: a
 server that applies versions 1 and 2 only refuses the batch instead of applying
 it as the C++ tier's. The path lists are NUL-separated, as every harness's are
 (`git_paths`).
@@ -370,7 +380,6 @@ source outside every module's tree (a stray, or a build the Maven harness
 does not index) fails the pass rather than advancing over it. The `MODULES`
 env runs named modules only (exempt from the stray check), in `DELTA_OUT` mode
 only: an upload refuses it, since the watermark would pass the other modules.
-Measured on a public Scala tree (Apache Spark's sql/catalyst module: 431
-files): 293,714 occurrences convert in ~3 s; the delta applied 19,078
-symbols and 126k call edges. The pass needs `mvn`, a JDK 11+, and the
-protobuf runtime the converter already needs.
+A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
+pass needs `mvn`, a JDK 11+, and the protobuf runtime the converter already
+needs.

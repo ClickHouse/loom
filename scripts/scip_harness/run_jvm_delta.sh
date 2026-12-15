@@ -26,10 +26,6 @@
 # watermark still advances); a module's missing semanticdb payloads (no
 # plugin declared) are a skip line, Java-only indexing.
 #
-# Measured on a public Scala tree (Apache Spark's sql/catalyst module): 431
-# files → 293,714 occurrences convert in ~3 s; a delta of 19,078 symbols and
-# 126k call edges applies and answers code.symbol and code.callers.
-#
 # Every path list is NUL-separated (`git_paths`), so a name holding a
 # newline or a tab is carried whole.
 #
@@ -37,7 +33,8 @@
 #      a launcher on PATH or the release jar's), MAVEN (mvn), PYTHON (venv
 #      python), MODULES (offline output only: a newline list of module dirs
 #      to run instead of every pom.xml; the delta still covers the whole
-#      window).
+#      window), JVM_BUILD_TIMEOUT (the seconds each Maven or scip-java job
+#      may run, default 7200).
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -70,16 +67,16 @@ else
   # One read: org, namespace, watermark (org/namespace MUST reach the
   # converter — a namespace-scoped writer token 403s on a body without
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
-  # (the commit this pass indexes — the checkout's own HEAD only says where
-  # the last pass left it), the entry's bare clone, who may move the
-  # checkout (another tier's worker whose checkout it is), and when the fast
-  # tier reached git_head, on the store's clock. That time is the delta's
-  # indexed_at, which the apply writes as the watermark's time: a file the
-  # fast tier rewrites for a later commit while the build runs reads as
-  # stale against it. "-" stands for an empty field so `read` keeps the
-  # columns aligned. An entry another Loom instance indexes ends the read
-  # with a non-zero exit, and with it the script: this host fetches and
-  # checks out nothing for it.
+  # (the commit this pass indexes — the checkout's own HEAD says nothing
+  # about it), the entry's bare clone, whether the entry opts in to the jvm
+  # tier (an entry whose own producer has a worker and names no jvm tier
+  # gets no pass), and when the fast tier reached git_head, on the store's
+  # clock. That time is the delta's indexed_at, which the apply writes as the
+  # watermark's time: a file the fast tier rewrites for a later commit while
+  # the build runs reads as stale against it. "-" stands for an empty field
+  # so `read` keeps the columns aligned. An entry another Loom instance
+  # indexes ends the read with a non-zero exit, and with it the script: this
+  # host fetches nothing for it.
   IDENT=$(
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
 import asyncio, os
@@ -142,9 +139,11 @@ PYEOF
     echo ">> jvm tier current at $HEAD_SHA — nothing to do"
     exit 0
   fi
-  # Bring the checkout to git_head. The bare clone is the fetch source the
-  # workers use; when this host user cannot read it (it belongs to the
-  # server's uid), the checkout's own origin serves the same commits.
+  # Fetch git_head into the checkout's repository, where the pass's worktree
+  # takes it from; the checkout itself is never moved. The bare clone is the
+  # fetch source the workers use; when this host user cannot read it (it
+  # belongs to the server's uid), the checkout's own origin serves the same
+  # commits.
   if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
     SOURCE=origin
     if [[ "$BARE" != "-" ]] && git -C "$BARE" rev-parse --git-dir >/dev/null 2>&1; then
@@ -154,74 +153,37 @@ PYEOF
     env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
       || env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE"
   fi
-  env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" checkout --quiet --force "$HEAD_SHA"
 fi
 command -v "$SCIP_JAVA" >/dev/null || {
   echo "scip-java not found (SCIP_JAVA=$SCIP_JAVA)" >&2
   exit 2
 }
 
-# Maven and scip-java run the repository's own build code. Strip the
-# uploader's environment down to what a JVM build needs — deployment
-# credentials (the writer token was only one of them) stay with the uploader.
+# Every build in the pass installs into one local repository: the root build
+# publishes sibling artifacts there for module builds to resolve.
 M2="$WORK/m2"
 mkdir -p "$M2"
 
-jvm_maven_opts() {
-  local opts="${MAVEN_OPTS:-}"
-  case "$opts" in
-    *maven.repo.local*) printf '%s' "$opts" ;;
-    *) printf '%s' "${opts:+$opts }-Dmaven.repo.local=$M2" ;;
-  esac
-}
-
-# Every repository-controlled build step is a repository job (jvm_build.py):
-# no worker of this deployment runs the harness inside one, so it honours
-# LOOM_CODE_SANDBOX_REQUIRED itself when no sandbox is available.
+# run_build <cwd> <work> <command...>: one repository-controlled build step
+# (mvn, scip-java) as a repository job (jvm_build.py). No worker of this
+# deployment runs the harness inside one, so the helper honours
+# LOOM_CODE_SANDBOX_REQUIRED itself. It runs from the Loom root in this
+# script's environment, so the deployment's settings resolve as the identity
+# read's do; the build sees only the helper's allowlist of that environment,
+# and only the tree, <work> and the Maven cache are writable to it: the pass's
+# lists and index stay out of its reach.
 run_build() {
   local cwd=$1 work=$2
   shift 2
-  "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
-    --cwd "$cwd" --checkout "$TREE" --readonly "$GIT_COMMON" --writable "$WORK" --writable "$work" \
-    --m2 "$M2" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- "$@"
+  (cd "$LOOM_ROOT" && "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
+    --cwd "$cwd" --checkout "$TREE" --readonly "$GIT_COMMON" --writable "$work" \
+    --m2 "$M2" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- "$@")
 }
 
 # parent_dir <path>: the directory a repository path sits in, "." at the root.
 parent_dir() {
   if [[ "$1" == */* ]]; then printf '%s' "${1%/*}"; else printf '.'; fi
 }
-BUILD_ENV=(
-  env -i
-  "PATH=$PATH"
-  "HOME=${HOME:-/tmp}"
-  "JAVA_HOME=${JAVA_HOME:-}"
-  # Keep the operator's JVM flags, but make sure the local repository lives
-  # in the pass's shared cache unless they explicitly named one. A non-empty
-  # MAVEN_OPTS carrying only -Xmx is not an override. Trusted sandbox
-  # configuration survives the allowlist; credentials do not.
-  "MAVEN_OPTS=$(jvm_maven_opts)"
-  "LANG=${LANG:-C}"
-  "TMPDIR=${TMPDIR:-/tmp}"
-)
-for proxy_var in HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy; do
-  if [[ -n "${!proxy_var:-}" ]]; then
-    BUILD_ENV+=("$proxy_var=${!proxy_var}")
-  fi
-done
-# Trusted configuration, not a credential: resolve the EFFECTIVE sandbox
-# settings in the full environment (LOOM_SETTINGS_FILE / LOOM_ENV_FILE / env
-# vars all rank here) before clearing it. Forwarding only exported variables
-# would lose a requirement an operator put in a settings file, and an
-# unset boolean cannot be passed as an empty string (pydantic refuses it).
-if ! "$PYTHON" "$HARNESS_DIR/jvm_settings.py" >"$WORK/settings.env" 2>"$WORK/settings.log"; then
-  echo "jvm harness: cannot resolve the sandbox settings — refusing to build with an unverified environment: $(tail -1 "$WORK/settings.log")" >&2
-  exit 1
-fi
-while IFS='=' read -r key value; do
-  if [[ -n "$key" && "$key" == LOOM_CODE_SANDBOX_* ]]; then
-    BUILD_ENV+=("$key=$value")
-  fi
-done <"$WORK/settings.env"
 
 # A partial module selection cannot advance the repository-wide watermark:
 # modules outside MODULES keep their changed sources unindexed at head. It is
@@ -275,8 +237,6 @@ if [[ -n "$BASE" ]]; then
   # every JVM source under a changed pom so those modules' rows are
   # re-emitted; otherwise an empty delta would advance the watermark past
   # sources whose rows never land.
-  # A changed pom can invalidate rows for sources that remain — declaring
-  # the semanticdb plugin is the common case. Expand to those sources.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt"; then
     grep -zE '(^|/)pom\.xml$' "$WORK/changed.txt" >"$WORK/changed_poms.txt"
     while IFS= read -r -d '' pom; do
@@ -363,7 +323,7 @@ git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
 jvm_files=$(path_count "$WORK/jvm_files.txt")
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
-  if ! run_build "$TREE" "$WORK" "$MAVEN" -B -ntp install -DskipTests \
+  if ! run_build "$TREE" "$(mktemp -d)" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1; then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
     ROOT_BUILD_OK=0
@@ -383,66 +343,48 @@ fi
 
 INDEX="$WORK/index.scip"
 FAIL=""
+# Each conversion writes its own part of the pass index, and one merge at the
+# end reads every part once: a path a later part holds wins.
+PARTS="$WORK/index.d"
+mkdir -p "$PARTS"
+PART_N=0
+# new_part: the next part's path, into PART.
+new_part() {
+  PART_N=$((PART_N + 1))
+  PART=$(printf '%s/%06d.scip' "$PARTS" "$PART_N")
+}
+
+# module_sources <dir> <ext>: the module's own <ext> sources, NUL-separated: its
+# subtree minus the subtrees of the modules nested under it (for the root,
+# every other module's). A reactor's root pom holds none of its modules' files
+# (a root that counted them would build them twice: scip-java at the root
+# writes no index, and the Scala documents would merge unprefixed), and a
+# parent never tombstones a live child's sources.
+module_sources() {
+  local dir=$1 ext=$2 other specs
+  specs=("$dir/*.$ext")
+  [[ "$dir" == "." ]] && specs=("*.$ext")
+  for other in "${DIRS[@]}"; do
+    [[ "$other" == "$dir" || "$other" == "." ]] && continue
+    if [[ "$dir" == "." || "$other" == "$dir/"* ]]; then
+      specs+=(":!:$other/")
+    fi
+  done
+  git_paths -C "$TREE" ls-files -z -- "${specs[@]}"
+}
 
 # One module's documents into the pass index. A producer failure fails the
 # pass (nothing uploads; the next pass retries the whole window) — a partial
 # upload would advance the watermark past an un-indexed module.
-# The sources a module owns: its own tree minus the subtrees of modules
-# nested under it. Used both for source counts and for retiring rows, so a
-# parent can never tombstone a live child's sources.
-module_sources() {
-  local dir=$1 ext=$2 src other skip
-  local specs=("$dir/*.$ext")
-  [[ "$dir" == "." ]] && specs=("*.$ext")
-  while IFS= read -r -d '' src; do
-    skip=0
-    # exclude sources claimed by a module nested STRICTLY under this one.
-    # The root module excludes every other module's sources; a nested module
-    # excludes only its own children — a child's own sources carry its
-    # parent's prefix but must NOT be excluded, or their stale rows survive.
-    for other in "${DIRS[@]}"; do
-      [[ "$other" == "$dir" || "$other" == "." ]] && continue
-      if [[ "$dir" == "." ]]; then
-        [[ "$src" == "$other/"* ]] && {
-          skip=1
-          break
-        }
-      elif [[ "$other" == "$dir/"* && "$src" == "$other/"* ]]; then
-        skip=1
-        break
-      fi
-    done
-    if ((skip == 0)); then printf '%s\0' "$src"; fi
-  done < <(git_paths -C "$TREE" ls-files -z -- "${specs[@]}")
-}
-
 build_module() {
   local dir=$1 work prefix
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
   prefix=$dir
   [[ "$dir" == "." ]] && prefix=""
-  # The module's OWN sources: its subtree minus the subtrees of the modules
-  # nested under it — a reactor's root pom holds none of its modules' files
-  # (a root that counted them would build them twice: scip-java at the root
-  # writes no index, and the Scala documents would merge unprefixed).
-  local other excludes=() java_specs scala_specs
-  for other in "${DIRS[@]}"; do
-    [[ "$other" == "$dir" || "$other" == "." ]] && continue
-    if [[ "$dir" == "." || "$other" == "$dir/"* ]]; then
-      excludes+=(":!:$other/")
-    fi
-  done
-  if [[ "$dir" == "." ]]; then
-    java_specs=('*.java')
-    scala_specs=('*.scala')
-  else
-    java_specs=("$dir/*.java")
-    scala_specs=("$dir/*.scala")
-  fi
   local n_java n_scala
-  n_java=$(git_paths -C "$TREE" ls-files -z -- "${java_specs[@]}" "${excludes[@]}" | tr -cd '\0' | wc -c)
-  n_scala=$(git_paths -C "$TREE" ls-files -z -- "${scala_specs[@]}" "${excludes[@]}" | tr -cd '\0' | wc -c)
+  n_java=$(module_sources "$dir" java | tr -cd '\0' | wc -c)
+  n_scala=$(module_sources "$dir" scala | tr -cd '\0' | wc -c)
   if ((n_java == 0 && n_scala == 0)); then
     echo "skip $dir (no JVM sources)"
     return 0
@@ -455,8 +397,9 @@ build_module() {
     if run_build "$TREE/$dir" "$work" "$SCIP_JAVA" index --build-tool=Maven \
       --output "$work/mod.scip" >"$work/scip-java.log" 2>&1 \
       && [[ -e "$work/mod.scip" ]]; then
+      new_part
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
-        --sourceroot "$TREE" --out "$INDEX" --merge-from "$work/mod.scip" \
+        --sourceroot "$TREE" --out "$PART" --merge-from "$work/mod.scip" \
         --prefix "$prefix" >"$work/merge.log" 2>&1; then
         echo "fail $dir: index merge failed: $(tail -1 "$work/merge.log")" >&2
         FAIL=1
@@ -500,6 +443,7 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   # (scip-java emits .java, the converter .scala: a path never comes from
   # both). No payloads where no pom declares the plugin: Java-only, a skip
   # line.
+  local semdir tracked_file
   local -a semdirs=()
   while IFS= read -r -d '' semdir; do
     semdirs+=("$semdir")
@@ -530,19 +474,21 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
         if ((skip == 0)); then printf '%s\0' "$cand"; fi
       done
   )
-  local semdir found=0
+  # File-level, not directory-level: a directory can hold a tracked fixture
+  # beside fresh output. Each tracked payload file is skipped, here and in the
+  # retirement below; the rest convert.
+  local -A tracked=()
   for semdir in "${semdirs[@]}"; do
-    found=1
-    # File-level, not directory-level: a directory can hold a tracked fixture
-    # beside fresh output. Skip each tracked payload file; convert the rest.
     local -a excludes=()
     while IFS= read -r -d '' tracked_file; do
+      tracked["$tracked_file"]=1
       excludes+=(--exclude "$TREE/$tracked_file")
     done < <(git_paths -C "$TREE" ls-files -z -- "$dir/${semdir#./}/")
+    new_part
     if ! (cd "$TREE/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
       --sourceroot "$TREE" --semanticdb-dir "$semdir" \
       --package-name "$pkg" --package-version "$ver" \
-      --out "$INDEX" --prefix "$prefix" "${excludes[@]}" \
+      --out "$PART" --prefix "$prefix" "${excludes[@]}" \
       >"$work/converter.log" 2>&1); then
       echo "fail $dir: semanticdb conversion failed: $(tail -1 "$work/converter.log")" >&2
       FAIL=1
@@ -563,9 +509,9 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
         | while IFS= read -r -d '' f; do
           # A tracked payload was excluded from conversion, so it is not
           # "emitted" either: its source's old row must still retire.
-          if git -C "$TREE" ls-files --error-unmatch -- "${dir:+$dir/}${f#./}" >/dev/null 2>&1; then
-            continue
-          fi
+          rel=${f#./}
+          [[ "$dir" != "." ]] && rel=$dir/$rel
+          [[ -n "${tracked["$rel"]+set}" ]] && continue
           rel=${f#*META-INF/semanticdb/}
           rel=${rel%.semanticdb}
           printf '%s\0' "$rel"
@@ -573,8 +519,8 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     done
     # retire when: nothing was emitted (the whole directory was tracked), or
     # the emitted paths are verifiable source paths.
-    if [[ ! -s "$work/emitted.txt" ]] || grep -qz '\.scala$' "$work/emitted.txt" || ((found == 0)); then
-      if ((found == 0)); then
+    if [[ ! -s "$work/emitted.txt" ]] || grep -qz '\.scala$' "$work/emitted.txt"; then
+      if ((${#semdirs[@]} == 0)); then
         echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
       fi
       local -A emitted=()
@@ -625,7 +571,18 @@ if [[ -n "$FAIL" ]]; then
   echo "jvm harness: a module's producer failed — nothing uploaded, the window retries" >&2
   exit 1
 fi
-[[ -e "$INDEX" ]] || : >"$INDEX"
+PART_FILES=("$PARTS"/*.scip)
+if [[ -e "${PART_FILES[0]}" ]]; then
+  MERGE_ARGS=()
+  for part in "${PART_FILES[@]}"; do MERGE_ARGS+=(--merge-from "$part"); done
+  if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" --sourceroot "$TREE" --out "$INDEX" \
+    "${MERGE_ARGS[@]}" >"$WORK/merge.log" 2>&1; then
+    echo "jvm harness: the pass index merge failed: $(tail -1 "$WORK/merge.log")" >&2
+    exit 1
+  fi
+else
+  : >"$INDEX"
+fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
 convert_delta --indexed-at "$INDEXED_AT" --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \

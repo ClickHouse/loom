@@ -1,11 +1,13 @@
 """run_jvm_delta.sh in upload mode indexes the namespace's git_head, not
-wherever its checkout was left: it brings the checkout to git_head (from the
-bare clone when readable, else the checkout's origin), stays quiet when the
-watermark is already there, leaves alone a checkout another tier's worker
-moves, builds one index for the whole pass (the builds run as repository jobs and never see the writer
-token), and fails the whole pass when a module's producer fails. The
-server-side reads are a stub `python` that answers the identity line; git,
-scip-java and mvn run as stubs too."""
+wherever its checkout was left: it fetches git_head into the checkout's
+repository (from the bare clone when readable, else the checkout's origin) and
+builds a worktree of it, leaving the checkout as it was, stays quiet when the
+watermark is already there, leaves alone an entry another tier's worker
+serves, builds one index for the whole pass (the builds run as repository jobs
+and never see the writer token), and fails the whole pass when a module's
+producer fails. The server-side reads are a stub `python` that answers the
+identity line; the build helper is the real one on a host without the sandbox;
+scip-java and mvn run as stubs."""
 
 from __future__ import annotations
 
@@ -19,28 +21,30 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# the path-list filter and the settings resolve are real; the converters, the
-# build job and the identity query are stubbed
-case "$1" in
-  *utf8_paths.py | *jvm_settings.py) exec "__REAL_PYTHON__" "$@" ;;
-esac
+# the path-list filter and the build helper are real; the converters and the
+# identity query are stubbed
+if [[ "$1" == *utf8_paths.py ]]; then exec "__REAL_PYTHON__" "$@"; fi
 if [[ "$1" == *jvm_build.py ]]; then
-  # Model the repository job without bwrap: the harness's own allowlisted
-  # environment is already in place. A required-but-unavailable sandbox is
-  # refused, as jvm_build.py does on such a host.
-  echo "JVM BUILD JOB" >>"$(dirname "$0")/../calls"
-  if [[ -n "${LOOM_CODE_SANDBOX_REQUIRED:-}" && "${LOOM_CODE_SANDBOX_REQUIRED}" != "false" && "${LOOM_CODE_SANDBOX_REQUIRED}" != "0" ]]; then
-    echo "jvm_build.py: sandbox required but unavailable - build refused" >&2
-    exit 2
-  fi
-  cwd=""
-  while [[ $# -gt 0 ]]; do
-    if [[ "$1" == "--cwd" ]]; then cwd="$2"; shift 2; continue; fi
-    if [[ "$1" == "--" ]]; then shift; break; fi
-    shift
+  # The real helper, in the directory the harness runs it from, on a host
+  # without the sandbox: it starts the build as a plain child with its
+  # allowlisted environment, or refuses it when the sandbox is required.
+  log="$(dirname "$0")/../calls"
+  echo "JVM BUILD JOB in $PWD" >>"$log"
+  prev=""
+  for arg in "$@"; do
+    [[ "$arg" == "--" ]] && break
+    [[ "$prev" == "--checkout" ]] && echo "JVM BUILD TREE $arg" >>"$log"
+    [[ "$prev" == "--writable" ]] && echo "JVM BUILD WRITABLE $arg" >>"$log"
+    prev=$arg
   done
-  [[ -n "$cwd" ]] && cd "$cwd"
-  exec "$@"
+  exec "__REAL_PYTHON__" -c '
+import runpy, sys
+sys.path.insert(0, "__LOOM_ROOT__")
+from server.code.app.index import sandbox
+sandbox._available = False
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$@"
 fi
 if [[ "$1" == "-" ]]; then
   cat >/dev/null
@@ -53,10 +57,14 @@ while [[ $# -gt 0 ]]; do
   # the lists are NUL-separated: one logged line a path
   if [[ "$1" == "--changed-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/changed /' >>"$(dirname "$0")/../calls"; fi
   if [[ "$1" == "--deleted-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/deleted /' >>"$(dirname "$0")/../calls"; fi
+  # a converter writes the index it names
+  if [[ "$1" == "--out" ]]; then : >"$2"; fi
   shift
 done
 """
-_FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable)
+_FAKE_PYTHON = _FAKE_PYTHON.replace("__REAL_PYTHON__", sys.executable).replace(
+    "__LOOM_ROOT__", str(_SCRIPT.parents[2])
+)
 
 _FAKE_SCIP_JAVA = """#!/usr/bin/env bash
 echo "scip-java $*" >>"$(dirname "$0")/../calls"
@@ -176,10 +184,20 @@ def _run(
     return done.stdout, calls.read_text() if calls.exists() else ""
 
 
-def test_a_stale_checkout_is_brought_to_git_head_before_indexing(repos) -> None:
+def test_an_upload_indexes_git_head_and_leaves_the_checkout_with_its_edits(repos) -> None:
+    """The checkout sits at c1 with an uncommitted edit to a tracked file: the pass
+    builds c2, the worktree's commit, and the checkout keeps its HEAD and its edit."""
+    checkout = Path(str(repos["checkout"]))
+    (checkout / "a.java").write_text("class A { int localEdit; }\n")
+    bins = Path(str(repos["bin"]))
+    (bins / "scip-java").write_text(
+        _FAKE_SCIP_JAVA + 'sed "s/^/built /" a.java >>"$(dirname "$0")/../calls"\n'
+    )
     out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
     assert "current" not in out
-    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c2"]
+    assert _git(checkout, "rev-parse", "HEAD") == repos["c1"]
+    assert (checkout / "a.java").read_text() == "class A { int localEdit; }\n"
+    assert "built CLASS A {}" in calls  # c2's text, not c1's nor the edit
     assert f"--commit {repos['c2']}" in calls
     assert f"--base {repos['c1']}" in calls
     # the module prefix is baked into the pass index at merge time, not at
@@ -644,6 +662,44 @@ def test_the_standard_nested_maven_layout_counts_and_prefixes(tmp_path: Path) ->
     assert "scip-java index" in calls  # the nested sources were counted
     assert "--prefix m2" in calls  # and merged under the module directory
     assert "--changed-files" in calls  # the full run is bounded to tracked files
+
+
+def test_every_conversion_writes_its_own_part_and_one_merge_reads_them(tmp_path: Path) -> None:
+    """A module's scip-java output and its SemanticDB documents each go to a part of
+    the pass index of their own, and one merge at the end reads every part in the
+    order written: no conversion reads back the index the earlier ones built."""
+    work = _payload_work(tmp_path, "parts-work", {"A.java": "class A {}\n"})
+    (work / "lib").mkdir()
+    (work / "lib" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "lib"))
+    (work / "lib" / "B.scala").write_text("object B {}\n")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lib")
+    head = _git(work, "rev-parse", "HEAD")
+    bins = _bins(tmp_path)
+    done = subprocess.run(
+        ["bash", str(_SCRIPT), str(work), "--full", head],
+        env={
+            **os.environ,
+            "CALLS": str(tmp_path / "calls"),
+            "PYTHON": str(bins / "python"),
+            "SCIP_JAVA": str(bins / "scip-java"),
+            "MAVEN": str(bins / "mvn"),
+            "DELTA_OUT": str(tmp_path / "delta.json"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    lines = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
+    runs = [args for args in lines if args[:2] == ["py", "semanticdb_to_scip.py"]]
+    *conversions, merge = runs
+    parts = [args[args.index("--out") + 1] for args in conversions]
+    assert [Path(p).name for p in parts] == ["000001.scip", "000002.scip", "000003.scip"]
+    assert all(
+        "--merge-from" not in args or args.count("--merge-from") == 1 for args in conversions
+    )
+    assert [merge[i + 1] for i, a in enumerate(merge) if a == "--merge-from"] == parts
+    assert Path(merge[merge.index("--out") + 1]).name == "index.scip"
 
 
 def test_a_deletions_only_window_tombstones_without_rebuilding(tmp_path: Path) -> None:
@@ -1203,9 +1259,13 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
     assert "CREDENTIAL LEAK" not in calls.read_text()
 
 
-# What a build may see: the harness's allowlist, the resolved sandbox settings, and
-# what bash sets in every process it starts.
-_BUILD_ENV_NAMES = {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"}
+# What a build may see: jvm_build.py's allowlist and what bash sets in every process
+# it starts.
+_BUILD_ENV_NAMES = {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"} | {
+    name
+    for proxy in ("http_proxy", "https_proxy", "no_proxy", "all_proxy")
+    for name in (proxy, proxy.upper())
+}
 _SHELL_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
 
 
@@ -1234,10 +1294,7 @@ def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None
     done.check_returncode()
     names = set(seen.read_text().split())
     assert "scip-java index" in Path(str(r["calls"])).read_text()
-    outside = {
-        n for n in names - _BUILD_ENV_NAMES - _SHELL_NAMES if not n.startswith("LOOM_CODE_SANDBOX_")
-    }
-    assert outside == set()
+    assert names - _BUILD_ENV_NAMES - _SHELL_NAMES == set()
 
 
 def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path: Path) -> None:
@@ -1387,9 +1444,8 @@ def test_jvm_flags_in_maven_opts_still_use_the_pass_cache(tmp_path: Path) -> Non
 
 
 def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
-    """An operator's LOOM_CODE_SANDBOX_REQUIRED is trusted configuration:
-    the allowlisted build environment must carry it to jvm_build.py, which
-    refuses the build when no sandbox can run here."""
+    """An operator's LOOM_CODE_SANDBOX_REQUIRED reaches jvm_build.py, which runs in
+    the harness's environment and refuses the build when no sandbox can run here."""
     work = tmp_path / "sandbox-work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1424,28 +1480,6 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
     )
     assert done.returncode != 0
     assert "sandbox" in done.stderr.lower()
-
-
-def test_every_sandbox_setting_is_resolved_before_the_environment_is_cleared() -> None:
-    """The helper resolves the effective sandbox settings in the full
-    environment; all five values must be emitted so a settings-file
-    configuration reaches the repository job."""
-    script = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "jvm_settings.py"
-    done = subprocess.run(
-        [sys.executable, str(script)],
-        env={**os.environ, "LOOM_ENV_FILE": "", "LOOM_SETTINGS_FILE": ""},
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    for name in (
-        "LOOM_CODE_SANDBOX_REQUIRED",
-        "LOOM_CODE_SANDBOX_CPU_SECONDS",
-        "LOOM_CODE_SANDBOX_MEMORY_MB",
-        "LOOM_CODE_SANDBOX_MAX_PIDS",
-        "LOOM_CODE_SANDBOX_MAX_FILE_MB",
-    ):
-        assert any(line.startswith(name + "=") for line in done.stdout.splitlines()), name
 
 
 def _delta_out_build(tmp_path: Path):
@@ -1534,6 +1568,62 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
     )
     assert done.returncode != 0
     assert "sandbox" in done.stderr.lower()
+
+
+def test_a_sandbox_requirement_in_the_loom_root_env_file_holds_from_any_directory(
+    tmp_path: Path,
+) -> None:
+    """The deployment's settings are the Loom root's: the identity read loads its
+    `.env` by running there, and so does the build helper. A harness started from
+    another directory still refuses to build without the sandbox that `.env`
+    requires."""
+    root = tmp_path / "loom"
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts" / "scip_harness").symlink_to(_SCRIPT.parent)
+    (root / ".env").write_text("LOOM_CODE_SANDBOX_REQUIRED=true\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    work = _payload_work(tmp_path, "root-env-work", {"A.java": "class A {}\n"})
+    head = _git(work, "rev-parse", "HEAD")
+    bins = _bins(tmp_path)
+    env = {
+        **os.environ,
+        "CALLS": str(tmp_path / "calls"),
+        "PYTHON": str(bins / "python"),
+        "SCIP_JAVA": str(bins / "scip-java"),
+        "MAVEN": str(bins / "mvn"),
+        "DELTA_OUT": str(tmp_path / "delta.json"),
+    }
+    for name in ("LOOM_ENV_FILE", "LOOM_SETTINGS_FILE", "LOOM_CODE_SANDBOX_REQUIRED"):
+        env.pop(name, None)
+    done = subprocess.run(
+        ["bash", str(root / "scripts" / "scip_harness" / _SCRIPT.name), str(work), "--full", head],
+        cwd=elsewhere,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0
+    assert "LOOM_CODE_SANDBOX_REQUIRED is set" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert f"JVM BUILD JOB in {root}" in calls
+    assert "mvn -B" not in calls and "scip-java index" not in calls
+
+
+def test_a_build_can_write_none_of_the_pass_s_lists_or_its_index(tmp_path: Path) -> None:
+    """A build runs the repository's code: what it may write is the tree, its own
+    temp dir and the Maven cache, never the window's lists or the index the
+    uploader sends after the builds."""
+    calls = _delta_out_build(tmp_path).splitlines()
+    (tree,) = {line.removeprefix("JVM BUILD TREE ") for line in calls if "BUILD TREE" in line}
+    work = Path(tree).parent
+    writable = [
+        Path(line.removeprefix("JVM BUILD WRITABLE ")) for line in calls if "WRITABLE" in line
+    ]
+    assert len(writable) == 2  # the root build's temp dir and the module's
+    for path in writable:
+        for name in ("changed.txt", "deleted.txt", "index.scip"):
+            assert not (work / name).is_relative_to(path), path
 
 
 def test_a_successful_build_does_not_publish_a_stale_payload(tmp_path: Path) -> None:
@@ -1699,7 +1789,7 @@ mkdir -p child/target/classes/META-INF/semanticdb
 
 def test_a_failed_settings_resolve_refuses_the_build(tmp_path: Path) -> None:
     """A settings file that cannot be resolved must not silently disable the
-    sandbox requirement: the pass fails instead of running unsandboxed."""
+    sandbox requirement: no build runs and the pass fails."""
     work = _payload_work(tmp_path, "settings-work", {"A.java": "class A {}\n"})
     head = _git(work, "rev-parse", "HEAD")
     bins = _bins(tmp_path)
@@ -1719,7 +1809,10 @@ def test_a_failed_settings_resolve_refuses_the_build(tmp_path: Path) -> None:
         text=True,
     )
     assert done.returncode != 0
-    assert "cannot resolve the sandbox settings" in done.stderr
+    assert "missing.yaml" in done.stderr
+    calls = (tmp_path / "calls").read_text()
+    assert "JVM BUILD JOB" in calls
+    assert "mvn -B" not in calls and "scip-java index" not in calls
 
 
 def test_partial_payload_coverage_retires_only_the_missing_sources(tmp_path: Path) -> None:

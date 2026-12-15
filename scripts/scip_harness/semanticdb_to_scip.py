@@ -5,13 +5,14 @@ The Scala lane of the JVM compiler tier: a Maven build with the
 semanticdb-scalac compiler plugin emits `.semanticdb` files under
 `target/*/META-INF/semanticdb`; this tool walks them into one
 `Index` whose symbols carry the maven coordinate, ready for
-`scip_to_delta.py` (or any SCIP consumer). `--append-to` folds the
-documents into an existing index — the harness merges the Scala
-documents into the scip-java index of the same build.
+`scip_to_delta.py` (or any SCIP consumer). `--merge-from` folds the
+documents of other indexes in, a path a later one holds winning: the harness
+writes each module's documents to a part of the pass index of their own and
+merges the parts once, at the end of the pass. `--out` is written whole.
 
     semanticdb_to_scip.py --sourceroot <dir> [--semanticdb-dir <dir> \
         --package-name <groupId:artifactId> --package-version <version>] \
-        [--merge-from <index.scip>] [--prefix <module dir>] [--out <index.scip>]
+        [--merge-from <index.scip>]... [--prefix <module dir>] [--out <index.scip>]
 """
 
 from __future__ import annotations
@@ -341,8 +342,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--merge-from",
-        default="",
-        help="an existing index (a module's scip-java output) whose documents join --out",
+        action="append",
+        default=[],
+        help="an index (a module's scip-java output, a part of the pass index) whose "
+        "documents join --out; repeatable, a path a later one holds wins",
     )
     p.add_argument(
         "--prefix",
@@ -351,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--package-name", default="", help="the maven coordinate groupId:artifactId")
     p.add_argument("--package-version", default="0.0.0")
-    p.add_argument("--out", default="index.scip")
+    p.add_argument("--out", default="index.scip", help="the index written, replacing any file")
     p.add_argument(
         "--exclude",
         action="append",
@@ -364,17 +367,13 @@ def main(argv: list[str] | None = None) -> int:
 
     prefix = a.prefix.strip("/") + "/" if a.prefix.strip("/") else ""
     index = scip_pb2.Index()
-    out_path = Path(a.out)
-    if out_path.exists() and out_path.stat().st_size:
-        index.ParseFromString(out_path.read_bytes())
-    else:
-        index.metadata.project_root = str(Path(a.sourceroot).absolute())
-        index.metadata.tool_info.name = TOOL_NAME
-        index.metadata.tool_info.version = TOOL_VERSION
-        index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
-    if a.merge_from:
+    index.metadata.project_root = str(Path(a.sourceroot).absolute())
+    index.metadata.tool_info.name = TOOL_NAME
+    index.metadata.tool_info.version = TOOL_VERSION
+    index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
+    for merged in a.merge_from:
         other = scip_pb2.Index()
-        other.ParseFromString(Path(a.merge_from).read_bytes())
+        other.ParseFromString(Path(merged).read_bytes())
         for doc in other.documents:
             doc.relative_path = prefix + doc.relative_path
         append_documents(index, other)
@@ -398,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
         index.metadata.tool_info.arguments.append(f"semanticdb-dir={a.semanticdb_dir}")
 
     blob = index.SerializeToString()
-    out_path.write_bytes(blob)
+    Path(a.out).write_bytes(blob)
     n_occ = sum(len(d.occurrences) for d in index.documents)
     n_def = sum(
         1

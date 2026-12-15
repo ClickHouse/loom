@@ -7,8 +7,12 @@ the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
 the host does not. The whole tree the pass builds is mounted writable so a
 module build can read its parent pom and sibling modules, with its `.git`
 read-only, and so is each `--readonly` path (the repository a worktree's `.git`
-names). The caller passes an already allowlisted environment (no writer token,
-no deployment credentials); this module never widens it.
+names).
+
+The harness runs this helper from the Loom root in its own environment, so the
+settings `run_job` reads resolve as the server's do (the `.env` there,
+`LOOM_SETTINGS_FILE`). The build itself sees only `build_env`'s allowlist of that
+environment: no writer token, no deployment credential.
 
     jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
         --m2 DIR --timeout SECONDS -- <command> [args...]
@@ -21,11 +25,63 @@ import asyncio
 import os
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
-# The repository job runs with the module directory as cwd, so the server
-# package is not on the default path. The helper lives in scripts/scip_harness/.
+# The harness runs this file by path, so the server package is not on the default
+# path. The helper lives in scripts/scip_harness/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+# What a JVM build sees of the harness's environment.
+_PASSED = (
+    "PATH",
+    "HOME",
+    "JAVA_HOME",
+    "MAVEN_OPTS",
+    "LANG",
+    "TMPDIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+)
+
+# Inside the sandbox the job's one route out is its relay, named by HTTPS_PROXY.
+# Maven reads no proxy variable, only the proxies of its settings file, so the job
+# writes one into its own HOME and points user.home there: the JVM takes user.home
+# from the password database, whose home the job cannot see.
+_MAVEN_RELAY = r"""
+relay=${HTTPS_PROXY:?the sandbox names no relay}
+relay=${relay#*://}
+relay=${relay%%/*}
+mkdir -p "$HOME/.m2"
+cat >"$HOME/.m2/settings.xml" <<EOF
+<settings>
+  <proxies>
+    <proxy><id>relay-https</id><active>true</active><protocol>https</protocol><host>${relay%:*}</host><port>${relay##*:}</port></proxy>
+    <proxy><id>relay-http</id><active>true</active><protocol>http</protocol><host>${relay%:*}</host><port>${relay##*:}</port></proxy>
+  </proxies>
+</settings>
+EOF
+MAVEN_OPTS="${MAVEN_OPTS:+$MAVEN_OPTS }-Duser.home=$HOME"
+export MAVEN_OPTS
+exec "$@"
+"""
+
+
+def build_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The allowlisted part of `environ` a build runs with."""
+    return {name: environ[name] for name in _PASSED if environ.get(name)}
+
+
+def in_sandbox(argv: list[str]) -> list[str]:
+    """`argv` behind the step that gives Maven the sandbox's relay. Outside the
+    sandbox the build runs as given: HOME is then the operator's own."""
+    return ["/bin/sh", "-c", _MAVEN_RELAY, "jvm-build", *argv]
 
 
 def main() -> int:
@@ -42,7 +98,7 @@ def main() -> int:
         "--writable",
         action="append",
         default=[],
-        help="another writable path (the harness work dir, a module's temp dir)",
+        help="another writable path (the build's own temp dir)",
     )
     ap.add_argument("--m2", required=True, help="the Maven local repository, shared by every build")
     ap.add_argument("--timeout", type=float, default=7200.0)
@@ -55,8 +111,7 @@ def main() -> int:
         print("jvm_build.py: no build command", file=sys.stderr)
         return 2
 
-    # Server imports are lazy: this tool runs inside the harness's
-    # credential-free environment, where no Loom service is reachable.
+    # Imported after the path insert above, which a module-level import would precede.
     from server.code.app.index.sandbox import (
         SandboxRequiredError,
         run_job,
@@ -64,7 +119,8 @@ def main() -> int:
     )
     from server.settings import settings
 
-    if settings.code_sandbox_required and not sandbox_available():
+    sandboxed = sandbox_available()
+    if settings.code_sandbox_required and not sandboxed:
         print(
             "jvm_build.py: LOOM_CODE_SANDBOX_REQUIRED is set and the repository-job "
             "sandbox cannot run here — the build is refused",
@@ -79,7 +135,7 @@ def main() -> int:
         *(Path(p) for p in args.readonly),
         Path(__file__).resolve().parent,
     ]
-    env = dict(os.environ)
+    env = build_env(os.environ)
     # Every build in the pass shares one local repository: the root
     # `mvn install` publishes sibling artifacts there for module builds to
     # resolve. An operator's MAVEN_OPTS (the worker's per-entry cache) wins —
@@ -99,7 +155,7 @@ def main() -> int:
     try:
         result = asyncio.run(
             run_job(
-                argv,
+                in_sandbox(argv) if sandboxed else argv,
                 env=env,
                 timeout_s=args.timeout,
                 writable=writable,

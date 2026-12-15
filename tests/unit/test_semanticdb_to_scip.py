@@ -429,3 +429,49 @@ def test_excluded_payload_files_are_not_converted(tmp_path):
     idx.ParseFromString((tmp_path / "index.scip").read_bytes())
     paths = [d.relative_path for d in idx.documents]
     assert paths == ["src/main/scala/example/User.scala"]
+
+
+def test_the_cli_merges_the_parts_once_with_a_later_path_winning(tmp_path, capsys):
+    """The harness writes each conversion to a part of the pass index of its own
+    and merges every part in one run, so no call reads the growing index back.
+    The output is written whole, whatever file was there; a path a later part
+    holds wins."""
+    scip_pb = _scip()
+
+    def part(name: str, *docs: tuple[str, str]) -> str:
+        index = scip_pb.Index()
+        for path, symbol in docs:
+            doc = index.documents.add()
+            doc.relative_path = path
+            (doc.occurrences.add()).symbol = symbol
+        (tmp_path / name).write_bytes(index.SerializeToString())
+        return str(tmp_path / name)
+
+    first = part("000001.scip", ("a/A.java", "first"), ("a/B.scala", "kept"))
+    second = part("000002.scip", ("a/A.java", "second"), ("b/C.scala", "other module"))
+    out = tmp_path / "index.scip"
+    out.write_bytes(
+        scip_pb.Index(documents=[scip_pb.Document(relative_path="stale")]).SerializeToString()
+    )
+
+    rc = c.main(
+        [
+            "--sourceroot",
+            str(tmp_path),
+            "--out",
+            str(out),
+            "--merge-from",
+            first,
+            "--merge-from",
+            second,
+        ]
+    )
+    assert rc == 0
+    merged = scip_pb.Index()
+    merged.ParseFromString(out.read_bytes())
+    assert {d.relative_path: d.occurrences[0].symbol for d in merged.documents} == {
+        "a/A.java": "second",
+        "a/B.scala": "kept",
+        "b/C.scala": "other module",
+    }
+    assert merged.metadata.project_root == str(tmp_path)
