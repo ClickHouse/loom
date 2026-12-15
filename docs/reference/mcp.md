@@ -668,7 +668,9 @@ arguments."` followed by each field error, every unknown key with the field
   `optional`, `unknown` (key → suggestion) and `example`. An op that changes
   state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
-  op's arguments.
+  op's arguments. Any op given an argument that nests more than 100 arrays and
+  objects is refused there too, with `VALIDATION_FAILED` and the argument as
+  `field` ([nesting](./http-api.md#request)).
 
 - **Refusals.** A handler's 4xx other than 401 (`LOCKED`, `PINNED_CONFLICT`,
   `BLACKLISTED`, `RESOURCE_NOT_FOUND`, `RATE_LIMITED`, …) is a tool result whose

@@ -1,0 +1,265 @@
+"""An answer nested deeper than the encoder writes is served cut and noted: every array
+and object below level 116 of the answer is null, `degraded` lists `answer: nesting_cut`,
+and the handler's result is not changed. Any other answer is the dump it always was."""
+
+from __future__ import annotations
+
+import types
+import typing
+from typing import Annotated, Any, Union, get_args, get_origin
+
+import pytest
+from pydantic import BaseModel, field_serializer
+from typing_extensions import is_typeddict
+
+from server.core.nesting import MAX_NESTING
+from server.observability import degradations
+from server.operations.registry import ALL_OPERATIONS
+from server.transport import arg_check
+from tests.unit.nesting_transports import IDENT, arrays, depth_of, mixed, probe, wire
+
+_REAL = {op.name: op for op in ALL_OPERATIONS}
+_NOTE = "answer: nesting_cut"
+_CUT_AT = MAX_NESTING + arg_check._ANSWER_WRAP
+
+# An op per answer shape, with the fields that lead to a free-form one: on the answer,
+# in a list of rows, in a nested model, and the deepest place any answer holds one.
+_PATHS = {
+    "memory.get": "value",
+    "memory.list": "entries.value",
+    "memory.history": "rows.value",
+    "run.reliance": "items.revisions.served.value",
+    "task.get": "task.brief",
+    "conversation.get": "messages.metadata",
+}
+
+
+class _Read(BaseModel):
+    org: str
+    namespace: str
+    agent: str = "-"
+
+
+def _model_in(annotation: Any) -> tuple[type[BaseModel], bool]:
+    """The model a field holds, and whether it holds a list of them."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation, False
+    if get_origin(annotation) is list:
+        return _model_in(get_args(annotation)[0])[0], True
+    for inner in get_args(annotation):
+        if inner is not type(None):
+            return _model_in(inner)
+    raise AssertionError(annotation)
+
+
+def _holding(model: type[BaseModel], path: list[str], value: Any) -> BaseModel:
+    """The answer model with `value` at the end of `path`, as a handler builds it."""
+    name, rest = path[0], path[1:]
+    if not rest:
+        return model.model_construct(**{name: value})
+    inner, listed = _model_in(model.model_fields[name].annotation)
+    child = _holding(inner, rest, value)
+    return model.model_construct(**{name: [child] if listed else child})
+
+
+def _answer(real: str, value: Any) -> BaseModel:
+    return _holding(_REAL[real].output_model, _PATHS[real].split("."), value)
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    held: dict[str, Any] = {}
+    ran: list[str] = []
+
+    def _handler(real: str) -> Any:
+        async def _run(_inp: Any) -> Any:
+            ran.append(real)
+            return held[real]
+
+        return _run
+
+    ops = {
+        real: probe(
+            "test.cut_" + real.replace(".", "_"), _Read, _REAL[real].output_model, _handler(real)
+        )
+        for real in _PATHS
+    }
+    return {"ops": ops, "held": held, "ran": ran, "wired": wire(monkeypatch, list(ops.values()))}
+
+
+def _frame(response: Any, *, batch: bool) -> dict[str, Any]:
+    """The tool call's JSON-RPC result from a `/mcp` response."""
+    assert response.status_code == 200, response.text
+    frames = response.json() if batch else [response.json()]
+    (frame,) = [f for f in frames if f["id"] == 1]
+    assert frame["result"]["isError"] is False, frame
+    return frame["result"]["structuredContent"]  # type: ignore[no-any-return]
+
+
+@pytest.mark.parametrize("real", sorted(_PATHS))
+def test_an_answer_holding_a_value_too_deep_to_encode_is_served_cut(
+    env: dict[str, Any], real: str
+) -> None:
+    """Fails when such an answer is not served: over HTTP, in an MCP frame and in an MCP
+    batch it answers with the note, nested to the cut and no deeper, from a copy."""
+    value = mixed(300)
+    answer = env["held"][real] = _answer(real, value)
+    op, wired = env["ops"][real], env["wired"]
+
+    over_http = wired.post(op, IDENT)
+    assert over_http.status_code == 200, over_http.text
+    bodies = [
+        over_http.json(),
+        _frame(wired.frames(op, IDENT, batch=False), batch=False),
+        _frame(wired.frames(op, IDENT, batch=True), batch=True),
+    ]
+    shallow = arg_check.served(_answer(real, {"a": 1}))[1]
+    for body in bodies:
+        assert body["degraded"] == [_NOTE]
+        assert depth_of(body) == _CUT_AT
+        assert set(body) - {"degraded"} <= set(shallow)  # MCP leaves out empty fields
+    assert set(bodies[0]) - {"degraded"} == set(shallow)
+    # The handler's result is the object it returned, holding the value whole.
+    assert env["held"][real] is answer and depth_of(value) == 300
+    assert env["ran"] == [real] * 3
+
+
+@pytest.mark.parametrize("real", sorted(_PATHS))
+def test_an_answer_the_encoder_writes_is_its_dump_with_no_note(
+    env: dict[str, Any], real: str
+) -> None:
+    """Fails when an answer the encoder writes is cut, noted or dumped another way."""
+    for value in ({"a": [1, {"b": "text"}]}, mixed(200)):
+        answer = env["held"][real] = _answer(real, value)
+        dumped = answer.model_dump(mode="json")
+        degradations.begin()
+        assert arg_check.served(answer) == (answer, dumped)
+        assert degradations.current() == []
+        over_http = env["wired"].post(env["ops"][real], IDENT)
+        assert over_http.status_code == 200 and over_http.json() == dumped
+
+
+@pytest.mark.parametrize("real", ["memory.get", "run.reliance"])
+def test_every_depth_around_the_encoder_s_is_answered_on_both_transports(
+    env: dict[str, Any], real: str
+) -> None:
+    """Fails when an answer near the depth the encoder writes is neither whole with no
+    note nor cut with it, over HTTP, in an MCP frame or in an MCP batch."""
+    op, wired = env["ops"][real], env["wired"]
+    whole = []
+    for depth in range(230, 261):
+        env["held"][real] = _answer(real, mixed(depth))
+        over_http = wired.post(op, IDENT)
+        assert over_http.status_code == 200, (depth, over_http.text)
+        bodies = [
+            over_http.json(),
+            _frame(wired.frames(op, IDENT, batch=False), batch=False),
+            _frame(wired.frames(op, IDENT, batch=True), batch=True),
+        ]
+        notes = [body.get("degraded") for body in bodies]
+        assert notes in ([None] * 3, [[_NOTE]] * 3), (depth, notes)
+        if notes[0] is None:
+            whole.append(depth)
+            assert bodies[0] == env["held"][real].model_dump(mode="json")
+        else:
+            assert {depth_of(body) for body in bodies} == {_CUT_AT}
+    # Whole up to one depth and cut from the next.
+    assert whole == list(range(230, 230 + len(whole)))
+
+
+def test_a_replay_answers_the_cut_body_and_its_note(env: dict[str, Any]) -> None:
+    """Fails when the stored answer of a cut one is the whole value or lacks the note."""
+    real = "memory.get"
+    env["held"][real] = _answer(real, mixed(300))
+    op, wired = env["ops"][real], env["wired"]
+    first = wired.post(op, IDENT, "k")
+    again = wired.post(op, IDENT, "k")
+    assert first.status_code == 200 and again.headers.get("X-Idempotent-Replay") == "true"
+    assert again.json() == first.json() and first.json()["degraded"] == [_NOTE]
+    over_mcp = wired.call(op, IDENT, "k")
+    assert over_mcp["_meta"]["idempotentReplay"] is True
+    replayed = over_mcp["structuredContent"]
+    assert replayed["degraded"] == [_NOTE] and depth_of(replayed) == _CUT_AT
+    assert env["ran"] == [real]
+
+
+def test_a_write_refuses_what_a_cut_answer_kept_of_a_value(env: dict[str, Any]) -> None:
+    """Fails when the kept part of a cut value is one a write accepts: writing back what
+    was read would store the cut value over the whole one."""
+    degradations.begin()
+    _, body = arg_check.served(_answer("memory.get", arrays(300)))
+    assert depth_of(body["value"]) == _CUT_AT - 1 > MAX_NESTING
+    refused = arg_check.nesting_refusal(_REAL["memory.set"], {**IDENT, "value": body["value"]})
+    assert refused is not None and refused["field"] == "value"
+
+
+class _Unencodable(BaseModel):
+    value: Any = None
+
+    @field_serializer("value")
+    def _refuse(self, _value: Any) -> Any:
+        raise ValueError("not a depth error")
+
+
+def test_an_encode_error_that_is_not_depth_is_raised_and_noted_nowhere() -> None:
+    """Fails when any encode error is taken for depth: the answer still fails."""
+    degradations.begin()
+    with pytest.raises(ValueError, match="not a depth error"):
+        arg_check.served(_Unencodable(value=[1]))
+    assert degradations.current() == []
+    assert arg_check.served({"plain": arrays(300)})[0] == {"plain": arrays(300)}
+
+
+def _levels_above_free_form(
+    annotation: Any, level: int, on_path: frozenset[type], found: list[int], unwalked: list[Any]
+) -> None:
+    """Records, for each free-form field under `annotation`, how many arrays and objects
+    of the answer enclose it, and each tuple or set that holds one."""
+    origin = get_origin(annotation)
+    if annotation is Any or annotation is object or isinstance(annotation, typing.TypeAliasType):
+        found.append(level)
+    elif origin is Annotated:
+        _levels_above_free_form(get_args(annotation)[0], level, on_path, found, unwalked)
+    elif origin in (Union, types.UnionType):
+        for inner in get_args(annotation):
+            _levels_above_free_form(inner, level, on_path, found, unwalked)
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation not in on_path:
+            for info in annotation.model_fields.values():
+                _levels_above_free_form(
+                    info.annotation, level + 1, on_path | {annotation}, found, unwalked
+                )
+    elif is_typeddict(annotation):
+        for inner in typing.get_type_hints(annotation).values():
+            _levels_above_free_form(inner, level + 1, on_path, found, unwalked)
+    elif origin in (list, dict) or annotation in (list, dict):
+        held = get_args(annotation)[-1] if get_args(annotation) else Any
+        if held is Any or held is object:
+            found.append(level)  # the field itself is free-form
+        else:
+            _levels_above_free_form(held, level + 1, on_path, found, unwalked)
+    elif origin is not None and origin is not typing.Literal:
+        inside: list[int] = []
+        for inner in get_args(annotation):
+            _levels_above_free_form(inner, level + 1, on_path, inside, unwalked)
+        if inside:
+            unwalked.append(annotation)
+    elif annotation in (tuple, set, frozenset):
+        unwalked.append(annotation)
+
+
+def test_every_answer_holds_its_free_form_fields_within_the_wrap_and_in_what_a_cut_descends() -> (
+    None
+):
+    """Fails when an op's answer puts more arrays and objects above a free-form field
+    than the wrap stands for (less the three of an MCP batch frame), or holds one inside
+    a tuple or a set, which a cut does not descend."""
+    deepest, unwalked = 0, []
+    for op in ALL_OPERATIONS:
+        found: list[int] = []
+        held: list[Any] = []
+        _levels_above_free_form(op.output_model, 0, frozenset(), found, held)
+        deepest = max([deepest, *found])
+        unwalked += [(op.name, annotation) for annotation in held]
+    assert unwalked == []
+    assert 1 <= deepest <= arg_check._ANSWER_WRAP - 3

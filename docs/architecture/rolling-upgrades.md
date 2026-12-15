@@ -5687,6 +5687,19 @@ full stop covers it.
      and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
      before rolling back ([upgrades](../operations/upgrades.md)).
 
+292. **An argument nests at most 100 arrays and objects** (no migration; no stored form,
+     wire field or statement changes): N refuses a call with a deeper argument before
+     validation with 422 `VALIDATION_FAILED` naming the argument, and refuses a
+     `namespace.restore` or an instance import of a memory whose value nests deeper,
+     naming the memory. N-1 accepts both and stores the value. N serves every row N-1
+     stored: an answer that holds a value nested deeper than the encoder writes is
+     served with the arrays and objects below level 116 as `null` and
+     `answer: nesting_cut` in `degraded`, and the stored row is unchanged
+     ([degraded answers](../reference/http-api.md#degraded-answers)). No client of
+     either build needs a change: the 422 carries a message a client already shows. A
+     rollback leaves nothing behind, and N-1 accepts a deeper argument again. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

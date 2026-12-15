@@ -14,7 +14,7 @@ from server.core import llm_free, request_work
 from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
-from server.transport.arg_check import _note, attach, search_ignored_block
+from server.transport.arg_check import _note, attach, search_ignored_block, served
 from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
@@ -160,7 +160,7 @@ async def _success_response(
     shape), then the lean result the client reads."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
-    result_dict = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
+    result, result_dict = served(result)  # cut and noted where the encoder cannot write it
     # `degraded` rides the stored replay and the `explain` shape as HTTP's body carries it.
     result_dict = degradations.on_response(_coerce_bigints(result_dict))
     if isinstance(result_dict, dict):
