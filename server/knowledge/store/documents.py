@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, HoldsUnreadableError, LegalHoldError
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
@@ -29,9 +29,18 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
+from server.knowledge.domain.legal_holds import (
+    MAX_ACTIVE_HOLDS,
+    HoldsUnreadable,
+    held_set_of,
+    hold_from_row,
+    source_names_of,
+    unreadable_message,
+)
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import document_parses
+from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
 
 log = logging.getLogger(__name__)
@@ -1769,6 +1778,8 @@ async def insert_many(
 
     if not rows:
         return 0
+    if tombstones := [r for r in rows if r["superseded_at"] is not None]:
+        await _refuse_held(tombstones)
     if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
@@ -1797,6 +1808,48 @@ async def insert_many(
     except asyncio.CancelledError as e:  # committed: the worker publishes it
         pg.mark_commit_in_flight(e)
         raise
+
+
+async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
+    """No tombstone of a held document is written, by any path (fail closed): every
+    deleting caller checks first and words its own refusal, and this answers one that a
+    hold placed since, or a caller that never checked, would write. Each namespace of
+    `rows` is checked against its own holds before anything is written."""
+    by_ns: dict[tuple[str, str], list[DocumentInsertRow]] = {}
+    for r in rows:
+        by_ns.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
+    for (org, ns), ns_rows in by_ns.items():
+        await _refuse_held_in(org, ns, ns_rows)
+
+
+async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
+    """`_refuse_held` over the tombstones of one namespace. A row is covered by the
+    source names of its own tags or of the address's head in ClickHouse (under the
+    Postgres authority the row's head may not be there yet), or by its address. It runs
+    below authorization, so the refusal names no hold."""
+    uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
+    try:
+        with sequential_reads():
+            active = await holds_store.active_rows(org, ns)
+            if len(active) > MAX_ACTIVE_HOLDS:
+                raise HoldsUnreadable("more active holds than this build takes")
+            held = held_set_of(hold_from_row(r) for r in active)
+            stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
+    except Exception as e:  # an unread hold state means every document is held
+        raise HoldsUnreadableError(unreadable_message("delete")) from e
+    hit = [
+        uri
+        for uri, r in {str(r["source_uri"]): r for r in rows}.items()
+        if held.covers(source_names_of(r["tags"]) | stored.get(uri, (frozenset(), ""))[0], uri)
+    ]
+    if hit:
+        raise LegalHoldError(
+            "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+            namespace=ns,
+            source_uri=hit[0],
+            held=hit,
+            held_count=len(hit),
+        )
 
 
 async def _publish_committed(

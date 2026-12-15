@@ -6464,9 +6464,11 @@ class StorageSettings(BaseModel):
     retention_memory_embeddings_days: int = 0
     # Days `loom.conversations` rows are kept; 0 = forever.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows are kept; 0 = forever.
+    # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in
+    # use: a table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
+    # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
     retention_documents_days: int = 0
     # Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's
     # retention_days does not reach it); 0 = forever, else at least 31. Its readers count
@@ -6814,6 +6816,10 @@ class TaskSettings(BaseModel):
     # Failing results (fail or error) of one check name in a row, over its 50 newest, that
     # make a run read stuck (reason repeated_failure; 0 = off).
     run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
+    # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+    # run.intent before the first edit of a file only while it is on. No plugin calls
+    # run.intent, and the op answers either way.
+    run_intent_hook_enabled: Annotated[bool, LIVE] = True
 
 
 # ===== Tracker ================================================================
@@ -7421,6 +7427,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "decision.outcome": 1500,
     "decision.precedents": 800,
     "decision.record": 1500,
+    # A strict identity read of the names (150 ms), the preview counts in the 150 ms
+    # left; a commit adds the audit row, the identity key and the decision's rows.
+    "entity.decide": 300,
+    # The cluster's identity read, then its decisions by name; namespace-wide, one page
+    # of each list the call answers.
+    "entity.history": 150,
     # Multi-table scan; not on hot path.
     "erasure.export": 2000,
     "erasure.list": 150,
@@ -7514,6 +7526,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # tables' cleanup), its original copied inside ClickHouse or read and stored again. 50
     # documents took 3.7-3.9 s on a development ClickHouse.
     "knowledge.move": 8000,
+    # Each answers a hold's coverage: a few reads of the namespace's documents.
+    "knowledge.legal_hold.place": 3000,
+    "knowledge.legal_hold.update": 3000,
+    "knowledge.legal_hold.release": 3000,
+    "knowledge.legal_hold.list": 1500,
+    "knowledge.legal_hold.get": 2000,
     # The reads and writes in server/knowledge/app/restore.py: the document's rows by (org,
     # namespace, source_uri) (the chunk and supersession reads range over the namespace's key
     # prefix), the erasure ledger twice (every namespace list of the org's last 90 days is
@@ -8010,11 +8028,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
     "run.complete": 800,
-    # The run row; then its live state, its checks (one grouped read of the run's key
-    # prefix and one of its newest 200 rows), its decisions and the reads of what it
-    # wrote, observed and recalled, concurrent; then its cost.
+    # The run row; then its live state and then its intents (by the run_id bloom index
+    # inside the repository), its checks (one grouped read of the run's key prefix and one
+    # of its newest 200 rows), its decisions and the reads of what it wrote, observed and
+    # recalled, concurrent; then its cost.
     "run.get": 400,
     "run.grade": 800,
+    # Two point reads with sequential consistency (the run row and its live state), one
+    # batched insert, then two concurrent overlap reads with sequential consistency over
+    # the repository's leading key and the live state of the runs holding rows on those
+    # keys; the code-index reads stop at their own 0.38 s deadline.
+    "run.intent": 400,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
     # concurrent; two Keeper transactions each); with checks, one count of the run's check

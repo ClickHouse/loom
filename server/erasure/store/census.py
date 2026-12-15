@@ -43,6 +43,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
+    RUN_INTENT_CALLER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
@@ -599,6 +600,14 @@ _CENSUS: tuple[Substrate, ...] = (
         "run_ledger.delete",
         session_step="run_ledger.delete",
     ),
+    # What a run is changing, the same way, by when each key was first reported.
+    Substrate(
+        "loom.run_intents",
+        RUN_INTENT_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
     Substrate("loom.operator_edges", None, "curation.tombstone", None),
     Substrate("loom.conflict_allowlist", None, "curation.tombstone", None),
     Substrate("loom.memory_categories", None, "curation.tombstone", None),
@@ -857,6 +866,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
+    # A matter name and admin subjects; a hold released before its namespace's erasure is
+    # scrubbed to its number and its older versions deleted; an active hold outlives the
+    # erasure by design, is marked erased_at and is written scrubbed when it is released.
+    "legal_holds.release_erased": ("loom.legal_holds",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.

@@ -1585,6 +1585,19 @@ async def _run_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_checks.summaries(ch, ORG, [(NS, "r1"), ("team", "r2")])
 
 
+async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The intent reads: run.intent's overlap read, its file arm and its unresolved-symbol
+    arm, each with the live-run subquery, and run.get's read of one run's intents, in its
+    repository and in every one."""
+    from server.tasks.store import run_intents
+
+    repo_id, member = "0123456789", "abcdefabcd"
+    files = [(repo_id, "src/a.py"), (member, "svc/use.py")]
+    await run_intents.overlap_hits(ch, ORG, repo_id, files, ["pkg.f"], ns=NS, run_id="r1")
+    await run_intents.for_run(ch, ORG, repo_id, NS, "r1")
+    await run_intents.for_run(ch, ORG, "", NS, "r1")
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2164,6 +2177,43 @@ async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import corrections as store
 
     await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
+
+
+async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
+    (and those of several namespaces), their count and the namespaces holding one, a page
+    of holds (named namespaces, then every namespace the org-wide view reads), one hold
+    and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
+    let-go set of a release, a hold's documents, the held documents per source tag and the
+    namespace's own retention."""
+    from server.knowledge.store import legal_holds as store
+
+    other = "n2"
+    pairs = [(NS, 7), (other, 9)]
+    await store.active_rows(ORG, NS, ch=ch)
+    await store.active_rows_in(ORG, [NS, other], ch=ch)
+    await store.active_count(ORG, NS, ch=ch)
+    await store.active_namespaces(ORG, None, ch=ch)
+    await store.active_namespaces(ORG, [NS, other], ch=ch)
+    page = {"include_released": True, "after": (NS, 7), "limit": 50, "ch": ch}
+    await store.rows_page(ORG, [NS, other], **page)
+    visible = (
+        " AND namespace NOT IN {ns_hidden:Array(String)}",
+        {"ns_hidden": ["restricted"]},
+    )
+    await store.rows_page(ORG, None, visible=visible, **page)
+    await store.row(ORG, NS, 7, ch=ch)
+    await store.last_number(ORG, NS, ch=ch)
+    await store.marked_candidates(ORG, NS, _DT, ch=ch)
+    await store.source_tags_of(ORG, NS, ["kb://a.md", "kb://b.md"], ch=ch)
+    await store.source_combos(ORG, NS, ["weekly", "standup"], ch=ch)
+    await store.document_rows(ORG, [NS, other], ch=ch)
+    await store.page_source_combos(ORG, pairs, ch=ch)
+    await store.page_document_presence(ORG, pairs, ch=ch)
+    await store.let_go(ORG, NS, 7, ["0" * 64], ch=ch)
+    await store.documents_page(ORG, NS, 7, after="kb://a.md", limit=101, ch=ch)
+    await store.on_hold_by_source(ORG, [NS, other], ch=ch)
+    await store.namespace_retention_days(ORG, NS, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2829,6 +2879,7 @@ def cases() -> list[Case]:
     out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
     out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
+    out.append(Case("run_intents.reads", "server.tasks.store.run_intents", _run_intent_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",
@@ -2979,6 +3030,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
+    out.append(Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}))
     out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(

@@ -47,7 +47,7 @@ from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
 from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
-from server.observability.run_context import clean_run_id
+from server.observability.run_context import clean_run_id, set_claimed_run
 from server.operations.base import Operation
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
@@ -141,6 +141,15 @@ def answer_run_of(request: Any, toolset: str | None, auth: Any) -> str:
     if getattr(auth, "consumer", "") != ASSISTANT_CONSUMER:
         return ""
     return clean_run_id(request.headers.get("X-Loom-Run-Id"))
+
+
+def claimed_run_of(request: Any, toolset: str | None) -> str:
+    """The run the `X-Loom-Run-Id` header claims, which an op that takes its run from it
+    resolves (`resolve_run`); '' on the assistant toolset, where the header is an
+    answer's id, never a run."""
+    if assistant_connection(toolset):
+        return ""
+    return request.headers.get("X-Loom-Run-Id") or ""
 
 
 def _listing_params(request: Any) -> dict[str, str | None]:
@@ -680,6 +689,7 @@ def attach(app: FastAPI) -> None:
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
+            set_claimed_run(claimed_run_of(request, listing["toolset"]))
             if method != "tools/call":
                 return await _routed(req, client_name, listing)
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))

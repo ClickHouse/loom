@@ -156,6 +156,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "profile.structured",
             "run.begin",
             "run.complete",
+            "run.intent",
             "run.progress",
             "session.brief_save",
             "task.heartbeat",
@@ -334,6 +335,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
+        ),
+        "entity.decide": (
+            "Experimental: the dashboard has no identity view yet; a namespace admin "
+            "records identity decisions with loom call"
+        ),
+        "entity.history": (
+            "Experimental: the dashboard has no identity view yet; loom call lists a name's "
+            "cluster and the decisions on it"
         ),
     },
 )

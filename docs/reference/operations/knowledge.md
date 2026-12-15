@@ -537,6 +537,8 @@ Fetch a single document by source_uri.
 | `hidden_omitted` | `int` | Hidden text Hidden passages left out of `content` (or of `passages`); a whole-text write built on this read drops them. |
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
+| `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
 
 ## `knowledge.grep`
 
@@ -690,6 +692,113 @@ Report a namespace's documents, read-only.
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
+
+## `knowledge.legal_hold.get`
+
+One legal hold, released ones too, and with `documents` a page of the documents it covers.
+
+`POST /v1/knowledge.legal_hold.get` · MCP `loom_knowledge_legal_hold_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `hold_id` | `str` | required | The hold, "H-7". |
+| `documents` | `bool` | `False` | List the documents the hold covers. |
+| `limit` | `int` | `100` | Documents per page, 1-500. |
+| `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `hold` | `Hold` |  |
+| `documents` | `list[HeldDocument]` | With `documents`: a page of the documents it covers, by address. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
+
+## `knowledge.legal_hold.list`
+
+A namespace's legal holds, newest first, with what each covers.
+
+`POST /v1/knowledge.legal_hold.list` · MCP `loom_knowledge_legal_hold_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespaces` | `list[str]` | *(computed)* | The namespaces to list, up to 50, each needing namespace admin; ["*"] lists every namespace an org admin may read. |
+| `include_released` | `bool` | `False` | List released holds too. |
+| `limit` | `int` | `50` | Holds per page, 1-200. |
+| `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `holds` | `list[Hold]` |  |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
+| `partial` | `bool` | True when `namespaces: ["*"]` left out restricted namespaces or collections you aren't a member of, so the list may not be complete; names none of them. |
+| `placement` | `Literal['open', 'not_in_release', 'rolling_out']` | Whether a hold can be placed now: `open`; `not_in_release`, this release cannot place holds; `rolling_out`, once every server runs this release. |
+
+## `knowledge.legal_hold.place`
+
+Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin…
+
+`POST /v1/knowledge.legal_hold.place` · MCP `loom_knowledge_legal_hold_place` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
+| `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `hold` | `Hold` | The hold placed, or on a dry run the hold it would be (hold_id ""). |
+| `placed` | `bool` | False on a dry run. |
+
+## `knowledge.legal_hold.release`
+
+Release a legal hold: its documents can be deleted and moved again.
+
+`POST /v1/knowledge.legal_hold.release` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `hold_id` | `str` | required | The hold, "H-7". |
+| `dry_run` | `bool` | `False` | Answer what the release would let run, with its preview_sha256; write nothing. |
+| `confirm` | `str` | `''` | The hold id, when anything would run. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 of a dry run of the release; required with confirm when it lets anything run. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `released` | `bool` | False when the hold was already released, and on a dry run. |
+| `would_run` | `WouldRun` |  |
+| `hold` | `Hold` |  |
+
+## `knowledge.legal_hold.update`
+
+Add or remove a hold's targets, or change its matter.
+
+`POST /v1/knowledge.legal_hold.update` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `hold_id` | `str` | required | The hold, "H-7". |
+| `add_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
+| `remove_targets` | `list[HoldTargetInput]` | *(computed)* | Targets to remove, at most 1,000 entries; a hold keeps at least one. |
+| `reason` | `str \| None` | `None` | The new matter, 1-500 characters; null keeps it. |
+| `dry_run` | `bool` | `False` | Answer what the change would let run, with its preview_sha256; write nothing. |
+| `confirm` | `str` | `''` | The hold id, when the change lets deletions or erasures run. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 of a dry run of the same change; required with confirm when it lets anything run. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `hold` | `Hold` |  |
+| `would_run` | `WouldRun` | What removing the targets lets run; empty fields when nothing waits. |
+| `changed` | `bool` | False on a dry run and when nothing changed. |
 
 ## `knowledge.list`
 
@@ -1314,6 +1423,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), and how many of its documents any hold preserves (by the source or by address). |
+| `hold_ids` | `list[str] \| None` |  |
+| `documents_on_hold` | `int \| None` |  |
 
 ## `knowledge.source.list`
 

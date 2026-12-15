@@ -49,6 +49,7 @@ from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_grep as knowledge_grep
 from server.knowledge.api import ops_knowledge as knowledge
+from server.knowledge.api import ops_legal_holds as knowledge_legal_holds
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_reports as knowledge_reports
 from server.knowledge.api import ops_schema_checks as schema_checks
@@ -69,6 +70,7 @@ from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
 from server.memory.api import ops_demonstrate as demonstrate
+from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
 from server.memory.api import ops_facts as facts
 from server.memory.api import ops_learnings as learnings
@@ -97,6 +99,7 @@ _OPERATION_MODULES = (
     knowledge,
     knowledge_source_worker,
     knowledge_sources,
+    knowledge_legal_holds,
     knowledge_source_live,
     knowledge_worker_setup,
     connections,
@@ -168,6 +171,7 @@ _OPERATION_MODULES = (
     knowledge_covering,
     knowledge_drafts,
     user_corrections,
+    entity,
 )
 
 

@@ -29,7 +29,13 @@ from server.core import grant_cache
 from server.core.ch import CHClient, get_client
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    BadConfigError,
+    HoldsUnreadableError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
@@ -65,12 +71,13 @@ from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import retention as retention_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
-from server.knowledge.app import client_channel, document_rules
+from server.knowledge.app import client_channel, document_rules, legal_holds
 from server.knowledge.app.sources import (
     deactivate_namespace_sources,
     is_personal_namespace,
     sources_lease,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget
@@ -626,6 +633,36 @@ async def _judge_retention(
     )
 
 
+async def _refuse_table_ttl_under_holds(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None
+) -> None:
+    """Refuse turning on or changing the namespace's own retention while a legal hold of
+    it is active, where that retention reaches the documents or their chunks: a table
+    TTL deletes by age and cannot honour a hold. Called under the namespace's directory
+    row, which `knowledge.legal_hold.place` takes before it writes a hold."""
+    from server.storage.retention_overrides import namespace_retention_applies
+
+    old_days = int((existing or {}).get("retention_days") or 0)
+    if not input.retention_days or input.retention_days == old_days:
+        return
+    if not (
+        namespace_retention_applies("loom.documents") or namespace_retention_applies("loom.chunks")
+    ):
+        return
+    try:
+        held = await legal_holds.active_hold_count(input.org, input.namespace)
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("holds")) from e
+    if held:
+        raise BadConfigError(
+            "This namespace has active legal holds, and a namespace retention deletes "
+            "documents by age, which can't honour them. Use a source's retention instead.",
+            reason="table_ttl",
+            ttl="namespace",
+            retention_days=input.retention_days,
+        )
+
+
 @asynccontextmanager
 async def retention_admitted(
     row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
@@ -736,6 +773,7 @@ async def handle_namespace_register(
 
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
+        await _refuse_table_ttl_under_holds(input, existing)
         now = naive_utc_now_seconds()
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(

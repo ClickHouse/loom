@@ -90,7 +90,7 @@ from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
-from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, review_policy, standing
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
@@ -721,7 +721,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
     if not state.strict_append and state.memory_rows and not pg.enabled():
         # Under Postgres the commit orders the batch after a delete (`write_fence`).
         first = state.memory_rows[0]
-        lifted = await lift_above_deletes(
+        lifted = await lift_before_insert(
             first["org"],
             first["namespace"],
             state.memory_rows,

@@ -2403,6 +2403,101 @@ impl crate::Client {
         self.call("knowledge.source.worker_assign_preview", &request, options)
             .await
     }
+    /// Call `knowledge.legal_hold.place`.
+    pub async fn knowledge_legal_hold_place(
+        &self,
+        request: crate::KnowledgeLegalHoldPlaceInput,
+    ) -> Result<crate::KnowledgeLegalHoldPlaceOutput, crate::Error> {
+        self.knowledge_legal_hold_place_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.place` with per-request options and metadata.
+    pub async fn knowledge_legal_hold_place_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldPlaceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldPlaceOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.place", &request, options)
+            .await
+    }
+    /// Call `knowledge.legal_hold.update`.
+    pub async fn knowledge_legal_hold_update(
+        &self,
+        request: crate::KnowledgeLegalHoldUpdateInput,
+    ) -> Result<crate::KnowledgeLegalHoldUpdateOutput, crate::Error> {
+        self.knowledge_legal_hold_update_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.update` with per-request options and metadata.
+    pub async fn knowledge_legal_hold_update_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldUpdateOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.update", &request, options)
+            .await
+    }
+    /// Call `knowledge.legal_hold.release`.
+    pub async fn knowledge_legal_hold_release(
+        &self,
+        request: crate::KnowledgeLegalHoldReleaseInput,
+    ) -> Result<crate::KnowledgeLegalHoldReleaseOutput, crate::Error> {
+        self.knowledge_legal_hold_release_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.release` with per-request options and metadata.
+    pub async fn knowledge_legal_hold_release_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldReleaseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldReleaseOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.release", &request, options)
+            .await
+    }
+    /// Call `knowledge.legal_hold.list`.
+    pub async fn knowledge_legal_hold_list(
+        &self,
+        request: crate::KnowledgeLegalHoldListInput,
+    ) -> Result<crate::KnowledgeLegalHoldListOutput, crate::Error> {
+        self.knowledge_legal_hold_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.list` with per-request options and metadata.
+    pub async fn knowledge_legal_hold_list_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldListOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.list", &request, options)
+            .await
+    }
+    /// Call `knowledge.legal_hold.get`.
+    pub async fn knowledge_legal_hold_get(
+        &self,
+        request: crate::KnowledgeLegalHoldGetInput,
+    ) -> Result<crate::KnowledgeLegalHoldGetOutput, crate::Error> {
+        self.knowledge_legal_hold_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.legal_hold.get` with per-request options and metadata.
+    pub async fn knowledge_legal_hold_get_with_options(
+        &self,
+        request: crate::KnowledgeLegalHoldGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldGetOutput>, crate::CallFailure> {
+        self.call("knowledge.legal_hold.get", &request, options)
+            .await
+    }
     /// Call `knowledge.source.live`.
     pub async fn knowledge_source_live(
         &self,
@@ -6519,6 +6614,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::RunProgressOutput>, crate::CallFailure> {
         self.call("run.progress", &request, options).await
     }
+    /// Call `run.intent`.
+    pub async fn run_intent(
+        &self,
+        request: crate::RunIntentInput,
+    ) -> Result<crate::RunIntentOutput, crate::Error> {
+        self.run_intent_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.intent` with per-request options and metadata.
+    pub async fn run_intent_with_options(
+        &self,
+        request: crate::RunIntentInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunIntentOutput>, crate::CallFailure> {
+        self.call("run.intent", &request, options).await
+    }
     /// Call `run.get`.
     pub async fn run_get(
         &self,
@@ -9363,5 +9476,41 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::UserCorrectionsUndeclineOutput>, crate::CallFailure> {
         self.call("memory.user_corrections.undecline", &request, options)
             .await
+    }
+    /// Call `entity.decide`.
+    pub async fn entity_decide(
+        &self,
+        request: crate::EntityDecideInput,
+    ) -> Result<crate::EntityDecideOutput, crate::Error> {
+        self.entity_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.decide` with per-request options and metadata.
+    pub async fn entity_decide_with_options(
+        &self,
+        request: crate::EntityDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntityDecideOutput>, crate::CallFailure> {
+        self.call("entity.decide", &request, options).await
+    }
+    /// Call `entity.history`.
+    pub async fn entity_history(
+        &self,
+        request: crate::EntityHistoryInput,
+    ) -> Result<crate::EntityHistoryOutput, crate::Error> {
+        self.entity_history_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.history` with per-request options and metadata.
+    pub async fn entity_history_with_options(
+        &self,
+        request: crate::EntityHistoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntityHistoryOutput>, crate::CallFailure> {
+        self.call("entity.history", &request, options).await
     }
 }

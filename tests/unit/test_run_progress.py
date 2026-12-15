@@ -17,7 +17,7 @@ from server.core.errors import NotFoundError, RunChecksLimitError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.memory.app import blacklist_guard
 from server.settings import settings
-from server.tasks.api.models_run import CheckIn, RunBeginInput, RunProgressInput
+from server.tasks.api.models_run import CheckIn, RunBeginInput, RunGetInput, RunProgressInput
 from server.tasks.app import run_progress
 from server.tasks.domain.run_states import RUN_CHECKS_MAX, derived_check_id
 from tests.unit.ch_fake import RecordingCH, server_error
@@ -370,6 +370,10 @@ async def test_a_failed_task_read_stores_no_inbox(monkeypatch: pytest.MonkeyPatc
     assert ch.inserted("run_state")[0]["task_inbox"] == ""
 
 
+async def _no_decisions(*args: Any, **kw: Any) -> dict[str, Any]:
+    return {}
+
+
 @pytest.mark.parametrize(("idle_s", "state"), [(600, "stuck"), (3600, "working"), (0, "working")])
 async def test_run_get_reads_the_idle_setting_for_an_open_turn(
     monkeypatch: pytest.MonkeyPatch, idle_s: int, state: str
@@ -378,9 +382,13 @@ async def test_run_get_reads_the_idle_setting_for_an_open_turn(
     never marks one stuck."""
     monkeypatch.setattr(run_progress, "naive_utc_now_ms", lambda: START + timedelta(minutes=30))
     monkeypatch.setattr(settings, "run_stuck_idle_seconds", idle_s)
+    monkeypatch.setattr(run_progress, "decisions_for_runs", _no_decisions)
     ch = RecordingCH().on("FROM loom.run_state FINAL", [_state()])
-    view, own = await run_progress.state_view(ch, _ledger())
-    assert view is not None and own
+    story = await run_progress.run_story(
+        ch, _ledger(), RunGetInput(org="o", namespace="n", run_id="r1")
+    )
+    view = story["state"]
+    assert view is not None and story["own"]
     assert (view.state, view.reason) == ((state, "idle") if state == "stuck" else (state, ""))
 
 

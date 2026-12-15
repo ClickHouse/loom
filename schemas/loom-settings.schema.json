@@ -7365,7 +7365,7 @@
         "retention_chunks_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.chunks` rows are kept; 0 = forever."
+          "description": "Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
         },
         "retention_conversations_days": {
           "default": 0,
@@ -7375,7 +7375,7 @@
         "retention_documents_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it."
+          "description": "Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
         },
         "retention_hold_pairs_per_org": {
           "default": 500,
@@ -7500,6 +7500,11 @@
           "minimum": 0,
           "type": "integer",
           "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
+        },
+        "run_intent_hook_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call run.intent before the first edit of a file only while it is on. No plugin calls run.intent, and the op answers either way."
         },
         "run_stuck_fail_streak": {
           "default": 3,

@@ -244,7 +244,9 @@ def test_paid_runner_remains_main_only_with_finite_cumulative_default() -> None:
     assert "!cancelled()" in update["if"]
     finalize = workflow["jobs"]["finalize"]
     assert "github.event.schedule == '37 */6 * * *'" in update["if"]
-    assert finalize["if"] == "github.ref == 'refs/heads/main' && github.event_name == 'schedule'"
+    assert finalize["if"] == (
+        "github.ref == 'refs/heads/main' && github.event_name == 'schedule' && vars.LOOM_I18N_RUNNER != ''"
+    )
     assert finalize["runs-on"] == "ubuntu-latest"
     assert finalize["timeout-minutes"] == "20"
     assert "environment" not in finalize

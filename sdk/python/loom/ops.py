@@ -164,6 +164,8 @@ OpName = Literal[
     "decision.outcome",
     "decision.precedents",
     "decision.record",
+    "entity.decide",
+    "entity.history",
     "erasure.export",
     "erasure.list",
     "erasure.request",
@@ -231,6 +233,11 @@ OpName = Literal[
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
     "knowledge.inspect",
+    "knowledge.legal_hold.get",
+    "knowledge.legal_hold.list",
+    "knowledge.legal_hold.place",
+    "knowledge.legal_hold.release",
+    "knowledge.legal_hold.update",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -484,6 +491,7 @@ OpName = Literal[
     "run.complete",
     "run.get",
     "run.grade",
+    "run.intent",
     "run.list",
     "run.progress",
     "run.reliance",
@@ -680,6 +688,8 @@ OP_NAMES: tuple[str, ...] = (
     "decision.outcome",
     "decision.precedents",
     "decision.record",
+    "entity.decide",
+    "entity.history",
     "erasure.export",
     "erasure.list",
     "erasure.request",
@@ -747,6 +757,11 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
     "knowledge.inspect",
+    "knowledge.legal_hold.get",
+    "knowledge.legal_hold.list",
+    "knowledge.legal_hold.place",
+    "knowledge.legal_hold.release",
+    "knowledge.legal_hold.update",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -1000,6 +1015,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.complete",
     "run.get",
     "run.grade",
+    "run.intent",
     "run.list",
     "run.progress",
     "run.reliance",
@@ -2518,6 +2534,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "entity.decide": OpSpec(
+        "entity.decide",
+        "EntityDecideInput",
+        "EntityDecideBody",
+        "EntityDecideOutput",
+        True,
+        "admin",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
+    "entity.history": OpSpec(
+        "entity.history",
+        "EntityHistoryInput",
+        "EntityHistoryBody",
+        "EntityHistoryOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
+        False,
+        True,
+    ),
     "erasure.export": OpSpec(
         "erasure.export",
         "ErasureExportInput",
@@ -3323,6 +3363,66 @@ OPS: dict[str, OpSpec] = {
         4000,
         False,
         True,
+    ),
+    "knowledge.legal_hold.get": OpSpec(
+        "knowledge.legal_hold.get",
+        "KnowledgeLegalHoldGetInput",
+        "KnowledgeLegalHoldGetBody",
+        "KnowledgeLegalHoldGetOutput",
+        True,
+        "admin",
+        "experimental",
+        2000,
+        False,
+        False,
+    ),
+    "knowledge.legal_hold.list": OpSpec(
+        "knowledge.legal_hold.list",
+        "KnowledgeLegalHoldListInput",
+        "KnowledgeLegalHoldListBody",
+        "KnowledgeLegalHoldListOutput",
+        True,
+        "admin",
+        "experimental",
+        1500,
+        False,
+        False,
+    ),
+    "knowledge.legal_hold.place": OpSpec(
+        "knowledge.legal_hold.place",
+        "KnowledgeLegalHoldPlaceInput",
+        "KnowledgeLegalHoldPlaceBody",
+        "KnowledgeLegalHoldPlaceOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
+    "knowledge.legal_hold.release": OpSpec(
+        "knowledge.legal_hold.release",
+        "KnowledgeLegalHoldReleaseInput",
+        "KnowledgeLegalHoldReleaseBody",
+        "KnowledgeLegalHoldReleaseOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
+    "knowledge.legal_hold.update": OpSpec(
+        "knowledge.legal_hold.update",
+        "KnowledgeLegalHoldUpdateInput",
+        "KnowledgeLegalHoldUpdateBody",
+        "KnowledgeLegalHoldUpdateOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
     ),
     "knowledge.list": OpSpec(
         "knowledge.list",
@@ -6363,6 +6463,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         800,
         True,
+        False,
+    ),
+    "run.intent": OpSpec(
+        "run.intent",
+        "RunIntentInput",
+        "RunIntentBody",
+        "RunIntentOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        False,
         False,
     ),
     "run.list": OpSpec(
@@ -13586,6 +13698,230 @@ class SettledRow(TypedDict, total=False):
     session_id: Required[str]
 
 
+class EntityDecideInput(TypedDict, total=False):
+    "Record that two names are the same entity, that they are not, or that a name is"
+
+    org: Required[str]
+    namespace: Required[str]
+    decision: Required[Literal["same", "different", "not_entity", "revoke"]]
+    entity: NotRequired[str]
+    other: NotRequired[str]
+    keep: NotRequired[Optional[str]]
+    decision_id: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    allow_identifier_mismatch: NotRequired[bool]
+    allow_unknown: NotRequired[bool]
+
+
+class EntityDecideBody(TypedDict, total=False):
+    "Record that two names are the same entity, that they are not, or that a name is"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    decision: Required[Literal["same", "different", "not_entity", "revoke"]]
+    entity: NotRequired[str]
+    other: NotRequired[str]
+    keep: NotRequired[Optional[str]]
+    decision_id: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    allow_identifier_mismatch: NotRequired[bool]
+    allow_unknown: NotRequired[bool]
+
+
+class EntityDecideOutput(TypedDict, total=False):
+    dry_run: Required[bool]
+    decision_id: NotRequired[Optional[str]]
+    applied: NotRequired[bool]
+    next: NotRequired[str]
+    known: NotRequired[dict[str, bool]]
+    decision: NotRequired[Optional["DecisionView"]]
+    cluster_before: NotRequired[Optional["ClusterView"]]
+    cluster_after: NotRequired[Optional["ClusterView"]]
+    facts_by_name: NotRequired[Optional[dict[str, "FactCounts"]]]
+    facts_no_longer_current: NotRequired[list["NoLongerCurrent"]]
+    facts_no_longer_current_total: NotRequired[Optional[int]]
+    rows_not_separated: NotRequired[Optional[int]]
+    type_conflict: NotRequired[Optional[dict[str, list[str]]]]
+    preview_incomplete: NotRequired[
+        list[
+            Literal[
+                "facts_by_name", "facts_no_longer_current", "rows_not_separated", "type_conflict"
+            ]
+        ]
+    ]
+    warnings: NotRequired[
+        list[Literal["identifier_mismatch", "unknown_name", "type_conflict", "identity_capped"]]
+    ]
+    did_you_mean: NotRequired[dict[str, list[str]]]
+
+
+class DecisionView(TypedDict, total=False):
+    "One person decision, in force or revoked."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "different", "not_entity"]]
+    names: Required[list[str]]
+    display_name: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
+    revoked_by: NotRequired[Optional[str]]
+    revoked_at: NotRequired[Optional[str]]
+    revoke_reason: NotRequired[Optional[str]]
+
+
+class ClusterView(TypedDict, total=False):
+    display_name: Required[str]
+    members: NotRequired[list["ClusterMember"]]
+    members_total: NotRequired[int]
+
+
+class ClusterMember(TypedDict, total=False):
+    name: Required[str]
+    source: NotRequired[Optional[Literal["automatic", "person"]]]
+    strategy_label: NotRequired[Optional[str]]
+    confidence_band: NotRequired[Optional[Literal["high", "medium", "low"]]]
+    confidence: NotRequired[Optional[float]]
+    decision_id: NotRequired[Optional[str]]
+    hidden: NotRequired[Optional["HiddenRef"]]
+    degree: NotRequired[int]
+
+
+class HiddenRef(TypedDict, total=False):
+    "The `not_entity` in force that hides a name."
+
+    decision_id: Required[str]
+    by: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    reason: NotRequired[str]
+
+
+class FactCounts(TypedDict, total=False):
+    triples: NotRequired[int]
+    rows: NotRequired[int]
+
+
+class NoLongerCurrent(TypedDict, total=False):
+    "A value of a single-valued relation the decision makes no longer current."
+
+    subject: Required[str]
+    relation: Required[str]
+    losing_value: Required[str]
+    winning_value: Required[str]
+
+
+class EntityHistoryInput(TypedDict, total=False):
+    "A name's cluster, the decisions people made and the automatic joins: by name"
+
+    org: Required[str]
+    namespace: Required[str]
+    entity: NotRequired[Optional[str]]
+    prefix: NotRequired[Optional[str]]
+    decided_by: NotRequired[Optional[Literal["person", "automatic", "all"]]]
+    gate_reason: NotRequired[
+        Optional[Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]]
+    ]
+    exclude_restored: NotRequired[bool]
+    exclude_decided: NotRequired[bool]
+    include_revoked: NotRequired[bool]
+    only: NotRequired[
+        Optional[Literal["decisions", "automatic_joins", "upgrade_separated", "matches"]]
+    ]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class EntityHistoryBody(TypedDict, total=False):
+    "A name's cluster, the decisions people made and the automatic joins: by name"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    entity: NotRequired[Optional[str]]
+    prefix: NotRequired[Optional[str]]
+    decided_by: NotRequired[Optional[Literal["person", "automatic", "all"]]]
+    gate_reason: NotRequired[
+        Optional[Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]]
+    ]
+    exclude_restored: NotRequired[bool]
+    exclude_decided: NotRequired[bool]
+    include_revoked: NotRequired[bool]
+    only: NotRequired[
+        Optional[Literal["decisions", "automatic_joins", "upgrade_separated", "matches"]]
+    ]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class EntityHistoryOutput(TypedDict, total=False):
+    entity: NotRequired[Optional["EntityView"]]
+    matches: NotRequired[Optional[list["NameMatch"]]]
+    decisions: NotRequired[list["DecisionView"]]
+    automatic_joins: NotRequired[Optional[list["AutomaticJoin"]]]
+    automatic_joins_capped: NotRequired[bool]
+    upgrade_separated: NotRequired[Optional[list["UpgradeSeparated"]]]
+    upgrade_separated_counts: NotRequired[Optional[dict[str, int]]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class EntityView(TypedDict, total=False):
+    name: Required[str]
+    display_name: Required[str]
+    known: NotRequired[Optional[bool]]
+    hidden: NotRequired[Optional["HiddenRef"]]
+    entity_type: NotRequired[str]
+    degree: NotRequired[int]
+    members: NotRequired[Optional[list["ClusterMember"]]]
+    members_total: NotRequired[Optional[int]]
+
+
+class NameMatch(TypedDict, total=False):
+    name: Required[str]
+    display_name: Required[str]
+    degree: NotRequired[int]
+    hidden: NotRequired[bool]
+    members: NotRequired[Optional[list["NameMember"]]]
+    members_total: NotRequired[Optional[int]]
+
+
+class NameMember(TypedDict, total=False):
+    name: Required[str]
+    hidden: NotRequired[bool]
+
+
+class AutomaticJoin(TypedDict, total=False):
+    mention: Required[str]
+    canonical: Required[str]
+    strategy: Required[str]
+    strategy_label: Required[str]
+    confidence: Required[float]
+    confidence_band: Required[Literal["high", "medium", "low"]]
+    created_at: NotRequired[Optional[str]]
+    person_decision: NotRequired[Optional["PersonDecisionRef"]]
+
+
+class PersonDecisionRef(TypedDict, total=False):
+    "A person decision a listing names beside what it shapes."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "different", "not_entity"]]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
+
+
+class UpgradeSeparated(TypedDict, total=False):
+    "A join the upgrade's one-time pass separated because the identifier gate refuses"
+
+    decision_id: Required[str]
+    mention: Required[str]
+    former_canonical: Required[str]
+    gate_reason: Required[str]
+    separated_at: Required[str]  # date-time as ISO-8601 text
+    joinable: Required[bool]
+    restored: NotRequired[Optional["PersonDecisionRef"]]
+
+
 class ErasureExportInput(TypedDict, total=False):
     org: Required[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
@@ -16273,6 +16609,8 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class ReplacesOut(TypedDict, total=False):
@@ -17006,6 +17344,215 @@ class CheckTextLink(TypedDict, total=False):
     target_path: NotRequired[str]
 
 
+class KnowledgeLegalHoldGetInput(TypedDict, total=False):
+    "One legal hold, released ones too, and with `documents` a page of the documents it"
+
+    org: Required[str]
+    namespace: Required[str]
+    hold_id: Required[str]
+    documents: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldGetBody(TypedDict, total=False):
+    "One legal hold, released ones too, and with `documents` a page of the documents it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    hold_id: Required[str]
+    documents: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldGetOutput(TypedDict, total=False):
+    hold: Required["Hold"]
+    documents: NotRequired[list["HeldDocument"]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class Hold(TypedDict, total=False):
+    hold_id: Required[str]
+    namespace: Required[str]
+    state: Required[Literal["active", "released"]]
+    reason: Required[str]
+    targets: Required[list["HoldTargetOut"]]
+    placed_by: Required[str]
+    placed_at: Required[Optional[str]]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+    released_by: NotRequired[str]
+    released_at: NotRequired[Optional[str]]
+    coverage: Required[list["TargetCoverage"]]
+    documents: Required[int]
+
+
+class HoldTargetOut(TypedDict, total=False):
+    kind: Required[Literal["source", "document"]]
+    value: Required[str]
+    source_state: NotRequired[Optional[Literal["live", "retired"]]]
+    title: NotRequired[Optional[str]]
+
+
+class TargetCoverage(TypedDict, total=False):
+    target: Required[str]
+    documents: Required[int]
+
+
+class HeldDocument(TypedDict, total=False):
+    source_uri: Required[str]
+    title: Required[str]
+    item_time: NotRequired[Optional[str]]
+    target: Required[str]
+    deferred_cause: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldListInput(TypedDict, total=False):
+    "A namespace's legal holds, newest first, with what each covers."
+
+    org: Required[str]
+    namespace: Required[str]
+    namespaces: NotRequired[list[str]]
+    include_released: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldListBody(TypedDict, total=False):
+    "A namespace's legal holds, newest first, with what each covers."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    namespaces: NotRequired[list[str]]
+    include_released: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldListOutput(TypedDict, total=False):
+    holds: Required[list["Hold"]]
+    next_cursor: NotRequired[Optional[str]]
+    partial: NotRequired[bool]
+    placement: Required[Literal["open", "not_in_release", "rolling_out"]]
+
+
+class KnowledgeLegalHoldPlaceInput(TypedDict, total=False):
+    "Preserve a namespace's documents for a legal matter: the documents of each source"
+
+    org: Required[str]
+    namespace: Required[str]
+    reason: Required[str]
+    targets: Required[list["HoldTargetInput"]]
+    dry_run: NotRequired[bool]
+
+
+class HoldTargetInput(TypedDict, total=False):
+    kind: Required[Literal["source", "document"]]
+    value: Required[str]
+
+
+class KnowledgeLegalHoldPlaceBody(TypedDict, total=False):
+    "Preserve a namespace's documents for a legal matter: the documents of each source"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    reason: Required[str]
+    targets: Required[list["HoldTargetInput"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeLegalHoldPlaceOutput(TypedDict, total=False):
+    hold: Required["Hold"]
+    placed: Required[bool]
+
+
+class KnowledgeLegalHoldReleaseInput(TypedDict, total=False):
+    "Release a legal hold: its documents can be deleted and moved again. When anything"
+
+    org: Required[str]
+    namespace: Required[str]
+    hold_id: Required[str]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldReleaseBody(TypedDict, total=False):
+    "Release a legal hold: its documents can be deleted and moved again. When anything"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    hold_id: Required[str]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldReleaseOutput(TypedDict, total=False):
+    released: Required[bool]
+    would_run: Required["WouldRun"]
+    hold: Required["Hold"]
+
+
+class WouldRun(TypedDict, total=False):
+    deferred_deletions: NotRequired[dict[str, int]]
+    decisions_deleted: NotRequired[int]
+    decisions_retired: NotRequired[int]
+    decisions_kept: NotRequired[int]
+    erasures: NotRequired[list["WouldRunErasure"]]
+    still_held: NotRequired[list["StillHeld"]]
+    truncated: NotRequired[bool]
+    documents_let_go: NotRequired[int]
+    let_go_kept: NotRequired[list["StillHeld"]]
+    preview_sha256: NotRequired[str]
+
+
+class WouldRunErasure(TypedDict, total=False):
+    erasure_id: Required[str]
+    reference: Required[str]
+    documents: Required[int]
+
+
+class StillHeld(TypedDict, total=False):
+    hold_id: Required[str]
+    documents: Required[int]
+
+
+class KnowledgeLegalHoldUpdateInput(TypedDict, total=False):
+    "Add or remove a hold's targets, or change its matter. When a removal lets"
+
+    org: Required[str]
+    namespace: Required[str]
+    hold_id: Required[str]
+    add_targets: NotRequired[list["HoldTargetInput"]]
+    remove_targets: NotRequired[list["HoldTargetInput"]]
+    reason: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldUpdateBody(TypedDict, total=False):
+    "Add or remove a hold's targets, or change its matter. When a removal lets"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    hold_id: Required[str]
+    add_targets: NotRequired[list["HoldTargetInput"]]
+    remove_targets: NotRequired[list["HoldTargetInput"]]
+    reason: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
+    hold: Required["Hold"]
+    would_run: Required["WouldRun"]
+    changed: Required[bool]
+
+
 class KnowledgeListInput(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
@@ -17107,6 +17654,8 @@ class KnowledgeListEntry(TypedDict, total=False):
     hidden_new_since_review: NotRequired[bool]
     hidden_reviewed_by: NotRequired[str]
     replaced_by: NotRequired[Optional["ReplacedByOut"]]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -18390,6 +18939,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
+    documents_on_hold: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -18435,6 +18987,8 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
     document_id: NotRequired[str]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -18525,6 +19079,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
+    documents_on_hold: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -29568,6 +30125,8 @@ class RunGetOutput(TypedDict, total=False):
     own: NotRequired[bool]
     checks: NotRequired[list["CheckSummaryView"]]
     check_runs: NotRequired[list["CheckRowView"]]
+    intents: NotRequired[list["IntentView"]]
+    intents_expired: NotRequired[bool]
 
 
 class RunRow(TypedDict, total=False):
@@ -29648,6 +30207,16 @@ class CheckRowView(TypedDict, total=False):
     actor: NotRequired[str]
 
 
+class IntentView(TypedDict, total=False):
+    repo_id: Required[str]
+    path: Required[str]
+    symbol: NotRequired[str]
+    source: Required[str]
+    kind: Required[str]
+    first_seen: Required[str]
+    last_seen: Required[str]
+
+
 class RunGradeInput(TypedDict, total=False):
     "A verdict on a CLOSED run, usually days after it \u2014"
 
@@ -29688,6 +30257,82 @@ class RunGradeProposal(TypedDict, total=False):
     decision: Required[Literal["accept", "reject"]]
     passes: Required[int]
     fails: Required[int]
+
+
+class RunIntentInput(TypedDict, total=False):
+    "Record what a run is changing (files, symbols, a diff) and hear of the other active"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    paths: NotRequired[list[str]]
+    symbols: NotRequired[list[str]]
+    diff: NotRequired[str]
+    summary: NotRequired[str]
+    source: NotRequired[Literal["edited", "declared"]]
+    subagent: NotRequired[str]
+
+
+class RunIntentBody(TypedDict, total=False):
+    "Record what a run is changing (files, symbols, a diff) and hear of the other active"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    paths: NotRequired[list[str]]
+    symbols: NotRequired[list[str]]
+    diff: NotRequired[str]
+    summary: NotRequired[str]
+    source: NotRequired[Literal["edited", "declared"]]
+    subagent: NotRequired[str]
+
+
+class RunIntentOutput(TypedDict, total=False):
+    recorded: NotRequired[int]
+    run_id: Required[str]
+    overlaps: NotRequired[list["Overlap"]]
+    changed_on_trunk: NotRequired[list["TrunkChange"]]
+    cause: NotRequired[
+        Literal["", "repo_not_indexed", "no_repository", "run_not_active", "off_record"]
+    ]
+    truncated: NotRequired[bool]
+
+
+class Overlap(TypedDict, total=False):
+    "Another active run working on the same code."
+
+    kind: Required[Literal["same_path", "same_symbol", "radius"]]
+    direction: NotRequired[Literal["", "calls", "called_by"]]
+    path: NotRequired[str]
+    symbol: NotRequired[str]
+    hidden: NotRequired[bool]
+    presence_only: NotRequired[bool]
+    run_id: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    agent: NotRequired[Optional[str]]
+    client: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    last_activity_at: NotRequired[Optional[str]]
+    their_paths: NotRequired[Optional[list[str]]]
+    summary: NotRequired[Optional[str]]
+    own: NotRequired[Optional[bool]]
+
+
+class TrunkChange(TypedDict, total=False):
+    path: Required[str]
+    pr_number: NotRequired[int]
+    merged_at: NotRequired[str]
 
 
 class RunListInput(TypedDict, total=False):

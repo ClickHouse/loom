@@ -328,6 +328,21 @@ async def sources_in(
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def active_sources_in(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces`, by namespace and name."""
+    if not namespaces:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
 async def collection_sources(
     org: str, *, hidden: list[str], limit: int, ch: _CHClient | None = None
 ) -> list[tuple[str, str, str]]:
@@ -1077,7 +1092,7 @@ async def source_documents(
     A tag filter over the namespace's key prefix: `metadata` is a JSON string
     the table's key does not cover."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri, title, "
+        "SELECT source_uri, title, tags, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'source_document_id') AS document_id, ingested_at "
         "FROM loom.documents FINAL "

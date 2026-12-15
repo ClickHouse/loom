@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 249 tables + 6 views + 26 materialized views.
+-- Counts: 251 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (249)
+-- Tables (251)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3361,6 +3361,34 @@ ENGINE = MergeTree
 ORDER BY (org, namespace, candidate_id, user_id, session_id)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.legal_holds
+CREATE TABLE IF NOT EXISTS loom.legal_holds
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `hold_no` UInt32,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `state` LowCardinality(String),
+    `reason` String,
+    `targets` Array(Tuple(
+        kind LowCardinality(String),
+        value String,
+        source_id String)),
+    `placed_by` String,
+    `placed_at` DateTime64(3, 'UTC'),
+    `updated_by` String DEFAULT '',
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `released_by` String DEFAULT '',
+    `released_at` Nullable(DateTime64(3, 'UTC')),
+    `erased_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, hold_no)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.llm_response_cache
 CREATE TABLE IF NOT EXISTS loom.llm_response_cache
 (
@@ -5388,6 +5416,35 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ran_at)
 ORDER BY (org, namespace, run_id, check_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.run_intents
+CREATE TABLE IF NOT EXISTS loom.run_intents
+(
+    `org` LowCardinality(String),
+    `repo_id` String,
+    `path` String,
+    `symbol` String DEFAULT '',
+    `namespace` LowCardinality(String),
+    `run_id` String,
+    `source` LowCardinality(String),
+    `kind` LowCardinality(String),
+    `agent` SimpleAggregateFunction(any, String),
+    `user_id` SimpleAggregateFunction(any, String),
+    `session_id` SimpleAggregateFunction(any, String),
+    `actor` String,
+    `source_class` SimpleAggregateFunction(any, String),
+    `branch` SimpleAggregateFunction(anyLast, String),
+    `summary` SimpleAggregateFunction(anyLast, String),
+    `subagent` SimpleAggregateFunction(anyLast, String),
+    `first_seen` SimpleAggregateFunction(min, DateTime64(3)) DEFAULT now64(3),
+    `last_seen` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3),
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMMDD(last_seen)
+ORDER BY (org, repo_id, path, symbol, namespace, run_id, source, kind, actor)
+TTL toDateTime(last_seen) + toIntervalDay(30)
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1;
 
 -- loom.run_state
 CREATE TABLE IF NOT EXISTS loom.run_state

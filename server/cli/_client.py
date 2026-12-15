@@ -1,12 +1,15 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
 (the base URL, the token, the token's unverified claims), how they
 report a failed call, and the lines a command that words an answer prints on standard
-error for what the server did not apply and what the answer is missing (`print_notes`)."""
+error for what the server did not apply and what the answer is missing (`print_notes`);
+a command that sends many calls and prints counts ends with each distinct line and the
+number of calls that carried it (`run_notes`, `count_notes`)."""
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -14,11 +17,12 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NoReturn, TextIO
+from typing import Any, Final, NoReturn, TextIO
 
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
@@ -503,6 +507,73 @@ def print_notes(*answers: object) -> None:
     sys.stdout.flush()
     for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
         print(note, file=sys.stderr)
+
+
+# ---- a run's notes ----------------------------------------------------------------
+# A command that sends many calls and prints counts words no single answer: it ends with
+# each distinct line of `notes` its answers carried and the number of calls that did.
+
+# An answer holds at most nine lines (eight `degraded` entries and the line of fields),
+# so twenty show the two answer shapes the builds of a rolling upgrade give and fit a
+# screen. A `degraded` entry carries a reason in free text, which can differ in each call.
+NOTE_LINES_SHOWN: Final = 20
+
+# One command runs in one process, so one slot: `run_notes` sets it and `count_notes`
+# adds to its tally, each holding the lock. A pool's threads do not inherit a context
+# variable of the thread that opened the run.
+_run: Counter[str] | None = None
+_run_lock = threading.Lock()
+
+
+def _counted(n: int, one: str) -> str:
+    return f"{n} {one}" if n == 1 else f"{n} {one}s"
+
+
+def _print_run(lines: list[tuple[str, int]]) -> None:
+    """A run's notes on standard error, each with the number of calls that carried it."""
+    # A script reads standard output alone, and reads it whole before these lines.
+    sys.stdout.flush()
+    for note, calls in lines[:NOTE_LINES_SHOWN]:
+        print(f"{note} (in {_counted(calls, 'call')})", file=sys.stderr)
+    if len(lines) > NOTE_LINES_SHOWN:
+        rest = _counted(len(lines) - NOTE_LINES_SHOWN, "more distinct note")
+        print(f"and {rest} not shown", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def run_notes() -> Iterator[None]:
+    """A run of many calls, as a block or as `@run_notes()` on a command's entry
+    function. On every way out (a return, an exit, an interrupt, an exception) it prints
+    on standard error, after everything the command printed, `<note> (in <n> calls)` for
+    each distinct line `count_notes` was given inside it: the highest number of calls
+    first, then by text, so the order does not follow the order of the answers. At most
+    `NOTE_LINES_SHOWN` lines, then `and <n> more distinct notes not shown`. A run whose
+    answers hold no note prints nothing and touches no stream. It changes no exit code
+    and no exception."""
+    global _run
+    tally: Counter[str] = Counter()
+    with _run_lock:
+        outer, _run = _run, tally
+    try:
+        yield
+    finally:
+        # The tally is read after the slot is given back: a thread that outlives the run
+        # counts into the outer one or nowhere, never into lines already printed.
+        with _run_lock:
+            _run = outer
+            lines = sorted(tally.items(), key=lambda held: (-held[1], held[0]))
+        if lines:
+            _print_run(lines)
+
+
+def count_notes(answer: object) -> None:
+    """Count one answered call into the open run: each distinct line of `notes(answer)`
+    once, however often the answer holds it. A sender calls it with the answer of a call
+    that succeeded. Nothing is counted while no run is open."""
+    lines = set(notes(answer))
+    with _run_lock:
+        if _run is not None:
+            _run.update(lines)
 
 
 # ---- JSON over HTTP ------------------------------------------------------------

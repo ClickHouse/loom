@@ -6315,10 +6315,12 @@ settings:
   # Days `loom.conversations` rows are kept; 0 = forever. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows are kept; 0 = forever. [restart]
+  # Days `loom.chunks` rows are kept; 0 = forever. Leave it unset while legal holds are
+  # in use: a table TTL deletes rows a hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
+  # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
   # [restart]
   # retention_documents_days: 0
 
@@ -6674,6 +6676,11 @@ settings:
   # Failing results (fail or error) of one check name in a row, over its 50 newest, that
   # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
+
+  # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+  # run.intent before the first edit of a file only while it is on. No plugin calls
+  # run.intent, and the op answers either way. [live]
+  # run_intent_hook_enabled: true
 
   # ===== The tracker plane: records, duplicate checks, bisect =====
 

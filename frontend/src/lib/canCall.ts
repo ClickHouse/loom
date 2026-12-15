@@ -53,6 +53,8 @@ export const OP_MIN_ROLE = {
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
+  // The Legal holds page's list, and the hold facts a badge's tooltip reads.
+  "knowledge.legal_hold.list": ADMIN,
   // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
   // load from a viewer token with no memory namespace. The blacklist ops are

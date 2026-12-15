@@ -113,6 +113,9 @@ type AuditListOutput = wire.AuditListOutput
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
 
+// AutomaticJoin is a model used by Loom operations.
+type AutomaticJoin = wire.AutomaticJoin
+
 // AutomaticOut is a model used by Loom operations.
 type AutomaticOut = wire.AutomaticOut
 
@@ -304,6 +307,12 @@ type CitedDocument = wire.CitedDocument
 
 // CloseOut is a model used by Loom operations.
 type CloseOut = wire.CloseOut
+
+// ClusterMember is a model used by Loom operations.
+type ClusterMember = wire.ClusterMember
+
+// ClusterView is a model used by Loom operations.
+type ClusterView = wire.ClusterView
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
 type CodeAgentSessionsInput = wire.CodeAgentSessionsInput
@@ -1328,6 +1337,9 @@ type DecisionStage = wire.DecisionStage
 // DecisionTotals is a model used by Loom operations.
 type DecisionTotals = wire.DecisionTotals
 
+// DecisionView is a model used by Loom operations.
+type DecisionView = wire.DecisionView
+
 // DedupCluster is a model used by Loom operations.
 type DedupCluster = wire.DedupCluster
 
@@ -1411,6 +1423,21 @@ type DocumentTotals = wire.DocumentTotals
 
 // DraftOut is a model used by Loom operations.
 type DraftOut = wire.DraftOut
+
+// EntityDecideInput is the request to entity.decide.
+type EntityDecideInput = wire.EntityDecideInput
+
+// EntityDecideOutput is the response from entity.decide.
+type EntityDecideOutput = wire.EntityDecideOutput
+
+// EntityHistoryInput is the request to entity.history.
+type EntityHistoryInput = wire.EntityHistoryInput
+
+// EntityHistoryOutput is the response from entity.history.
+type EntityHistoryOutput = wire.EntityHistoryOutput
+
+// EntityView is a model used by Loom operations.
+type EntityView = wire.EntityView
 
 // ErasureExportInput is the request to erasure.export.
 type ErasureExportInput = wire.ErasureExportInput
@@ -1507,6 +1534,9 @@ type ExtractionTotals = wire.ExtractionTotals
 
 // ExtractorRoute is a model used by Loom operations.
 type ExtractorRoute = wire.ExtractorRoute
+
+// FactCounts is a model used by Loom operations.
+type FactCounts = wire.FactCounts
 
 // FactRow is a model used by Loom operations.
 type FactRow = wire.FactRow
@@ -1634,6 +1664,9 @@ type GuidanceLifecycle = wire.GuidanceLifecycle
 // GuideRevision is a model used by Loom operations.
 type GuideRevision = wire.GuideRevision
 
+// HeldDocument is a model used by Loom operations.
+type HeldDocument = wire.HeldDocument
+
 // HeldFor is a model used by Loom operations.
 type HeldFor = wire.HeldFor
 
@@ -1661,8 +1694,20 @@ type HiddenPassageOut = wire.HiddenPassageOut
 // HiddenReasonCount is a model used by Loom operations.
 type HiddenReasonCount = wire.HiddenReasonCount
 
+// HiddenRef is a model used by Loom operations.
+type HiddenRef = wire.HiddenRef
+
 // HiddenTextTotals is a model used by Loom operations.
 type HiddenTextTotals = wire.HiddenTextTotals
+
+// Hold is a model used by Loom operations.
+type Hold = wire.Hold
+
+// HoldTargetInput is a model used by Loom operations.
+type HoldTargetInput = wire.HoldTargetInput
+
+// HoldTargetOut is a model used by Loom operations.
+type HoldTargetOut = wire.HoldTargetOut
 
 // HookDocumentRow is a model used by Loom operations.
 type HookDocumentRow = wire.HookDocumentRow
@@ -1834,6 +1879,9 @@ type InstructionsSyncInput = wire.InstructionsSyncInput
 
 // InstructionsSyncOutput is a model used by Loom operations.
 type InstructionsSyncOutput = wire.InstructionsSyncOutput
+
+// IntentView is a model used by Loom operations.
+type IntentView = wire.IntentView
 
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability = wire.InventoryCapability
@@ -2056,6 +2104,36 @@ type KnowledgeInspectInput = wire.KnowledgeInspectInput
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
 type KnowledgeInspectOutput = wire.KnowledgeInspectOutput
+
+// KnowledgeLegalHoldGetInput is the request to knowledge.legal_hold.get.
+type KnowledgeLegalHoldGetInput = wire.KnowledgeLegalHoldGetInput
+
+// KnowledgeLegalHoldGetOutput is the response from knowledge.legal_hold.get.
+type KnowledgeLegalHoldGetOutput = wire.KnowledgeLegalHoldGetOutput
+
+// KnowledgeLegalHoldListInput is the request to knowledge.legal_hold.list.
+type KnowledgeLegalHoldListInput = wire.KnowledgeLegalHoldListInput
+
+// KnowledgeLegalHoldListOutput is the response from knowledge.legal_hold.list.
+type KnowledgeLegalHoldListOutput = wire.KnowledgeLegalHoldListOutput
+
+// KnowledgeLegalHoldPlaceInput is the request to knowledge.legal_hold.place.
+type KnowledgeLegalHoldPlaceInput = wire.KnowledgeLegalHoldPlaceInput
+
+// KnowledgeLegalHoldPlaceOutput is the response from knowledge.legal_hold.place.
+type KnowledgeLegalHoldPlaceOutput = wire.KnowledgeLegalHoldPlaceOutput
+
+// KnowledgeLegalHoldReleaseInput is the request to knowledge.legal_hold.release.
+type KnowledgeLegalHoldReleaseInput = wire.KnowledgeLegalHoldReleaseInput
+
+// KnowledgeLegalHoldReleaseOutput is the response from knowledge.legal_hold.release.
+type KnowledgeLegalHoldReleaseOutput = wire.KnowledgeLegalHoldReleaseOutput
+
+// KnowledgeLegalHoldUpdateInput is the request to knowledge.legal_hold.update.
+type KnowledgeLegalHoldUpdateInput = wire.KnowledgeLegalHoldUpdateInput
+
+// KnowledgeLegalHoldUpdateOutput is the response from knowledge.legal_hold.update.
+type KnowledgeLegalHoldUpdateOutput = wire.KnowledgeLegalHoldUpdateOutput
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry = wire.KnowledgeListEntry
@@ -3338,6 +3416,12 @@ type ModelMemoryGetOutput = wire.ModelMemoryGetOutput
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
 type ModelNamespaceGuideGetOutput = wire.ModelNamespaceGuideGetOutput
 
+// NameMatch is a model used by Loom operations.
+type NameMatch = wire.NameMatch
+
+// NameMember is a model used by Loom operations.
+type NameMember = wire.NameMember
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding = wire.NamespaceAuditFinding
 
@@ -3553,6 +3637,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
+
+// NoLongerCurrent is a model used by Loom operations.
+type NoLongerCurrent = wire.NoLongerCurrent
 
 // NotLive is a model used by Loom operations.
 type NotLive = wire.NotLive
@@ -3791,6 +3878,9 @@ type OutlineHub = wire.OutlineHub
 // OutlineSession is a model used by Loom operations.
 type OutlineSession = wire.OutlineSession
 
+// Overlap is a model used by Loom operations.
+type Overlap = wire.Overlap
+
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow = wire.OwnerReadsRow
 
@@ -3808,6 +3898,9 @@ type PathEdge = wire.PathEdge
 
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
+
+// PersonDecisionRef is a model used by Loom operations.
+type PersonDecisionRef = wire.PersonDecisionRef
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
@@ -4232,6 +4325,12 @@ type RunGradeOutput = wire.RunGradeOutput
 // RunGradeProposal is a model used by Loom operations.
 type RunGradeProposal = wire.RunGradeProposal
 
+// RunIntentInput is the request to run.intent.
+type RunIntentInput = wire.RunIntentInput
+
+// RunIntentOutput is the response from run.intent.
+type RunIntentOutput = wire.RunIntentOutput
+
 // RunListInput is the request to run.list.
 type RunListInput = wire.RunListInput
 
@@ -4610,6 +4709,9 @@ type StewardshipReviewOutput = wire.StewardshipReviewOutput
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow = wire.StewardshipReviewRow
 
+// StillHeld is a model used by Loom operations.
+type StillHeld = wire.StillHeld
+
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode = wire.StoredFindingCode
 
@@ -4645,6 +4747,9 @@ type SyncedFrom = wire.SyncedFrom
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
+
+// TargetCoverage is a model used by Loom operations.
+type TargetCoverage = wire.TargetCoverage
 
 // TaskAcceptInput is the request to task.accept.
 type TaskAcceptInput = wire.TaskAcceptInput
@@ -4943,6 +5048,9 @@ type TransferListOutput = wire.TransferListOutput
 // TraversalNode is a model used by Loom operations.
 type TraversalNode = wire.TraversalNode
 
+// TrunkChange is a model used by Loom operations.
+type TrunkChange = wire.TrunkChange
+
 // TuneApply is a model used by Loom operations.
 type TuneApply = wire.TuneApply
 
@@ -4969,6 +5077,9 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UpgradeSeparated is a model used by Loom operations.
+type UpgradeSeparated = wire.UpgradeSeparated
 
 // UpstreamChange is a model used by Loom operations.
 type UpstreamChange = wire.UpstreamChange
@@ -5222,6 +5333,12 @@ type WorklistKind = wire.WorklistKind
 // WorklistNotListed is a model used by Loom operations.
 type WorklistNotListed = wire.WorklistNotListed
 
+// WouldRun is a model used by Loom operations.
+type WouldRun = wire.WouldRun
+
+// WouldRunErasure is a model used by Loom operations.
+type WouldRunErasure = wire.WouldRunErasure
+
 // Client calls Loom operations as one org, namespace and agent.
 // Construct it with New. It is safe for concurrent use.
 type Client struct {
@@ -5241,6 +5358,7 @@ type Client struct {
 	Cost             CostService
 	Curator          CuratorService
 	Decision         DecisionService
+	Entity           EntityService
 	Erasure          ErasureService
 	ExtractionPolicy ExtractionPolicyService
 	Facts            FactsService
@@ -5293,6 +5411,7 @@ func (c *Client) initServices() {
 	c.Cost = CostService{client: c.clientTransport}
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
+	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
 	c.Facts = FactsService{client: c.clientTransport}
@@ -5373,6 +5492,9 @@ type CuratorService struct{ client *clientTransport }
 
 // DecisionService provides the operations on Client.Decision.
 type DecisionService struct{ client *clientTransport }
+
+// EntityService provides the operations on Client.Entity.
+type EntityService struct{ client *clientTransport }
 
 // ErasureService provides the operations on Client.Erasure.
 type ErasureService struct{ client *clientTransport }
@@ -7225,6 +7347,33 @@ func (s DecisionService) Record(ctx context.Context, in DecisionRecordInput) (*D
 	return callOperation[DecisionRecordOutput](s.client, ctx, "decision.record", in)
 }
 
+// Decide calls entity.decide.
+// Use WithInput to supply additional request fields.
+func (s EntityService) Decide(ctx context.Context, decision string, opts ...Option[EntityDecideInput]) (*EntityDecideOutput, error) {
+	in := applyOptions(opts)
+	in.Decision = decision
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[EntityDecideOutput](s.client, ctx, "entity.decide", in)
+}
+
+// History calls entity.history.
+// Use WithInput to supply additional request fields.
+func (s EntityService) History(ctx context.Context, opts ...Option[EntityHistoryInput]) (*EntityHistoryOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[EntityHistoryOutput](s.client, ctx, "entity.history", in)
+}
+
 // Export calls erasure.export.
 func (s ErasureService) Export(ctx context.Context, in ErasureExportInput) (*ErasureExportOutput, error) {
 	if in.Org == "" {
@@ -8045,6 +8194,72 @@ func (s KnowledgeService) Inspect(ctx context.Context, opts ...Option[KnowledgeI
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeInspectOutput](s.client, ctx, "knowledge.inspect", in)
+}
+
+// LegalHoldGet calls knowledge.legal_hold.get.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldGet(ctx context.Context, holdID string, opts ...Option[KnowledgeLegalHoldGetInput]) (*KnowledgeLegalHoldGetOutput, error) {
+	in := applyOptions(opts)
+	in.HoldID = holdID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldGetOutput](s.client, ctx, "knowledge.legal_hold.get", in)
+}
+
+// LegalHoldList calls knowledge.legal_hold.list.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldList(ctx context.Context, opts ...Option[KnowledgeLegalHoldListInput]) (*KnowledgeLegalHoldListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldListOutput](s.client, ctx, "knowledge.legal_hold.list", in)
+}
+
+// LegalHoldPlace calls knowledge.legal_hold.place.
+func (s KnowledgeService) LegalHoldPlace(ctx context.Context, in KnowledgeLegalHoldPlaceInput) (*KnowledgeLegalHoldPlaceOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldPlaceOutput](s.client, ctx, "knowledge.legal_hold.place", in)
+}
+
+// LegalHoldRelease calls knowledge.legal_hold.release.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldRelease(ctx context.Context, holdID string, opts ...Option[KnowledgeLegalHoldReleaseInput]) (*KnowledgeLegalHoldReleaseOutput, error) {
+	in := applyOptions(opts)
+	in.HoldID = holdID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldReleaseOutput](s.client, ctx, "knowledge.legal_hold.release", in)
+}
+
+// LegalHoldUpdate calls knowledge.legal_hold.update.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) LegalHoldUpdate(ctx context.Context, holdID string, opts ...Option[KnowledgeLegalHoldUpdateInput]) (*KnowledgeLegalHoldUpdateOutput, error) {
+	in := applyOptions(opts)
+	in.HoldID = holdID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeLegalHoldUpdateOutput](s.client, ctx, "knowledge.legal_hold.update", in)
 }
 
 // List calls knowledge.list.
@@ -11384,6 +11599,22 @@ func (s RunService) Grade(ctx context.Context, grade string, opts ...Option[RunG
 	return callOperation[RunGradeOutput](s.client, ctx, "run.grade", in)
 }
 
+// Intent calls run.intent.
+// Use WithInput to supply additional request fields.
+func (s RunService) Intent(ctx context.Context, opts ...Option[RunIntentInput]) (*RunIntentOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunIntentOutput](s.client, ctx, "run.intent", in)
+}
+
 // List calls run.list.
 // Use WithInput to supply additional request fields.
 func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*RunListOutput, error) {
@@ -12539,6 +12770,8 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.outcome":                       {idempotent: false, readOnly: false},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
+	"entity.decide":                          {idempotent: true, readOnly: false},
+	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},
 	"erasure.list":                           {idempotent: true, readOnly: true},
 	"erasure.request":                        {idempotent: true, readOnly: false},
@@ -12606,6 +12839,11 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true},
 	"knowledge.inspect":                      {idempotent: true, readOnly: true},
+	"knowledge.legal_hold.get":               {idempotent: true, readOnly: false},
+	"knowledge.legal_hold.list":              {idempotent: true, readOnly: false},
+	"knowledge.legal_hold.place":             {idempotent: false, readOnly: false},
+	"knowledge.legal_hold.release":           {idempotent: false, readOnly: false},
+	"knowledge.legal_hold.update":            {idempotent: false, readOnly: false},
 	"knowledge.list":                         {idempotent: true, readOnly: true},
 	"knowledge.move":                         {idempotent: true, readOnly: false},
 	"knowledge.outline":                      {idempotent: true, readOnly: true},
@@ -12859,6 +13097,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.complete":                           {idempotent: false, readOnly: false},
 	"run.get":                                {idempotent: true, readOnly: true},
 	"run.grade":                              {idempotent: true, readOnly: false},
+	"run.intent":                             {idempotent: true, readOnly: false},
 	"run.list":                               {idempotent: true, readOnly: true},
 	"run.progress":                           {idempotent: true, readOnly: false},
 	"run.reliance":                           {idempotent: true, readOnly: true},
@@ -12970,6 +13209,7 @@ var sessionContentOperations = map[string]bool{
 	"observe.record":            true,
 	"run.begin":                 true,
 	"run.complete":              true,
+	"run.intent":                true,
 	"run.progress":              true,
 	"session.brief_save":        true,
 	"tracker.duplicate_check":   true,

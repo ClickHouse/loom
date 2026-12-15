@@ -55,6 +55,8 @@ REASONS = {
     "count": "it answers a number or a flag over stored rows and names no document",
     "mirror": "it reads a mirror namespace, which holds no assigned source",
     "inner": "it is reached only through listed functions that applied the bound",
+    "hold": "a legal hold's coverage, its refusals and its admin's list of what it "
+    "preserves: a hold preserves a withheld copy as any other",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -365,8 +367,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
-    "knowledge.app.move._judge_move": "writer",
     "knowledge.app.move._move": "writer",
+    "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
@@ -425,6 +427,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
+    # A table TTL is refused while a hold is active where the namespace's retention
+    # reaches the document tables; the text names them for that check.
+    "server/identity/app/namespace.py": "text",
     "server/erasure/store/census.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
@@ -445,6 +450,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/drafts.py": "listed",
     "server/knowledge/app/hit_documents.py": "listed",
     "server/knowledge/app/ingest_run.py": "listed",
+    "server/knowledge/app/legal_holds.py": "text",
     "server/knowledge/app/lexical_leg.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
@@ -457,6 +463,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/assigned_source.py": "text",
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
+    "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
     # Pure: `serves_document` says whether a head serves a `loom.documents` row of a
@@ -482,6 +489,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/legal_holds.py": "hold",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;

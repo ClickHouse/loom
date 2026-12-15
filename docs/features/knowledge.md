@@ -4430,6 +4430,36 @@ document that moved the first time answers `not_found`. Under the Postgres autho
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
 
+### Documents under legal hold
+
+A namespace admin can keep documents from being deleted or moved while a matter is open
+([legal holds](./memory/retention-and-erasure.md#legal-holds)). While a hold covers a
+document:
+
+- `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+  `knowledge.source.exclude` answer 423 `LEGAL_HOLD`. A bulk delete or a move with any
+  held document writes nothing, and `detail.held` names every held address of the call,
+  so the caller can leave them out and send the rest again.
+- `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`,
+  `knowledge.update_metadata` and `knowledge.ingest` answer 423 when they would drop the
+  document's `source:<name>` tag, which the hold covers it by. Keep the tag in the write.
+  An ingest job whose publish would drop it fails with `error_code` `legal_hold`. A
+  `knowledge.move` whose copy would replace a held deleted document at the same address
+  in the destination without that document's `source:<name>` tags answers 423 too, and
+  its message names the deleted document and the destination, as `detail.namespace` does.
+- A sync leaves a held document that is gone from its source as it is, and a removed
+  source's retirement skips held documents.
+- An interrupted `knowledge.restore` of a held document stays restored.
+
+When the holds can't be read, these calls answer 503 `HOLDS_UNREADABLE` and change
+nothing. A namespace admin's refusal names the holds; anyone else's says a namespace admin
+preserves the document.
+
+A move checks again under each document's claims. A hold placed while it runs, or holds
+it can't read then, refuses that document alone: the call answers 423 or 503 for it, its
+words count what moved, and every other document it moved stays moved, named in
+`detail.moved`.
+
 ## Collection document counts
 
 The Library's collection tree shows how many live documents each collection holds
@@ -4509,6 +4539,7 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                         |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                  |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for     |
+| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                            |
 | `original_gone`         | the upload's bytes are no longer stored                                                                                                 |
 | `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                              |
 | `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                        |
@@ -4968,13 +4999,15 @@ closed, and links to the report. It takes the writer role on the namespace that 
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 A search on the dashboard's Recall page that abstained or found nothing offers **Report
-missing knowledge…**, which files a report with no target that names the search.
+missing knowledge…**, which files a report with no target that names the search, and an
+answered search of the Library's **Find a passage** offers it too.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
 related report by its id; a link is added to the report's links and merges nothing. The
-person who filed a report that waits for evidence adds a run's id as evidence, which
+person who filed a report adds a run's id as evidence while the report is open, taken or
+waiting for evidence; on a report that waits for it, that
 sends the report back to the admin who took it, or to the queue. An admin resolves a
 report from the same dialog: for a report about a memory or a document the dashboard
 reads the item and sends the revision readers are served now, and for a report with no
