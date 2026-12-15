@@ -221,6 +221,8 @@ export function ActiveBoard(p: {
   onShowHistory: () => void;
   /** A dialog over the board owns the keys. */
   dialogOpen?: boolean;
+  /** Opens a PR's review brief by its repository. */
+  onOpenPr?: (repo: string, pr: number) => void;
 }) {
   const identity = useIdentity();
   const myNamespaces = useStore((s) => s.myNamespaces);
@@ -372,6 +374,10 @@ export function ActiveBoard(p: {
   const onOpenRef = useRef(p.onOpenRun);
   onOpenRef.current = p.onOpenRun;
   const openRun = useCallback((r: ActiveRun) => onOpenRef.current(r.namespace, r.run_id, r), []);
+  const onOpenPrRef = useRef(p.onOpenPr);
+  onOpenPrRef.current = p.onOpenPr;
+  const hasOpenPr = p.onOpenPr !== undefined;
+  const openPr = useCallback((repo: string, pr: number) => onOpenPrRef.current?.(repo, pr), []);
 
   const fleetRef = useRef(fleet);
   fleetRef.current = fleet;
@@ -441,6 +447,7 @@ export function ActiveBoard(p: {
       onOpen={openRun}
       onCompareTask={compareTask}
       taskReading={taskReading !== null && r.task_id === taskReading}
+      onOpenPr={hasOpenPr ? openPr : undefined}
     />
   );
   const rowsOf = (g: RepoGroup) => <div className="space-y-2">{g.runs.map(row)}</div>;

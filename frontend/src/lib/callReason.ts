@@ -53,6 +53,11 @@ export const PAGE_OP_MIN_ROLE = {
   // Fetches tab reads when it is opened, and the read its Compare button makes.
   "run.revision_runs": "viewer",
   "run.compare_revisions": "viewer",
+  // A repository's Catch up tab, the review brief drawer every PR opens in, and the Why
+  // panel under a step of the brief.
+  "code.catch_up": "viewer",
+  "code.review_brief": "viewer",
+  "code.why": "viewer",
   "grants.list": "viewer",
   // The SQL read access line of the namespace settings dialog and of a namespace row's menu.
   "insights.sql_access": "viewer",

@@ -29,6 +29,19 @@ export interface CoordinationScenario {
   activeRuns?: Record<string, unknown>[];
   /** What else `run.active` answers: `repos_read`, `presence_scope`, `truncated`. */
   activeAnswer?: Record<string, unknown>;
+  /** The merged PRs `code.catch_up` reads (`catchUpPr` rows), and the most one answer lists
+   *  (default: the request's `limit`). An answer lists those merged after its start and up
+   *  to its `until`, oldest first, grouped by `module`; `remember: true` keeps the newest
+   *  listed as the caller's position on the scope, which `since: "last"` starts after. */
+  catchUp?: { prs: Record<string, unknown>[]; page?: number };
+  /** `code.review_brief` by PR number: its merged brief and its open one, each over a missing
+   *  answer. A number or a state not named answers `source: "missing"`. */
+  briefs?: Record<number, { merged?: Record<string, unknown>; open?: Record<string, unknown> }>;
+  /** `code.why`'s answer; default: an `unknown` verdict with no cause. */
+  why?: Record<string, unknown>;
+  /** PR history on the deployment, as `code.catch_up`'s coverage and `code.coverage` say it.
+   *  Default: on. */
+  prHistoryEnabled?: boolean;
 }
 
 export interface QuestionSeed {
@@ -111,6 +124,7 @@ export async function installCoordination(page: Page, scenario: CoordinationScen
       });
     });
   }
+  if (scenario.catchUp || scenario.briefs || scenario.why) await routeCodeHistory(page, scenario, record);
   if (runDetails) {
     await page.route("**/v1/run.get", async (route) => {
       const body = bodyOf(route.request().postDataJSON());
@@ -120,6 +134,137 @@ export async function installCoordination(page: Page, scenario: CoordinationScen
     });
   }
   return calls;
+}
+
+/** A merged PR `code.catch_up` lists (CatchUpPR), under `module`. */
+export function catchUpPr(
+  prNumber: number,
+  module: string,
+  mergedAt: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    pr_number: prNumber,
+    module,
+    title: `Change ${prNumber}`,
+    author: "maya",
+    merged_at: mergedAt,
+    url: "",
+    headline: "",
+    brief_stored: true,
+    callers_changed: [],
+    runs: [],
+    decisions: [],
+    checks: { passed: 0, failed: 0, names: [] },
+    ...extra,
+  };
+}
+
+/** The review brief answer that holds no brief (ReviewBriefOutput's missing shape). */
+function missingBrief(prNumber: number): Record<string, unknown> {
+  return {
+    verdict: "missing",
+    verdict_causes: [],
+    pr_number: prNumber,
+    merge_sha: "",
+    source: "missing",
+    sections: {},
+    runs: [],
+    ignored_args: [],
+  };
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+
+/** `code.catch_up`, `code.review_brief`, `code.why` and `code.coverage` over the scenario. */
+async function routeCodeHistory(
+  page: Page,
+  scenario: CoordinationScenario,
+  record: (op: string, body: Record<string, unknown>) => void,
+): Promise<void> {
+  const on = scenario.prHistoryEnabled !== false;
+  // The caller's position on each scope: the newest PR a mark listed.
+  const receipts = new Map<string, string>();
+  const bodyOf = (raw: unknown): Record<string, unknown> => (isRecord(raw) ? raw : {});
+  await page.route("**/v1/code.catch_up", async (route) => {
+    const body = bodyOf(route.request().postDataJSON());
+    record("code.catch_up", body);
+    const scope = ["prefix", "path", "symbol"].map((k) => `${k}:${String(body[k] ?? "")}`).join("\n");
+    const since = String(body.since ?? "last");
+    const now = new Date().toISOString();
+    const receipt = receipts.get(scope);
+    const [resolved, sinceAt] =
+      since === "last"
+        ? receipt
+          ? ["receipt", receipt]
+          : ["default", new Date(Date.now() - 30 * DAY_MS).toISOString()]
+        : /^\d{4}-\d{2}-\d{2}$/.test(since)
+          ? ["date", `${since}T00:00:00.000Z`]
+          : ["date", since];
+    const until = String(body.until ?? "") || now;
+    const matched = on
+      ? (scenario.catchUp?.prs ?? [])
+          .filter((p) => String(p.merged_at) > sinceAt && String(p.merged_at) <= until)
+          .filter((p) => String(p.module).startsWith(String(body.prefix ?? "")))
+          .sort((a, b) => String(a.merged_at).localeCompare(String(b.merged_at)))
+      : [];
+    const limit = scenario.catchUp?.page ?? Number(body.limit ?? 100);
+    const listed = matched.slice(0, limit);
+    const groups: { module: string; prs: Record<string, unknown>[] }[] = [];
+    for (const p of listed) {
+      const { module, ...pr } = p;
+      const group = groups.find((g) => g.module === module);
+      if (group) group.prs.push(pr);
+      else groups.push({ module: String(module), prs: [pr] });
+    }
+    const newest = listed.at(-1);
+    const remember = body.remember === true;
+    if (remember && newest) receipts.set(scope, String(newest.merged_at));
+    await route.fulfill({
+      json: {
+        since_resolved: resolved,
+        since_at: sinceAt,
+        until_at: until,
+        coverage: { pr_history: on ? "on" : "off", indexed: true, pr_history_from: "", receipts: "on" },
+        groups,
+        truncated: matched.length > listed.length,
+        next_since: matched.length > listed.length && newest ? String(newest.merged_at) : "",
+        remembered: remember && newest !== undefined,
+        remember_cause: !remember ? "not_requested" : newest ? "" : "nothing_returned",
+      },
+    });
+  });
+  await page.route("**/v1/code.review_brief", async (route) => {
+    const body = bodyOf(route.request().postDataJSON());
+    record("code.review_brief", body);
+    const n = Number(body.pr_number ?? 0);
+    const seeded = scenario.briefs?.[n]?.[body.open ? "open" : "merged"];
+    await route.fulfill({ json: { ...missingBrief(n), ...seeded } });
+  });
+  await page.route("**/v1/code.why", async (route) => {
+    record("code.why", bodyOf(route.request().postDataJSON()));
+    await route.fulfill({
+      json: { verdict: "unknown", causes: [], prs: [], runs: [], related_decisions: [], mapped: {}, ...scenario.why },
+    });
+  });
+  await page.route("**/v1/code.coverage", async (route) => {
+    const body = bodyOf(route.request().postDataJSON());
+    await route.fulfill({
+      json: {
+        org: String(body.org ?? "dev"),
+        namespace: String(body.namespace ?? ""),
+        as_of_commit: "",
+        languages: [],
+        tiers: [],
+        pr_history_from: "",
+        pr_history_to: "",
+        pr_history_last_fetch_at: "",
+        pr_history_enabled: on,
+        context_packs_last_at: "",
+        summaries_last_at: "",
+      },
+    });
+  });
 }
 
 const isQuestionInbox = (inbox: unknown) => typeof inbox === "string" && inbox.startsWith("questions-");

@@ -1561,7 +1561,7 @@ export interface JoinResponse {
 
 export type CodeId = { org: string; namespace: string };
 // Every reader of the shared repository list — the Repositories page, its cards, the
-// bell, Setup — reads these; two keys (scip_py_lag, has_maintainer) nothing reads stay on
+// bell, Setup, the review brief drawer — reads these; two keys (scip_py_lag, has_maintainer) nothing reads stay on
 // the server. `tier_health` and `documents` are not named: the server always sends them,
 // and a replica of the build before either, during a rolling upgrade, refuses a field it
 // does not have.
@@ -1593,6 +1593,7 @@ const CODE_REPOS_FIELDS = [
   "embedding_coverage",
   "searchable",
   "docs_namespace",
+  "primary_namespace",
   "bound_trackers",
 ];
 /** `code.repos` as the Repositories page reads it: the rows, and whether the page adds and
