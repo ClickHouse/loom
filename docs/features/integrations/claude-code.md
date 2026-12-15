@@ -140,8 +140,9 @@ end of this section are the exceptions. The plugin sends:
   you chose or the words you typed, the other options and the chosen option's description,
   redacted. Each is a decision of the namespace: every reader of the namespace sees it, also
   while conversation logging is off; deleting the namespace's data removes it, deleting your
-  own data does not. A session off the record sends none, and while the namespace's logging
-  is off none is sent until a session start told you so once
+  own data or the session's does not, and the next answer to the same question in the
+  namespace, from any session, replaces it. A session off the record sends none, and while
+  the namespace's logging is off none is sent until a session start told you so once
   ([needs attention at session start](#needs-attention-at-session-start));
   `capture_asked_decisions=false` (or `LOOM_CAPTURE_ASKED_DECISIONS=off`), code mode and
   `LOOM_RUN_LEDGER=off` each stop it;

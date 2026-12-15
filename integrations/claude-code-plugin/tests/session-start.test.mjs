@@ -43,7 +43,15 @@ import {
   unfitBundleLine,
   wantsRuns,
 } from "../lib/session-start.mjs";
-import { HEADER, WEEK_MS, compose, endedScopeAttention, questionAsked, tokensOf } from "../lib/attention.mjs";
+import {
+  HEADER,
+  MAX_TOKENS,
+  WEEK_MS,
+  compose,
+  endedScopeAttention,
+  questionAsked,
+  tokensOf,
+} from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
@@ -3063,6 +3071,37 @@ test("the questions waiting for the person are told to the person after the pres
   }
   // One task.counts a minute: the later starts read the cached counts.
   assert.equal(loom.ops.filter((op) => op === "task.counts").length, 1);
+});
+
+test("an out-of-date memory keeps its place before the questions' notice", async (t) => {
+  // A trailer that fills the section to its budget: the memory fits alone, and a
+  // notice line beside it no longer does.
+  const room = MAX_TOKENS * 4 - [HEADER, OUT_OF_DATE_LINE, ""].join("\n").length;
+  const ask = OUT_OF_DATE_ASK.padEnd(room, " Ask it once.");
+  let listed = true;
+  const loom = await fakeLoom({
+    pack: () => (listed ? { out_of_date: { ...listedPack().out_of_date, instruction: ask } } : {}),
+    answers: { "task.counts": () => QUESTION_COUNTS },
+  });
+  t.after(loom.close);
+  const slotOne = `\n${HEADER}\n${OUT_OF_DATE_LINE}\n${ask}\n`;
+  // Claude Code tells the person outside the agent's section: the same start shows both.
+  const claude = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const both = JSON.parse(await startSession(loom.url, claude.dir, claude.home, { env }));
+  assert.match(both.systemMessage, /^2 agent questions for you in questions-code-x: /);
+  assert.ok(both.hookSpecificOutput.additionalContext.includes(slotOne));
+  // Codex relays the notice as the section's first line: it gives way to the memory
+  // and is relayed at the next start with room for it.
+  const codex = checkout(t);
+  const first = await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.ok(first.endsWith(slotOne), first);
+  assert.doesNotMatch(first, /agent question/);
+  listed = false;
+  assert.match(
+    await startSession(loom.url, codex.dir, codex.home, { client: "codex" }),
+    new RegExp(`\n${HEADER}\nTell the user once: 2 agent questions for you in questions-code-x: `),
+  );
 });
 
 test("the cached counts are each token's: another token's start in the minute reads its own", async (t) => {

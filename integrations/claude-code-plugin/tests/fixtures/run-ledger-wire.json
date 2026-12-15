@@ -274,7 +274,7 @@
       "org": "acme",
       "namespace": "dev",
       "agent": "claude-code",
-      "session_id": "0b9d3c1e-wire",
+      "session_id": "-",
       "run_id": "cc-0b9d3c1e-wire",
       "category": "question",
       "scenario": "Which parser should the fix target?",

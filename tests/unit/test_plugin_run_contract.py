@@ -171,11 +171,12 @@ def test_a_run_intent_body_names_the_repository_as_the_begin_does() -> None:
 
 def test_an_asked_decision_names_its_run_and_leaves_the_person_to_the_server() -> None:
     # The server makes an in-session decision the run's person's only from the run the
-    # body names; the body names no person, so a captured answer cannot claim one.
+    # body names; the body names no person, so a captured answer cannot claim one. It
+    # names no session either: a team decision keeps one live row under its key.
     begin = _wire()["requests"]["run.begin"]
     body = _wire()["requests"]["decision.record.in_session"]
     decision = DecisionRecordInput.model_validate(body)
-    assert (decision.run_id, decision.session_id) == (begin["run_id"], begin["session_id"])
+    assert (decision.run_id, decision.session_id) == (begin["run_id"], "-")
     assert decision.answered_via == "in_session"
     assert decision.decision_maker == ""
     assert "user_id" not in body and "addressed_to" not in body

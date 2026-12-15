@@ -2636,7 +2636,7 @@ test("an answered question is recorded as a decision beside the report that clea
     const [first, second] = decisions(loom);
     assert.deepEqual(
       [first.scenario, first.outcome, first.answered_via, first.run_id, first.session_id, first.decision_maker],
-      ["Which parser should the fix target?", "YAML", "in_session", `cc-${SESSION}`, SESSION, ""],
+      ["Which parser should the fix target?", "YAML", "in_session", `cc-${SESSION}`, "-", ""],
     );
     assert.deepEqual(
       [first.org, first.namespace, first.category, first.stage],

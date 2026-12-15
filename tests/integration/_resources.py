@@ -134,8 +134,9 @@ async def auth_on(url: str) -> bool:
 
 
 def auth_on_sync(url: str) -> bool:
-    """`auth_on` for a synchronous fixture."""
-    return httpx.get(f"{url}{_AUTH_PROBE}", timeout=10.0).status_code == 401
+    """`auth_on` for a synchronous fixture. Sent straight to the server, never through a
+    proxy the environment names, whose answer would not be the server's."""
+    return httpx.get(f"{url}{_AUTH_PROBE}", timeout=10.0, trust_env=False).status_code == 401
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:

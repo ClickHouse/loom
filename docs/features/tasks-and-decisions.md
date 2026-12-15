@@ -1037,7 +1037,11 @@ loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
   session's run, unless `capture_asked_decisions` is off. Every reader of the namespace sees it, also while
   conversation logging is off, and the person's user erasure leaves it, as it leaves any answer. While the
   namespace's logging is off, nothing is recorded until a session start told the person once
-  ([data handling](integrations/claude-code.md#data-handling)).
+  ([data handling](integrations/claude-code.md#data-handling)). It is a [precedent](#asking) like an answer in the
+  dashboard, keyed by the question's text alone: the next answer to the same text in the namespace, from any session,
+  revises it, and a later question of that text from one of the person's runs that offers the chosen label is settled
+  by it unless the ask passes `force`. A short question such as "How should I proceed?" can therefore meet an
+  unrelated one; `capture_asked_decisions=false` keeps in-session answers out of the precedents.
 - **Codex plugin.** The same count, which the agent relays naming the dashboard alone. Codex has no question tool of
   its own, so no answer is captured. The session start tells the agent its run id, to ask a person who attends the
   conversation there, and to use `question.ask` only in a headless run; where `CI` or agent mode says no person

@@ -342,4 +342,5 @@ def test_an_answer_in_the_session_is_the_persons_decision_on_the_run(
         json.loads(r["body"]) for r in questions["requests"] if r["path"] == "/v1/decision.record"
     ]
     assert len(sent) == 1 and "addressed_to" not in sent[0] and "user_id" not in sent[0]
-    assert sent[0]["decision_maker"] == ""
+    # A team decision, filed under no session: one live row under its key.
+    assert (sent[0]["decision_maker"], sent[0]["session_id"]) == ("", "-")

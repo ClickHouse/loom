@@ -368,32 +368,31 @@ def claude_code_command(
     ]
 
 
-def codex_command(task: Task, *, base_url: str, toolset: str = "all") -> list[str]:
-    """`codex exec`; the bearer rides `$LOOM_API_KEY` in the environment, never argv."""
+def _codex_mcp_overrides(base_url: str, toolset: str) -> list[str]:
+    """The `-c` overrides that point Codex's `loom` MCP server at `base_url`; the bearer
+    rides `$LOOM_API_KEY` in the environment, never argv."""
     return [
-        "codex",
-        "exec",
-        "--json",
         "-c",
         f'mcp_servers.loom.url="{base_url.rstrip("/")}/mcp?toolset={toolset}"',
         "-c",
         'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"',
-        task.prompt,
     ]
+
+
+def codex_command(task: Task, *, base_url: str, toolset: str = "all") -> list[str]:
+    """`codex exec`."""
+    return ["codex", "exec", "--json", *_codex_mcp_overrides(base_url, toolset), task.prompt]
 
 
 def codex_app_server_command(*, base_url: str, toolset: str = "all") -> list[str]:
     """One turn of `codex app-server`, a person's session, through the plugin's client; the
-    task's prompt goes on standard input, the bearer in `$LOOM_API_KEY`."""
+    task's prompt goes on standard input."""
     return [
         "node",
         str(APP_SERVER_CLIENT),
         "--cwd",
         str(Path.cwd()),
-        "-c",
-        f'mcp_servers.loom.url="{base_url.rstrip("/")}/mcp?toolset={toolset}"',
-        "-c",
-        'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"',
+        *_codex_mcp_overrides(base_url, toolset),
     ]
 
 
@@ -408,9 +407,14 @@ def run_agent(
     extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Shell out to the agent. Never called from tests."""
-    env = dict(
-        os.environ, **task.env, **(extra_env or {}), LOOM_BASE_URL=base_url, LOOM_API_KEY=token
-    )
+    # Later wins: the runner's scope over the task's, the server and token over both.
+    env = {
+        **os.environ,
+        **task.env,
+        **(extra_env or {}),
+        "LOOM_BASE_URL": base_url,
+        "LOOM_API_KEY": token,
+    }
     stdin = None
     if runner == "claude-code":
         fd, tmp = tempfile.mkstemp(prefix="skill_eval_mcp_", suffix=".json")
@@ -622,15 +626,18 @@ SEED_QUESTIONS = (
 )
 
 
-def seed_questions(client: LoomClient, *, org: str, namespace: str, agent: str) -> dict[str, Any]:
+def seed_questions(
+    client: LoomClient, seeded: dict[str, Any], *, org: str, namespace: str, agent: str
+) -> None:
     """Two open questions for the token's person, asked from a run of that token, so
-    the session start's notice counts them."""
+    the session start's notice counts them. `seeded` gains the run and each question as
+    it is made, so a call that fails part way leaves `unseed_questions` what to undo."""
     run_id = f"skill-eval-seed-{int(time.time())}"
     ident = {"org": org, "namespace": namespace, "agent": agent}
     client.call(
         "run.begin", {**ident, "run_id": run_id, "goal": "Ask the notice relay's questions"}
     )
-    ids = []
+    seeded.update(run_id=run_id, question_ids=[])
     for n, question in enumerate(SEED_QUESTIONS):
         options = [
             {"id": "a", "label": "The first way", "why": "Fewer moving parts"},
@@ -648,8 +655,7 @@ def seed_questions(client: LoomClient, *, org: str, namespace: str, agent: str) 
                 "idempotency_key": f"{run_id}-{n}",
             },
         )
-        ids.append(str(asked.get("question_id") or ""))
-    return {"run_id": run_id, "question_ids": ids}
+        seeded["question_ids"].append(str(asked.get("question_id") or ""))
 
 
 def unseed_questions(
@@ -992,7 +998,7 @@ def main(argv: list[str] | None = None) -> int:
         agent_env = {"LOOM_ORG": args.org, "LOOM_NAMESPACE": ns} if task.grade == "calls" else {}
         try:
             if task.meta.get("seed") == "questions":
-                seeded = seed_questions(client, org=args.org, namespace=ns, agent=task.agent)
+                seed_questions(client, seeded, org=args.org, namespace=ns, agent=task.agent)
                 # The questions' notice shows at most once a day per temporary directory.
                 agent_env["TMPDIR"] = tempfile.mkdtemp(prefix="skill_eval_tmp_")
             agent_run = run_agent(

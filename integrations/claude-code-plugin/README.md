@@ -185,9 +185,10 @@ space on the server that your token writes to. The hooks and scripts send:
   as decisions: the question, the label you chose or the words you typed, the
   other options and the chosen option's description, redacted. Every reader of
   the namespace sees them, also while its conversation logging is off, and
-  deleting your own data does not remove them (`capture_asked_decisions=false`
-  or `LOOM_RUN_LEDGER=off` stops it; none off the record, and none while the
-  namespace's logging is off until a session start told you once);
+  deleting your own data or the session's does not remove them
+  (`capture_asked_decisions=false` or `LOOM_RUN_LEDGER=off` stops it; none off
+  the record, and none while the namespace's logging is off until a session
+  start told you once);
 - the checks the session's shell calls ran, when each ran and again at the
   session's end: the check's name (`pytest`, `go test`), its result, the
   runner's summary line and the command, redacted and cut to 300 characters
@@ -550,10 +551,10 @@ Optional: `--config capture_asked_decisions=false` stops recording the answers y
 to the agent's questions in a session. On (the default), each answered question becomes a
 decision of the namespace, with the question, your choice and the other options, that
 every reader of the namespace sees, also while conversation recording is off; deleting
-your own data does not remove it, deleting the namespace's does. A session off the record
-records none, and while the namespace's recording is off none is recorded until a session
-start told you once (`LOOM_CAPTURE_ASKED_DECISIONS=off` does the same, and outranks the
-option).
+your own data or the session's does not remove it, deleting the namespace's does. A
+session off the record records none, and while the namespace's recording is off none is
+recorded until a session start told you once (`LOOM_CAPTURE_ASKED_DECISIONS=off` does the
+same, and outranks the option).
 
 Optional: `--config user_corrections=false` stops counting user corrections on this
 machine. On (the default), Loom notes the turns where you correct the agent, once a

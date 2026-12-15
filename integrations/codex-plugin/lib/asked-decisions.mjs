@@ -108,7 +108,11 @@ function choiceOf(answer, labels) {
  *  chosen label(s) or the typed answer as the outcome, the other options as
  *  alternatives and the chosen option's description as the reasoning, each
  *  redacted before it is cut. The server sets who decided and for whom from
- *  the run (`decision_maker` stays ""), so the body names neither. Pure. */
+ *  the run (`decision_maker` stays ""), so the body names neither. Filed under
+ *  no session (`-`), as the team decision it is: the memory row is keyed by
+ *  session and the decision by its question, so a session id would leave one
+ *  live row per session that answered the same question. The run id ties it
+ *  to this session. Pure. */
 export function askedDecisionBodies(payload, scope, sessionId) {
   const questions = Array.isArray(payload?.tool_input?.questions) ? payload.tool_input.questions : [];
   const answers = payload?.tool_response?.answers;
@@ -127,7 +131,7 @@ export function askedDecisionBodies(payload, scope, sessionId) {
       org: scope.org,
       namespace: scope.namespace,
       agent: scope.agent,
-      session_id: String(sessionId),
+      session_id: "-",
       run_id: sessionRunId(sessionId),
       category: "question",
       scenario: bounded(question, SCENARIO_MAX),

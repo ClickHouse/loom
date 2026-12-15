@@ -875,6 +875,24 @@ def test_the_app_server_command_runs_the_plugins_client_and_keeps_the_token_out(
     assert 'mcp_servers.loom.url="http://h/mcp?toolset=all"' in exec_cmd
 
 
+def test_the_agent_environment_takes_the_last_value_of_a_repeated_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, str] = {}
+
+    def run(cmd: list[str], **kw: Any) -> Any:
+        seen.update(kw["env"])
+        return se.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(se.subprocess, "run", run)
+    task = se.load_task("question_unattended")
+    assert task.env == {"CI": "true"}
+    extra = {"CI": "false", "LOOM_API_KEY": "from-the-runner"}
+    se.run_agent(task, "codex", base_url="http://h", token="T", max_turns=1, extra_env=extra)
+    # The runner's value over the task's, the server and token over both.
+    assert (seen["CI"], seen["LOOM_API_KEY"], seen["LOOM_BASE_URL"]) == ("false", "T", "http://h")
+
+
 def test_the_relay_seeds_two_questions_and_dismisses_them() -> None:
     sent: list[tuple[str, dict[str, Any]]] = []
 
@@ -887,7 +905,8 @@ def test_the_relay_seeds_two_questions_and_dismisses_them() -> None:
         return httpx.Response(200, json={})
 
     client = se.LoomClient("http://loom", "T", transport=httpx.MockTransport(handler))
-    seeded = se.seed_questions(client, org=ORG, namespace="skill-eval-questions", agent="a")
+    seeded: dict[str, Any] = {}
+    se.seed_questions(client, seeded, org=ORG, namespace="skill-eval-questions", agent="a")
     se.unseed_questions(client, seeded, org=ORG, namespace="skill-eval-questions", agent="a")
     assert [op for op, _ in sent] == [
         "run.begin",
@@ -907,6 +926,29 @@ def test_the_relay_seeds_two_questions_and_dismisses_them() -> None:
         "run_id": run_id,
         "status": "cancelled",
     }
+
+
+def test_a_seed_that_fails_part_way_leaves_what_it_made_to_undo() -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        sent.append(op)
+        if op == "question.ask":
+            if sent.count(op) == 2:
+                return httpx.Response(503, text="unavailable")
+            return httpx.Response(200, json={"question_id": "q1"})
+        return httpx.Response(200, json={})
+
+    client = se.LoomClient("http://loom", "T", transport=httpx.MockTransport(handler))
+    seeded: dict[str, Any] = {}
+    ident = {"org": ORG, "namespace": "skill-eval-questions", "agent": "a"}
+    with pytest.raises(se.LoomError):
+        se.seed_questions(client, seeded, **ident)
+    # The first question and the run are dismissed, as main's `finally` does.
+    assert seeded["question_ids"] == ["q1"]
+    se.unseed_questions(client, seeded, **ident)
+    assert sent[-2:] == ["task.cancel", "run.complete"]
 
 
 def test_a_seeded_calls_run_starts_in_its_scope_with_a_fresh_tmp_dir(
