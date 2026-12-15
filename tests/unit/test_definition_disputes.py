@@ -1328,6 +1328,33 @@ async def test_a_dotted_key_or_omitted_member_definition_promotes_under_its_clai
             )
 
 
+def test_a_postgres_decision_recorded_before_the_upgrade_keeps_matching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a claim hashes a ClickHouse projection of a Postgres head: the
+    previous build hashed the whole value under the Postgres authority, so a decision
+    recorded on that token must keep matching an unchanged head across the upgrade,
+    while a ClickHouse head keeps the rendering token that drops null members."""
+    from server.memory.domain.trust import content_sha256_of
+    from server.settings import settings
+
+    value = {"term": "queue", "aliases": None, "body": "waiting work"}
+    # The ClickHouse head serves the rendering: the null `aliases` member is dropped.
+    ch = _one(value)
+    assert ch.content_sha256 == content_sha256_of(value)
+    assert ch.content_sha256 != served_content_sha256(value)
+    # The Postgres head serves the whole value, and the decision the previous build
+    # recorded on that token still holds for the unchanged head.
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    by_key = {c.memory_key: c for c in _claims(("definition/a", value), ("definition/b", value))}
+    for claim in by_key.values():
+        assert claim.content_sha256 == served_content_sha256(value)
+        assert claim.content_sha256 != content_sha256_of(value)
+    assert domain.holds(
+        domain.PairException(**_allowed("definition/a", value, "definition/b", value)), by_key
+    )
+
+
 # ---- what the read touches
 
 

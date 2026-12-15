@@ -3,9 +3,9 @@
 A claim is a live namespace-wide `definition` row under a `definition/` key, with valid
 names and not labelled `high`, shared or not. A dispute is two or more claims that hold a
 name and whose text is not all equal: the folded `body` when it is a string, else the
-canonical content hash of the value under the current mode (`content_sha256_of`), the
-token the row serves and `memory.promote` checks. Case, spacing, aliases and any other
-field make none.
+canonical content hash of the authority's row (`canonical_content_sha256`), the token the
+row serves and `memory.promote` checks. Case, spacing, aliases and any other field make
+none.
 
 A claim may declare the scope it applies to: its value's `applies_to`, an object of
 `team`, `product`, the period `effective_from` to `effective_to` (calendar days, both
@@ -46,7 +46,7 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.sensitivity import HIGH
-from server.memory.domain.trust import content_sha256_of
+from server.memory.domain.trust import canonical_content_sha256
 
 # The keys of `applies_to` that are compared by value, in the order a claim serves them.
 SCOPE_KEYS = ("team", "product")
@@ -196,13 +196,14 @@ def claim_of(
         return None
     term, *aliases = written_names(value)
     body = value.get("body")
-    # The canonical content hash under the current mode (`content_sha256_of`): the
-    # rendering of the value under `projection`, the full value under `complete`. This is
-    # the token the head row serves and `memory.promote` checks `approved_sha256` against
-    # (`row_content_hash` of the same row), so the claim a dispute read serves promotes
-    # an unchanged definition; the previous build's claims hashed the rendering the
-    # column served, and recorded decisions on it still hold.
-    sha256 = content_sha256_of(value)
+    # The canonical content hash of the authority's row (`canonical_content_sha256`):
+    # the rendering of the value under `projection` for a ClickHouse head, the full
+    # value under `complete` and under the Postgres authority (which keeps the text in
+    # both columns). This is the token the head row serves and `memory.promote` checks
+    # `approved_sha256` against (`row_content_hash` of the same row), so the claim a
+    # dispute read serves promotes an unchanged definition; the previous build's
+    # Postgres claims hashed the whole value, and recorded decisions on it still hold.
+    sha256 = canonical_content_sha256(value)
     declared = _read_scope(value.get("applies_to"))
     return Claim(
         memory_key=memory_key,
