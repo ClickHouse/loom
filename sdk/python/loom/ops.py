@@ -119,6 +119,7 @@ OpName = Literal[
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "code.why",
     "collection.budget_set",
     "collection.create",
     "collection.delete",
@@ -643,6 +644,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.trace",
     "code.verify",
     "code.verify_citations",
+    "code.why",
     "collection.budget_set",
     "collection.create",
     "collection.delete",
@@ -1990,6 +1992,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         1500,
+        False,
+        True,
+    ),
+    "code.why": OpSpec(
+        "code.why",
+        "CodeWhyInput",
+        "CodeWhyBody",
+        "CodeWhyOutput",
+        True,
+        "viewer",
+        "experimental",
+        7000,
         False,
         True,
     ),
@@ -8274,6 +8288,7 @@ class CodeBlameRangeOutput(TypedDict, total=False):
     symbol: NotRequired[dict[str, Any]]
     latest_pr: NotRequired[int]
     lines: NotRequired[dict[str, Any]]
+    unmapped_commits: NotRequired[list[str]]
     legs: NotRequired[dict[str, Any]]
     first_release_basis: NotRequired[str]
     tracker_namespace: NotRequired[str]
@@ -11557,6 +11572,76 @@ class CodeVerifyCitationsOutput(TypedDict, total=False):
     as_of: NotRequired[dict[str, Any]]
     note: NotRequired[str]
     trace_run_id: NotRequired[str]
+
+
+class CodeWhyInput(TypedDict, total=False):
+    "Why these lines exist: the merged pull requests that last changed them, the runs that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    repo: NotRequired[str]
+    path: Required[str]
+    start_line: Required[int]
+    end_line: Required[int]
+    at_commit: NotRequired[str]
+    limit_prs: NotRequired[int]
+
+
+class CodeWhyBody(TypedDict, total=False):
+    "Why these lines exist: the merged pull requests that last changed them, the runs that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    repo: NotRequired[str]
+    path: Required[str]
+    start_line: Required[int]
+    end_line: Required[int]
+    at_commit: NotRequired[str]
+    limit_prs: NotRequired[int]
+
+
+class CodeWhyOutput(TypedDict, total=False):
+    verdict: NotRequired[Literal["found", "no_readable_run", "unknown"]]
+    causes: NotRequired[list[str]]
+    repo: NotRequired[str]
+    namespace: NotRequired[str]
+    path: NotRequired[str]
+    range: NotRequired[dict[str, Any]]
+    mapped: NotRequired[dict[str, Any]]
+    prs: NotRequired[list["WhyPr"]]
+    runs: NotRequired[list["LinkedRun"]]
+    related_decisions: NotRequired[list["CodeDecisionRef"]]
+    pr_history_from: NotRequired[str]
+    trace_run_id: NotRequired[str]
+
+
+class WhyPr(TypedDict, total=False):
+    "A merged pull request that last changed lines of the range."
+
+    pr_number: Required[int]
+    title: NotRequired[str]
+    author: NotRequired[str]
+    merged_at: NotRequired[str]
+    url: NotRequired[str]
+    lines_blamed: NotRequired[int]
+    merge_sha: NotRequired[str]
+
+
+class CodeDecisionRef(TypedDict, total=False):
+    "One decision or constraint a code answer cites: a row `memory.for_file` lists for a"
+
+    memory_key: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["decision", "constraint"]]
+    line: NotRequired[str]
+    via: NotRequired[Literal["path", "run"]]
+    run_id: NotRequired[str]
 
 
 class CollectionBudgetSetInput(TypedDict, total=False):

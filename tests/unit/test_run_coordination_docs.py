@@ -67,6 +67,7 @@ ACTIONS: dict[str, list[str]] = {
         "Read a review brief in call order",
         "List the runs linked to merged pull requests",
         "Review an open pull request with its runs' evidence",
+        "Why a line exists",
     ],
 }
 BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
@@ -78,7 +79,7 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
     ],
-    "history": ["Reading order of a review brief"],
+    "history": ["Reading order of a review brief", "Why a line exists"],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {
@@ -87,6 +88,16 @@ PY_CLASSES = {
     "DeploymentClient": "loom.deployment",
     "CodeClient": "loom.code",
 }
+# The sentences the pages quote, each printed by a surface as one literal.
+SURFACE_SENTENCES = (
+    "No run you can read is linked. Runs are shared through a team namespace or a grant.",
+)
+# Where a surface prints them: the Python SDK's commands, the dashboard and the plugin.
+_SURFACE_SOURCES = (
+    ROOT / "sdk" / "python" / "loom",
+    ROOT / "frontend" / "src",
+    ROOT / "integrations" / "claude-code-plugin",
+)
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
 _SIDEBAR = ROOT / "frontend" / "src" / "layout" / "Sidebar.tsx"
@@ -305,3 +316,26 @@ def test_the_sections_the_pages_link_to_exist() -> None:
         "## Intents and overlaps",
     ):
         assert section(PAGES["runs"], heading).strip(), heading
+
+
+def _surface_literals() -> str:
+    """Every non-test source of the surfaces, joined, with Python's implicit string
+    joins undone so a sentence split over lines reads as one literal."""
+    texts = []
+    for root in _SURFACE_SOURCES:
+        for path in root.rglob("*"):
+            if path.suffix not in {".py", ".ts", ".tsx", ".mjs"} or ".test." in path.name:
+                continue
+            if "tests" in path.parts or "node_modules" in path.parts:
+                continue
+            texts.append(path.read_text(encoding="utf-8"))
+    return re.sub(r'"\s*\n\s*"', "", "\n".join(texts))
+
+
+def test_quoted_sentences_are_printed_by_a_surface() -> None:
+    printed = _surface_literals()
+    for page in PAGES.values():
+        text = " ".join(page.read_text(encoding="utf-8").split())
+        for sentence in SURFACE_SENTENCES:
+            if sentence in text:
+                assert sentence in printed, f"{page.name}: no surface prints {sentence!r}"
