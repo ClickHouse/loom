@@ -35,7 +35,7 @@ import {
   type WhoAmI,
   whoami,
 } from "./credentials.js";
-import { AuthError, BackendUnavailable, LoomError } from "./errors.js";
+import { AuthError, BackendUnavailable, connectFailed, LoomError } from "./errors.js";
 import { MachineLogin } from "./machine.js";
 import { Transport } from "./transport.js";
 
@@ -1192,8 +1192,10 @@ describe("the credential a client picks", () => {
 describe("a server address in the sign-in's texts", () => {
   const A = "https://ci:made-up@loom.example/base?key=word#frag";
   const S = "https://loom.example/base";
-  /** The address of a session stored by a build that kept it as typed. */
+  /** The address of a stored session that holds a user:password@. */
   const HELD = "https://ci:made-up@loom.example/base";
+  /** The address of a stored session that `URL` does not read. */
+  const UNREAD = "https://ci:made/up@loom.example";
   const REFUSAL = "sign in at the server's address alone, without user:password@, query or fragment";
   const WRITTEN = "; an @ in its path is written %40";
   const DISCOVERY = "/base/.well-known/oauth-authorization-server";
@@ -1234,6 +1236,10 @@ describe("a server address in the sign-in's texts", () => {
     ["https://ci:made-up@loom.example:port", WRITTEN],
     ["ci:made-up@loom.example", WRITTEN],
     ["https://ci:8443/made-up@loom.example", WRITTEN],
+    // `URL` ends the authority at a backslash, so the @ stands in the path.
+    ["https://one.example\\@two.example", WRITTEN],
+    // A value with no @ has none to write as %40.
+    ["localhost:7777?x=1", ""],
   ])("login takes the server's address alone: %s sends no request and stores nothing", async (given, named) => {
     const srv = fakeServer();
     expect((await refusedLogin(srv, given)).message).toBe(`${REFUSAL}${named}`);
@@ -1276,6 +1282,11 @@ describe("a server address in the sign-in's texts", () => {
     srv.queue("/base/v1/whoami", { status: 200, body: [] });
     const err = (await whoami("p", { fetch: srv.fetch }).catch((e: unknown) => e)) as Error;
     expect(err.message).toBe(`${S}/v1/whoami answered something that is not a JSON object`);
+    // So does an answer that is not JSON.
+    const page = async () => new Response("<html>");
+    const unread = (await whoami("p", { fetch: page }).catch((e: unknown) => e)) as Error;
+    expect(unread).toBeInstanceOf(BackendUnavailable);
+    expect(unread.message).toBe(`${S}/v1/whoami answered something that is not JSON`);
     expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
   });
 
@@ -1376,11 +1387,75 @@ describe("a server address in the sign-in's texts", () => {
 
   it("names a stored address the runtime cannot read by the placeholder when its server is not reached", async () => {
     const srv = fakeServer();
-    store("p", { server: "https://ci:made/up@loom.example" });
+    store("p", { server: UNREAD });
     const err = (await whoami("p", { fetch: srv.fetch }).catch((e: unknown) => e)) as Error;
     expect(err).toBeInstanceOf(BackendUnavailable);
     expect(err.message).toBe("cannot reach <server-url>: TypeError");
-    expect(err.cause).toBeInstanceOf(TypeError);
+    // The cause is the name and the code of the runtime's error, on an error of its own.
+    const cause = err.cause as Error & { code?: string };
+    expect(Object.getPrototypeOf(cause)).toBe(Error.prototype);
+    expect([cause.name, cause.message, cause.code, cause.cause]).toEqual([
+      "TypeError",
+      "",
+      "ERR_INVALID_URL",
+      undefined,
+    ]);
+    expect(Object.getOwnPropertyNames(cause).sort()).toEqual(["code", "name", "stack"]);
+  });
+
+  /** The runtime's own refusal to build the request; no connection is opened. */
+  const unbuilt = async (url: string, init: RequestInit): Promise<Response> => {
+    new Request(url, init);
+    throw new Error("the runtime built the request");
+  };
+
+  it.each([
+    [HELD, "cannot reach https://loom.example: TypeError"],
+    [UNREAD, "cannot reach <server-url>: ERR_INVALID_URL"],
+  ])(
+    "an error for a session stored at %s holds no part of its user:password@, its cause included",
+    async (server, text) => {
+      store("p", { server });
+      const err = (await whoami("p", { fetch: unbuilt }).catch((e: unknown) => e)) as Error;
+      expect(err).toBeInstanceOf(BackendUnavailable);
+      expect(err.message).toBe(text);
+      // A stack frame names a file of the checkout, never the address.
+      const printed = inspect(err, { depth: 5, showHidden: true }).replace(/^\s+at .*$/gm, "");
+      for (const part of ["ci:", "made", "@"]) expect(printed).not.toContain(part);
+    },
+  );
+
+  it("still tells a refused connection for an address with user:password@, and resends that refresh once", async () => {
+    const refused = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    store("p", { server: HELD });
+    const down = async () => {
+      throw refused();
+    };
+    const err = (await whoami("p", { fetch: down }).catch((e: unknown) => e)) as Error;
+    expect(err.message).toBe("cannot reach https://loom.example: ECONNREFUSED");
+    expect(connectFailed(err)).toBe(true);
+    expect(err.cause).toMatchObject({ name: "TypeError", message: "", code: "ECONNREFUSED" });
+    // A token endpoint the server names with a user:password@: its refresh is sent once more.
+    const srv = fakeServer();
+    store("p", { server: HELD, expires_at: now() - 1 });
+    srv.queue(DISCOVERY, {
+      status: 200,
+      body: { ...META, token_endpoint: "https://ci:made-up@loom.example/oauth/token" },
+    });
+    srv.queue("/oauth/token", refused());
+    expect(await accessToken("p", { fetch: srv.fetch })).toBe("a1");
+    expect(srv.sent.filter((c) => c.path === "/oauth/token")).toHaveLength(2);
+  });
+
+  it("keeps the runtime's error as the cause for an address without user:password@", async () => {
+    const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    store("p", { server: S });
+    const down = async () => {
+      throw refused;
+    };
+    const err = (await whoami("p", { fetch: down }).catch((e: unknown) => e)) as Error;
+    expect(err.message).toBe("cannot reach https://loom.example: ECONNREFUSED");
+    expect(err.cause).toBe(refused);
   });
 
   it("builds no StoredLogin on a server address the runtime cannot read, in an error that holds no part of it", () => {

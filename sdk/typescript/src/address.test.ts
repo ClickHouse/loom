@@ -30,6 +30,10 @@ describe("serverShown", () => {
     "ci:made-up@loom.example",
     "not a url?x",
     "https://ci:made-up@loom.example/base?to=a@b",
+    // `URL` ends the authority of an http(s) address at a backslash: the host stands before it.
+    "https://one.example\\@two.example",
+    "https://a.example\\b@c.example/base",
+    "https://CORP\\ci:made-up@loom.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
@@ -70,8 +74,12 @@ describe("checkBaseUrl", () => {
     ["http://", ""],
     // The placeholder itself is no address, and holds no @ to write as %40.
     [SERVER_PLACEHOLDER, ""],
+    // A value with no @ has none to write as %40.
+    ["not a url?x", ""],
+    ["localhost:7777?x=1", ""],
     ["https://loom.example/@team", "; an @ in its path is written %40"],
     ["https://ci:8443/made-up@loom.example", "; an @ in its path is written %40"],
+    ["https://one.example\\@two.example", "; an @ in its path is written %40"],
   ])("refuses %s with a text that holds no part of it", (baseUrl, advice) => {
     const err = refusal(baseUrl);
     expect(err).toBeInstanceOf(LoomError);

@@ -100,7 +100,7 @@ export class MachineLogin implements TokenProvider {
 
   constructor(opts: MachineLoginOptions) {
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
-    // Before the origin is read: an address `URL` refuses raises an error that carries it.
+    // Checked before the origin is read, so a refused address raises this error.
     checkBaseUrl(this.baseUrl, "MachineLogin");
     this.clientId = opts.clientId;
     this.label = `bot:${opts.clientId}`;

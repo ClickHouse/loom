@@ -162,7 +162,7 @@ export function readEnv(opts: LoomClientOptions = {}): TransportOptions {
   const { profile, ...rest } = opts;
   if (profile) return withProfile(rest, profile);
   const baseUrl = (opts.baseUrl || envVar("LOOM_BASE_URL") || "").trim() || DEFAULT_SERVER;
-  // Before a credential provider reads the address: an address `URL` refuses raises an error that carries it.
+  // Checked before a credential provider reads the address, so a refused address raises this error.
   checkBaseUrl(trimTrailingSlashes(baseUrl));
   if (opts.tokenProvider) return { ...rest, baseUrl };
   // A blank value is unset: `LOOM_API_KEY=""` in a shell profile counts as no key.

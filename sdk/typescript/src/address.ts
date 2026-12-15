@@ -12,8 +12,12 @@ import { classed, LoomError } from "./errors.js";
 /** What a text holds in place of a server address that cannot be shown. No client takes it as an address. */
 export const SERVER_PLACEHOLDER = "<server-url>";
 
-/** The user info of an address: its authority up to the last `@`, whatever the case of the scheme. */
-const USER_INFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i;
+/**
+ * The user info of an address: its authority up to the last `@`, whatever the case of
+ * the scheme. `URL` ends the authority of an http(s) address at a backslash as at a
+ * slash, so an `@` after one is not the end of a user info.
+ */
+const USER_INFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/\\?#]*@/i;
 
 /** Whether `URL`, the parser a request is sent with, reads `url` as an http(s) URL; it reads none without a host. */
 function sendable(url: string): boolean {
@@ -51,7 +55,7 @@ export function checkBaseUrl(baseUrl: string, who = "Transport"): void {
   const shown = serverShown(baseUrl);
   if (shown === baseUrl && sendable(baseUrl)) return;
   // An `@` left in the path cannot be told from the end of a `user:password@`.
-  const advice = shown !== baseUrl && shown === SERVER_PLACEHOLDER ? "; an @ in its path is written %40" : "";
+  const advice = shown === SERVER_PLACEHOLDER && baseUrl.includes("@") ? "; an @ in its path is written %40" : "";
   throw classed(
     new LoomError(`${who}: baseUrl must be an http(s) URL without user:password@, query or fragment${advice}`),
     "input",

@@ -584,7 +584,41 @@ interface Answer {
   url: string;
 }
 
-/** One request to the server; a failure to reach it is BackendUnavailable carrying the cause. */
+/** Whether `URL` reads a user name or a password in `url`, or does not read it. */
+function userInfoIn(url: string): boolean {
+  try {
+    const at = new URL(url);
+    return at.username !== "" || at.password !== "";
+  } catch {
+    return true;
+  }
+}
+
+// How many errors down `cause` a code is read from: the ones `connectFailed` reads below the SDK's own error.
+const CODE_DEPTH = 4;
+
+/**
+ * The name of a runtime error and its code, on an error of its own with no message.
+ * The code is the first one on the error or down its causes, where `connectFailed`
+ * reads it.
+ */
+function nameAndCode(e: unknown): Error {
+  const bare = new Error();
+  bare.name = String((e as { name?: unknown } | null)?.name ?? "Error");
+  let at = e as { code?: unknown; cause?: unknown } | null | undefined;
+  for (let depth = 0; at && typeof at === "object" && depth < CODE_DEPTH; depth++) {
+    if (typeof at.code === "string") return Object.assign(bare, { code: at.code });
+    at = at.cause as typeof at;
+  }
+  return bare;
+}
+
+/**
+ * One request to the server; a failure to reach it is BackendUnavailable carrying the
+ * cause. For an address `URL` does not read, or reads a user name or a password in, the
+ * cause is the name and code of the runtime's error alone, so the error names the
+ * address as its message shows it.
+ */
 async function exchange(
   f: FetchFn | undefined,
   url: string,
@@ -609,7 +643,7 @@ async function exchange(
     const why = (e as { cause?: { code?: string } }).cause?.code ?? (e as Error).name ?? "error";
     // The sign-in request was not answered: asked again, as the transport does.
     const err = new BackendUnavailable(`cannot reach ${origin(url) ?? serverShown(url)}: ${why}`, {
-      cause: e,
+      cause: userInfoIn(url) ? nameAndCode(e) : e,
       code: NETWORK_ERROR_CODE,
     });
     throw classed(err, "dependency", true);
@@ -719,12 +753,14 @@ function hex(n: NodeModules, bytes: number): string {
 /**
  * Refuse to sign in at an address a text would not show as given: the address a
  * session is stored under is then the one every text names. The refusal names the
- * address to give where it can tell one, and otherwise says how to write it.
+ * address to give where it can tell one, and otherwise says how to write an `@`
+ * the value holds.
  */
 function checkAddress(server: string): void {
   const shown = serverShown(server);
   if (shown === server) return;
-  const named = shown === SERVER_PLACEHOLDER ? "; an @ in its path is written %40" : `: ${shown}`;
+  const written = server.includes("@") ? "; an @ in its path is written %40" : "";
+  const named = shown === SERVER_PLACEHOLDER ? written : `: ${shown}`;
   throw classed(
     new LoomError(`sign in at the server's address alone, without user:password@, query or fragment${named}`),
     "input",
@@ -1046,7 +1082,7 @@ export class StoredLogin implements TokenProvider {
 
   constructor(profile: string, server: string, opts: CredentialOptions = {}) {
     this.profile = profile;
-    // Not enumerable: `util.inspect` prints the enumerable fields, and the address is stored as it was typed.
+    // Not enumerable: `util.inspect` prints the enumerable fields, and this is the address as stored.
     Object.defineProperty(this, "server", { value: trimTrailingSlashes(server), enumerable: false });
     this.label = `login:${profile}`;
     // Without an origin the transport would send the token to any server.
