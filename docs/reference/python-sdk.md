@@ -267,6 +267,12 @@ process.
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
   `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
+- **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
+  `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
+  given: the answer's `draft` holds the draft with its text, and a deleted document's
+  draft comes in an answer with `found: False`
+  ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
+  shows one of the three was not applied raises `NotAppliedError`.
 
 ### Typed shapes
 

@@ -53,7 +53,7 @@ type Pair = tuple[str, str]
 # The answer's runs, built as dicts and validated once.
 _RUNS = TypeAdapter(list[ActiveRun])
 # The slices of a pairs read in flight at once.
-_SLICES_AT_ONCE = 4
+_SLICES_AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 
 
 @dataclass(frozen=True, slots=True)

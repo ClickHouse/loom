@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 DRAFT_KEEP_DAYS = 30  # not a setting: decided drafts are kept, listed and purged by it
 AUTHOR_DRAFTS_MAX = 20  # not a setting: waiting drafts per author per namespace
 NAMESPACE_DRAFTS_MAX = 100  # not a setting: waiting drafts per namespace
-NOTE_CHARS_MAX = 500  # a change note and a decision note
+NOTE_CHARS_MAX = 500  # not a setting: the wire bound of a change note and a decision note
 DRAFTS_LISTED_MAX = 200  # not a setting: one answer's `drafts`
 
 DraftState = Literal["open", "outdated", "published", "rejected"]

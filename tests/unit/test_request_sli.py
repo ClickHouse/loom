@@ -1378,6 +1378,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
+        # A document is served either way; this picks whether its other authors' drafts
+        # are listed. An unread writer check marks where it alone withholds the draft the
+        # caller named.
+        ("server/knowledge/app/drafts.py", "get_reads", cond),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

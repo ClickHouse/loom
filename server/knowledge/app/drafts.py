@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.service_accounts import read_sa_creator
 from server.auth.sharing import is_collection
 from server.auth.single_user import single_user_person
@@ -672,7 +673,9 @@ async def get_reads(
     """knowledge.get's reads of the document's drafts for the caller (`GetReads`), named
     as its writes stamp the drafts it authors (`document_rules.review_actor`). A copy of
     an assigned source nobody verified within the bound has none of its drafts read: its
-    address answers as one that holds none."""
+    address answers as one that holds none. A writer check that could not be read leaves
+    the document's other drafts unlisted, and marks the request the server's where it
+    alone withholds the draft `draft_id` names."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
     if await copy_freshness.hidden(org, namespace, source_uri):
@@ -686,6 +689,8 @@ async def get_reads(
         )
         own = [r for r in rows if r.actor == actor and r.state == "open"] if mine else []
         texts = await store.full_rows(org, [(r.namespace, r.source_uri, r.draft_id) for r in own])
+    if writer is None and asked is not None and asked.actor != actor:
+        note_answered_unverified()  # the named draft answers as an unknown id
     return GetReads(actor, bool(writer), rows, asked, texts, now)
 
 
@@ -786,13 +791,15 @@ async def list_selection(
     org: str, namespaces: Sequence[str], *, has_open_draft: bool, my_drafts: bool
 ) -> ListSelection | None:
     """The draft filters of a knowledge.list over `namespaces`, for the caller named as its
-    writes stamp its drafts (`document_rules.review_actor`); None when neither is sent."""
+    writes stamp its drafts (`document_rules.review_actor`); None when neither is sent. A
+    namespace whose writer check could not be read is left out of `has_open_draft` like
+    one the caller does not write, and marks the request the server's."""
     if not (has_open_draft or my_drafts):
         return None
     writers: tuple[str, ...] | None = None
     if has_open_draft:
         reach = await asyncio.gather(
-            *(authz.row_reach(org, ns, authz.Role.WRITER) for ns in namespaces)
+            *(authz.row_in_scope(org, ns, authz.Role.WRITER) for ns in namespaces)
         )
         writers = tuple(ns for ns, ok in zip(namespaces, reach, strict=True) if ok)
     return ListSelection(

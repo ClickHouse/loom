@@ -3355,7 +3355,9 @@
           "lines",
           "known_as_of",
           "revision",
-          "include_hidden"
+          "include_hidden",
+          "draft",
+          "draft_id"
         ],
         "grep": [
           "pattern",
@@ -4114,7 +4116,8 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
-          "coverage_sweep"
+          "coverage_sweep",
+          "document_review"
         ],
         "register_category": [
           "name",

@@ -609,7 +609,7 @@ async def _own(org: str, actor: str) -> bool:
 # The decisions run.get lists for a run, newest first.
 RUN_DECISIONS = 50
 # The checks run.get lists for a run, newest first.
-RUN_CHECK_ROWS = 200
+RUN_CHECK_ROWS = 200  # not a setting: the bound of one run.get answer's `check_runs`
 
 
 class RunChecks(NamedTuple):

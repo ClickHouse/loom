@@ -75,7 +75,7 @@ CHECK_TEXT_CHARS = 300
 REQUIREMENT_ID_CHARS = 40
 SUBAGENT_CHARS = 128
 CHECKS_PER_CALL = 50
-RUN_CHECKS_MAX = 2_000
+RUN_CHECKS_MAX = 2_000  # not a setting: the distinct check ids of a run every build admits alike
 # How far back run.active lists closed runs: a day for any call, 30 days for one task's.
 CLOSED_WITHIN_ANY = 86_400
 CLOSED_WITHIN_TASK = 2_592_000

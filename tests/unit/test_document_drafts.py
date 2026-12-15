@@ -486,3 +486,95 @@ async def test_the_authors_own_draft_text_is_read_with_its_drafts_sequentially(
     assert served.drafts is None
     unasked = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=None)
     assert unasked.served(Live(True, 3)).draft is None
+
+
+@pytest.mark.parametrize(
+    ("verdict", "author", "marked"),
+    [
+        (None, PERSON, True),  # the unread check alone withholds another author's draft
+        (None, AGENT, False),  # the caller's own draft is served whatever the check says
+        (False, PERSON, False),  # a refusal the server verified is the caller's
+        (True, PERSON, False),
+    ],
+)
+async def test_a_get_is_the_servers_when_an_unread_writer_check_alone_withholds_the_named_draft(
+    monkeypatch: pytest.MonkeyPatch, verdict: bool | None, author: str, marked: bool
+) -> None:
+    """`draft_id` names a draft a writer of the namespace or its author reads. A writer
+    check that could not be read answers another author's draft as an unknown id, and that
+    request is counted as the server's; a defect this fails on is a read that hides the
+    draft on an unread grant and leaves the request counted as answered."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.knowledge.app import drafts as app
+    from server.knowledge.store import document_drafts as store
+
+    named = _row(actor=author, content="# A\n\nHeld.\n")
+    monkeypatch.setattr(store, "of_document", AsyncMock(return_value=[named]))
+    monkeypatch.setattr(store, "get", AsyncMock(return_value=named))
+    monkeypatch.setattr(store, "full_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=verdict))
+    monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
+    request_work.begin()
+    reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id)
+    served = reads.served(Live(True, 3))
+    assert (served.draft is not None) is (bool(verdict) or author == AGENT)
+    assert fail_closed.answered_unverified() is marked
+
+
+async def test_a_get_that_names_no_draft_is_not_the_servers_on_an_unread_writer_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The document is served either way: an unread writer check leaves the document's
+    other drafts unlisted, and an id no draft holds answers null whoever asks. Fails when
+    either marks the request, which would count every such read as an outage."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import fail_closed
+    from server.core import request_work
+    from server.knowledge.app import drafts as app
+    from server.knowledge.store import document_drafts as store
+
+    theirs = _row(actor=PERSON, content="")
+    monkeypatch.setattr(store, "of_document", AsyncMock(return_value=[theirs]))
+    monkeypatch.setattr(store, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(store, "full_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=None))
+    monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
+    request_work.begin()
+    unknown = "00000000-0000-4000-8000-000000000009"
+    for draft_id in (None, unknown):
+        reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=draft_id)
+        served = reads.served(Live(True, 3))
+        assert (served.draft, served.drafts) == (None, None)
+    assert fail_closed.answered_unverified() is False
+
+
+@pytest.mark.parametrize(("verdict", "marked"), [(None, True), (False, False)])
+async def test_a_list_is_the_servers_when_a_listed_namespaces_writer_check_is_unread(
+    monkeypatch: pytest.MonkeyPatch, verdict: bool | None, marked: bool
+) -> None:
+    """`has_open_draft` keeps the documents of the listed namespaces the caller writes. A
+    namespace whose writer check could not be read is left out like one the caller does not
+    write, and that request is counted as the server's; `my_drafts` asks no writer check.
+    Fails when a list made shorter by an unread grant is counted as answered."""
+    from server.auth import authz, fail_closed
+    from server.core import request_work
+    from server.knowledge.app import drafts as app
+
+    async def reach(_org: str, namespace: str, _role: Any) -> bool | None:
+        return True if namespace == "written" else verdict
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
+    request_work.begin()
+    own = await app.list_selection("o", ["written", "other"], has_open_draft=False, my_drafts=True)
+    assert own is not None and (own.writer_namespaces, own.mine) == (None, ("written", "other"))
+    assert fail_closed.answered_unverified() is False
+    selection = await app.list_selection(
+        "o", ["written", "other"], has_open_draft=True, my_drafts=False
+    )
+    assert selection is not None and selection.writer_namespaces == ("written",)
+    assert fail_closed.answered_unverified() is marked
