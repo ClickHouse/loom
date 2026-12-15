@@ -6260,15 +6260,16 @@ full stop covers it.
      (`pg_cursors.NotCopied`, which names `loom migrate`), so a `loom knowledge sync` run
      before it writes nothing and exits 1. The copy deletes nothing from ClickHouse: the
      rows stay there, frozen, read only by the copy, which runs again after a Postgres
-     restore to before it ended (`loom reconcile --restored postgres --apply`), and
-     `code.index_status` and `code.repos` leave them out. N-1 reads and writes ClickHouse
-     alone, so neither build would serve the other's writes: N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process serves beside it. Under
-     ClickHouse-only N reads and writes `loom.code_index_state` as N-1 does. A rollback is
-     the full stop's restore: the sync state N wrote is in Postgres alone.
-     `tests/unit/test_source_states_pg.py` checks the reads, writes, copy and erasure, and
-     `tests/integration/test_source_states_postgres.py` checks them on a live ClickHouse
-     and Postgres; the mixed-version gate does not check this rule.
+     restore to before it ended (in the restore's `loom migrate`, or in
+     `loom reconcile --restored postgres --apply`), and `code.index_status` and
+     `code.repos` leave them out. N-1 reads and writes ClickHouse alone, so neither build
+     would serve the other's writes: N is the first release after 1.4, whose upgrade is a
+     full stop, so no N-1 process serves beside it. Under ClickHouse-only N reads and writes
+     `loom.code_index_state` as N-1 does. A rollback is the full stop's restore: the sync
+     state N wrote is in Postgres alone. `tests/unit/test_source_states_pg.py` checks the
+     reads, writes and erasure, `tests/unit/test_source_states_boot.py` the copy, and
+     `tests/integration/test_source_states_postgres.py` all of them on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
 
 ## What checks them
 

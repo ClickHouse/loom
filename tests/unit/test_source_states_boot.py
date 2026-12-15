@@ -19,6 +19,7 @@ from server.core.ch import sequential_reads_active
 from server.knowledge.app import source_states_boot
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.store import source_state_copies as copies
+from tests.unit import clickhouse_local
 
 ORG = "acme"
 SID = "11111111-1111-4111-8111-111111111111"
@@ -121,7 +122,7 @@ def boot(monkeypatch: pytest.MonkeyPatch) -> tuple[CH, Postgres]:
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "migration_session", session)
-    monkeypatch.setattr(pg_cursors, "record", store.read_record)
+    monkeypatch.setattr(pg_cursors, "copy_position", store.read_record)
     monkeypatch.setattr(pg_cursors, "copy_page", store.copy_page)
     return ch, store
 
@@ -303,3 +304,79 @@ async def test_a_copied_detail_reads_back_as_the_row_held_it(boot: tuple[CH, Pos
     )
     assert json.loads(store.spliced(row.detail, members)) == detail
     assert row.last_synced_at is None and row.status == "ok"
+
+
+class LocalCH:
+    """`code_index_state` and `knowledge_sources` on clickhouse-local, each key's versions
+    in their own part so the copy's key read sees them unmerged."""
+
+    _STATES = (
+        "INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version) VALUES "
+        "('a', 'docs', 'git_head', '', 1), ('a', 'docs', 'knowledge_source:x', 'xx', 1), "
+        "('a', 'docs', 'knowledge_source:y', 'y', 1), ('a', 'eng', 'knowledge_source:z', '', 1), "
+        "('b', 'docs', 'knowledge_source:w', '', 1)"
+    )
+    _NEWER = (
+        "INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version) "
+        "VALUES ('a', 'docs', 'knowledge_source:y', 'yyyy', 2)"
+    )
+    _REGISTRY = (
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind) VALUES "
+        f"('a', 'docs', 'x', '{SID}', 'gdrive'), ('a', 'eng', 'z', '{SID}', 'gdrive'), "
+        f"('b', 'docs', 'w', '{SID}', 'gdrive')"
+    )
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    def run(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        setup = [
+            clickhouse_local.ddl("code_index_state"),
+            "SYSTEM STOP MERGES loom.code_index_state",
+            self._STATES,
+            self._NEWER,
+            clickhouse_local.ddl("knowledge_sources"),
+            self._REGISTRY,
+        ]
+        return clickhouse_local.run(setup, sql, params)
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.sent.append((sql, params or {}))
+        return self.run(sql, params or {})
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_reads_walk_the_sorting_key_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bounds spelled out by column select what the tuple comparisons would: the key
+    read past a key, the rows of a page's range and the registry rows of its namespaces."""
+    ch = LocalCH()
+    monkeypatch.setattr(copies, "PAGE_ROWS", 3)
+    first = await copies.page_keys(("", "", ""), ch=ch)
+    # Three rows read: x, and y's two versions, which count once at the longer detail.
+    assert [(k.state_key, k.size) for k in first] == [
+        ("knowledge_source:x", 2),
+        ("knowledge_source:y", 4),
+    ]
+    rest = await copies.page_keys(("a", "docs", "knowledge_source:y"), ch=ch)
+    assert [(k.org, k.namespace, k.state_key) for k in rest] == [
+        ("a", "eng", "knowledge_source:z"),
+        ("b", "docs", "knowledge_source:w"),
+    ]
+    rows = await copies.page_rows(first[0], first[-1], ch=ch)
+    assert [(r["state_key"], r["detail"]) for r in rows] == [
+        ("knowledge_source:x", "xx"),
+        ("knowledge_source:y", "yyyy"),
+    ]
+    rows = await copies.page_rows(rest[0], rest[-1], ch=ch)
+    assert [(r["org"], r["state_key"]) for r in rows] == [
+        ("a", "knowledge_source:z"),
+        ("b", "knowledge_source:w"),
+    ]
+    registered = await copies.registered(first[0], rest[0], ch=ch)
+    assert sorted(registered) == [("a", "docs", "x"), ("a", "eng", "z")]
+    # Each read's bounds reach the primary key, which a tuple comparison does not.
+    for sql, params in ch.sent:
+        plan = "\n".join(r["explain"] for r in ch.run(f"EXPLAIN indexes = 1 {sql}", params))
+        assert "(org in" in plan, plan

@@ -5,8 +5,9 @@ of a map it keeps by document is one row under that key plus `(map, entry)`. The
 deletion's generic batch delete (`server/erasure/store/org_scope.py`) is the one statement
 outside this module. The protocol is docs/architecture/storage-layout.md, "Cursors".
 
-The module knows no consumer's fields: a writer passes the columns already split
-(`Row`), and the reads return the stored text. Each statement stands alone, or in
+The module knows the tables' columns but no consumer's meaning of them: a writer passes
+the columns already split (`Row`), a read that filters on a value takes it from its
+caller, and the reads return the stored text. Each statement stands alone, or in
 `copy_page`'s transaction. A ClickHouse-only deployment has no such tables.
 """
 
@@ -84,8 +85,9 @@ async def require_done(record: str) -> None:
     _done.add(record)
 
 
-async def record(conn: Any, record: str) -> str:
-    """The copy's record on `conn`: `DONE`, the key of its last committed page, or ''."""
+async def copy_position(conn: Any, record: str) -> str:
+    """The position of the copy whose record is `record`, on `conn`: `DONE`, the key of its
+    last committed page, or ''."""
     return str(await conn.fetchval(_RECORD, record) or "")
 
 
@@ -119,14 +121,14 @@ ON CONFLICT (org, consumer, namespace, scope, map, entry) DO UPDATE SET member =
 
 def _flat(members: Mapping[str, Mapping[str, str]]) -> tuple[list[str], list[str], list[str]]:
     maps: list[str] = []
-    entries: list[str] = []
+    keys: list[str] = []
     texts: list[str] = []
     for name, held in members.items():
         for entry, text in held.items():
             maps.append(name)
-            entries.append(entry)
+            keys.append(entry)
             texts.append(text)
-    return maps, entries, texts
+    return maps, keys, texts
 
 
 async def put(org: str, consumer: str, namespace: str, scope: str, row: Row) -> None:
@@ -208,23 +210,28 @@ SELECT c.namespace, c.scope, c.status, count(*) OVER () AS found
 FROM unnest($3::text[], $4::text[], $5::text[]) AS k(namespace, scope, source_id)
 JOIN loom.cursors c ON c.org = $1 AND c.consumer = $2 AND c.namespace = k.namespace
     AND c.scope = k.scope AND c.source_id = k.source_id
-WHERE c.status NOT IN ('', 'ok', 'provider_removed')
+WHERE c.status <> ALL($6::text[])
 ORDER BY c.last_synced_at DESC NULLS LAST, c.namespace, c.scope
-LIMIT $6
+LIMIT $7
 """
 
 
 async def failing(
-    consumer: str, org: str, keys: Sequence[tuple[str, str, str]], *, limit: int
+    consumer: str,
+    org: str,
+    keys: Sequence[tuple[str, str, str]],
+    *,
+    passed: Sequence[str],
+    limit: int,
 ) -> tuple[int, list[tuple[str, str, str]]]:
     """How many heads of `keys`, each `(namespace, scope, source_id)` of `org`, hold a
-    status other than '', 'ok' and 'provider_removed', and `limit` of them as
-    `(namespace, scope, status)`, the latest `last_synced_at` first and those with none
-    last: one probe of the primary key a key."""
+    status not in `passed`, and `limit` of them as `(namespace, scope, status)`, the
+    latest `last_synced_at` first and those with none last: one probe of the primary key
+    a key."""
     if not keys:
         return 0, []
     columns = [list(column) for column in zip(*keys, strict=True)]
-    rows = await pg.fetch(_FAILING, org, consumer, *columns, limit)
+    rows = await pg.fetch(_FAILING, org, consumer, *columns, list(passed), limit)
     found = int(rows[0]["found"]) if rows else 0
     return found, [(r["namespace"], r["scope"], r["status"]) for r in rows]
 
@@ -288,14 +295,21 @@ async def copy_page(
     async with conn.transaction():
         inserted: list[Any] = []
         if heads:
-            columns: list[list[Any]] = [[] for _ in range(9)]
-            for (org, namespace, scope), row in heads:
-                values = (
-                    *(org, namespace, scope, row.source_id, row.value, row.detail, row.status),
-                    *(row.last_synced_at, row.verified_gap_s),
+            rows = [
+                (
+                    org,
+                    namespace,
+                    scope,
+                    row.source_id,
+                    row.value,
+                    row.detail,
+                    row.status,
+                    row.last_synced_at,
+                    row.verified_gap_s,
                 )
-                for column, value in zip(columns, values, strict=True):
-                    column.append(value)
+                for (org, namespace, scope), row in heads
+            ]
+            columns = [list(column) for column in zip(*rows, strict=True)]
             inserted = await conn.fetch(_COPY_HEADS, consumer, *columns)
         new = {(r["org"], r["namespace"], r["scope"]) for r in inserted}
         records = [
@@ -343,6 +357,7 @@ __all__ = [
     "NotCopied",
     "Row",
     "copy_page",
+    "copy_position",
     "delete_namespaces",
     "entries",
     "failing",
@@ -350,6 +365,5 @@ __all__ = [
     "get_many",
     "members",
     "put",
-    "record",
     "require_done",
 ]

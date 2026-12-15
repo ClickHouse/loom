@@ -150,14 +150,17 @@ async def test_the_admin_reads_answer_by_the_registry_keys(conn: Any) -> None:
         ("a", "failed", "2026-11-02T00:00:00+00:00", 10),
         ("b", "auth_failed", "", 500),
         ("c", "ok", "2026-11-03T00:00:00+00:00", 900),
+        ("d", "provider_removed", "2026-11-04T00:00:00+00:00", 0),
     ):
         detail = {"status": status, "last_synced_at": synced, "verified_gap_s": gap}
         await store.write_state(org, "docs", name, source_id=SID, state_value="", detail=detail)
-    keys = [("docs", n, SID) for n in "abc"]
-    assert await pg_cursors.failing(C, org, keys, limit=5) == (
+    keys = [("docs", n, SID) for n in "abcd"]
+    passed = ("", "ok", "provider_removed")
+    assert await pg_cursors.failing(C, org, keys, passed=passed, limit=5) == (
         2,
         [("docs", "a", "failed"), ("docs", "b", "auth_failed")],
     )
+    assert (await pg_cursors.failing(C, org, keys, passed=("", "ok"), limit=5))[0] == 3
     four = [(org, ns, n, s) for ns, n, s in keys]
     assert await pg_cursors.gap_above(C, four, 100, limit=1) == (2, [(org, "docs", "b", 500)])
 
@@ -264,7 +267,7 @@ async def test_a_restore_to_before_the_copy_copies_again_and_asks_full_listings(
     )
     await conn.execute("DELETE FROM loom.cursors WHERE org = '' AND consumer = $1", SYNC_STATE_COPY)
     pg_cursors._done.clear()
-    assert await restore_reconcile.copy_source_states(ch) >= 2
+    assert await source_states_boot.copy_at_boot(ch) >= 2
     changed = await store.sources_changed_since(point.replace(tzinfo=UTC), ch=ch)
     assert [s.name for s in changed if s.org == org] == ["drive"]
     await restore_reconcile.request_full_listings(point.replace(tzinfo=UTC), apply=True, ch=ch)

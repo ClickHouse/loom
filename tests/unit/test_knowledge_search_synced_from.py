@@ -236,6 +236,47 @@ async def test_a_page_of_hits_costs_one_document_read_and_one_state_read_per_nam
     assert sum(h.synced_from is not None for h in out.results) == 9
 
 
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_copies_of_two_sources_of_one_name_each_read_their_own_state(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when, in Postgres mode, the copies of a removed source still waiting for
+    retirement read the state of the source added again under its name, or the other way
+    round: each copy's state is read for the source id its address names. ClickHouse-only
+    keeps one state a name and reads it once for both."""
+    removed = "00000000-0000-0000-0000-00000000000b"
+    old = _copy("team", "page-2")
+    old["source_uri"] = f"source-doc:{removed}:page-2"
+    store = _Store(
+        [_copy("team", "page-1"), old], {"team": {"notes": _state(verified_at=VERIFIED)}}
+    )
+    asked: list[dict[str, str]] = []
+
+    async def read_states(
+        org: str, namespace: str, names: dict[str, str], **_: Any
+    ) -> dict[str, dict[str, str]]:
+        # In Postgres mode the state, written for SOURCE_ID, is none for another id.
+        asked.append(dict(names))
+        held = store.states.get(namespace, {})
+        return {
+            n: held[n]
+            for n, source_id in names.items()
+            if n in held and (source_id == SOURCE_ID or not postgres)
+        }
+
+    monkeypatch.setattr(synced_from.pg, "enabled", lambda: postgres)
+    store.read_states = read_states  # type: ignore[method-assign]
+    chunks = [_chunk("team", _address("page-1")), _chunk("team", old["source_uri"])]
+    out = await _search(monkeypatch, store, chunks)
+    synced = {h.source_uri: h.synced_from.synced_at for h in out.results if h.synced_from}
+    if postgres:
+        assert synced == {_address("page-1"): VERIFIED, old["source_uri"]: ""}
+        assert sorted(a["notes"] for a in asked) == [SOURCE_ID, removed]
+    else:
+        assert synced == {_address("page-1"): VERIFIED, old["source_uri"]: VERIFIED}
+        assert len(asked) == 1
+
+
 @pytest.mark.parametrize(
     "stored",
     [

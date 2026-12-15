@@ -25,6 +25,7 @@ from server.erasure.app.saga_steps import (
 )
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
+from server.knowledge.app import source_states_boot
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.store import pg_memory
@@ -85,7 +86,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
     # Nor any document source sync row to copy, or source changed past the point.
-    monkeypatch.setattr(knowledge_reconcile, "copy_source_states", _zero_knowledge)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
 
 
@@ -831,7 +832,7 @@ def test_a_postgres_restore_copies_the_sync_states_before_any_replay(
         seen.append("replay")
         return "completed"
 
-    monkeypatch.setattr(knowledge_reconcile, "copy_source_states", copy)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", copy)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", listings)
     monkeypatch.setattr(replay, "replay", replayed)
     rc = asyncio.run(
@@ -895,7 +896,7 @@ def test_a_full_listing_goes_to_each_native_or_assigned_source_still_registered(
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "request_full_turn", request)
     found = asyncio.run(_request_full_listings(point, apply=apply, ch=None))
-    assert found == 3
+    assert found == (2 if apply else 3)
     assert asked == (["drive", "notes"] if apply else [])
 
 

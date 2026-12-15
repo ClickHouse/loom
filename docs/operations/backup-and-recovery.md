@@ -384,7 +384,9 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
 1. Stop every server and worker of the deployment.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-3. For a cell, run `loom migrate` with the cell's configuration and `loom router migrate`
+3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
+   migration lacks it, and `loom reconcile` reads the tables that build's migrations
+   create. For a cell, run it with the cell's configuration, run `loom router migrate`
    with the router's, close the cell to new orgs with
    `loom cell limit --cell <cell> --closed` if it is open, then run
    `loom cell restore --cell <cell>` with its configuration and the router operator

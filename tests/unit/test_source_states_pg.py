@@ -91,15 +91,20 @@ class Cursors:
         return out
 
     async def failing(
-        self, consumer: str, org: str, keys: list[tuple[str, str, str]], *, limit: int
+        self,
+        consumer: str,
+        org: str,
+        keys: list[tuple[str, str, str]],
+        *,
+        passed: tuple[str, ...],
+        limit: int,
     ) -> tuple[int, list[tuple[str, str, str]]]:
         self.statements.append("failing")
         found = []
         for ns, scope, source_id in keys:
             row = self.heads.get((org, consumer, ns, scope))
-            if row and row.source_id == source_id and row.status not in ("", "ok"):
-                if row.status != "provider_removed":
-                    found.append((row.last_synced_at, ns, scope, row.status))
+            if row and row.source_id == source_id and row.status not in passed:
+                found.append((row.last_synced_at, ns, scope, row.status))
         never = datetime.min.replace(tzinfo=UTC)
         found.sort(key=lambda f: (-(f[0] or never).timestamp(), f[1], f[2]))
         return len(found), [(ns, scope, status) for _, ns, scope, status in found[:limit]]
@@ -381,60 +386,72 @@ _FRESH = {
     ("sources", "handle_knowledge_source_add"),
     ("sources", "retire_owner_inactive"),
 }
+# Writers that write the state their caller read: each of their callers must read it.
+_HANDED = {("source_sync", "_write_mirrored_state"), ("sources", "_update_state")}
 _READ_MODIFY_WRITE = {
-    # read by `_write_state`, and the mirror row by `mirror_state`; a mirrored source's
-    # namespace row keeps only its request, status and time.
     ("source_sync", "_write_state"),
-    ("source_sync", "_write_mirrored_state"),
     ("source_sync", "_write_mined"),
-    # read by `sources._read_state`
     ("sources", "request_full_turn"),
-    ("sources", "_update_state"),
     ("source_worker_turns", "handle_knowledge_source_worker_commit"),
     ("source_worker_turns", "_record"),
+    *_HANDED,
 }
-# The reads those writes start from.
-_MAPS_READS = {
+# The functions that read a state with its maps for their callers.
+_MAPS_HELPERS = {
     ("source_sync", "_turn_start"),
     ("source_sync", "_prompt_start"),
-    ("source_sync", "_write_state"),
     ("source_sync", "mirror_state"),
-    ("source_sync", "_extract_source"),
-    ("source_sync", "_write_mined"),
     ("sources", "_read_state"),
+    ("source_worker_turns", "current"),
 }
+_STATE_READS = {"read_states", "read_states_of", "read_states_across"}
 
 
-def _calls(attr: str) -> dict[tuple[str, str], list[ast.Call]]:
+def _called(call: ast.Call) -> str:
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return call.func.id if isinstance(call.func, ast.Name) else ""
+
+
+def _calls() -> dict[tuple[str, str], list[ast.Call]]:
+    """Every call in each function of server/knowledge, by (module, function)."""
     found: dict[tuple[str, str], list[ast.Call]] = {}
     for path in Path("server/knowledge").rglob("*.py"):
         tree = ast.parse(path.read_text())
         for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(fn):
-                if (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == attr
-                ):
-                    found.setdefault((path.stem, fn.name), []).append(node)
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                calls = [node for node in ast.walk(fn) if isinstance(node, ast.Call)]
+                found.setdefault((path.stem, fn.name), []).extend(calls)
     return found
 
 
+def _reads_maps(calls: list[ast.Call]) -> bool:
+    """Every state read among `calls` passes `maps=True`, and one of them reads the state:
+    such a read, or a call to a helper of `_MAPS_HELPERS`."""
+    reads = [c for c in calls if _called(c) in _STATE_READS]
+    for call in reads:
+        maps = [k.value for k in call.keywords if k.arg == "maps"]
+        if not (maps and isinstance(maps[0], ast.Constant) and maps[0].value is True):
+            return False
+    helpers = {name for _, name in _MAPS_HELPERS}
+    return bool(reads) or any(_called(c) in helpers for c in calls)
+
+
 def test_every_write_of_a_sync_state_is_classed() -> None:
-    writers = set(_calls("write_state"))
+    writers = {where for where, calls in _calls().items() if "write_state" in map(_called, calls)}
     assert writers == _FRESH | _READ_MODIFY_WRITE, (
         "class the new writer: a fresh detail, or a read with maps=True under the lease"
     )
 
 
 def test_every_read_a_write_starts_from_reads_the_maps() -> None:
-    reads = _calls("read_states")
-    for where in _MAPS_READS:
-        for call in reads[where]:
-            maps = [k for k in call.keywords if k.arg == "maps"]
-            assert maps and isinstance(maps[0].value, ast.Constant) and maps[0].value.value, where
+    """Each read-modify-write, each caller of a writer handed its state, and each helper
+    they read through reads the state with its maps."""
+    calls = _calls()
+    handed = {name for _, name in _HANDED}
+    callers = {where for where, found in calls.items() if handed & set(map(_called, found))}
+    for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS:
+        assert _reads_maps(calls[where]), where
 
 
 def test_postgres_mode_writes_no_clickhouse_sync_row() -> None:

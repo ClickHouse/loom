@@ -301,10 +301,10 @@ async def _forget_leases(steps: list[StepTime]) -> None:
 async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
     """The copy of the document sources' sync rows into Postgres, before anything reads or
     erases them: after a restore to before the copy ended, it runs again."""
-    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.knowledge.app import source_states_boot
 
     with _timed(steps, "source_states") as step:
-        step.rows = await knowledge_reconcile.copy_source_states(ch)
+        step.rows = await source_states_boot.copy_at_boot(ch)
     print(f"source sync states: {step.rows} copied from ClickHouse")
 
 

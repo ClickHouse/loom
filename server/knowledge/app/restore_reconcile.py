@@ -1,7 +1,6 @@
 """The knowledge plane's part of `loom reconcile` (`server/cli/restore.py`): after a
 ClickHouse restore, every document head ClickHouse lost is owed again, held parked until
-the erasures ran, then released for publication. After a Postgres restore, the sync
-states are copied again where the restore went back before their copy, and each source a
+the erasures ran, then released for publication. After a Postgres restore, each source a
 person changed past the point is asked for a full listing."""
 
 from __future__ import annotations
@@ -11,7 +10,6 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import sequential_reads
-from server.knowledge.app import source_states_boot
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import is_assigned, is_worker_source
 from server.knowledge.store import pg_datasets, pg_documents
@@ -81,20 +79,13 @@ async def publish_held(*, batch: int = 200, passes: int = 1000) -> int:
     return published
 
 
-async def copy_source_states(ch: Any) -> int:
-    """After a Postgres restore, before anything reads or erases the sync states: the
-    copy of the ClickHouse sync rows, which reads only its record when the restored
-    Postgres holds its end, and copies them again after a restore to before it; the heads
-    copied."""
-    return await source_states_boot.copy_at_boot(ch)
-
-
 async def request_full_listings(after: datetime, *, apply: bool, ch: Any) -> int:
     """After a Postgres restore, a full sync request for each active native or assigned
     source whose registry row, exclusion list or ClickHouse sync row was written at or
     after `after`: an update's new items or an exclusion's removal survive in ClickHouse,
     while the full request recorded with them went with the restore. A request that
-    already waits is kept. With `apply` False only counts them. The sources found."""
+    already waits is kept. With `apply` False only counts them. The sources found, or
+    with `apply` those asked: a source removed or added again since is not."""
     found = [
         src
         for src in await source_store.sources_changed_since(after, ch=ch)
@@ -102,10 +93,12 @@ async def request_full_listings(after: datetime, *, apply: bool, ch: Any) -> int
     ]
     if not apply:
         return len(found)
+    asked = 0
     for src in found:
         async with source_ops.sources_lease(src.org, src.namespace, ch=ch):
             with sequential_reads():
                 fresh = await source_store.get_source(src.org, src.namespace, src.name, ch=ch)
             if fresh is not None and fresh.source_id == src.source_id:
                 await source_ops.request_full_turn(fresh)
-    return len(found)
+                asked += 1
+    return asked

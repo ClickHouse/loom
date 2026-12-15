@@ -877,7 +877,7 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
     ch.install(monkeypatch)
     asyncio.run(store.list_sources(ORG, NS))
     asyncio.run(store.get_source(ORG, NS, "d"))
-    asyncio.run(store.read_states(ORG, NS, ["d"]))
+    asyncio.run(store.read_states(ORG, NS, {"d": "id-d"}))
     asyncio.run(store.source_documents(ORG, NS, domain.source_tag("d")))
     for st in ch.statements("FROM loom."):
         assert "FINAL" in st.sql and "org = {org:String} AND namespace = {ns:String}" in st.sql

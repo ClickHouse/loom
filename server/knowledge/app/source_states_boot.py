@@ -58,29 +58,35 @@ async def copy_at_boot(ch: Any) -> int:
                 "SELECT pg_advisory_lock(hashtextextended($1, 0))",
                 f"loom.cursors/{SYNC_STATE_COPY}",
             )
-            position = await pg_cursors.record(conn, SYNC_STATE_COPY)
+            position = await pg_cursors.copy_position(conn, SYNC_STATE_COPY)
             if position == pg_cursors.DONE:
                 return 0
-            return await _walk(conn, tuple(json.loads(position)) if position else ("", "", ""), ch)
+            after = ("", "", "")
+            if position:
+                org, namespace, key = json.loads(position)
+                after = (org, namespace, key)
+            return await _walk(conn, after, ch)
 
 
-async def _walk(conn: Any, after: tuple[str, ...], ch: Any) -> int:
+async def _walk(conn: Any, after: tuple[str, str, str], ch: Any) -> int:
     """The walk from after `after`, to its end, then the record set done."""
     started = time.monotonic()
-    heads = members = size = 0
-    while keys := await copies.page_keys((after[0], after[1], after[2]), ch=ch):
+    copied_heads = copied_members = detail_bytes = 0
+    while keys := await copies.page_keys(after, ch=ch):
         page = copies.page_of(keys)
         rows = await copies.page_rows(page[0], page[-1], ch=ch)
         registered = await copies.registered(page[0], page[-1], ch=ch)
         last = page[-1]
-        copied, entries = await pg_cursors.copy_page(
+        page_heads, page_members = await pg_cursors.copy_page(
             conn,
             SYNC_STATE_CONSUMER,
             [_head(row, registered) for row in rows if _storable(row)],
             record=SYNC_STATE_COPY,
             position=json.dumps([last.org, last.namespace, last.state_key]),
         )
-        heads, members, size = heads + copied, members + entries, size + sum(k.size for k in page)
+        copied_heads += page_heads
+        copied_members += page_members
+        detail_bytes += sum(k.size for k in page)
         after = (last.org, last.namespace, last.state_key)
     await pg_cursors.copy_page(
         conn, SYNC_STATE_CONSUMER, [], record=SYNC_STATE_COPY, position=pg_cursors.DONE
@@ -89,13 +95,13 @@ async def _walk(conn: Any, after: tuple[str, ...], ch: Any) -> int:
     log.info(
         "copied %d document source sync states with %d map entries (%d bytes of detail read) "
         "into Postgres in %.1f s, %.0f entries a second",
-        heads,
-        members,
-        size,
+        copied_heads,
+        copied_members,
+        detail_bytes,
         seconds,
-        members / seconds if seconds else 0.0,
+        copied_members / seconds if seconds else 0.0,
     )
-    return heads
+    return copied_heads
 
 
 def _storable(row: dict[str, Any]) -> bool:

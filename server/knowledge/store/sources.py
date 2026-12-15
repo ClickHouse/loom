@@ -1148,11 +1148,10 @@ async def sources_with_gap_above(
     holds no gap is left out."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
-        with sequential_reads():
-            assigned = await (ch or _default_client()).query_all(
-                "SELECT org, namespace, name, toString(source_id) AS source_id "
-                f"FROM {TABLE} FINAL WHERE {_ASSIGNED_WHERE}"
-            )
+        assigned = await (ch or _default_client()).query_all(
+            "SELECT org, namespace, name, toString(source_id) AS source_id "
+            f"FROM {TABLE} FINAL WHERE {_ASSIGNED_WHERE}"
+        )
         keys = [
             (str(r["org"]), str(r["namespace"]), str(r["name"]), str(r["source_id"]))
             for r in assigned
@@ -1189,7 +1188,8 @@ async def sources_with_gap_above(
 # turn failed, newest failure first, each row with how many there are. The state of a
 # removed source stays, so the registry's active row is joined in; a mirror's own state
 # rows and a mirrored or worker source's are left out. `provider_removed` ends only a meet
-# recording source's turn, which the sync does not count as failed.
+# recording source's turn, which the sync does not count as failed. `_served_sources_sql`
+# repeats these filters for the Postgres read: a filter changed here changes there too.
 def _failing_sources_sql(scope: str) -> str:
     return f"""
 SELECT
@@ -1216,6 +1216,10 @@ WHERE org = {{org:String}}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
+
+
+# The statuses `_failing_sources_sql` counts as not failed, for the Postgres read.
+_PASSED_STATUSES = ("", "ok", "provider_removed")
 
 
 # The registry rows of the sources `_failing_sources_sql` counts, for the Postgres read of
@@ -1278,13 +1282,16 @@ async def _pg_failing_sources(
     await pg_cursors.require_done(SYNC_STATE_COPY)
     if pg.unstorable(org):
         return 0, []
-    with sequential_reads():
-        served_rows = await (ch or _default_client()).query_all(
-            _served_sources_sql(scope), params={**scope_params, "org": org}
-        )
+    served_rows = await (ch or _default_client()).query_all(
+        _served_sources_sql(scope), params={**scope_params, "org": org}
+    )
     keys = [(str(r["namespace"]), str(r["name"]), str(r["source_id"])) for r in served_rows]
     failing, rows = await pg_cursors.failing(
-        SYNC_STATE_CONSUMER, org, [k for k in keys if not pg.unstorable(k)], limit=sample
+        SYNC_STATE_CONSUMER,
+        org,
+        [k for k in keys if not pg.unstorable(k)],
+        passed=_PASSED_STATUSES,
+        limit=sample,
     )
     return failing, [{"namespace": ns, "name": name, "status": s} for ns, name, s in rows]
 

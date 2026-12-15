@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.core.datetimes import utc_now
 from server.knowledge.api.models_knowledge import _SearchHit, _SyncedFrom
 from server.knowledge.app.search import ChunkHit
@@ -90,25 +91,32 @@ def _copy_of[H: Hit](hit: H) -> _Copy[H] | None:
 
 
 async def _states(
-    org: str, names: dict[str, dict[str, str]], digests: dict[str, dict[str, set[str]]]
-) -> dict[tuple[str, str], dict[str, Any]]:
-    """The sync state detail of each `(namespace, name)` that has one, `names` being each
-    namespace's {name: source id}; of an MCP worker source's copies map, only the entries
-    of `digests` ({namespace: {name: digests}}). A state that cannot be read leaves its
-    sources out, so their copies read as never checked."""
-    found: dict[tuple[str, str], dict[str, Any]] = {}
+    org: str, names: dict[str, set[tuple[str, str]]], digests: dict[str, dict[str, set[str]]]
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The sync state detail of each `(namespace, name, source id)` that has one, `names`
+    being each namespace's (name, source id) pairs; of an MCP worker source's copies map,
+    only the entries of `digests` ({namespace: {name: digests}}). A state that cannot be
+    read leaves its sources out, so their copies read as never checked."""
+    found: dict[tuple[str, str, str], dict[str, Any]] = {}
     for namespace, wanted in names.items():
         entries = {name: {WORKER_COPIES: held} for name, held in digests.get(namespace, {}).items()}
+        left = sorted(wanted)
         try:
-            states = await store.read_states(
-                org, namespace, dict(sorted(wanted.items())), entries=entries
-            )
+            while left:
+                asked = dict(left)
+                states = await store.read_states(org, namespace, asked, entries=entries)
+                # In Postgres mode a state is read for the id it was written for, so copies
+                # of a removed source still waiting for retirement and of the source added
+                # again under its name are read apart. ClickHouse-only keeps one state a
+                # name, whichever source wrote it: one read serves every id.
+                served = set(asked.items()) if pg.enabled() else set(left)
+                for name, source_id in served:
+                    if name in states:
+                        found[namespace, name, source_id] = json_object(states[name]["detail"])
+                left = [pair for pair in left if pair not in served]
         except Exception as e:  # noqa: BLE001 — the hit is the answer; its age is left empty
             degradations.partial("knowledge", "synced_at_unread", e)
             log.warning("sync state unread: %s", type(e).__name__)
-            continue
-        for name, state in states.items():
-            found[namespace, name] = json_object(state["detail"])
     return found
 
 
@@ -119,7 +127,8 @@ async def _named[H: Hit](
     its source's sync state detail (None when the state has no row or was not read): a
     live document of `documents` at the copy's address that the sync wrote and whose
     metadata names the host's document id. The states are read once per namespace that
-    stores such a copy, and not at all when there is none."""
+    stores such a copy (in Postgres mode once more for each further source id a name
+    there has), and not at all when there is none."""
     named = [
         (c, meta)
         for h in hits
@@ -130,15 +139,17 @@ async def _named[H: Hit](
     ]
     if not named:
         return []
-    names: dict[str, dict[str, str]] = {}
+    names: dict[str, set[tuple[str, str]]] = {}
     digests: dict[str, dict[str, set[str]]] = {}
     for c, meta in named:
         if name := c.state_name(meta):
-            names.setdefault(c.namespace, {})[name] = c.source_id()
+            names.setdefault(c.namespace, set()).add((name, c.source_id()))
             if c.resource:
                 digests.setdefault(c.namespace, {}).setdefault(name, set()).add(c.resource[1])
     states = await _states(org, names, digests)
-    return [(c, meta, states.get((c.namespace, c.state_name(meta)))) for c, meta in named]
+    return [
+        (c, meta, states.get((c.namespace, c.state_name(meta), c.source_id()))) for c, meta in named
+    ]
 
 
 def _freshness(copy: _Copy[Any], detail: dict[str, Any] | None, now: datetime) -> str:
