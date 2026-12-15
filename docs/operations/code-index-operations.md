@@ -589,10 +589,11 @@ each clones only its share among them. A pod that starts later joins once it has
 share, as a pod added to a running cell does, and the earlier pods hold its entries until
 then. Raise the setting when the pods of a cell can start further apart (nodes added for
 them). A single workers pod sets it to 0, and then clones before it runs; the chart does
-so with `workers.replicaCount: 1` beside `postgres.host`, unless the operator sets it. A
-restart within the grace keeps the time its pod joined, so a cell whose pods all restarted
-is not forming. A pod standing aside for a drifted configuration or a shut cell gate gives
-up its row at once.
+so with `workers.replicaCount: 1` beside `postgres.host`, unless `env`, `extraEnv`,
+`secrets.extra` or `settingsFile` sets it. The chart cannot see `secrets.existingSecret` or
+an `envFrom` source, and its 0 wins over a value set there. A restart within the grace keeps
+the time its pod joined, so a cell whose pods all restarted is not forming. A pod standing
+aside for a drifted configuration or a shut cell gate gives up its row at once.
 
 A pod keeps the mirrors and compiler checkouts of the entries it would own: the warm-up
 clones only those, and the mirror sweep removes the ones it has neither kept nor run for the

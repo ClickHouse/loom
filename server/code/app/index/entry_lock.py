@@ -111,7 +111,7 @@ def current_holder() -> str:
 
 def check_held() -> None:
     """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `tier_lease`, `fenced`) was lost. No store call; outside a block,
+    (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
     nothing."""
     if lease_lost():
         raise EntryLockLost("entry lease lost")
@@ -228,15 +228,6 @@ async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
                 yield
     except leases.LeaseLost as e:
         raise EntryLockLost(f"entry lease {lease.name} lost") from e
-
-
-@contextlib.asynccontextmanager
-async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
-    """Hold the entry's `code_tier:<tier>:` lease for the block, the lease a compiler tier
-    that takes no entry lock holds in Postgres mode: without waiting and without the
-    host's file, `EntryLockHeld` at once when another process holds it."""
-    async with pass_lease(f"code_tier:{tier}", org, namespace):
-        yield
 
 
 @contextlib.asynccontextmanager

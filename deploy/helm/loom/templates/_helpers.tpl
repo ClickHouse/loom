@@ -1053,7 +1053,9 @@ for the workers. */}}
     {{- $formingName := "LOOM_CODE_SHARD_FORMING_S" }}
     {{- if and (eq (int $.Values.workers.replicaCount) 1) ($.Values.postgres | default dict).host }}
     {{- /* A single workers pod has no cell to form with: it clones before it runs rather
-    than waiting the forming window, unless the operator sets the setting. */}}
+    than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
+    sets the setting. This entry wins over existingSecret and envFrom, which the chart
+    cannot read. */}}
     {{- $settingsFile := dict }}
     {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
     {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}

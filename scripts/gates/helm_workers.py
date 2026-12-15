@@ -6,7 +6,8 @@ time without a surge; the pods spread over zones and nodes, never strictly, and 
 ownership walk on their claims. The web pods keep their cache as `cache` says, a leftover
 `workers.cache` is refused, and the EKS overlay runs two Guaranteed workers pods with or
 without Postgres. Under the Postgres authority a single workers pod forms no cell of entry
-shards (`LOOM_CODE_SHARD_FORMING_S` 0) unless the operator sets it.
+shards (`LOOM_CODE_SHARD_FORMING_S` 0) unless `env`, `extraEnv`, `secrets.extra` or
+`settingsFile` sets it.
 
     python -m scripts.gates.helm_workers
 
@@ -243,8 +244,8 @@ def check_hosted() -> None:
 
 def check_single_pod_forms_no_cell() -> None:
     """Under the Postgres authority one workers pod gets the forming window 0, so it clones
-    before it runs; two pods, a ClickHouse-only pod and an operator's own value get no
-    entry from the chart."""
+    before it runs; two pods, a ClickHouse-only pod and a value in `env`, `extraEnv`,
+    `secrets.extra` or `settingsFile` get no entry from the chart."""
 
     def forming(*args: str) -> list[str]:
         env = loom_container(workers(render(*args))["spec"]["template"])["env"]

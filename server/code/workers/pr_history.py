@@ -163,11 +163,8 @@ async def _run(result: CodePrHistoryResult) -> None:
 
 
 def _entry_lease(cfg: Any) -> contextlib.AbstractAsyncContextManager[object]:
-    """What an entry's syncs, head fill and link resolution hold: in Postgres mode its
-    `code_pr_history:` lease, taken without waiting, since two pods whose reads of the
-    members differ may both reach the entry, and a head fill that read an open PR before
-    the other pod's items sync wrote it merged would write it back open. ClickHouse-only
-    nothing: one process runs the pass."""
+    """In Postgres mode the entry's `code_pr_history:` lease, taken without waiting: two
+    pods whose reads of the members differ may both reach it; ClickHouse-only, nothing."""
     if pg.enabled():
         return pass_lease("code_pr_history", cfg.org, cfg.namespace)
     return contextlib.nullcontext()

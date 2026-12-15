@@ -29,7 +29,7 @@ from server.code.app.index.entry_lock import (
     EntryLockLost,
     check_held,
     entry_lock,
-    tier_lease,
+    pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
@@ -229,7 +229,7 @@ def _entry_held(
     if entry_locked:
         return entry_lock(cfg.org, cfg.namespace, wait=False)
     if pg.enabled():
-        return tier_lease(tier, cfg.org, cfg.namespace)
+        return pass_lease(f"code_tier:{tier}", cfg.org, cfg.namespace)
     return contextlib.nullcontext()
 
 

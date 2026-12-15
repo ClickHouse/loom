@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
 import time
 from collections import Counter
@@ -753,7 +754,7 @@ async def test_members_that_all_restarted_keep_their_join_time_and_the_cell_is_n
         assert task is not None
         try:
             shards.warmed()
-            await _until(lambda name=name: table.live(name))
+            await _until(functools.partial(table.live, name))
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
