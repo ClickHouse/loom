@@ -432,6 +432,13 @@ the server sent):
 - a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
   fragment or an `@` in its path (written `%40`), is refused when the transport is built,
   with an `input` `LoomError`, not retryable, whose message holds no part of it;
+- an `apiKey` (or `LOOM_API_KEY`) that holds a character outside printable ASCII once its
+  ends are trimmed, such as a line break inside it, is refused the same way when the
+  transport is built. A `tokenProvider`'s token that holds one raises an `AuthError`,
+  not retryable, before the request is built, and a token is sent with its ends trimmed.
+  Neither message holds any part of the value;
+- a request one of whose other headers the runtime's `Headers` refuses is not sent and
+  raises an `input` `LoomError`, not retryable, that holds no header value;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store), `auth` when the caller is
   not signed in, else `input`. A sign-in the server or identity provider could not

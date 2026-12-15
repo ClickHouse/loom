@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import traceback
 import uuid
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -330,6 +331,66 @@ async def test_blank_key_sends_no_authorization_header(monkeypatch: pytest.Monke
     assert "authorization" not in seen[0]
     assert "none" in repr(a.transport)
     await a.close()
+
+
+#: Made-up keys a header cannot carry; each holds both parts `_holds_a_part_of_the_key` looks for.
+_UNSENDABLE_KEYS = {
+    "a line feed inside": "sk-made\nup-key",
+    "a carriage return inside": "sk-made\rup-key",
+    "a NUL inside": "sk-made\0up-key",
+    "a tab inside": "sk-made\tup-key",
+    "U+0001 inside": "sk-made\x01up-key",
+    "DEL inside": "sk-made\x7fup-key",
+    "U+00E9 inside": "sk-madeéup-key",
+    "U+20AC inside": "sk-made€up-key",
+    "a NUL at the end": "sk-madeup-key\0",
+}
+
+
+def _holds_a_part_of_the_key(text: str) -> bool:
+    return "sk-made" in text or "up-key" in text
+
+
+@pytest.mark.parametrize("key", _UNSENDABLE_KEYS.values(), ids=_UNSENDABLE_KEYS.keys())
+def test_a_key_a_header_cannot_carry_is_refused_when_the_client_is_built_naming_the_option_alone(
+    key: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a client is built on a key that is not printable ASCII once stripped, or
+    when the refusal, its printed traceback or a log record holds a part of the key."""
+
+    def from_the_environment() -> Agent:
+        monkeypatch.setenv("LOOM_API_KEY", key)
+        return Agent(org="o", namespace="n", agent="a", base_url="http://x")
+
+    builds = [
+        lambda: Transport("http://x", api_key=key),
+        lambda: Agent(org="o", namespace="n", agent="a", base_url="http://x", api_key=key),
+    ]
+    if "\0" not in key:  # an environment value cannot hold a NUL
+        builds.append(from_the_environment)
+    with caplog.at_level("DEBUG"):
+        for build in builds:
+            with pytest.raises(LoomError) as ei:
+                build()
+            err = ei.value
+            assert type(err) is LoomError
+            assert (err.category, err.retryable) == ("input", False)
+            assert str(err) == (
+                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
+                "printable ASCII: it holds a line break or another character a header "
+                "cannot carry"
+            )
+            assert err.__cause__ is None and err.__context__ is None
+            assert not _holds_a_part_of_the_key("".join(traceback.format_exception(err)))
+    assert not any(_holds_a_part_of_the_key(r.getMessage()) for r in caplog.records)
+
+
+async def test_a_key_with_whitespace_at_its_ends_is_sent_stripped() -> None:
+    """Fails when a key that only ends in a newline, or has whitespace around it, is
+    refused or sent with it."""
+    t = Transport("http://x", api_key=" sk-madeup-key\n")
+    assert t._client.headers["Authorization"] == "Bearer sk-madeup-key"
+    await t.close()
 
 
 # ---- identifying headers and the response envelope ----------------------

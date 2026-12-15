@@ -566,6 +566,9 @@ whose body has neither, or one the SDK raised itself:
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable;
+- an `api_key` (the argument, `LOOM_API_KEY` or `~/.loom/token`) that holds a character
+  outside printable ASCII once it is stripped, such as a line break inside it, is refused
+  the same way when the transport is built, and the message holds no part of it;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

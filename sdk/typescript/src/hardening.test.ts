@@ -6,8 +6,9 @@
 
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ASSISTANT_ROUTE } from "./assistant.js";
 import { LoomClient, readEnv } from "./client.js";
-import { LoomError, RateLimited } from "./errors.js";
+import { AuthError, LoomError, RateLimited } from "./errors.js";
 import { DEFAULT_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";
 import { runtimeIdent } from "./runtime.js";
 import { Transport } from "./transport.js";
@@ -27,7 +28,55 @@ function fakeFetch(script: Scripted[]) {
   return { fetch, calls };
 }
 
+/**
+ * A fetch double that builds the runtime's `Request` before it answers: `Request` applies
+ * the header rule `fetch` applies, with no socket. `calls` holds the headers of each call
+ * as the double was handed them.
+ */
+function runtimeFetch(script: Scripted[] = []) {
+  const calls: Array<Record<string, string>> = [];
+  const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    calls.push({ ...(init.headers as Record<string, string>) });
+    new Request(url, init);
+    const step = script.shift() ?? { status: 200, body: {} };
+    return new Response(JSON.stringify(step.body ?? {}), { status: step.status });
+  };
+  return { fetch, calls };
+}
+
+/** A logger that keeps every line at every level, with the arguments after its message. */
+function keptLines() {
+  const lines: Array<{ level: string; message: string; args: unknown[] }> = [];
+  const at =
+    (level: string) =>
+    (message: string, ...args: unknown[]): void => {
+      lines.push({ level, message, args });
+    };
+  return { lines, logger: { debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error") } };
+}
+
 const KEY = "sk-loom-very-secret-1234";
+
+/** Made-up keys a header cannot carry: each holds both of `KEY_PARTS` around or before the character. */
+const UNSENDABLE_KEYS: Array<[string, string]> = [
+  ["a line feed inside", "sk-made\nup-key"],
+  ["a carriage return inside", "sk-made\rup-key"],
+  ["a NUL inside", "sk-made\0up-key"],
+  ["a tab inside", "sk-made\tup-key"],
+  ["U+0001 inside", "sk-made\u0001up-key"],
+  ["DEL inside", "sk-made\u007fup-key"],
+  ["U+00E9 inside", "sk-madeéup-key"],
+  ["U+20AC inside", "sk-made€up-key"],
+  ["a NUL at the end", "sk-madeup-key\0"],
+];
+const KEY_PARTS = ["sk-made", "up-key"];
+const WORDS = "word-a\nword-b";
+const WORD_PARTS = ["word-a", "word-b"];
+
+/** Fails when `text` holds one of `parts`. */
+function holdsNone(text: string, parts: string[]): void {
+  for (const part of parts) expect(text).not.toContain(part);
+}
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -121,6 +170,204 @@ describe("credential hygiene", () => {
       env.LOOM_API_KEY = saved.k;
       env.LOOM_BASE_URL = saved.b;
     }
+  });
+
+  it.each(UNSENDABLE_KEYS)(
+    "refuses an apiKey with %s when the client is built, in an error that names the option and holds no part of the key",
+    (_, key) => {
+      const builds: Array<() => unknown> = [
+        () => new Transport({ baseUrl: "http://x", apiKey: key }),
+        () => new LoomClient({ baseUrl: "http://x", apiKey: key }),
+      ];
+      // An environment value ends at a NUL, so LOOM_API_KEY cannot hold such a key whole.
+      if (!key.includes("\0"))
+        builds.push(() => {
+          vi.stubEnv("LOOM_API_KEY", key);
+          return new LoomClient({ baseUrl: "http://x" });
+        });
+      for (const build of builds) {
+        let err: unknown;
+        try {
+          build();
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(LoomError);
+        const refused = err as LoomError;
+        expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+        expect(refused.message).toBe(
+          "Transport: apiKey (or LOOM_API_KEY) must be printable ASCII: " +
+            "it holds a line break or another character a header cannot carry",
+        );
+        expect(refused.cause).toBeUndefined();
+        holdsNone(inspect(refused, { depth: 5, showHidden: true }), KEY_PARTS);
+        holdsNone(String(refused), KEY_PARTS);
+      }
+    },
+  );
+
+  it.each([
+    [
+      "post",
+      (t: Transport) => t.post("memory.set", { memory_key: "k", value: "v" }),
+      "memory.set",
+      [/^memory\.set failed after \d+ ms: AuthError \(rid=/],
+    ],
+    ["stream", (t: Transport) => t.stream(ASSISTANT_ROUTE, {}), ASSISTANT_ROUTE, []],
+  ])(
+    "refuses a provider's token with a line break inside before %s builds a request, naming the provider and no part of the token",
+    async (_, call, op, errorLines) => {
+      const f = runtimeFetch();
+      const kept = keptLines();
+      const t = new Transport({
+        baseUrl: "http://x",
+        tokenProvider: { token: () => "sk-made\nup-key", label: "bot:made" },
+        fetch: f.fetch,
+        logger: kept.logger,
+        logLevel: "debug",
+        sleep: async () => {},
+      });
+      const err = await call(t).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(AuthError);
+      const refused = err as AuthError;
+      expect([refused.category, refused.retryable, refused.op]).toEqual(["auth", false, op]);
+      expect(refused.message).toBe(
+        "the token from bot:made holds a line break or another character a header cannot carry",
+      );
+      expect(refused.cause).toBeUndefined();
+      holdsNone(inspect(refused, { depth: 5, showHidden: true }), KEY_PARTS);
+      holdsNone(inspect(kept.lines, { depth: 5 }), KEY_PARTS);
+      // Not resent: one error line for an op, no line for a stream, and no request.
+      expect(kept.lines.map((l) => l.level)).toEqual(errorLines.map(() => "error"));
+      for (const [i, line] of errorLines.entries()) expect(kept.lines[i].message).toMatch(line);
+      expect(f.calls).toEqual([]);
+    },
+  );
+
+  it("names a provider without a label as the token provider", async () => {
+    const f = runtimeFetch();
+    const t = new Transport({
+      baseUrl: "http://x",
+      tokenProvider: { token: () => "sk-made\nup-key" },
+      fetch: f.fetch,
+      logLevel: "off",
+    });
+    const err = (await t.post("memory.get", {}).catch((e: unknown) => e)) as AuthError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.message).toBe(
+      "the token from the token provider holds a line break or another character a header cannot carry",
+    );
+    expect(f.calls).toEqual([]);
+  });
+
+  it.each([
+    ["post", (t: Transport) => t.post("memory.get", {})],
+    ["stream", (t: Transport) => t.stream(ASSISTANT_ROUTE, {})],
+  ])(
+    "%s sends a provider's token with its ends trimmed, and after a 401 hands the provider the token as it returned it",
+    async (_, call) => {
+      const f = fakeFetch([
+        { status: 401, body: { detail: { code: "AUTH_INVALID", message: "refused" } } },
+        { status: 200, body: {} },
+      ]);
+      const handed: Array<string | undefined> = [];
+      const token = (refused?: string) => {
+        handed.push(refused);
+        return refused === undefined ? "sk-madeup-key\n" : " sk-fresh-key ";
+      };
+      const t = new Transport({ baseUrl: "http://x", tokenProvider: { token }, fetch: f.fetch, logLevel: "off" });
+      await call(t);
+      expect(f.calls.map((c) => c.headers.Authorization)).toEqual(["Bearer sk-madeup-key", "Bearer sk-fresh-key"]);
+      expect(handed).toEqual([undefined, "sk-madeup-key\n"]);
+    },
+  );
+
+  it.each([
+    ["post", (t: Transport) => t.post("memory.get", {})],
+    ["stream", (t: Transport) => t.stream(ASSISTANT_ROUTE, {})],
+  ])("%s sends no Authorization header for a provider's token that is only whitespace", async (_, call) => {
+    const f = fakeFetch([{ status: 200, body: {} }]);
+    const t = new Transport({
+      baseUrl: "http://x",
+      tokenProvider: { token: () => " \t\r\n" },
+      fetch: f.fetch,
+      logLevel: "off",
+    });
+    await call(t);
+    expect("Authorization" in f.calls[0].headers).toBe(false);
+  });
+
+  it.each([
+    [
+      "a value of the headers option",
+      { headers: { "X-Api-Key": WORDS } },
+      (t: Transport) => t.post("memory.set", {}),
+      "memory.set",
+    ],
+    ["onBehalfOf", { onBehalfOf: WORDS }, (t: Transport) => t.post("memory.set", {}), "memory.set"],
+    [
+      "a call's idempotencyKey",
+      {},
+      (t: Transport) => t.post("memory.set", {}, { idempotencyKey: WORDS }),
+      "memory.set",
+    ],
+    [
+      "a header of a stream",
+      {},
+      (t: Transport) => t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-Loom-Namespace": WORDS } }),
+      ASSISTANT_ROUTE,
+    ],
+  ])(
+    "does not send a request with %s that the runtime refuses, and the error and the log lines hold no part of the value",
+    async (_, opts, call, op) => {
+      const f = runtimeFetch();
+      const kept = keptLines();
+      const t = new Transport({
+        baseUrl: "http://x",
+        apiKey: "sk-clean",
+        fetch: f.fetch,
+        logger: kept.logger,
+        logLevel: "debug",
+        sleep: async () => {},
+        ...opts,
+      });
+      const err = await call(t).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(LoomError);
+      const refused = err as LoomError;
+      expect([refused.name, refused.category, refused.retryable]).toEqual(["LoomError", "input", false]);
+      expect(refused.message).toBe(
+        `${op}: not sent: a header of this request holds a character it cannot carry (TypeError)`,
+      );
+      expect(refused.cause).toBeUndefined();
+      holdsNone(inspect(refused, { depth: 5, showHidden: true }), WORD_PARTS);
+      // The message text of each line; the debug line's header argument is `redactHeaders`' to prepare.
+      holdsNone(kept.lines.map((l) => l.message).join("\n"), WORD_PARTS);
+      expect(kept.lines.filter((l) => l.level === "warn")).toEqual([]);
+      expect(f.calls).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["whitespace of any kind at its ends", " \tsk-madeup-key\r\n", "Bearer sk-madeup-key"],
+    ["a newline at its end", "sk-madeup-key\n", "Bearer sk-madeup-key"],
+    ["a space inside", "sk made up", "Bearer sk made up"],
+  ])("sends an apiKey with %s, its ends trimmed", async (_, key, sent) => {
+    const f = runtimeFetch();
+    await new Transport({ baseUrl: "http://x", apiKey: key, fetch: f.fetch }).post("memory.get", {});
+    expect(f.calls.map((c) => c.Authorization)).toEqual([sent]);
+  });
+
+  it("sends a caller's own header that holds a Latin-1 character", async () => {
+    const f = runtimeFetch();
+    const t = new Transport({ baseUrl: "http://x", apiKey: KEY, headers: { "X-Team": "café" }, fetch: f.fetch });
+    await t.post("memory.get", {});
+    expect(f.calls.map((c) => c["X-Team"])).toEqual(["café"]);
   });
 });
 

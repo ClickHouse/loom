@@ -346,6 +346,16 @@ class Transport:
         # A blank or whitespace credential is no credential (an exported but
         # empty LOOM_API_KEY must not send `Bearer ` and confuse the 401).
         api_key = (api_key or "").strip() or None
+        if api_key and not (api_key.isascii() and api_key.isprintable()):
+            # Refused when built, so no request is built on it; the refusal holds no
+            # part of the key.
+            bad = LoomError(
+                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
+                "printable ASCII: it holds a line break or another character a header "
+                "cannot carry"
+            )
+            _set_sdk_class(bad, "input", False)
+            raise bad
         # `auth` (a `loom login` profile) sends and refreshes its own token.
         self._auth = auth
         self.session_protection = session_protection

@@ -30,6 +30,10 @@
  * request; a 401 is sent once more with a fresh one, and the token never goes
  * to an origin other than the provider's. A provider's empty token sends no
  * Authorization header.
+ *
+ * A key, or a provider's token, that is not printable ASCII once its ends are
+ * trimmed is refused before a request is built on it, and a request whose headers
+ * the runtime's `Headers` refuses is not sent: neither error holds a header value.
  */
 
 import { checkBaseUrl } from "./address.js";
@@ -147,11 +151,32 @@ export interface CallOptions {
   retry?: RetryOverride;
 }
 
+/** Printable ASCII: what every runtime's fetch carries in a header value. */
+const HEADER_TEXT = /^[\x20-\x7e]+$/;
+
 /** `runId` as an `X-Loom-Run-Id` value, or `undefined` when it names no run or cannot be a
  *  header value: a label never fails the call it is on. */
 function runLabel(runId: string | undefined): string | undefined {
   const id = (runId ?? "").trim();
-  return id && id !== "-" && /^[\x20-\x7e]+$/.test(id) ? id : undefined;
+  return id && id !== "-" && HEADER_TEXT.test(id) ? id : undefined;
+}
+
+/**
+ * Refuse a request whose headers the runtime's own `Headers` cannot carry, before
+ * `fetch` is handed them. The error names the type of the runtime's error alone and
+ * has no cause, so it holds no header name or value.
+ */
+function checkHeaders(op: string, headers: Record<string, string>): void {
+  try {
+    new Headers(headers);
+  } catch (e) {
+    const kind = e instanceof Error ? e.name : "Error";
+    throw classed(
+      new LoomError(`${op}: not sent: a header of this request holds a character it cannot carry (${kind})`, { op }),
+      "input",
+      false,
+    );
+  }
 }
 
 export interface RateState {
@@ -254,6 +279,16 @@ export class Transport {
     // A blank or whitespace key is no key: an exported-but-empty LOOM_API_KEY
     // must not send `Bearer ` and turn a clear 401 into a puzzle.
     this.#apiKey = opts.apiKey?.trim() || undefined;
+    // Refused when built, so no request is built on it; the refusal holds no part of the key.
+    if (this.#apiKey && !HEADER_TEXT.test(this.#apiKey))
+      throw classed(
+        new LoomError(
+          "Transport: apiKey (or LOOM_API_KEY) must be printable ASCII: " +
+            "it holds a line break or another character a header cannot carry",
+        ),
+        "input",
+        false,
+      );
     if (this.#apiKey && opts.tokenProvider) throw new LoomError("Transport: pass apiKey or tokenProvider, not both");
     this.#provider = opts.tokenProvider;
     this.headers = {
@@ -412,10 +447,12 @@ export class Transport {
           refused,
           refusal,
         );
-        if (bearer) headers.Authorization = `Bearer ${bearer}`;
+        const sent = bearer.trim();
+        if (sent) headers.Authorization = `Bearer ${sent}`;
       }
       if (automatic) await boundProtection(requireAutomaticAllowed(roots, true), roots, this.timeoutMs, opts.signal);
       requireAutomaticLocallyAllowed(roots, automatic);
+      checkHeaders(path, headers);
       let res: Response;
       try {
         res = await this.fetchImpl(url, { method: "POST", headers, body: payload, signal: opts.signal });
@@ -566,6 +603,7 @@ export class Transport {
       }
       throwIfAborted(ctx);
       requireAutomaticLocallyAllowed(ctx.roots, ctx.automatic);
+      checkHeaders(ctx.op, ctx.headers);
       let res: Response;
       try {
         res = await this.fetchImpl(ctx.url, {
@@ -610,14 +648,16 @@ export class Transport {
     );
     ctx.refused = undefined;
     // A provider with nothing to send (no stored login, no token file) sends no header.
-    if (ctx.bearer) ctx.headers.Authorization = `Bearer ${ctx.bearer}`;
+    const sent = ctx.bearer.trim();
+    if (sent) ctx.headers.Authorization = `Bearer ${sent}`;
     else delete ctx.headers.Authorization;
   }
 
   /**
-   * The provider's token for a request to `url`, never sent to another origin; `wait`
-   * bounds the provider's answer. After a 401 (`refused`, and its error `refusal`), a
-   * fresh token, or the 401 stands when there is none to send.
+   * The provider's token for a request to `url`, as the provider handed it, never sent
+   * to another origin; `wait` bounds the provider's answer. After a 401 (`refused`, and
+   * its error `refusal`), a fresh token, or the 401 stands when there is none to send.
+   * A token that is not printable ASCII once its ends are trimmed is refused.
    */
   private async providerBearer(
     provider: TokenProvider,
@@ -634,6 +674,13 @@ export class Transport {
     const bearer = await wait(() => provider.token(refused));
     // No fresh token to send (a token file, a key that cannot renew): the 401 stands.
     if (refused !== undefined && bearer === refused && refusal) throw refusal;
+    // Refused before a request is built on it; the refusal holds no part of the token.
+    const sent = bearer.trim();
+    if (sent && !HEADER_TEXT.test(sent))
+      throw new AuthError(
+        `the token from ${provider.label ?? "the token provider"} holds a line break or another character a header cannot carry`,
+        { op },
+      );
     return bearer;
   }
 
