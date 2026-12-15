@@ -771,8 +771,16 @@ function MemoryList({
   // The namespace is empty only when the read worked and no filter narrowed it; a filter
   // that matches nothing keeps the toolbar and says so below.
   const failed = entries !== null && entries.length === 0 && !!loadError;
+  const hiddenProfiles =
+    !searchActive && !listFiltered && !showDeleted && filterRead && !failed ? entriesAt.hiddenProfiles : 0;
   const emptyNamespace =
-    entries !== null && entries.length === 0 && !loadError && !listFiltered && !filterPending && !showDeleted;
+    entries !== null &&
+    entries.length === 0 &&
+    !browsedTotal &&
+    !loadError &&
+    !listFiltered &&
+    !filterPending &&
+    !showDeleted;
   // A server a release behind ignored or refused "Applies to: ended": it cannot tell which
   // memories ended.
   const endedUnknown = status === "scope_ended" && filterRead && !filterPending && !statusServed;
@@ -823,8 +831,9 @@ function MemoryList({
   // The deleted view is fetched in one shot: the namespace's live total has nothing to do
   // with the deleted count. A filtered list counts its matches.
   const listTotal = showDeleted || listFiltered ? flatList.length : (browsedTotal ?? entries?.length ?? 0);
-  const rangeStart = pageList.length === 0 ? 0 : (showDeleted ? 0 : page * pageSize) + 1;
-  const rangeEnd = (showDeleted ? 0 : page * pageSize) + pageList.length;
+  const pageRows = pageList.length + hiddenProfiles;
+  const rangeStart = pageRows === 0 ? 0 : (showDeleted ? 0 : page * pageSize) + 1;
+  const rangeEnd = (showDeleted ? 0 : page * pageSize) + pageRows;
   // One count, at the end of the toolbar: the range while browsing, the
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
   // error or before the first read.
@@ -1213,6 +1222,13 @@ function MemoryList({
             />
           )}
 
+          {hiddenProfiles > 0 && (
+            <p className="mb-3 text-sm text-text-muted">
+              The total includes {hiddenProfiles} profile {hiddenProfiles === 1 ? "section" : "sections"} hidden on this
+              page.
+            </p>
+          )}
+
           {emptyNamespace && !checklist && (
             <ListState
               kind="empty"
@@ -1310,6 +1326,7 @@ function MemoryList({
           {entries !== null &&
             !failed &&
             !emptyNamespace &&
+            !hiddenProfiles &&
             !reviewedOnly &&
             !markerMissing &&
             !endedUnknown &&
@@ -1470,7 +1487,7 @@ function MemoryList({
               busy={refreshing}
               resetKey={String(pagedFor.scope)}
               pageSize={pageSize}
-              shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
+              shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageRows : 0}
               total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
               // A tag, agent or server-filtered status read the server cut short holds its newest
               // matches, not every one. Verified is kept among the rows read, which the note under

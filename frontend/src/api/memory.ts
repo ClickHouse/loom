@@ -60,7 +60,7 @@ export async function listMemories(
     asOf?: string;
     cursor?: string;
   } & RequestOpts = {},
-): Promise<MemoryListResponse> {
+): Promise<MemoryListResponse & { hiddenProfiles?: number }> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
   // drop the server's per-agent filter.
   const out = await post<MemoryListResponse>(
@@ -99,10 +99,10 @@ export async function listMemories(
   // Profile sections have their own /profile view — exclude from the
   // generic Memories list by default. Pass include_profile=true to opt in.
   if (!opts.include_profile) {
-    return {
-      ...out,
-      entries: (out.entries || []).filter((e) => e.memory_type !== "profile"),
-    };
+    const rows = out.entries ?? [];
+    const entries = rows.filter((e) => e.memory_type !== "profile");
+    // The pager still advances over these rows and the server counts them.
+    return { ...out, entries, hiddenProfiles: rows.length - entries.length };
   }
   return out;
 }

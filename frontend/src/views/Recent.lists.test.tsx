@@ -115,6 +115,39 @@ describe("Memories list chrome", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
+  it("explains a page of user profiles and reaches the memory after it", async () => {
+    // Exercise the client that removes profile sections after the server pages the rows.
+    const api = await vi.importActual<typeof import("../api")>("../api");
+    vi.mocked(listMemories).mockImplementation(api.listMemories);
+    const profiles = Array.from({ length: 51 }, (_, i) =>
+      entry("profile/summary", { agent: "-", user_id: `user${i}`, session_id: "-", memory_type: "profile" }),
+    );
+    const all = [...profiles, entry("saved-note")];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const { offset = 0, limit } = JSON.parse(String(init.body));
+      return Response.json({
+        entries: all.slice(offset, offset + limit),
+        total: all.length,
+        today: 0,
+        truncated: true,
+      });
+    });
+    try {
+      render(<Recent />);
+      const pager = await screen.findByRole("navigation", { name: "Memories pages" });
+      expect(screen.queryByText("No memories yet")).toBeNull();
+      expect(screen.getByText(/50 profile sections/)).toBeInTheDocument();
+      expect(toolbar()).toHaveTextContent("1–50 of 52");
+      await userEvent.click(within(pager).getByRole("button", { name: "Next page" }));
+      await screen.findByText("saved-note");
+      expect(screen.queryByText("profile/summary")).toBeNull();
+      expect(screen.getByText(/1 profile section/)).toBeInTheDocument();
+      expect(toolbar()).toHaveTextContent("51–52 of 52");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // A browsed page, then reads held open: a new page size, then a filter cleared.
   function browseThenHold() {
     let hold = false;

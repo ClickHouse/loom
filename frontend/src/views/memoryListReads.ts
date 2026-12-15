@@ -599,7 +599,7 @@ export function useMemoryListRead({
   // The page and page size the browsed rows on screen were read as: the pager pages from
   // that page while it is still the size shown, so a second Next while a page reads asks
   // for the same page and the range says the rows under it.
-  const [entriesAt, setEntriesAt] = useState({ page: 0, size: 0 });
+  const [entriesAt, setEntriesAt] = useState({ page: 0, size: 0, hiddenProfiles: 0 });
   // The namespace's total from browsed reads (the first and every refresh): a filter's count
   // is not it.
   const [browsedTotal, setBrowsedTotal] = useState<number | undefined>(undefined);
@@ -652,6 +652,7 @@ export function useMemoryListRead({
       // repaints only when it moved; an unchanged namespace answers in ~200 bytes with no
       // page, total or today.
       let knownVersion = "";
+      let hiddenProfiles = 0;
       const fetchOnce = async (isFirst: boolean) => {
         try {
           // Recently-deleted is a bounded 14-day grace set; fetch it in one shot
@@ -698,11 +699,13 @@ export function useMemoryListRead({
           // their per-card fallback while the one bulk read is in flight.
           await fillMissingValues(r.entries);
           if (!live()) return;
-          if (isFirst) {
+          // A profile can displace the last card without adding a new visible row.
+          if (isFirst || hiddenProfiles !== (r.hiddenProfiles ?? 0)) {
+            hiddenProfiles = r.hiddenProfiles ?? 0;
             knownRows.current = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
             setEntries(r.entries);
             setListedIn(`${identity.org}/${identity.namespace}`);
-            setEntriesAt({ page: off / lim, size: lim });
+            setEntriesAt({ page: off / lim, size: lim, hiddenProfiles });
             setReadFor(filter);
             setLoadError(null);
             // Next comes back with the rows it read, not before them.
