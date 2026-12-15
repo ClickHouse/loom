@@ -51,6 +51,57 @@ public class LoomClientTests
         _stub.Answer(200, """{"found":false}""");
         await Client().GetAsync("k");
         Assert.Null(_stub.Seen.Single().Header("Authorization"));
+        // A token of whitespace alone is no token.
+        await Client(" \n").GetAsync("k");
+        Assert.Null(_stub.Seen[^1].Header("Authorization"));
+        Assert.Equal(2, _stub.Seen.Count);
+    }
+
+    [Fact]
+    public async Task ATokenIsSentWithItsEndsTrimmed()
+    {
+        _stub.Answer(200, """{"found":false}""");
+        await Client("sk-madeup-key\n").GetAsync("k");
+        Assert.Equal("Bearer sk-madeup-key", _stub.Seen[^1].Header("Authorization"));
+        // A copy carries the built client's token.
+        await Client(" \tsk-madeup-key\r\n").WithRun("run-1").GetAsync("k");
+        Assert.Equal("Bearer sk-madeup-key", _stub.Seen[^1].Header("Authorization"));
+        Assert.Equal(2, _stub.Seen.Count);
+    }
+
+    [Fact]
+    public async Task ATokenWithASpaceInsideIsSentAsGiven()
+    {
+        _stub.Answer(200, """{"found":false}""");
+        await Client("word-a word-b").GetAsync("k");
+        Assert.Equal("Bearer word-a word-b", _stub.Seen.Single().Header("Authorization"));
+    }
+
+    private const string TokenRefusal =
+        "Token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another character a header cannot carry";
+
+    [Theory]
+    [InlineData("sk-made\nup-key")]
+    [InlineData("sk-made\rup-key")]
+    [InlineData("sk-made\0up-key")]
+    [InlineData("sk-made\tup-key")]
+    [InlineData("sk-made\u0001up-key")]
+    [InlineData("sk-made\u007fup-key")]
+    [InlineData("sk-made\u00e9up-key")]
+    [InlineData("sk-made\u20acup-key")]
+    [InlineData("sk-madeup-key\0")]
+    public void ATokenAHeaderCannotCarryIsRefusedWhenTheClientIsBuilt(string token)
+    {
+        var e = Assert.Throws<ArgumentException>(() => Client(token));
+
+        Assert.Equal("options", e.ParamName);
+        Assert.StartsWith(TokenRefusal, e.Message);
+        Assert.Null(e.InnerException);
+        Assert.Empty(e.Data);
+        // The whole printed exception holds no part of the token.
+        Assert.DoesNotContain("sk-made", e.ToString());
+        Assert.DoesNotContain("up-key", e.ToString());
+        Assert.Empty(_stub.Seen);
     }
 
     [Fact]
@@ -828,6 +879,53 @@ public class FromEnvironmentTests
         var request = server.Requests.Single();
         Assert.StartsWith("POST /v1/memory.get HTTP/1.1\r\n", request);
         Assert.Contains("\r\nAuthorization: Bearer env-token\r\n", request);
+    }
+
+    [Fact]
+    public async Task FromEnvironmentTrimsTheTokenAndRefusesOneAHeaderCannotCarry()
+    {
+        using var server = new RawServer("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"found\":false}");
+        Environment.SetEnvironmentVariable("LOOM_BASE_URL", server.Url);
+        try
+        {
+            Environment.SetEnvironmentVariable("LOOM_API_KEY", "env-token\n");
+            using (var client = LoomClient.FromEnvironment("dev", "local", "a"))
+            {
+                Assert.False((await client.GetAsync("k")).Found);
+            }
+
+            // The server is still set, so the refusal is the token's and not the missing BaseUrl's.
+            Environment.SetEnvironmentVariable("LOOM_API_KEY", "sk-made\nup-key");
+            var e = Assert.Throws<ArgumentException>(() => LoomClient.FromEnvironment("dev", "local", "a"));
+            Assert.Equal("options", e.ParamName);
+            Assert.StartsWith(
+                "Token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another character a header cannot carry",
+                e.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOOM_BASE_URL", null);
+            Environment.SetEnvironmentVariable("LOOM_API_KEY", null);
+        }
+        Assert.Contains("\r\nAuthorization: Bearer env-token\r\n", server.Requests.Single());
+    }
+
+    [Fact]
+    public async Task AnEmptyTokenOptionDoesNotFallBackToTheVariable()
+    {
+        using var server = new RawServer("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"found\":false}");
+        Environment.SetEnvironmentVariable("LOOM_API_KEY", "env-token");
+        try
+        {
+            using var client = new LoomClient(
+                new LoomClientOptions { BaseUrl = server.Url, Token = "", Org = "dev", Namespace = "local", Agent = "a" });
+            Assert.False((await client.GetAsync("k")).Found);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LOOM_API_KEY", null);
+        }
+        Assert.DoesNotContain("authorization", server.Requests.Single(), StringComparison.OrdinalIgnoreCase);
     }
 }
 

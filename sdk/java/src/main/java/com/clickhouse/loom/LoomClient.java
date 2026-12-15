@@ -118,8 +118,7 @@ public final class LoomClient {
       throw new IllegalArgumentException("baseUrl is required (or set LOOM_BASE_URL)");
     }
     this.baseUrl = URI.create(base.endsWith("/") ? base.substring(0, base.length() - 1) : base);
-    String t = b.token != null ? b.token : env("LOOM_API_KEY");
-    this.token = t == null || t.isBlank() ? null : t;
+    this.token = bearerToken(b.token != null ? b.token : env("LOOM_API_KEY"));
     this.org = required(b.org, "org");
     this.namespace = required(b.namespace, "namespace");
     this.agent = required(b.agent, "agent");
@@ -193,8 +192,27 @@ public final class LoomClient {
   /** {@code runId} as an {@code X-Loom-Run-Id} value, or null when it cannot be one. */
   private static String runLabel(String runId) {
     String label = runId == null ? "" : runId.strip();
-    boolean sendable = !label.isEmpty() && label.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+    boolean sendable = !label.isEmpty() && printableAscii(label);
     return sendable ? label : null;
+  }
+
+  /** Whether every character is U+0020 to U+007E, which a header value can always carry. */
+  private static boolean printableAscii(String value) {
+    return value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+  }
+
+  /**
+   * {@code given} as the token of {@code Authorization}, its ends stripped, or null when it is
+   * then empty. The refusal's message is a constant: it holds no part of the token.
+   */
+  private static String bearerToken(String given) {
+    String token = given == null ? "" : given.strip();
+    if (!printableAscii(token)) {
+      throw new IllegalArgumentException(
+          "token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another"
+              + " character a header cannot carry");
+    }
+    return token.isEmpty() ? null : token;
   }
 
   /** Save a fact under {@code memoryKey}; a key that holds a row gains a new version. */
@@ -643,7 +661,13 @@ public final class LoomClient {
       return this;
     }
 
-    /** The bearer token; else {@code LOOM_API_KEY}; none for a single-user local server. */
+    /**
+     * The bearer token; else {@code LOOM_API_KEY}; none for a single-user local server. Its ends
+     * are trimmed with {@link String#strip()}. A token that then holds a character outside
+     * printable ASCII, such as a line break inside it, cannot be a header value: {@link #build()}
+     * throws {@link IllegalArgumentException}, whose message names the option and holds no part
+     * of the token.
+     */
     public Builder token(String token) {
       this.token = token;
       return this;
@@ -705,6 +729,8 @@ public final class LoomClient {
     }
 
     /**
+     * @throws IllegalArgumentException when the server or a part of the identity is missing, or
+     *     when the token, its ends trimmed, holds a character outside printable ASCII
      * @throws IllegalStateException when the declaration is set and no store was given, or when
      *     a store was given and the Jackson on the class path is older than 2.16
      */

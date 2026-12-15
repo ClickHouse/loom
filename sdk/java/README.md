@@ -39,6 +39,10 @@ loom.delete("seat_pref");
 For a team server, pass `.token(...)` and your org and namespace, or build with
 `LoomClient.fromEnv(org, namespace, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`.
 
+The token is trimmed with `String.strip()`. A token that then holds a character outside
+printable ASCII, such as a line break inside it, cannot be a header value: `build()` throws
+`IllegalArgumentException`, whose message names the option and holds no part of the token.
+
 A key that holds nothing is not an error: `get` returns a result whose `found()` is false.
 
 `get(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is the

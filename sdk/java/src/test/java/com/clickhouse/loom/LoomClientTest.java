@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -133,6 +135,61 @@ class LoomClientTest {
     answer(200, "{\"found\":false}");
     client(null).get("k");
     assertNull(seen.get(0).header("Authorization"));
+    // A token of whitespace alone is no token.
+    client(" \n").get("k");
+    assertNull(last().header("Authorization"));
+    assertEquals(2, seen.size());
+  }
+
+  @Test
+  void aTokenIsSentWithItsEndsTrimmed() {
+    answer(200, "{\"found\":false}");
+    client("sk-madeup-key\n").get("k");
+    assertEquals("Bearer sk-madeup-key", last().header("Authorization"));
+    // A copy carries the built client's token.
+    client(" \tsk-madeup-key\r\n").withRun("run-1").get("k");
+    assertEquals("Bearer sk-madeup-key", last().header("Authorization"));
+    assertEquals(2, seen.size());
+  }
+
+  @Test
+  void aTokenWithASpaceInsideIsSentAsGiven() {
+    answer(200, "{\"found\":false}");
+    client("word-a word-b").get("k");
+    assertEquals("Bearer word-a word-b", seen.get(0).header("Authorization"));
+  }
+
+  @Test
+  void aTokenAHeaderCannotCarryIsRefusedWhenTheClientIsBuilt() {
+    List<String> tokens =
+        List.of(
+            "sk-made\nup-key",
+            "sk-made\rup-key",
+            "sk-made\0up-key",
+            "sk-made\tup-key",
+            "sk-made\u0001up-key",
+            "sk-made\u007fup-key",
+            "sk-made\u00e9up-key",
+            "sk-made\u20acup-key",
+            "sk-madeup-key\0");
+    for (String token : tokens) {
+      String which = "token " + tokens.indexOf(token);
+      IllegalArgumentException e =
+          assertThrows(IllegalArgumentException.class, () -> client(token), which);
+      assertEquals(
+          "token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another"
+              + " character a header cannot carry",
+          e.getMessage(),
+          which);
+      assertNull(e.getCause(), which);
+      assertEquals(0, e.getSuppressed().length, which);
+      // The printed trace, which lists causes and suppressed exceptions, holds no part of it.
+      StringWriter trace = new StringWriter();
+      e.printStackTrace(new PrintWriter(trace));
+      assertFalse(trace.toString().contains("sk-made"), which);
+      assertFalse(trace.toString().contains("up-key"), which);
+    }
+    assertTrue(seen.isEmpty());
   }
 
   @Test
