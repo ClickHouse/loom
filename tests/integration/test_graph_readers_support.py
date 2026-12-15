@@ -241,7 +241,7 @@ async def test_an_expansion_reads_no_more_link_rows_as_the_namespace_grows(org, 
         read[namespace] = await _rows_read(ch, tag)
     # A read of the seeds' pairs reads a few index granules of each part, whatever the
     # namespace holds; a read of the namespace's links reads them all.
-    assert read["large"] < sizes["large"] // 5, read
+    assert read["large"] - read["small"] < (sizes["large"] - sizes["small"]) // 5, read
 
 
 async def _matched(ch: Any, org: str, triple: tuple[str, str, str]) -> list[str]:

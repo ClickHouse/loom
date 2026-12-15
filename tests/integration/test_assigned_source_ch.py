@@ -167,7 +167,7 @@ async def test_no_restore_check_counts_an_assignment(worker_source_org: Any) -> 
         assert org not in {named for named, _, _ in await sources.worker_restore_inventory()}
         assert await sources.worker_account_sources(org, [row.connection_id]) == []
         # Nothing written: a merge may fold the two versions since, and keeps the newest.
-        assert (await raw())[-1:] == stored[-1:]
+        assert await raw() in (stored, stored[-1:])
     finally:
         await ch.disconnect()
 
