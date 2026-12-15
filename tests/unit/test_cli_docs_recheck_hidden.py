@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from loom import cli_docs_hidden
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 INSPECT = {"hidden_text": {"not_checked": 3, "not_checked_no_original": 1}}
@@ -219,6 +220,49 @@ def test_this_builds_refusal_naming_upload_id_fails_the_document_alone(
     code, out, _ = docs(capsys, "recheck-hidden", "--namespace", "docs", "--apply")
 
     assert code == 1 and "1 documents: 0 checked" in out and "1 failed" in out
+
+
+def test_the_notes_of_every_count_are_printed_once_at_the_end(capsys: Any, wired: Wire) -> None:
+    """The counts of two namespaces whose answers name the same part: each line once, at
+    the end of the run, in text and under `--json`, whose object for a namespace the
+    command builds. Fails when a line is missing or repeated for each namespace, or when
+    the notes change standard output."""
+    mine = [{"namespace": ns, "status": "active", "role": "writer"} for ns in ("a", "b")]
+
+    def server(**noted: Any) -> ScriptedServer:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return ScriptedServer(
+            namespace_list_mine=[{"rows": mine}],
+            knowledge_inspect=[{**INSPECT, **noted}, {**INSPECT, **more}],
+        )
+
+    for mode in ((), ("--json",)):
+        wired(server())
+        code, plain, err = docs(capsys, "recheck-hidden", *mode)
+        assert code == 0 and "zz_" not in err and len(plain.splitlines()) == (2 if mode else 3)
+        wired(server(**NOTED))
+        assert docs(capsys, "recheck-hidden", *mode) == (
+            0,
+            plain,
+            err + NOTES + "degraded: zz_other\n",
+        )
+
+
+def test_apply_prints_the_notes_of_the_count_it_ends_on(capsys: Any, wired: Wire) -> None:
+    """`--apply` prints what a run left not checked from one read of the counts: that
+    answer's notes end the run. The answers of the jobs it opens and polls are not
+    printed, so their notes are not either."""
+    wired(
+        ScriptedServer(
+            knowledge_list=[_listed("a.docx")],
+            knowledge_ingest=[{**_queued(1), "degraded": ["zz_job"]}],
+            knowledge_ingest_status=[{"state": "ready", "degraded": ["zz_poll"]}],
+            knowledge_inspect=[{**INSPECT, **NOTED}],
+        )
+    )
+    code, out, err = docs(capsys, "recheck-hidden", "--namespace", "docs", "--apply")
+    assert code == 0 and "still not checked: 3" in out.splitlines()[-1]
+    assert err == NOTES
 
 
 def test_the_help_names_the_other_command() -> None:

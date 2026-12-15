@@ -27,7 +27,8 @@ cookie. `live` reads one resource of a
 worker source and stores nothing. Those ops answer only a call that declares session
 protection (`server.cli._client.declares`). `search` names up to three connected sources
 in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages."""
+passages. A command that words its answer ends with, on standard error, the fields the
+server did not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ from server.cli._client import (
     detail_line,
     jwt_claims,
     post_op,
+    print_notes,
     refused_for_agent,
 )
 from server.cli._paths import create_private
@@ -676,16 +678,19 @@ def _call(
     refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
+    whole: bool = False,
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
-    makes of it, or through `show` for a command that words it, with one line on stderr
-    when the answer shown carries the server's mark of private source text (the JSON
-    holds the mark itself). A refusal prints one line, or what `refused` makes of that line
-    and the refusal's detail, and a 401 to a call sent without a token is followed by
-    `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that declared
-    no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
-    `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not serve `op`
-    prints that sentence and exits 2."""
+    makes of it, or through `show` for a command that words it. After `show`, on stderr:
+    the fields the server did not apply and what the answer is missing (`print_notes`),
+    unless `whole` says that `show` printed the answer itself as JSON, which holds both;
+    then one line when the answer shown carries the server's mark of private source text
+    (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
+    of that line and the refusal's detail, and a 401 to a call sent without a token is
+    followed by `NOT_SIGNED_IN`. A `denied` or `unavailable` status of a call that
+    declared no session protection is followed by `UNDECLARED_HINT`, and so is its
+    refusal with `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not
+    serve `op` prints that sentence and exits 2."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -724,6 +729,8 @@ def _call(
             print(line, file=sys.stderr)
     else:
         show(out)
+        if not whole:
+            print_notes(out)
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
@@ -834,7 +841,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
     check = _AppliedCheck(body)
-    return check.exit_code(_call(args, "knowledge.source.add", body, show=check))
+    return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
 
 
 # What a Slack add or update without `--members-notified` prints before the notice.
@@ -914,7 +921,8 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
             lines[-1:] = ["Then add the source:", lines[-1]]
         print("\n".join(lines), file=sys.stderr)
 
-    code = _call(args, "knowledge.source.add", body | {"dry_run": True}, show=show)
+    # An asked dry run prints the answer itself.
+    code = _call(args, "knowledge.source.add", body | {"dry_run": True}, show=show, whole=asked)
     if code or not notice:
         return code or 1
     return 0 if asked else 2
@@ -1106,7 +1114,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
     # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
-    return _call(args, "knowledge.source.remove", body, show=_show_removed)
+    return _call(args, "knowledge.source.remove", body, show=_show_removed, whole=True)
 
 
 def _cmd_exclude(args: argparse.Namespace) -> int:
@@ -1166,7 +1174,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     def refused(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
         return _update_refusal(args, line, detail, typed)
 
-    code = _call(args, "knowledge.source.update", body, show=check, refused=refused)
+    code = _call(args, "knowledge.source.update", body, show=check, refused=refused, whole=True)
     return check.exit_code(code)
 
 
@@ -1506,7 +1514,8 @@ def _call_worker_source(
                 return
             print("\n".join(_saved_summary(out, save)))
 
-    code = _call(args, op, body, timeout=timeout, has_status=True, show=show)
+    # Without `save` standard output is the answer itself.
+    code = _call(args, op, body, timeout=timeout, has_status=True, show=show, whole=save is None)
     if unsaved:
         print(f"--save: {save} was not written ({unsaved[0]})", file=sys.stderr)
         code = 1

@@ -1,10 +1,10 @@
 """`loom call` sends a person's act only from a person's terminal: an agent's shell may
 hold the person's stored session.
 
-A defect these fail on: a protection change or a confirm of a protected document sent
-from a shell without a terminal, by op name or by its /v1 path, an ordinary call asked
-about, a decline that sends the call anyway, or a decision that does not record the CLI
-as its channel."""
+A defect these fail on: a protection change, a draft decision or a confirm of a protected
+document or one under Agent drafts sent from a shell without a terminal, by op name or by
+its /v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
+decision that does not record the CLI as its channel."""
 
 from __future__ import annotations
 
@@ -20,12 +20,14 @@ from tests.unit.test_sdk_cli import _Wire
 class _Agent:
     org, namespace = "acme", "docs"
 
-    def __init__(self, protected: bool) -> None:
-        self.protected = protected
+    def __init__(self, protected: bool, review: str = "off") -> None:
+        self.protected, self.review = protected, review
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def call(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((op, body))
+        if op == "namespace.get":
+            return {"found": True, "document_rules": {"document_review": self.review}}
         return {"found": True, "protected": self.protected}
 
 
@@ -34,6 +36,13 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     assert reason("knowledge.update_metadata", {"protected": False}) == "it sets protected"
     assert reason("knowledge.update_metadata", {"hidden_visible": []}) == "it sets hidden_visible"
     assert reason("namespace.register", {"protected_prefixes": []}) == "it sets protected_prefixes"
+    assert reason("namespace.register", {"document_review": "off"}) == "it sets document_review"
+    assert reason("knowledge.draft_decide", {}) == (
+        "it publishes or rejects an agent's document draft"
+    )
+    assert reason("collection.document_rules_set", {"document_repo": ""}) == (
+        "it changes a collection's document rules"
+    )
     assert reason("knowledge.update_metadata", {"title": "x", "protected": None}) == ""
     assert reason("knowledge.upsert", {"protected": True}) == ""
 
@@ -42,7 +51,7 @@ async def test_a_confirm_an_agent_would_be_refused_needs_a_terminal() -> None:
     body = {"source_uri": "a.md", "confirm": [{"section": "A"}]}
     protected = _Agent(protected=True)
     reason = await _person_only.refusal_reason(protected, "knowledge.update_metadata", body)
-    assert reason == "it confirms a protected document"
+    assert reason == "it confirms a document an agent may not change"
     lines = {"start": 1, "end": 1}  # the text is not what the call asks for
     assert protected.calls == [
         (
@@ -50,6 +59,10 @@ async def test_a_confirm_an_agent_would_be_refused_needs_a_terminal() -> None:
             {"org": "acme", "namespace": "docs", "source_uri": "a.md", "lines": lines},
         )
     ]
+    held = _Agent(protected=False, review="agent_drafts")
+    reason = await _person_only.refusal_reason(held, "knowledge.update_metadata", body)
+    assert reason == "it confirms a document an agent may not change"
+    assert held.calls[-1] == ("namespace.get", {"org": "acme", "namespace": "docs"})
     free = _Agent(protected=False)
     assert await _person_only.refusal_reason(free, "knowledge.update_metadata", body) == ""
     assert await _person_only.refusal_reason(free, "knowledge.get", body) == ""
@@ -100,6 +113,8 @@ def test_a_decision_sent_from_the_terminal_names_the_cli_as_its_channel() -> Non
     assert _person_only.from_cli("knowledge.update_metadata", stated) == stated
     register = {"protected_prefixes": ["policies/"]}
     assert _person_only.from_cli("namespace.register", register) == register
+    decision = {"draft_id": "d", "decision": "reject", "note": "no"}
+    assert _person_only.from_cli("knowledge.draft_decide", decision)["client_channel"] == "cli"
 
 
 def test_a_path_target_is_judged_as_the_op_it_posts_to() -> None:

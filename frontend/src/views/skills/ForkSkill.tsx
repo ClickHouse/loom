@@ -1,7 +1,7 @@
 // Fork a skill to another namespace: a dialog that reads the original and the namespace
-// picked, says what the fork changes there, and then sends it. The server decides who may
-// fork: the namespaces offered and the reasons only spare a call it would refuse, and its
-// refusal is shown when the two disagree.
+// picked, says what the fork changes there, and then sends it with the note typed. The
+// server decides who may fork: the namespaces offered and the reasons only spare a call it
+// would refuse, and its refusal is shown when the two disagree.
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -27,8 +27,10 @@ import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isSelectableNamespace } from "../../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../../lib/namespaceRole";
+import { NOTE_ON_FORK } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { inline } from "../assistant/AnswerText";
+import { checkNote, NoteField } from "./NoteField";
 import { lowerFirst, reviewLine, revisionLine } from "./revision";
 
 /** The skill a fork copies. */
@@ -129,6 +131,9 @@ export function ForkSkillDialog({
   const [moved, setMoved] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [busy, setBusy] = useState(false);
+  // What the person says of the fork: kept through every outcome that stores nothing.
+  const [note, setNote] = useState("");
+  const noted = checkNote(note);
   const mounted = useMounted();
 
   // The original's served revision with its files, then the check of those files under the
@@ -200,14 +205,16 @@ export function ForkSkillDialog({
               ? `${target} could not be read.`
               : records
                 ? nothing
-                : null;
+                : noted.reason;
 
   const send = async () => {
     if (busy || reason) return;
     setBusy(true);
     setOutcome(null);
     try {
-      const answer = await forkSkill({ org, namespace: target }, from, name, expected);
+      const answer = noted.note
+        ? await forkSkill({ org, namespace: target }, from, name, expected, { note: noted.note })
+        : await forkSkill({ org, namespace: target }, from, name, expected);
       if (!mounted.current) return;
       if (answer.conflict) {
         // Nothing is sent again by itself: the namespace is read again, and the next press
@@ -335,6 +342,7 @@ export function ForkSkillDialog({
             </p>
           </div>
         )}
+        <NoteField id="skill-fork-note" value={note} onChange={setNote} helper={NOTE_ON_FORK} busy={busy} />
         {outcome && (
           <Alert
             role="alert"

@@ -165,15 +165,28 @@ EXEMPT_WRITERS = {
     "server/router/orgs.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("create_personal", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("create_personal", "INSERT INTO", "loom_router.identity_orgs"): 1,
         ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("delete", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.cells"): 1,
+        ("deleted", "DELETE FROM", "loom_router.identity_orgs"): 1,
+        ("deleted", "DELETE FROM", "loom_router.org_domains"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.cells"): 1,
+    },
+    # The email-to-org index and the verified mail domains: rows a cell posts for the orgs
+    # it holds, never a control.
+    "server/router/identity.py": {
+        ("add", "INSERT INTO", "loom_router.identity_orgs"): 1,
+        ("remove", "DELETE FROM", "loom_router.identity_orgs"): 1,
+        ("reconcile_finish", "DELETE FROM", "loom_router.identity_orgs"): 1,
+        ("domain_claim", "INSERT INTO", "loom_router.org_domains"): 1,
+        ("domain_release", "DELETE FROM", "loom_router.org_domains"): 1,
     },
 }
 
@@ -265,11 +278,16 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("_delete_followers", "DELETE FROM", "loom.{t}"): 1,
     },
+    # A user erasure's alias map rows: a mention whose canonical name the erasure removes
+    # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
-        ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
+        ("", "INSERT INTO", "{_MAP}"): 1,
+        ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
+    # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
     "server/erasure/store/steps_living_documents.py": {
-        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1
+        ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
+        ("scrub_document_people", "UPDATE", "{erased}"): 1,
     },
     "server/erasure/store/steps_principals.py": {
         ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
@@ -337,6 +355,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
+    "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {
         ("delete_miss", "DELETE FROM", "{MISSES}"): 1,
         ("delete_build", "DELETE FROM", "{GAPS}"): 1,
@@ -432,6 +451,14 @@ MIGRATION_WRITERS = {
     },
     "schemas/router_migrations/009_org_deletion.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 2,
+    },
+    # The email-to-org index.
+    "schemas/router_migrations/010_identity_orgs.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.identity_orgs"): 1,
+    },
+    # The mail domains orgs verified.
+    "schemas/router_migrations/011_org_domains.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.org_domains"): 1,
     },
 }
 

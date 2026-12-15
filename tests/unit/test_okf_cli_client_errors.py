@@ -12,7 +12,9 @@ from typing import Any
 import httpx
 import pytest
 
+from server.cli import _client as cli_client
 from server.cli import okf
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, in_calls
 from tests.unit.login_session import empty_home, refreshes, sign_in
 
 
@@ -58,6 +60,31 @@ async def test_a_json_object_comes_back() -> None:
         assert await c.post("memory.set", {}) == {"status": "ok"}
     finally:
         await c.close()
+
+
+async def test_a_200_answer_is_counted_into_the_run_and_a_refusal_is_not(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the client of `export-okf` and `import-okf` does not count the notes of
+    an answered call into the open run, or counts a refusal's body: two 200 answers and
+    one 422 that carry the same keys are two calls."""
+    answers = iter(
+        [
+            httpx.Response(200, json={"status": "ok", **NOTED}),
+            httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED"}, **NOTED}),
+            httpx.Response(200, json=NOTED),
+        ]
+    )
+    c = _client(lambda req: next(answers))
+    try:
+        with cli_client.run_notes():
+            assert await c.post("memory.set", {}) == {"status": "ok", **NOTED}
+            with pytest.raises(RuntimeError):
+                await c.post("memory.set", {})
+            assert await c.post("memory.list", {}) == NOTED
+    finally:
+        await c.close()
+    assert capsys.readouterr().err == in_calls(DEGRADED_NOTE, 2) + in_calls(IGNORED_NOTE, 2)
 
 
 async def test_a_suite_refusal_is_counted_and_names_the_hash(

@@ -47,6 +47,7 @@ TRANSIENT_TABLES = {
     "knowledge_ingest_cancels": "a cancel of an ingestion job, a row of its own beside the job",
     "document_mark_events": "the opens and closes of section marks that precision counts over",
     "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
+    "run_intents": "advisory intents of active runs, expire 30 days after last seen",
 }
 
 # Objects that are gone and must not come back.
@@ -289,6 +290,14 @@ def test_the_journal_files() -> None:
         "236_code_repo_indexing_fields.sql",
         "237_slack_source_gate.sql",
         "238_document_protection.sql",
+        "239_run_checks.sql",
+        "240_entity_name_keys.sql",
+        "241_document_review_policy.sql",
+        "242_document_drafts.sql",
+        "243_run_intents.sql",
+        "244_legal_holds.sql",
+        "245_decision_sources.sql",
+        "246_code_run_links.sql",
     ]
 
 

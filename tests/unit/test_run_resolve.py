@@ -1,5 +1,6 @@
-"""Which run a call acts on: the run its run_id names, read with sequential consistency;
-a run the caller cannot reach answers as missing, with one message."""
+"""Which run a call acts on: the run its run_id names, else the run the X-Loom-Run-Id header
+claims, read with sequential consistency. A named run the caller cannot reach answers as
+missing, with one message; a claimed run that is not an active one answers RUN_REQUIRED."""
 
 from __future__ import annotations
 
@@ -8,7 +9,8 @@ from typing import Any
 import pytest
 
 from server.core.ch import sequential_reads_active
-from server.core.errors import NotFoundError
+from server.core.errors import NotFoundError, RunRequiredError
+from server.observability.run_context import claimed_run_var, set_claimed_run
 from server.tasks.app import run_resolve
 from tests.unit.ch_fake import RecordingCH
 
@@ -17,6 +19,14 @@ CURATOR_RUN = "cur-0123456789"
 
 # Whether each run read was sequentially consistent, in order.
 CONSISTENT: list[bool] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_claim() -> Any:
+    """No header claims a run unless the case sets one."""
+    token = claimed_run_var.set("")
+    yield
+    claimed_run_var.reset(token)
 
 
 def _runs(monkeypatch: pytest.MonkeyPatch, rows: dict[str, dict[str, Any]]) -> RecordingCH:
@@ -41,7 +51,8 @@ async def test_a_named_run_resolves_with_sequential_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _runs(monkeypatch, {"r1": _run("r1")})
-    assert (await run_resolve.resolve_run("o", "n", "r1"))["run_id"] == "r1"
+    resolved = await run_resolve.resolve_run("o", "n", "r1")
+    assert (resolved.run_id, resolved.row["run_id"], resolved.claimed) == ("r1", "r1", False)
     assert CONSISTENT == [True]
 
 
@@ -55,7 +66,7 @@ async def test_an_absent_run_is_not_found(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.asyncio
 async def test_a_closed_run_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
     _runs(monkeypatch, {"r1": _run("r1", "completed")})
-    assert (await run_resolve.resolve_run("o", "n", "r1"))["status"] == "completed"
+    assert (await run_resolve.resolve_run("o", "n", "r1")).row["status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -77,3 +88,97 @@ async def test_a_run_outside_a_narrowed_scope_is_not_found(
     monkeypatch.setattr(run_resolve, "_run_in_scope", lambda row: row["user_id"] == "me")
     with pytest.raises(NotFoundError, match="No run you can read has this id"):
         await run_resolve.resolve_run("o", "n", "r1")
+
+
+@pytest.mark.asyncio
+async def test_a_named_run_wins_over_the_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    _runs(monkeypatch, {"r1": _run("r1"), "r2": _run("r2")})
+    set_claimed_run("r2")
+    assert (await run_resolve.resolve_run("o", "n", "r1")).run_id == "r1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", ["", "-", "  "])
+async def test_an_active_claimed_run_resolves(
+    monkeypatch: pytest.MonkeyPatch, explicit: str
+) -> None:
+    _runs(monkeypatch, {"cc-1": _run("cc-1")})
+    set_claimed_run("cc-1")
+    assert run_resolve.requested_run_id(explicit) == "cc-1"
+    resolved = await run_resolve.resolve_run("o", "n", explicit)
+    assert (resolved.run_id, resolved.claimed) == ("cc-1", True)
+    assert CONSISTENT == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("claim", "rows"),
+    [
+        ("", {}),
+        ("cc-absent", {}),
+        ("cc-1", {"cc-1": _run("cc-1", "completed")}),
+        (SESSION_RUN, {SESSION_RUN: _run(SESSION_RUN)}),
+    ],
+    ids=["none", "absent", "closed", "reserved"],
+)
+async def test_a_claim_that_names_no_active_run_requires_run_id(
+    monkeypatch: pytest.MonkeyPatch, claim: str, rows: dict[str, dict[str, Any]]
+) -> None:
+    _runs(monkeypatch, rows)
+    set_claimed_run(claim)
+    with pytest.raises(RunRequiredError, match="pass run_id"):
+        await run_resolve.resolve_run("o", "n", "")
+
+
+@pytest.mark.asyncio
+async def test_a_claimed_run_outside_a_narrowed_scope_requires_run_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _runs(monkeypatch, {"cc-1": _run("cc-1", user_id="someone-else")})
+    monkeypatch.setattr(run_resolve, "_run_in_scope", lambda row: row["user_id"] == "me")
+    set_claimed_run("cc-1")
+    with pytest.raises(RunRequiredError):
+        await run_resolve.resolve_run("o", "n", "")
+
+
+def _states(monkeypatch: pytest.MonkeyPatch, actors: dict[str, str]) -> RecordingCH:
+    """The live-state rows of `actors` (run id: actor), each read recording whether it
+    was sequentially consistent."""
+    CONSISTENT.clear()
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        CONSISTENT.append(sequential_reads_active())
+        actor = actors.get(params["rid"])
+        return [] if actor is None else [{"run_id": params["rid"], "actor": actor}]
+
+    ch = RecordingCH().on("FROM loom.run_state FINAL", answer)
+    monkeypatch.setattr(run_resolve, "get_client", lambda: ch)
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_a_runs_person_is_the_actor_of_its_live_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _states(monkeypatch, {"r1": "human:maya@example.com", "r2": ""})
+    assert await run_resolve.run_person("o", "n", "r1") == "human:maya@example.com"
+    assert await run_resolve.run_person("o", "n", "r2") == ""
+    assert CONSISTENT == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_run_without_live_state_vouches_for_no_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _states(monkeypatch, {})
+    assert await run_resolve.run_person("o", "n", "r1") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", [SESSION_RUN, CURATOR_RUN])
+async def test_the_servers_own_runs_have_no_person(
+    monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    ch = _states(monkeypatch, {run_id: "human:maya@example.com"})
+    assert await run_resolve.run_person("o", "n", run_id) == ""
+    assert ch.statements() == [], "no read for an id the server reserves"

@@ -306,6 +306,15 @@ prefix on only once every live replica runs the migration: until then the call a
 Protection also needs sign-in, or a single-user server: on a server that requires no
 sign-in, turning it on answers 422 `signed_out`.
 
+## Agent drafts
+
+Migrations 241 and 242 add a namespace's Agent drafts setting, the drafts table and a
+revision's change note ([Agent drafts](../features/living-documents.md#agent-drafts)).
+A build without them publishes agents' writes, so a person can turn Agent drafts on only
+once every live replica runs migration 241: until then the call answers 503
+`rollout_incomplete`. A revision an older replica writes keeps the previous revision's
+change note until the next write by the newer build.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -441,14 +450,16 @@ Upgrading to the first release after 1.4 does not roll: it is
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes four things in each erasure's scope: orphan row links (rows of
+   deletes five things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no
    live row and no row written since the erasure's census), read receipts that landed
    after that census ([read receipts](../architecture/read-receipts.md#erasure)), the
    rows of the history of shared copies stamped before that census
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), the parse
    records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
+   left (rule 247), and the lineage edges of mined decisions written before it, which it
+   deletes or stamps (rule 296). Without `--resume` it counts them and exits 1 if any are
+   left. Data
    written after the erasure stays. A run that stops on a store error has not checked
    the erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
@@ -883,10 +894,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
-     startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
-     rollback: like a `helm rollback`, they start old pods on that schema. The upgrade
-     scales the web Deployment back and replaces the workers Deployment with a StatefulSet
-     whose pods each get a claim: first set what
+     startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
+     `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
+     automatic rollback: like a `helm rollback`, they start old pods on that schema. The
+     upgrade scales the web Deployment back and replaces the workers Deployment with a
+     StatefulSet whose pods each get a claim: first set what
      [the chart's workers StatefulSet](#the-charts-workers-statefulset) asks for. Then
      resume the analytics export:
      `kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":false}}'`.
@@ -1482,6 +1494,20 @@ and the protected documents:
 ```sql
 SELECT namespace, source_uri FROM loom.documents FINAL
 WHERE org = {org:String} AND protected_by != ''
+```
+
+A build without [Agent drafts](#agent-drafts) publishes agents' writes again and serves
+none of the stored drafts. Before rolling back to one, list the namespaces with Agent
+drafts on, and the drafts waiting for review:
+
+```sql
+SELECT namespace FROM loom.document_rules FINAL
+WHERE org = {org:String} AND document_review != 'off'
+```
+
+```sql
+SELECT namespace, source_uri, draft_id, actor FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'open'
 ```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken

@@ -41,6 +41,8 @@ export interface StewardshipItem {
   /** Open marks on a document target's sections; absent or null for a memory and when the
    *  count was not read. */
   open_marks?: number | null;
+  /** A document's open agent drafts, to a writer of its namespace; null or absent otherwise. */
+  open_drafts?: number | null;
 }
 
 /** What a review says of the content it read. */

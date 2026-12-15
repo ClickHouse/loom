@@ -28,9 +28,10 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
-from server.knowledge.app import private_sync, source_sync, writes
+from server.knowledge.app import legal_holds, private_sync, source_sync, writes
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
@@ -38,6 +39,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_prefix,
     decode_assigned_source,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -389,7 +391,16 @@ async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
     ASSIGNED_PAGE at most: one commit and one audit row, which names the source, the
     count and `item.reason`, never a document. The caller holds the source's turn
     lease, or retires what the source's exclusion list names, where the next claim
-    retires a copy an upload in flight writes back."""
+    retires a copy an upload in flight writes back. A copy under legal hold is kept, and
+    unread holds keep every copy: the next pass retires what a release let go."""
+    try:
+        held = await legal_holds.held_documents(item.org, item.namespace, uris)
+    except HoldsUnreadable as e:
+        log.warning("source %s: legal holds unread, no copy retired: %s", item.source_id, e)
+        return
+    uris = [uri for uri in uris if uri not in held]
+    if not uris:
+        return
     try:
         await writes.handle_knowledge_bulk_delete(
             KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris),
@@ -397,6 +408,9 @@ async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
         )
     except PublicationPending:  # the tombstones are committed; the worker publishes them
         pass
+    except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read
+        log.info("source %s: copies kept: %s", item.source_id, e.code)
+        return
     await audit.emit(
         "knowledge.delete",
         org=item.org,

@@ -8,7 +8,7 @@ from collections.abc import Set
 
 import pytest
 
-from server.code.domain.declaration import parser_for
+from server.code.domain.declaration import grammar_for, parser_for
 from server.code.domain.rename.facts import FileFacts, failed_facts, file_facts
 from server.code.domain.rename.limits import MAX_FOLLOW
 from server.code.domain.rename.modules import (
@@ -45,7 +45,7 @@ pytest.importorskip("tree_sitter_python")
 def test_a_python_spec_resolves_through_the_files_includes(
     path: str, spec: str, present: set[str], expected: Resolved
 ) -> None:
-    got = resolve_spec(path, spec, "python", {path: frozenset(present)}, {}, present)
+    got = resolve_spec(path, spec, "python", {path: frozenset(present)}, {}, present, ())
     assert got == expected
 
 
@@ -80,14 +80,16 @@ def test_a_python_spec_resolves_through_the_files_includes(
 def test_a_python_spec_resolves_against_the_indexed_paths_as_the_ingest_did(
     path: str, spec: str, includes: set[str], indexed: set[str], expected: Resolved
 ) -> None:
-    got = resolve_spec(path, spec, "python", {path: frozenset(includes)}, {}, includes | indexed)
+    got = resolve_spec(
+        path, spec, "python", {path: frozenset(includes)}, {}, includes | indexed, ()
+    )
     assert got == expected
 
 
 def test_a_root_the_importers_manifest_declares_resolves_a_spec() -> None:
     includes = {"app/use.py": frozenset({"lib/python/pkg/m.py"})}
     roots = {"app/use.py": ("lib/python",)}
-    got = resolve_spec("app/use.py", "pkg.m", "python", includes, roots, includes["app/use.py"])
+    got = resolve_spec("app/use.py", "pkg.m", "python", includes, roots, includes["app/use.py"], ())
     assert got == Resolved("path", "lib/python/pkg/m.py")
 
 
@@ -102,9 +104,9 @@ def test_a_module_is_named_without_its_init_or_stub_suffix() -> None:
 def _facts(files: dict[str, str], *names: str) -> dict[str, FileFacts]:
     out = {}
     for path, source in files.items():
-        data = source.encode()
-        tree = parser_for("python").parse(data)
-        out[path] = file_facts(path, "blob", "python", data, tree, names)
+        data, grammar = source.encode(), grammar_for(path) or ""
+        tree = parser_for(grammar).parse(data)
+        out[path] = file_facts(path, "blob", grammar, data, tree, names)
     return out
 
 
@@ -119,6 +121,8 @@ def _set(
     facts: dict[str, FileFacts],
     includes: dict[str, frozenset[str]],
     followed: Set[str] = frozenset(),
+    *,
+    barrels: bool = False,
 ) -> ModuleSet:
     """The module set of `name` declared by its module-scope binding tokens in
     `def_paths`, with every file read or named by an include indexed."""
@@ -129,7 +133,9 @@ def _set(
         if v.scope == 0 and v.name == name
         for i in v.decls
     }
-    return module_set(name, decls, facts, resolver(includes, {}, _live(facts, includes)), followed)
+    live = _live(facts, includes)
+    resolve = resolver(includes, {}, live, facts)
+    return module_set(name, decls, facts, resolve, followed, indexed=live, barrels=barrels)
 
 
 def _var(facts: dict[str, FileFacts], path: str, line: int) -> tuple[str, int]:
@@ -215,7 +221,8 @@ def test_a_definition_file_that_may_bind_the_name_again_is_lost(models: str) -> 
     facts = _facts(files, "Foo")
     # the class statement alone declares the target
     decls = {("pkg/models.py", next(i for i, o in enumerate(facts["pkg/models.py"].occs)))}
-    got = module_set("Foo", decls, facts, resolver(includes, {}, _live(facts, includes)))
+    live = _live(facts, includes)
+    got = module_set("Foo", decls, facts, resolver(includes, {}, live, facts), indexed=live)
     # and so is the importer, which re-exports what it reads, and the stub twin, which
     # declares nothing of its own
     assert not got.paths and not got.defs
@@ -491,3 +498,251 @@ def test_a_barrel_with_another_star_import_is_lost_and_its_module_is_not_followe
     ):
         assert got.follow == () and "pkg/__init__.py" in got.lost - got.paths
         assert _var(facts, "app/use.py", 1) in got.unbound_vars and not got.import_vars
+
+
+@pytest.mark.parametrize(
+    ("spec", "includes", "indexed", "expected"),
+    [
+        ("./models", {"src/models.ts"}, set(), Resolved("path", "src/models.ts")),
+        # ESM names the emitted file, which the ladder maps back to its source
+        ("./models.js", {"src/models.ts"}, set(), Resolved("path", "src/models.ts")),
+        ("./lib", {"src/lib/index.ts"}, set(), Resolved("path", "src/lib/index.ts")),
+        ("../shared/x", {"shared/x.tsx"}, set(), Resolved("path", "shared/x.tsx")),
+        # a relative specifier reads no input but the paths, which the index holds
+        ("./models", set(), {"src/models.ts"}, Resolved("path", "src/models.ts")),
+        # a `tsconfig` path alias or `baseUrl` only the ingest resolved: the include it
+        # names past the alias head, or unbound when it may be several, or one ending
+        # with its last segment
+        ("@app/models/user", {"src/models/user.ts"}, set(), Resolved("path", "src/models/user.ts")),
+        ("@app/models", {"src/app/models.ts"}, set(), Resolved("path", "src/app/models.ts")),
+        ("@app/models.js", {"src/models/index.ts"}, set(), Resolved("path", "src/models/index.ts")),
+        ("models", {"src/models.ts"}, set(), Resolved("path", "src/models.ts")),
+        ("@app/models/user", {"a/models/user.ts", "b/models/user.ts"}, set(), UNBOUND),
+        ("@app/models/user", {"src/entities/user.ts"}, set(), UNBOUND),
+        # a workspace package's `exports` table maps a subpath into its directory
+        ("@acme/shared/query", {"packages/shared/src/q/index.ts"}, set(), UNBOUND),
+        ("/src/models", set(), set(), UNBOUND),
+        ("$lib/models", set(), set(), UNBOUND),
+        ("./gone", set(), {"src/models.ts"}, UNBOUND),
+        ("@/models", set(), set(), UNBOUND),
+        ("#internal", set(), set(), UNBOUND),
+        ("react", set(), set(), EXTERNAL),
+        ("node:fs", set(), set(), EXTERNAL),
+    ],
+)
+def test_a_typescript_spec_resolves_through_the_files_includes(
+    spec: str, includes: set[str], indexed: set[str], expected: Resolved
+) -> None:
+    path = "src/use.ts"
+    got = resolve_spec(path, spec, "typescript", {path: frozenset(includes)}, {}, indexed, ())
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("spec", "written", "includes", "expected"),
+    [
+        # an npm scope reads as an alias head: the include that ends like the package is
+        # the one another specifier names, by its ladder or by its own end
+        ("@tanstack/react-query", ["../lib/react-query"], {"src/lib/react-query.ts"}, UNBOUND),
+        ("@tanstack/react-query", ["@app/lib/react-query"], {"src/lib/react-query.ts"}, UNBOUND),
+        # the index read keeps a file's own includes, not what a barrel it imports forwards
+        # (`src/lib/redis.ts` through `../lib`)
+        ("redis", ["../lib"], {"src/lib/index.ts"}, EXTERNAL),
+        # an include no specifier may name came through an exact alias whose name does not
+        # end like its file, which may be this one; one another's end matches is its own
+        ("@env", [], {"src/environments/environment.ts"}, UNBOUND),
+        ("@acme/shared", [], {"modules/shared/src/index.ts"}, UNBOUND),
+        ("react", ["@env"], {"src/environments/environment.ts"}, UNBOUND),
+        ("react", ["@app/models"], {"src/models.ts"}, EXTERNAL),
+        (
+            "@app/models",
+            ["@app/api/client", "react"],
+            {"src/models.ts", "src/api/client.ts"},
+            Resolved("path", "src/models.ts"),
+        ),
+    ],
+)
+def test_an_include_another_specifier_may_name_is_no_alias_match(
+    spec: str, written: list[str], includes: set[str], expected: Resolved
+) -> None:
+    path = "src/pages/a.tsx"
+    specs = [spec, *written]
+    got = resolve_spec(path, spec, "tsx", {path: frozenset(includes)}, {}, set(), specs)
+    assert got == expected
+
+
+TS_MODELS = {"src/models.ts": "export class Foo {}\n"}
+
+
+def test_the_module_set_grows_through_a_typescript_barrel_and_named_re_exports() -> None:
+    files = {
+        **TS_MODELS,
+        "src/index.ts": 'export * from "./models";\n',
+        "src/use.ts": 'import { Foo } from "./index";\n',
+        "src/reexp.ts": 'export { Foo } from "./models";\n',
+        "src/local.ts": 'import { Foo } from "./models";\nexport { Foo };\n',
+        "src/private.ts": 'import { Foo } from "./models";\n',
+        "src/renamed.ts": 'import { Foo } from "./models";\nexport { Foo as Baz };\n',
+        "src/other.ts": 'import { Foo } from "./elsewhere";\nimport { Foo as F } from "lib";\n',
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, {})
+    # a module exports an import only under the name an `export` gives it
+    assert got.paths == {"src/models.ts", "src/index.ts", "src/reexp.ts", "src/local.ts"}
+    assert got.star_paths == {"src/index.ts"}
+    assert got.reexports == {_site(facts, "src/reexp.ts", 1)}
+    assert got.import_vars == {
+        _var(facts, p, 1)
+        for p in ("src/use.ts", "src/local.ts", "src/private.ts", "src/renamed.ts")
+    }
+    assert got.unbound_vars == {_var(facts, "src/other.ts", 1)}  # a relative file that is not
+    assert got.follow == ()
+
+
+def test_a_re_export_through_an_unread_typescript_module_is_followed() -> None:
+    files = {
+        **TS_MODELS,
+        "src/reexp.ts": 'export { Foo } from "./mid";\n',
+        "src/use.ts": 'import { Foo } from "./reexp";\n',
+    }
+    includes = {"src/reexp.ts": frozenset({"src/mid.ts"})}
+    facts = _facts(files, "Foo")
+    first = _set("Foo", {"src/models.ts"}, facts, includes)
+    # until `./mid` is read, the re-export and the import through it are the agent's
+    assert first.follow == (("src/mid.ts", ()),)
+    assert first.unbound_sites == {_site(facts, "src/reexp.ts", 1)}
+    assert first.unbound_vars == {_var(facts, "src/use.ts", 1)}
+    facts |= _facts({"src/mid.ts": 'export * from "./models";\n'}, "Foo")
+    second = _set("Foo", {"src/models.ts"}, facts, includes, {"src/mid.ts"})
+    assert second.follow == () and not second.unbound_sites and not second.unbound_vars
+    assert second.paths >= {"src/mid.ts", "src/reexp.ts"}
+    assert second.import_vars == {_var(facts, "src/use.ts", 1)}
+
+
+@pytest.mark.parametrize("barrels", [True, False])
+@pytest.mark.parametrize(
+    ("holder", "spec", "text"),
+    [
+        ("src/index.ts", "./index", 'export * from "./models";\nexport * from "./services";\n'),
+        # a file of the set whose explicit export will beat what its `export *` hands out
+        ("src/models.ts", "./models", 'export class Foo {}\nexport * from "./services";\n'),
+    ],
+)
+def test_an_export_star_beside_the_target_is_followed_when_asked(
+    barrels: bool, holder: str, spec: str, text: str
+) -> None:
+    """For the shadowing check, the set asks for the module named by a barrel's other
+    `export *`, or by an `export *` of a file of the set, after the imports; a module
+    read so asks for its own in turn (`_pending`)."""
+    files = {**TS_MODELS, holder: text, "src/use.ts": f'import {{ Foo }} from "{spec}";\n'}
+    includes = {holder: frozenset({"src/models.ts", "src/services/index.ts"} - {holder})}
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, includes, barrels=barrels)
+    assert got.import_vars == {_var(facts, "src/use.ts", 1)}
+    assert got.follow == ((("src/services/index.ts", ()),) if barrels else ())
+
+
+def test_a_namespace_import_is_the_only_typescript_module_receiver() -> None:
+    files = {
+        **TS_MODELS,
+        "src/use.ts": (
+            'import * as m from "./models";\nimport d from "./models";\n'
+            "m.Foo;\nd.Foo;\nm.inner.Foo;\n"
+        ),
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, {})
+    # nothing to follow or doubt: `m` is the module, `d` its default export
+    assert not got.unbound_sites and got.follow == ()
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        'export { Foo } from "./c";\n',
+        'import { X } from "./c";\nexport { X as Foo };\n',
+        'export * as Foo from "./c";\n',
+    ],
+)
+def test_a_barrel_with_its_own_export_of_the_name_stays_out_of_the_set(export: str) -> None:
+    """An explicit export beats `export *`, so a barrel that exports another binding
+    under the name exports no target, and an import through it is the agent's."""
+    files = {
+        **TS_MODELS,
+        "src/c.ts": "export class Foo {}\n",
+        "src/index.ts": f'export * from "./models";\n{export}',
+        "src/use.ts": 'import { Foo } from "./index";\n',
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, {})
+    assert got.paths == {"src/models.ts"} and got.star_paths == {"src/index.ts"}
+    assert not got.import_vars and got.unbound_vars == {_var(facts, "src/use.ts", 1)}
+
+
+@pytest.mark.parametrize(
+    ("models", "exported"),
+    [
+        # `export *` hands out the other module's `Foo`: a declaration exports nothing
+        # that no `export` names, or that `export default` names `default`
+        (
+            'function Foo() {}\nexport function run() { return Foo(); }\nexport * from "./other";\n',
+            False,
+        ),
+        ('export default function Foo() {}\nexport * from "./other";\n', False),
+        ("function Foo() {}\nconst X = 1;\nexport { X as Foo };\n", False),
+        ("function Foo() {}\nexport { Foo };\n", True),
+    ],
+)
+def test_a_definition_file_starts_the_set_only_when_its_module_exports_the_name(
+    models: str, exported: bool
+) -> None:
+    """An import of the name through a definition file whose module does not export the
+    target under it is the agent's; the set still traces the file's own binding."""
+    files = {
+        "src/models.ts": models,
+        "src/other.ts": "export const Foo = 1;\n",
+        "src/use.ts": 'import { Foo } from "./models";\nexport const handlers = [Foo];\n',
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, {})
+    use = {_var(facts, "src/use.ts", 1)}
+    assert got.defs == {"src/models.ts"}
+    assert ("src/models.ts" in got.paths, "src/models.ts" in got.lost) == (exported, not exported)
+    assert (got.import_vars, got.unbound_vars) == ((use, set()) if exported else (set(), use))
+
+
+@pytest.mark.parametrize(
+    ("defined", "files", "traced"),
+    [
+        # a declaration file types the JavaScript file beside it: one without the
+        # target's declaration tokens is lost, whichever declares it
+        ({"src/models.js"}, {"src/models.js", "src/models.d.ts"}, {"src/models.js"}),
+        ({"src/models.mjs"}, {"src/models.mjs", "src/models.d.mts"}, {"src/models.mjs"}),
+        # ... and a declaration file's importers run its JavaScript twin
+        ({"src/models.d.ts"}, {"src/models.js", "src/models.d.ts"}, set()),
+        ({"src/models.d.ts"}, {"src/models.d.ts"}, {"src/models.d.ts"}),
+        (
+            {"src/models.js", "src/models.d.ts"},
+            {"src/models.js", "src/models.d.ts"},
+            {"src/models.js", "src/models.d.ts"},
+        ),
+    ],
+)
+def test_a_javascript_file_and_its_declaration_file_are_twins(
+    defined: set[str], files: set[str], traced: set[str]
+) -> None:
+    """An import resolves to the declaration file before the JavaScript file, and is
+    the agent's when the set loses the one it names."""
+    sources = {
+        **{p: "export declare class Foo {}\n" for p in files if ".d." in p},
+        **{p: "export class Foo {}\n" for p in files if ".d." not in p},
+        "src/use.ts": 'import { Foo } from "./models";\n',
+    }
+    facts = _facts(sources, "Foo")
+    got = _set("Foo", defined, facts, {"src/use.ts": frozenset(files)})
+    assert got.defs == traced and files - traced <= got.lost
+    use = {_var(facts, "src/use.ts", 1)}
+    named = next(p for p in sorted(files) if p.endswith((".d.ts", ".mjs")))
+    assert (got.import_vars, got.unbound_vars) == (
+        (use, set()) if named in traced else (set(), use)
+    )

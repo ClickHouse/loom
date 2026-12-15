@@ -1,11 +1,14 @@
 """When the SDK's `loom` commands declare session protection: the rule's table, the
 capsule a declaring command holds and removes, the hint an undeclared call prints, and
-that every command's agent takes the options."""
+that every command's agent takes the options. Then what every command of the SDK's CLI
+holds to: one that chooses between text and JSON prints the server's notes."""
 
 from __future__ import annotations
 
+import argparse
 import ast
 import io
+import re
 import stat
 import sys
 import tempfile
@@ -321,6 +324,376 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
     # `call`, `token`, `connect` and `pointers`, and the four command modules' sessions.
     assert len(built) >= 8
     assert bare == []
+
+
+# The functions that choose between text and JSON and never reach `cli_output.notes`,
+# each with why its output needs none.
+_NO_NOTES = {
+    "cli_docs.text_out": "chooses the stream of one line and prints no answer",
+    "cli_docs_hidden._say": "chooses the stream of a line that is not an answer",
+    "cli_instructions._check": "compares local files and holds no answer",
+    "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_stewardship._usage_error": "a refusal made before any request",
+}
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _imported(nodes: Any) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    """What the `from loom...` imports among `nodes` bind: a name to the module and the
+    name it is there (`from loom.cli_x import name`), and a name to the module it is
+    (`from loom import cli_x`)."""
+    names: dict[str, tuple[str, str]] = {}
+    modules: dict[str, str] = {}
+    for node in nodes:
+        if not isinstance(node, ast.ImportFrom) or node.level:
+            continue
+        for alias in node.names:
+            bound = alias.asname or alias.name
+            if node.module == "loom":
+                modules[bound] = alias.name
+            elif (node.module or "").startswith("loom."):
+                names[bound] = (str(node.module).removeprefix("loom."), alias.name)
+    return names, modules
+
+
+def _reads_json(function: _Function) -> bool:
+    """Whether the function, its nested functions included, reads `args.json`."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Attribute) and node.attr == "json":
+            if isinstance(node.value, ast.Name) and node.value.id == "args":
+                return True
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr":
+            first, second = (*node.args, None, None)[:2]
+            if getattr(first, "id", "") == "args" and getattr(second, "value", "") == "json":
+                return True
+    return False
+
+
+def _references(
+    module: str, function: _Function, tree: ast.Module, functions: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The functions of the CLI's modules `function` names: each name it loads and does
+    not bind itself that is a top-level function of its module or one imported from
+    another, and each `cli_x.name` of a module it imported."""
+    top_names, top_modules = _imported(tree.body)
+    own_names, own_modules = _imported(ast.walk(function))
+    names, modules = {**top_names, **own_names}, {**top_modules, **own_modules}
+    bound = {
+        arg.arg
+        for node in ast.walk(function)
+        if isinstance(node, ast.arguments)
+        for arg in (*node.posonlyargs, *node.args, *node.kwonlyargs, node.vararg, node.kwarg)
+        if arg is not None
+    }
+    bound |= {
+        node.id
+        for node in ast.walk(function)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+    found: set[tuple[str, str]] = set()
+    for node in ast.walk(function):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in bound:
+            if (module, node.id) in functions:
+                found.add((module, node.id))
+            elif node.id in names:
+                found.add(names[node.id])
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id not in bound and node.value.id in modules:
+                found.add((modules[node.value.id], node.attr))
+    return found
+
+
+def test_every_function_that_chooses_text_or_json_reaches_the_notes() -> None:
+    """Fails when a function of the SDK's CLI reads `args.json`, so it prints an op's
+    answer as text or as JSON, and no function it names leads to `cli_output.notes`: a
+    person who runs that command is not told what the server did not apply or could not
+    read. Fails too when `_NO_NOTES` names a function that is gone or that reaches the
+    notes."""
+    trees = {
+        path.stem: ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
+    }
+    held = {
+        (module, node.name): node
+        for module, tree in trees.items()
+        for node in tree.body
+        if isinstance(node, _Function)
+    }
+    edges = {
+        (module, name): _references(module, node, trees[module], set(held))
+        for (module, name), node in held.items()
+    }
+
+    def reaches(start: tuple[str, str]) -> bool:
+        seen: set[tuple[str, str]] = set()
+        todo = [start]
+        while todo:
+            at = todo.pop()
+            if at == ("cli_output", "notes"):
+                return True
+            if at not in seen:
+                seen.add(at)
+                todo += edges.get(at, ())
+        return False
+
+    silent = {
+        f"{module}.{name}"
+        for (module, name), node in held.items()
+        if _reads_json(node) and not reaches((module, name))
+    }
+    assert sorted(silent - set(_NO_NOTES)) == [], "print the notes (cli_output.print_notes)"
+    assert sorted(set(_NO_NOTES) - silent) == [], "gone, or it reaches the notes: remove it"
+
+
+# The commands with no `--json`, each with what it prints of an answer's notes.
+_NO_JSON = {
+    "call": "prints the answer as JSON, then the line of ignored fields",
+    "login": "signs in and prints no op's answer",
+    "logout": "signs out and prints no op's answer",
+    "whoami": "prints the stored session as JSON",
+    "token create": "an account route, printed as JSON",
+    "token list": "an account route, printed as JSON",
+    "token revoke": "an account route, printed as JSON",
+    "connect": "prints one link and nothing else of the answer",
+    "pointers": "the SDK method returns the block's text and not the answer",
+    "git-hook install": "local",
+    "git-hook uninstall": "local",
+    "git-hook status": "local",
+    "rename-plan": "prints the reply as JSON; --patch prints the notes after its report",
+    "curator mode": "prints the row it sends, then the notes of the write",
+    "curator reminders": "prints the row it sends, then the notes of the write",
+    "copy-rule schedule": "prints the notes through cli_copy_rule._show",
+}
+
+
+def _leaves(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()) -> Any:
+    """Each command of `parser` that has no subcommand, as its words and its parser; an
+    alias is its command, once."""
+    groups = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    if not groups:
+        yield " ".join(path), parser
+    seen: set[int] = set()
+    for group in groups:
+        for name, child in group.choices.items():
+            if id(child) not in seen:
+                seen.add(id(child))
+                yield from _leaves(child, (*path, name))
+
+
+def test_every_command_without_json_says_how_it_prints_the_notes() -> None:
+    """Fails when a command of the SDK's CLI has no `--json` and `_NO_JSON` does not say
+    what it prints of an answer's notes, and when the table names a command that is gone
+    or that takes `--json`: with the option, the function that reads it is held to the
+    notes by the test above."""
+    bare = {
+        name
+        for name, parser in _leaves(cli.build_parser())
+        if "--json" not in parser._option_string_actions
+    }
+    assert sorted(bare - set(_NO_JSON)) == [], "name the command in _NO_JSON with its reason"
+    assert sorted(set(_NO_JSON) - bare) == [], "gone, or it takes --json: remove it"
+
+
+# The functions that hold a command's words and print no session option, each with
+# why. `<module>` is the text a module holds outside its functions.
+_HINT = "a hint printed without the options"
+_LOGIN = "names loom login, where --org selects a cell"
+_SENTENCE = "names a command in a sentence"
+_SUBJECT = "the subject of an error line"
+_LOCAL = "runs on this machine and takes no session option"
+_NO_SESSION = {
+    # These only shrink: each is a command to print through `cli_output`.
+    "cli._op_help": _HINT,
+    "cli._run": _LOGIN,
+    "cli._run_call": _HINT,
+    "cli._unknown_operation": _HINT,
+    "cli_agent_use._run": _LOGIN,
+    "cli_copy_rule._rule_file": _HINT,
+    "cli_definitions._text_lines": _HINT,
+    "cli_fields._unknown": _HINT,
+    "cli_guardrails._org_rules": _HINT,
+    "cli_namespace._refused_setting": _HINT,
+    "cli_proposals._contradicted": _HINT,
+    "cli_rename._run": _LOGIN,
+    "cli_repo_groups._run": _LOGIN,
+    "cli_reports._act": _HINT,
+    "cli_stewardship._show": _HINT,
+    # These stay.
+    "cli_docs.<module>": _SENTENCE,
+    "cli_docs.need_terminal": _SUBJECT,
+    "cli_git_hook.<module>": _LOCAL,
+    "cli_guardrails._name": _SUBJECT,
+    "cli_guardrails._rules_text": _SENTENCE,
+    "cli_history._served_text": _SENTENCE,
+    "cli_history.run": _SENTENCE,
+    "cli_history.run_document": _SENTENCE,
+    "cli_history.run_list": _SENTENCE,
+    "cli_history.run_search": _SENTENCE,
+    "cli_history_restore._print_write": _SENTENCE,
+    "cli_history_served._compare_body": _SENTENCE,
+    "cli_instructions._check": _LOCAL,
+    "cli_namespace.<module>": _SENTENCE,
+    "cli_namespace._set": _SUBJECT,
+    "cli_proposals._named": _SENTENCE,
+}
+
+_PRINTERS = {
+    ("cli_output", name)
+    for name in ("session_words", "session_tail", "printed_command", "shell_command")
+}
+# `loom <command>` where a line starts to name a command, and the subject of an error
+# line (`loom skill delete: `), which names the command that failed. A formatted value
+# of an f-string stands as `\0`.
+_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])loom ([a-z][a-z-]*)")
+_ERROR_SUBJECT = re.compile(r"loom(?: [\w\0.|-]+)+: ")
+_HELP_KEYWORDS = ("help", "description", "epilog", "usage")
+
+
+def _names_command(text: str) -> bool:
+    """Whether `loom <command>` starts in `text` anywhere but as the subject of an error
+    line."""
+    return any(
+        found.group(1) in cli.COMMANDS and not _ERROR_SUBJECT.match(text, found.start())
+        for found in _NAMED_COMMAND.finditer(text)
+    )
+
+
+def _owner(
+    node: ast.expr, module: str, names: dict[str, tuple[str, str]], modules: dict[str, str]
+) -> tuple[str, str] | None:
+    """The module and the name there that `node` names in `module`: a bare name, its own
+    or one imported from another module, or `cli_x.name` of a module it imported."""
+    if isinstance(node, ast.Name):
+        return names.get(node.id, (module, node.id))
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if node.value.id in modules:
+            return (modules[node.value.id], node.attr)
+    return None
+
+
+def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
+    """The module constants that are a parser's help: each name a call gives as `help=`,
+    `description=`, `epilog=` or `usage=`, and each name given to a function whose
+    parameter of that position the function gives so (`cli_skill._action`)."""
+    passing: dict[tuple[str, str], set[int]] = {}
+    for module, tree in trees.items():
+        for function in tree.body:
+            if not isinstance(function, _Function):
+                continue
+            given = {
+                keyword.value.id
+                for call in ast.walk(function)
+                if isinstance(call, ast.Call)
+                for keyword in call.keywords
+                if keyword.arg in _HELP_KEYWORDS and isinstance(keyword.value, ast.Name)
+            }
+            at = {i for i, arg in enumerate(function.args.args) if arg.arg in given}
+            if at:
+                passing[(module, function.name)] = at
+    found: set[tuple[str, str]] = set()
+    for module, tree in trees.items():
+        names, modules = _imported(ast.walk(tree))
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call):
+                continue
+            helps = [k.value for k in call.keywords if k.arg in _HELP_KEYWORDS]
+            callee = _owner(call.func, module, names, modules)
+            if callee in passing:
+                helps += [arg for i, arg in enumerate(call.args) if i in passing[callee]]
+            owners = (_owner(node, module, names, modules) for node in helps)
+            found |= {named for named in owners if named is not None}
+    return found
+
+
+def _command_holders(module: str, tree: ast.Module, helps: set[tuple[str, str]]) -> Any:
+    """Each top-level function of the module that holds the words of a command, and
+    `<module>` for the text outside them, with whether it holds more than a list of
+    words: a text in which `loom <command>` starts, or a read of `args.command`.
+    Docstrings and a parser's help are not read."""
+    for top in tree.body[1:] if ast.get_docstring(tree) else tree.body:
+        targets = getattr(top, "targets", [getattr(top, "target", None)])
+        if any((module, getattr(target, "id", "")) in helps for target in targets):
+            continue
+        skipped: set[int] = set()
+        text = words = False
+        for node in ast.walk(top):
+            if isinstance(node, _Function | ast.ClassDef):
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    skipped.add(id(first.value))
+            if isinstance(node, ast.Call):
+                for keyword in node.keywords:
+                    if keyword.arg in _HELP_KEYWORDS:
+                        skipped |= {id(inner) for inner in ast.walk(keyword.value)}
+            if isinstance(node, ast.JoinedStr):
+                skipped |= {id(part) for part in node.values if isinstance(part, ast.Constant)}
+        for node in ast.walk(top):
+            if id(node) in skipped:
+                continue
+            if isinstance(node, ast.JoinedStr):
+                parts = [p.value if isinstance(p, ast.Constant) else "\0" for p in node.values]
+                text |= _names_command("".join(str(part) for part in parts))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text |= _names_command(node.value)
+            elif isinstance(node, (ast.List, ast.Tuple)):
+                words |= any(getattr(item, "value", None) == "loom" for item in node.elts)
+            elif isinstance(node, ast.Attribute) and node.attr == "command":
+                text |= getattr(node.value, "id", "") == "args"
+        if text or words:
+            yield (top.name if isinstance(top, _Function) else "<module>"), text
+
+
+def test_every_printed_command_goes_through_the_one_printer() -> None:
+    """Fails when a function of the SDK's CLI holds the words of a command and prints
+    them without the `--org`, `--server` and `--profile` its run was given: the command,
+    run as printed, acts on the default session's server and org.
+
+    Two rules. No module but `cli_output` calls `shlex.join`. A function that holds a
+    text in which `loom <command>` starts, the word `loom` in a list, or a read of
+    `args.command`, calls `cli_output.session_words`, `session_tail`, `printed_command`
+    or `shell_command`, or `_NO_SESSION` says why not. A function that holds a list of
+    words and nothing else also passes when a function of its module that calls the
+    printer names it: a list is no line yet, and its caller prints it. Fails too when the
+    table names a function that is gone or that the rule does not name.
+
+    Limits. A sentence that names a command cannot be told from a command to run: a new
+    sentence costs one line of the table. A line built on a `program` or `command`
+    parameter is not seen; the cases of each family hold those. The unit is the
+    function: a second command in a function that calls the printer passes."""
+    trees = {
+        path.stem: ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
+    }
+    joins = sorted(
+        f"{module}:{node.lineno}"
+        for module, tree in trees.items()
+        if module != "cli_output"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr == "join"
+        if getattr(node.value, "id", "") == "shlex"
+    )
+    assert joins == [], "print the command through cli_output"
+    functions = {
+        (module, node.name)
+        for module, tree in trees.items()
+        for node in tree.body
+        if isinstance(node, _Function)
+    }
+    helps = _help_names(trees)
+    bare: set[str] = set()
+    for module, tree in trees.items():
+        if module == "cli_output":
+            continue
+        held = {node.name: node for node in tree.body if isinstance(node, _Function)}
+        edges = {name: _references(module, node, tree, functions) for name, node in held.items()}
+        printing = {name for name, named in edges.items() if named & _PRINTERS}
+        for name, text in _command_holders(module, tree, helps):
+            called = any((module, name) in edges[caller] for caller in printing)
+            if name not in printing and (text or not called):
+                bare.add(f"{module}.{name}")
+    assert sorted(bare - set(_NO_SESSION)) == [], "print the command through cli_output"
+    assert sorted(set(_NO_SESSION) - bare) == [], "gone, or it calls the printer: remove it"
 
 
 def _printed() -> str:

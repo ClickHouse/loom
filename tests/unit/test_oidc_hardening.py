@@ -525,15 +525,15 @@ async def test_only_a_callback_refused_before_the_idp_exchange_keeps_its_cookie(
 def test_a_restart_begins_each_sign_in_where_it_began() -> None:
     from urllib.parse import parse_qs, urlsplit
 
-    assert oauth._restart_url({"kind": "dashboard"}) == "/me?sign_in=sso"
+    assert oauth.restart_url({"kind": "dashboard"}) == "/me?sign_in=sso"
     # A link on the 503 page, not a redirect: the click is a same-origin load of the gate.
-    page = oauth._sign_in_unavailable(oauth._restart_url({"kind": "dashboard"}))
+    page = oauth.sign_in_unavailable(oauth.restart_url({"kind": "dashboard"}))
     assert page.status_code == 503 and "location" not in page.headers
     assert b'href="/me?sign_in=sso"' in page.body
-    assert oauth._restart_url({"kind": "device", "user_code": "BCDFGHJK"}) == (
+    assert oauth.restart_url({"kind": "device", "user_code": "BCDFGHJK"}) == (
         "/oauth/device?user_code=BCDFGHJK"
     )
-    mcp = urlsplit(oauth._restart_url(_PENDING | {"mcp_state": "st"}))
+    mcp = urlsplit(oauth.restart_url(_PENDING | {"mcp_state": "st"}))
     assert mcp.path == "/oauth/authorize"
     assert parse_qs(mcp.query)["client_id"] == ["c"] and parse_qs(mcp.query)["state"] == ["st"]
 

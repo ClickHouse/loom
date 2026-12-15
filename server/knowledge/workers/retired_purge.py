@@ -78,6 +78,13 @@ end) and `tombstones` (below).
 keys of a document's parse records, anchors and open marks whose newest version is a
 tombstone older than seven days (`document_purge`), a page at a time from each table's
 cursor; each pass starts one org further on, and `tombstones` counts the keys purged.
+
+**Old drafts.** Then, org by org in what is left, it deletes every version of the
+document drafts decided or outdated more than 30 days ago, and of the drafts stored open
+that long that a newer revision or a delete overtook (`drafts.expire`), at most a
+thousand of each an org; `drafts` counts them. It goes on from the org after the last
+one a pass finished, so a pass cut at its deadline leaves no org behind for good. Both
+legs run with the setting at 0.
 """
 
 from __future__ import annotations
@@ -98,8 +105,10 @@ from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.app import drafts
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.store import document_drafts as drafts_store
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key, Version
@@ -153,6 +162,8 @@ class Purged:
     swept: bool = False
     # Keys of the document-derived tables whose old tombstones went.
     tombstones: int = 0
+    # Document drafts deleted 30 days after their decision.
+    drafts: int = 0
 
     def outcome(self) -> dict[str, Any]:
         return {
@@ -164,6 +175,7 @@ class Purged:
             "stopped": self.stopped,
             "swept": self.swept,
             "tombstones": self.tombstones,
+            "drafts": self.drafts,
         }
 
 
@@ -342,6 +354,32 @@ async def purge_document_tombstones(ch: _CHClient, *, until: float) -> int:
     return purged
 
 
+# Where the expiry of old drafts goes on from: the last org it finished.
+_DRAFTS_CURSOR: Cursor[dict[str, str]] = Cursor("purge/document_drafts", {}, namespace=CURSOR_NS)
+
+
+async def expire_drafts(ch: _CHClient, *, now: datetime, until: float) -> int:
+    """Expire each org's old drafts (`drafts.expire`), from the org after the one the
+    last pass finished, until `until` (time.monotonic()); the drafts deleted. A pass that
+    finishes the last org has the next start over at the first."""
+    orgs = await drafts_store.orgs(ch=ch)
+    if not orgs:
+        return 0
+    start = str((await _DRAFTS_CURSOR.read()).get("after") or "")
+    deleted, done = 0, start
+    for org in (o for o in orgs if o > start):
+        if time.monotonic() >= until:
+            break
+        pass_context.check_stop()
+        deleted += await drafts.expire(org, now=now, ch=ch)
+        done = org
+    else:
+        done = ""
+    if done != start:
+        await (_DRAFTS_CURSOR.write({"after": done}) if done else _DRAFTS_CURSOR.clear())
+    return deleted
+
+
 async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
@@ -361,6 +399,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
                 seconds=until - time.monotonic(),
             )
         result.tombstones = await purge_document_tombstones(ch, until=until)
+        result.drafts = await expire_drafts(ch, now=naive_utc_now(), until=until)
         rec.outcome = result.outcome()
     # The walk starts over once it is done: the next pass's cutoff is later. The start
     # is a key too, never an empty cursor: a restarted process is handed the newest
@@ -368,14 +407,15 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     pass_context.set_cursor(cursor_text(START if result.swept else result.after))
     if result.stopped in _OWN_BOUNDS:
         pass_context.mark_behind()
-    if result.purged or result.tombstones:
+    if result.purged or result.tombstones or result.drafts:
         log.info(
             "knowledge_retired_purge: %d retired versions purged, %d kept, stopped=%r;"
-            " %d tombstoned keys purged",
+            " %d tombstoned keys purged; %d drafts expired",
             result.purged,
             result.kept,
             result.stopped,
             result.tombstones,
+            result.drafts,
         )
     else:
         pass_context.mark_idle()

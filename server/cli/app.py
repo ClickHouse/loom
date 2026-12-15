@@ -156,6 +156,10 @@ def _add_module_parsers(sub: Any) -> None:
 
     register_provider_lock_cli(sub)
 
+    from server.cli.deliveries import register_deliveries_cli
+
+    register_deliveries_cli(sub)
+
     from server.cli.analytics_export import register_analytics_export_cli
 
     register_analytics_export_cli(sub)
@@ -314,10 +318,12 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
 
 def _add_sso_parsers(sub: Any) -> None:
     from server.cli.bots import register_bot_cli
+    from server.cli.identity import register_identity_cli
     from server.cli.sso import register_sso_cli
 
     register_sso_cli(sub)
     register_bot_cli(sub)
+    register_identity_cli(sub)
 
 
 # Every subcommand `main` registers, in `loom --help` order (the order the

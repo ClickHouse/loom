@@ -72,15 +72,31 @@ import { callReason } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedHasAutoResolved, sharedReviewCount, sharedSkillDraftCount } from "../../lib/sharedReads";
+import {
+  sharedHasAutoResolved,
+  sharedReviewCount,
+  sharedSkillDraftCount,
+  sharedUpstreamProbe,
+} from "../../lib/sharedReads";
 import { useRowNav } from "../../lib/useRowNav";
+import {
+  acceptAdds,
+  LOADING as UPSTREAM_LOADING,
+  restingNow,
+  restOnThis,
+  TAB as UPSTREAM_TAB,
+} from "../../lib/upstream";
+import { useRestingOn } from "../../lib/useRestingOn";
 import { PageContainer } from "../../layout/PageContainer";
+import { docsText } from "../../lib/docsText";
 
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
 const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
 // The Skills tab's code loads the same way, with the Skills page's client it lists through.
 const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
+// The Document drafts tab's code loads the same way, with its client.
+const DocumentDraftsPanel = lazy(() => import("./DocumentDrafts").then((m) => ({ default: m.DocumentDraftsPanel })));
 // The Schema checks tab's code loads the same way, with the list's client.
 const SchemaChecksPanel = lazy(() => import("./SchemaChecks").then((m) => ({ default: m.SchemaChecksPanel })));
 // The Reports tab's code loads the same way, with its client and the report dialog.
@@ -89,6 +105,10 @@ const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.Re
 const DefinitionsPanel = lazy(() => import("./Definitions").then((m) => ({ default: m.DefinitionsPanel })));
 // The Corrections tab's code loads the same way, with its client and the correction's view.
 const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ default: m.CorrectionsPanel })));
+// The Upstream changes tab's code loads the same way, with its client and Compare.
+const UpstreamChangesPanel = lazy(() =>
+  import("./UpstreamChangesTab").then((m) => ({ default: m.UpstreamChangesPanel })),
+);
 
 /**
  * Review queue — the decisions of a namespace waiting for a person, one sub-tab each:
@@ -100,6 +120,9 @@ const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ defau
  *   - Proposals:   facts on trial, accepted or rejected by hand
  *   - Skills:      the skill drafts that wait, each opened on its skill's page, where it is
  *                  decided (admin only; every other role sees what it needs)
+ *   - Document drafts: agents' edits of the namespace's documents held under Agent drafts,
+ *                  each opened in the Library, where it is published or rejected (a
+ *                  writer's read; every other role sees what it needs)
  *   - Duplicates:  the dedup worker's pairs, memories and documents, and the repairs
  *                  (admin only; every other role sees what it needs)
  *   - Definitions: the names whose definitions differ (a viewer's read), then the shared
@@ -119,6 +142,8 @@ const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ defau
  *   - Corrections: the recorded investigations of doubtful shared knowledge, each opened in
  *                  place of the list with its stages, evidence and cost (a writer's read:
  *                  an admin lists every correction, anyone else their own)
+ *   - Upstream changes: the memories that rest on a memory that changed, one group per
+ *                  changed upstream, each settled by edge (a viewer's read; a writer settles)
  */
 
 type QueueTab =
@@ -128,13 +153,15 @@ type QueueTab =
   | "exceptions"
   | "proposals"
   | "skills"
+  | "document_drafts"
   | "duplicates"
   | "definitions"
   | "stewardship"
   | "schema_checks"
   | "reports"
   | "curator"
-  | "corrections";
+  | "corrections"
+  | "upstream";
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -143,6 +170,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   exceptions: "Exceptions",
   proposals: "Proposals",
   skills: "Skills",
+  document_drafts: docsText("ui.review.tab"),
   duplicates: "Duplicates",
   definitions: "Definitions",
   stewardship: "Stewardship",
@@ -150,6 +178,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   reports: "Reports",
   curator: "Curator",
   corrections: "Corrections",
+  upstream: UPSTREAM_TAB,
 };
 
 function isQueueTab(v: string | null): v is QueueTab {
@@ -201,6 +230,13 @@ export function ReviewQueue() {
     callReason("audit.list", queueRole, whoami, identity.namespace);
   const roleKnown = !!whoami && !queueRole.loading;
   const showAuto = hasAuto || (autoReason !== null && roleKnown);
+  // Upstream changes shows while notes wait (a count above 0 or a cut count), and after a
+  // failed count, as Proposals and Duplicates show after a failed read. Read only for a role
+  // known to reach memory.health; the address keeps it open (below).
+  const upstreamReadable = callReason("memory.health", queueRole, whoami, identity.namespace) === null;
+  const [probedUpstream, setProbedUpstream] = useState<{ shown: boolean; scope: string } | null>(null);
+  const upstreamAsked = useUrlParam("tab") === "upstream";
+  const showUpstream = (probedUpstream?.scope === scopeKey && probedUpstream.shown) || upstreamAsked;
   // The duplicate lists are ADMIN; the tab is there whether or not a pair waits, since its
   // repairs run over the whole namespace. Shown to every role: one below admin sees what it
   // needs there, and nothing is read for it, so the page is always tabbed.
@@ -285,6 +321,7 @@ export function ReviewQueue() {
     exceptions: hasExceptions,
     proposals: true,
     skills: true,
+    document_drafts: true,
     duplicates: true,
     definitions: true,
     stewardship: true,
@@ -292,6 +329,7 @@ export function ReviewQueue() {
     reports: true,
     curator: true,
     corrections: true,
+    upstream: showUpstream,
   };
   // A tab the address asks for is held while the probe that offers it is unanswered.
   const pending: Record<QueueTab, boolean> = {
@@ -301,6 +339,7 @@ export function ReviewQueue() {
     exceptions: probedExceptions === null,
     proposals: false,
     skills: false,
+    document_drafts: false,
     duplicates: false,
     definitions: false,
     stewardship: false,
@@ -308,6 +347,7 @@ export function ReviewQueue() {
     reports: false,
     curator: false,
     corrections: false,
+    upstream: !roleKnown || (upstreamReadable && probedUpstream?.scope !== scopeKey),
   };
   const tabOffered = offered[tab];
   const tabPending = pending[tab];
@@ -342,8 +382,10 @@ export function ReviewQueue() {
         picks.current += 1;
         setTab("conflicts");
         setViewParam("tab", null);
-        // The Schema checks tab's filter goes with its tab.
+        // The Schema checks tab's filter and the upstream the Upstream changes tab shows
+        // alone go with their tabs.
         setViewParam("check_state", null);
+        setViewParam("upstream", null);
         setAutoOpened(false);
       }
       listLearnings({ org: identity.org, namespace: identity.namespace }, "pending", LEARNINGS_READ, { signal })
@@ -393,6 +435,23 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, autoReadable],
   );
 
+  useAbortableEffect(
+    (_signal, live) => {
+      setProbedUpstream(null);
+      if (!upstreamReadable) return;
+      // The same read the sidebar's dot makes, so the page and the sidebar share one.
+      sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace })
+        .then((p) => {
+          if (live())
+            setProbedUpstream({ shown: p.flagged === null || p.flagged > 0 || p.lowerBound, scope: scopeKey });
+        })
+        .catch(() => {
+          if (live()) setProbedUpstream({ shown: true, scope: scopeKey });
+        });
+    },
+    [identity.org, identity.namespace, upstreamReadable],
+  );
+
   return (
     <PageContainer>
       <PageHeader
@@ -429,6 +488,8 @@ export function ReviewQueue() {
           if (t !== "definitions") setViewParam("term", null);
           // The states the checks are filtered to belong to Schema checks.
           if (t !== "schema_checks") setViewParam("check_state", null);
+          // The upstream shown alone belongs to Upstream changes.
+          if (t !== "upstream") setViewParam("upstream", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -456,6 +517,9 @@ export function ReviewQueue() {
           <TabTrigger value="skills" icon="puzzle-piece">
             {QUEUE_TABS.skills}
           </TabTrigger>
+          <TabTrigger value="document_drafts" icon="document">
+            {QUEUE_TABS.document_drafts}
+          </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}
           </TabTrigger>
@@ -477,6 +541,11 @@ export function ReviewQueue() {
           <TabTrigger value="corrections" icon="pencil">
             {QUEUE_TABS.corrections}
           </TabTrigger>
+          {showUpstream && (
+            <TabTrigger value="upstream" icon="tree-structure">
+              {QUEUE_TABS.upstream}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
           <ConflictsPanel onCount={settle} onAllowed={onAllowed} />
@@ -525,6 +594,14 @@ export function ReviewQueue() {
               what it needs. It reads each time the tab opens. */}
           <Suspense fallback={<TableSkeleton label="Loading skill drafts" />}>
             <SkillDraftsPanel key={scopeKey} />
+          </Suspense>
+        </Tabs.Content>
+        <Tabs.Content value="document_drafts">
+          {/* Keyed by namespace: another namespace's drafts are a new panel. Shown to every
+              role: the panel reads for a writer, and tells any other what it needs. It reads
+              each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading document drafts" />}>
+            <DocumentDraftsPanel key={scopeKey} />
           </Suspense>
         </Tabs.Content>
         <Tabs.Content value="duplicates">
@@ -584,6 +661,15 @@ export function ReviewQueue() {
             <CorrectionsPanel key={scopeKey} />
           </Suspense>
         </Tabs.Content>
+        {showUpstream && (
+          <Tabs.Content value="upstream">
+            {/* Keyed by namespace: another namespace's notes are a new panel. It reads each
+                time the tab opens. */}
+            <Suspense fallback={<TableSkeleton label={UPSTREAM_LOADING} />}>
+              <UpstreamChangesPanel key={scopeKey} />
+            </Suspense>
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
   );
@@ -949,6 +1035,9 @@ function ConflictsPanel({
   const uniqueSuggestions = [...suggestions.values()];
   const visiblePage = Math.min(suggestionPage, Math.max(0, Math.ceil(uniqueSuggestions.length / 100) - 1));
   const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
+  // The rows the ticked suggestions retire (each `peer_id`): what rests on them is read while
+  // they are ticked, so the confirm can say it.
+  const retiredKeys = selectableSuggestions.filter((s) => bulkSelected.has(s.key)).map((s) => s.peer.memory_key);
 
   const loadSuggestions = async () => {
     const older = suggestionsAsked;
@@ -1007,10 +1096,12 @@ function ConflictsPanel({
     const myNamespace = identity.namespace;
     const items = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
     if (!items.length) return;
+    const acceptResting = restingNow(identity, retiredKeys);
     const yes = await confirmAction({
       title: `Accept ${items.length} resolver suggestion${items.length === 1 ? "" : "s"}?`,
-      message:
-        "Each pair is accepted only while both memories are the revisions shown here. Changed or protected conflicts stay in the queue.",
+      message: `Each pair is accepted only while both memories are the revisions shown here. Changed or protected conflicts stay in the queue.${
+        acceptResting ? ` ${acceptAdds(acceptResting.n, acceptResting.atLeast)}` : ""
+      }`,
       confirmLabel: "Accept suggestions",
     });
     if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -1166,6 +1257,7 @@ function ConflictsPanel({
       )}
       {selectableSuggestions.length > 0 && (
         <Panel className="mb-4">
+          <CountResting keys={retiredKeys} />
           <SectionHeading label="Resolver update suggestions" />
           <p className="m-0 mb-3 text-sm text-text-muted">
             Only current, flagged update judgements with matching memory revisions are selectable.
@@ -2337,6 +2429,12 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
   );
 }
 
+/** Reads what rests on `keys` while shown, for a confirm that says it (`restingNow`). */
+function CountResting({ keys }: { keys: string[] }) {
+  useRestingOn(useIdentity(), keys);
+  return null;
+}
+
 /** The peer a conflict names by id: its own key and value, from the queue when the peer
  *  is conflicted there too, else read by id. Until then (or when the id reads nothing)
  *  the card names the peer by its id only. */
@@ -2404,6 +2502,8 @@ function Side({
   peerId?: string;
   sensitive?: boolean;
 }) {
+  // How many memories rest on this side, in view before a decision retires it.
+  const resting = useRestingOn(useIdentity(), memKey === "—" ? [] : [memKey]);
   return (
     <Panel tone="surface-2" padding="sm">
       <div className="text-xs text-text-muted mb-1.5">{label}</div>
@@ -2426,6 +2526,7 @@ function Side({
         {pinned && <span>Pinned</span>}
         {createdAt && <ListTime time={createdAt} quiet />}
       </div>
+      {resting && <div className="mt-1.5 text-xs text-text-muted">{restOnThis(resting.n)}</div>}
     </Panel>
   );
 }

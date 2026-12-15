@@ -268,6 +268,41 @@ def refuse_constant(name: str) -> NoReturn:
     raise ValueError(name)
 
 
+# The arrays and objects one answer, frame or text block object may hold inside one another.
+_DEPTH = 512
+
+
+def _integer(digits: str) -> int | float:
+    """An integer of any length: one past the digits the interpreter converts is a float,
+    as a float past the double range is."""
+    try:
+        return int(digits)
+    except ValueError:
+        return float(digits)
+
+
+def decode_answer(raw: bytes | str) -> Any:
+    """One answer, frame or text block object as strict JSON: UTF-8 with no byte order
+    mark, no constant that is not JSON, a number of any length, and no more than
+    ``_DEPTH`` arrays and objects inside one another. Anything else raises ``ValueError``,
+    or ``RecursionError`` where the nesting passes the interpreter's own limit."""
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    value = json.loads(text, parse_constant=refuse_constant, parse_int=_integer)
+    level = [value]
+    for _ in range(_DEPTH):
+        level = [
+            child
+            for node in level
+            if type(node) is dict or type(node) is list
+            for child in (node.values() if type(node) is dict else node)
+        ]
+        if not level:
+            return value
+    if any(type(node) is dict or type(node) is list for node in level):
+        raise ValueError("nested too deep")
+    return value
+
+
 def observe_response(value: Any, root: SessionProtection | None) -> Any:
     """Every known app-owned family observes before any response escapes."""
     roots = response_roots(root)
@@ -337,10 +372,10 @@ def _marked(value: Any) -> bool:
                 text = block["text"]
                 if len(text) > text_bytes:
                     raise SessionProtectionUnavailable()
-                text_bytes -= len(text.encode("utf8"))
+                text_bytes -= len(text.encode("utf8", "surrogatepass"))
                 if text_bytes < 0:
                     raise SessionProtectionUnavailable()
                 held = text.strip(_PADDING)
                 if held.startswith("{"):
-                    pending.append(json.loads(held, parse_constant=refuse_constant))
+                    pending.append(decode_answer(held))
     return False

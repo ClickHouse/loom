@@ -12,6 +12,7 @@ import {
   type ReportDetail,
   type ReportState,
 } from "../../api/reports";
+import { listSuites } from "../../api/suites";
 import { toast } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -41,6 +42,11 @@ vi.mock("../../api/knowledge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledge")>()),
   getKnowledge: vi.fn(),
 }));
+// The suite picker reads the namespace's suites: two, unless a case says otherwise.
+vi.mock("../../api/suites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/suites")>()),
+  listSuites: vi.fn(),
+}));
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
   toast: vi.fn(),
@@ -63,7 +69,17 @@ const GAP_PREFIX = "Enter the id with or without the gap: prefix.";
 const REFLECTION_PREFIX = "Enter the id with or without the reflection: prefix.";
 const DISMISS_LEAVES_OPEN = "A correction is open on this report. Dismissing the report does not close it.";
 const RESOLVE_LEAVES_OPEN = "A correction is open on this report. Resolving the report does not close it.";
-const MAINTAINER = ["Take", "Release", "Ask for evidence", "Resolve", "Dismiss", "Reopen", "Link a related report"];
+const SUITE_CASE = "Add a suite case…";
+const MAINTAINER = [
+  "Take",
+  "Release",
+  "Ask for evidence",
+  "Resolve",
+  "Dismiss",
+  "Reopen",
+  "Link a related report",
+  SUITE_CASE,
+];
 /** The version `memory.get` serves for the reported row: newer than the reported one. */
 const SERVED = "1765000600000000457";
 
@@ -182,8 +198,19 @@ async function openInTab(): Promise<HTMLElement> {
 
 beforeEach(() => {
   resetNamespaceRoleCache();
-  for (const call of [listReports, getReport, updateReport, addEvidence, toast, getMemory, getKnowledge])
+  for (const call of [listReports, getReport, updateReport, addEvidence, toast, getMemory, getKnowledge, listSuites])
     vi.mocked(call).mockReset();
+  vi.mocked(listSuites).mockResolvedValue({
+    suites: ["finance", "legacy-pricing"].map((suite) => ({
+      suite,
+      revision: 3,
+      memory_keys: ["billing/refund-window"],
+      memory_key_prefixes: [],
+      case_counts: { expect: 1 },
+      written_by: "human:olga",
+      written_at: "2026-03-04T10:00:00.000Z",
+    })),
+  });
   vi.mocked(listCorrections).mockReset();
   vi.mocked(listCorrections).mockResolvedValue({ items: [] });
   // The row a report of these tests is about, as `memory.get` answers it.
@@ -253,21 +280,22 @@ describe("acting on an opened report", () => {
   // one, Dismiss or Resolve on a resolved or dismissed one, or when Resolve is missing from
   // an open, taken or waiting one.
   it.each<[ReportState, string[]]>([
-    ["open", ["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]],
-    ["taken", ["Release", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]],
-    ["needs_evidence", ["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]],
-    ["resolved", ["Reopen", "Link a related report"]],
-    ["dismissed", ["Reopen", "Link a related report"]],
+    ["open", ["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report", SUITE_CASE]],
+    ["taken", ["Release", "Ask for evidence", "Resolve", "Dismiss", "Link a related report", SUITE_CASE]],
+    ["needs_evidence", ["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report", SUITE_CASE]],
+    ["resolved", ["Reopen", "Link a related report", SUITE_CASE]],
+    ["dismissed", ["Reopen", "Link a related report", SUITE_CASE]],
   ])("offers each state its own actions: %s", async (state, controls) => {
     expect(offered(await open({ state }))).toEqual(controls);
   });
 
   // Fails when a state this build has no rule for is offered Take, Release, Ask for
   // evidence, Resolve, Dismiss, Reopen or Add evidence, or loses the link the server allows
-  // in any state.
-  it("offers a state it does not know only the link", async () => {
+  // in any state or the start of a suite case, which is offered in every state and sends
+  // nothing to the report.
+  it("offers a state it does not know only the link and the suite case", async () => {
     const dialog = await open({ state: "escalated" as ReportState, filed_by_me: true });
-    expect(offered(dialog)).toEqual(["Link a related report"]);
+    expect(offered(dialog)).toEqual(["Link a related report", SUITE_CASE]);
   });
 
   // Fails when one is sent with an empty or white-space reason, untrimmed, or without the
@@ -521,9 +549,10 @@ describe("acting on an opened report", () => {
       "Resolve",
       "Dismiss",
       "Link a related report",
+      SUITE_CASE,
       "Add evidence",
     ]);
-    for (const name of offered(dialog).slice(0, 5)) {
+    for (const name of offered(dialog).slice(0, 6)) {
       const control = button(dialog, name ?? "");
       expect(control).toHaveAttribute("aria-disabled", "true");
       expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
@@ -531,9 +560,11 @@ describe("acting on an opened report", () => {
     }
     expect(updateReport).not.toHaveBeenCalled();
     expect(within(dialog).queryByRole("textbox")).toBeNull();
-    // Resolve opened no dialog, and read nothing of the item.
+    // Resolve opened no dialog, and read nothing of the item; the suite case opened no
+    // picker, and read no suite.
     expect(screen.getAllByRole("dialog")).toEqual([dialog]);
     expect(getMemory).not.toHaveBeenCalled();
+    expect(listSuites).not.toHaveBeenCalled();
     // The reporter's own control is theirs at writer, on a report that is still open.
     expect(within(dialog).getByRole("button", { name: "Add evidence" })).not.toHaveAttribute("aria-disabled");
     cleanup();
@@ -553,6 +584,31 @@ describe("acting on an opened report", () => {
     for (const name of MAINTAINER)
       for (const control of within(viewer).queryAllByRole("button", { name }))
         expect(control).toHaveAttribute("aria-disabled", "true");
+  });
+
+  // Fails when the action sends anything to the report, reads it again or says a toast,
+  // when its picker reads another namespace's suites, or when closing the picker leaves the
+  // keyboard on nothing.
+  it("Add a suite case opens the picker, and Cancel returns the focus to it", async () => {
+    const dialog = await open({ state: "resolved" });
+    const control = button(dialog, SUITE_CASE);
+    expect(control).toHaveAttribute("aria-haspopup", "dialog");
+    expect(control).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(control);
+    // The picker is its own chunk: it is drawn once it has loaded.
+    const picker = await screen.findByRole("dialog", { name: "Add a suite case" });
+    await waitFor(() => expect(within(picker).getByLabelText("Suite")).toHaveTextContent("finance"));
+    expect(vi.mocked(listSuites).mock.calls).toEqual([[SCOPE, { signal: expect.any(AbortSignal) }]]);
+
+    await userEvent.click(within(picker).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a suite case" })).toBeNull());
+    await waitFor(() => expect(button(dialog, SUITE_CASE)).toHaveFocus());
+    // Nothing was sent to the report, and it was not read again.
+    expect(updateReport).not.toHaveBeenCalled();
+    expect(addEvidence).not.toHaveBeenCalled();
+    expect(getReport).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
   // Fails when a form's field has no name, its hint or error is not tied to it, or the row
@@ -596,7 +652,7 @@ describe("acting on an opened report", () => {
     });
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Why is this dismissed?" }), "Not a problem.");
     await userEvent.click(button(dialog, "Dismiss report"));
-    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
     expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus();
   });
 
@@ -672,12 +728,14 @@ describe("acting on an opened report", () => {
     await userEvent.click(take);
     expect(updateReport).toHaveBeenCalledTimes(1);
     expect(take).toHaveAttribute("aria-busy", "true");
-    for (const name of ["Ask for evidence", "Resolve", "Dismiss", "Link a related report"]) {
+    for (const name of ["Ask for evidence", "Resolve", "Dismiss", "Link a related report", SUITE_CASE]) {
       expect(button(dialog, name)).toHaveAttribute("aria-disabled", "true");
       await userEvent.click(button(dialog, name));
     }
     expect(within(dialog).queryByRole("textbox")).toBeNull();
+    // Neither Resolve nor the suite case opened its dialog over a running write.
     expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(listSuites).not.toHaveBeenCalled();
     held["rep-1"] = { ...held["rep-1"], state: "taken", version: 5 };
     await act(async () => write.settle({ report_id: "rep-1", state: "taken", version: 5 }));
     await waitFor(() => expect(offered(dialog)).toContain("Release"));
@@ -732,7 +790,7 @@ describe("acting on an opened report", () => {
     await userEvent.click(button(dialog, "Ask for evidence"));
     await userEvent.type(within(dialog).getByRole("textbox", { name: "What evidence is needed?" }), "Which run?");
     await userEvent.click(button(dialog, "Send request"));
-    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
     expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
     expect(within(dialog).queryByRole("textbox")).toBeNull();
     expect(updateReport).toHaveBeenCalledTimes(1);
@@ -868,7 +926,7 @@ describe("acting on an opened report", () => {
     await userEvent.click(button(dialog, "Add evidence"));
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Run id" }), "r-7");
     await userEvent.click(button(dialog, "Send evidence"));
-    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
     expect(alertLine(dialog)).toHaveTextContent(
       "Couldn't add the evidence: a dismissed report takes no more evidence.",
     );
@@ -1035,7 +1093,7 @@ describe("resolving an opened report", () => {
       return { report_id: "rep-1", state: "resolved", version: 5 };
     });
     await userEvent.click(button(resolve, "Resolve"));
-    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
     expect(screen.getAllByRole("dialog")).toEqual([dialog]);
     expect(vi.mocked(updateReport).mock.calls).toEqual([
       [SCOPE, "rep-1", { action: "resolve", resolution_revision: SERVED, expected_version: 4 }],
@@ -1151,7 +1209,7 @@ describe("resolving an opened report", () => {
       throw refused(409, "PRECONDITION_FAILED", "report 'rep-1' is at version 5, not 4");
     });
     await userEvent.click(button(resolve, "Resolve"));
-    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report"]));
+    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
     expect(screen.getAllByRole("dialog")).toEqual([dialog]);
     expect(alertLine(dialog)).toHaveTextContent(CHANGED_ELSEWHERE);
     expect(updateReport).toHaveBeenCalledTimes(1);

@@ -40,6 +40,11 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.get": "viewer",
   "namespace.taxonomy": "viewer",
   "knowledge.list": "viewer",
+  // A legal hold's panel and its writes: namespace admins only.
+  "knowledge.legal_hold.get": "admin",
+  "knowledge.legal_hold.place": "admin",
+  "knowledge.legal_hold.update": "admin",
+  "knowledge.legal_hold.release": "admin",
   "facts.list": "viewer",
   "run.list": "viewer",
   "run.get": "viewer",
@@ -126,10 +131,7 @@ export const PAGE_OP_MIN_ROLE = {
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Namespace tab and the Memories page's Out of date chip read on open for a role
-  // that reaches it; Health's Repairs tab shows every role the repairs, unavailable to one
-  // below admin.
-  "memory.health": "viewer",
+  // Health's Repairs tab shows every role the repairs, unavailable to one below admin.
   "memory.sweep_expired": "admin",
   // Health's User corrections list reads the caller's own on open; a writer dismisses one.
   "memory.user_corrections.list": "viewer",
@@ -166,6 +168,11 @@ export const PAGE_OP_MIN_ROLE = {
   // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
+  // Every upstream-note settle (the Review queue's Upstream changes tab, the memory drawer's
+  // Upstream changes section and its Rests on…), and the counts of what rests on a memory
+  // shown before a change.
+  "memory.link": "writer",
+  "memory.backlinks": "viewer",
   "memory.import_curated": "writer",
   "code.refresh": "writer",
   "policy.set": "admin",

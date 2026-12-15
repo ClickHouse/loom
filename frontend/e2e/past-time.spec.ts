@@ -1,9 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { violations } from "./axe";
 import { installApi, isRecord, NAMESPACE } from "./fixtures";
 
 // Reads at another time, over mocked answers: the worked example of a correction on a
 // memory's History section, the two times kept in the address, an answer that says what
-// it may leave out, and what a run was served beside what the memory says now.
+// it may leave out, what a run was served beside what the memory says now, and the
+// records of a schema with when each was recorded.
 
 // The worked example: A held from the start, and a later correction recorded that B
 // held in a middle period. The record times are before the first write, after it, and
@@ -243,3 +245,100 @@ test("a run shows the text it was served beside what the memory says now", async
   await expect(now).toContainText(B);
   await expect(now).not.toContainText(A);
 });
+
+// A schema's records at a time: one states its date, one does not.
+const RECORDS_THEN = {
+  truncated: false,
+  coverage: coverageOf({ asOf: MIDDLE, knownAsOf: AFTER_CORRECTION }),
+  rows: [
+    {
+      record_id: "00000000-0000-0000-0000-0000000000b1",
+      memory_key: "invoice/A-1",
+      record: { number: "A-1" },
+      status: "active",
+      valid_at: "2030-02-01T00:00:00Z",
+      valid_to: null,
+      recorded_at: "2030-03-01T09:30:00Z",
+      since: "current",
+      valid_basis: "stated",
+    },
+    {
+      record_id: "00000000-0000-0000-0000-0000000000b2",
+      memory_key: "invoice/A-2",
+      record: { number: "A-2" },
+      status: "active",
+      valid_at: null,
+      valid_to: null,
+      recorded_at: "2030-03-01T09:45:00Z",
+      since: "changed",
+      valid_basis: "first_write",
+    },
+  ],
+};
+
+for (const width of [1400, 375]) {
+  test(`records at a time show when each was recorded at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    // The Structure tab's own reads: the fixture's answer for an op it does not know
+    // carries none of their keys.
+    const schema = {
+      schema_id: "s1",
+      name: "invoice",
+      description: "",
+      status: "active",
+      fields: [{ name: "number", type: "string", required: true, identity: true }],
+    };
+    await page.route("**/v1/memory_schema.list", (route) => route.fulfill(json({ schemas: [schema] })));
+    await page.route("**/v1/profile_schema.get", (route) =>
+      route.fulfill(json({ found: false, json_schema: {}, updated_by: "", updated_at: null })),
+    );
+    await page.route("**/v1/namespace.list_ontology", (route) => route.fulfill(json({ entries: [] })));
+    await page.route("**/v1/namespace.list_categories", (route) => route.fulfill(json({ categories: [] })));
+    await page.route("**/v1/memory.record.conflicts", (route) => route.fulfill(json({ rows: [], truncated: false })));
+    await page.route("**/v1/memory.record.query", (route) => {
+      const body: unknown = route.request().postDataJSON();
+      const timed = isRecord(body) && Boolean(body.known_as_of || body.as_of);
+      return route.fulfill(json(timed ? RECORDS_THEN : { truncated: false, rows: [] }));
+    });
+
+    await page.goto("/settings?tab=structure", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Records", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Records of invoice" });
+    await dialog.getByLabel("As recorded at").fill(AFTER_CORRECTION);
+    await dialog.getByLabel("About the date").fill(MIDDLE);
+    await dialog.getByRole("button", { name: "Show", exact: true }).click();
+
+    const table = dialog.getByRole("table", { name: "Records of invoice" });
+    const rows = table.locator("tbody tr");
+    await expect(rows).toHaveCount(2);
+    // Under 769 px the table is a list of cards with no header row.
+    if (width > 768) await expect(table.getByRole("columnheader", { name: "Recorded", exact: true })).toBeVisible();
+    for (const index of [0, 1]) await expect(rows.nth(index).locator("time")).toBeVisible();
+    const stated = rows.filter({ hasText: "invoice/A-1" });
+    const counted = rows.filter({ hasText: "invoice/A-2" });
+    await expect(counted.getByText("no stated date", { exact: true })).toBeVisible();
+    await expect(stated.getByText("no stated date", { exact: true })).toHaveCount(0);
+    await expect(dialog.getByTestId("past-time-coverage")).toContainText(
+      summaryOf({ asOf: MIDDLE, knownAsOf: AFTER_CORRECTION }),
+    );
+
+    if (width <= 768) {
+      // The key takes the card's first line; the recorded time and its mark the second.
+      const box = async (target: Locator) => {
+        const found = await target.boundingBox();
+        if (!found) throw new Error("no box");
+        return found;
+      };
+      const card = await box(counted);
+      const key = await box(counted.locator("td").nth(0));
+      const recorded = await box(counted.locator("td").nth(1));
+      expect(recorded.y).toBeGreaterThanOrEqual(key.y + key.height - 1);
+      expect(recorded.x).toBeGreaterThanOrEqual(card.x);
+      expect(recorded.x + recorded.width).toBeLessThanOrEqual(card.x + card.width + 1);
+      expect(recorded.y + recorded.height).toBeLessThanOrEqual(card.y + card.height + 1);
+    }
+    expect(await violations(page)).toEqual([]);
+  });
+}

@@ -65,8 +65,9 @@ Repository entries come from two sources, merged:
 
 A `loom.code_repos` row's `row_kind` says what it is:
 
-- `page`: a branch added from the page. It keeps an operator entry off its namespace,
-  removed or not.
+- `page`: a branch added from the page, or a retired operator entry: `code.repo.remove`
+  and `code.repo.remove_all` write a removed `page` row for the entry's namespace. Either
+  keeps an operator entry off its namespace, removed or not.
 - `access`: an operator entry's classification and join policy.
 - `''`: a row written before the column, read as the access row of an operator entry's
   namespace and as a branch added from the page elsewhere.
@@ -78,10 +79,14 @@ modules that decide access read `config_entries()`, which lists the entries befo
 read with none org-readable (`tests/unit/test_repo_snapshot_contract.py`). An op that
 needs the full list answers 503 in that window; memory reads, search and
 `memory.for_file` answer without code links. A code call naming no namespace defaults to
-`LOOM_CODE_NAMESPACE` only when no member added that namespace from the page. Retiring
-an entry (`code/app/index/retire.py`) deactivates its rows, runs an erasure saga over
-every `code_*` table for the namespace, and removes the mirror when no other entry uses
-it on the host that served the call; every other host's sweep removes its own copy.
+`LOOM_CODE_NAMESPACE` only when no member added that namespace from the page or retired
+it. Retiring an entry (`code/app/index/retire.py`) deactivates its rows, registers an
+erasure saga over what Loom stores in the namespace (its `code_*` rows and any memories
+and documents; not the copies an external trace backend holds, which `erasure.request`
+with scope `namespace` erases), and then removes the mirror when no other entry uses it on
+the host that served the call; every other host's sweep removes its own copy. An operator
+entry is retired only when its namespace's directory row has `kind = code`: the
+configuration may name a namespace that held memories before the index.
 
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
@@ -444,7 +449,8 @@ cause disclosed when the compiler tier cannot rule it out.
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 `code/app/index/dependents.py` re-extracts only those files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation. A
+`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
+every `code_ingest` pass while reconciliation is off. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write it records those files' symbols in their own
@@ -716,7 +722,18 @@ The stamp is split two ways so a change re-derives as little as possible:
 Each pass compares the running stamps with those in `code_index_state`. A moved stage is
 re-derived for every file of that family in every indexed namespace, in paced batches
 (`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`).
-An empty recorded stamp is recorded, never acted on. So:
+The walk goes in path order, and each file's edges resolve against the name table as its
+batch finds it, so when the `symbol` stage moved, a caller that sorts before a definition
+the walk adds or removes resolves against the table from before that change. A walk that
+re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
+stages over the same files, which re-resolves their call sites and declined sites,
+writing no chunks and embedding nothing for a file unchanged since its last ingest (one
+whose bytes at head differ runs every stage, as in any heal). A walk with no files in its
+families completes at once. The stamp and every stage key move only when the
+second walk completes, so a stamp that moves again re-plans from the stamps the namespace
+last converged on; during the second walk `code.impact` reads the symbols as current,
+because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,
+never acted on. So:
 
 - a code change to a module in `EXTRACTOR_MODULES` re-indexes every repository in the
   affected families, which takes hours on a large deployment; comments and docstrings
@@ -745,15 +762,18 @@ scope refuses — a branch a worker of an earlier build bootstrapped under `.loo
 before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
 since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
 exists, whether or not reconciliation is enabled, from the rules at head and the file rows,
-with no commit walk. The pass reads the rows in ordered pages of `path`, as many rows as
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` allows it to retire at once, and checks its budget before
-each page. When the budget ends the scan it saves the last path read in the namespace's state
-(`retire_scan_after`), the next pass resumes after that path, and a scan that reaches the last
-path starts again from the first, so a large namespace is covered across passes. A reconcile
-that still finds such a row reports it `dropped` and judges
-it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
-generated stays: ingest keeps its declarations. A worker of an earlier build that is still
-running can index a retired path again, and the next pass of a current worker retires it again.
+with no commit walk. A scan starts once per `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` after the
+last one finished (`retire_scan_done_at`) and reads the rows in ordered pages of `path`, each
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` rows. A pass retires at most that many paths, and checks
+its budget before each page and each batch. When the budget runs out, or a batch brings the
+pass to that cap or is cut short by it, the retirement stops for this pass: the scan saves
+the start of the page it was on in the namespace's state (`retire_scan_after`),
+and the next pass resumes there, so a large namespace is covered across passes. A tombstone
+that fails is counted in the pass's errors, and the next scan retries its path. A reconcile
+that still finds such a row reports it `dropped` and judges it gone with the paths head
+lacks, so the heal never re-indexes it. A file refused only as generated stays: ingest keeps
+its declarations. A worker of an earlier build that is still running can index a retired path
+again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
@@ -818,8 +838,8 @@ copied to the branch, a cleared one included. An operator source is its own root
 rows are written with the source's rows read first and `qa_branch_of` last, so a failure
 leaves the branch following nothing.
 
-`code.repo.remove` empties whichever of the two rows holds a value before the namespace's
-detached purge. Registering a namespace empties any row a removed one of the same name
+`code.repo.remove` and `code.repo.remove_all` empty whichever of the two rows holds a
+value before the namespace's detached purge. Registering a namespace empties any row a removed one of the same name
 left and drops the name from its own process's snapshot, so the new namespace follows
 neither. An emptied `qa_binding` reads as cleared until an admin of the tracker links it.
 A namespace that had no `qa_binding` row gets none, so the operator's map still reaches an
@@ -1182,12 +1202,94 @@ nothing but its cache rows; the agent applies the diff.
   include edges reach a file of the set and whose text at `as_of` holds a star import,
   whether or not it names the old name: the star import would hand it the new name, so it
   is parsed for that name. One `git grep -E` of the Python files at `as_of` finds the
-  files with a star import line, and every plan at that commit shares its answer. A star
-  importer the plan cannot read, a notebook included, is a `star_import` site. When the
-  grep fails or does not finish in the build's deadline, every file whose include edges
-  reach the set counts as a star importer and the plan is not kept; an include-edge read
-  cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
-  is unresolved, never guessed.
+  files with a star import line, and every Python plan at that commit shares its answer. A
+  star importer the plan cannot read, a notebook included, is a `star_import` site. When
+  the grep fails or does not finish in the build's deadline, every file whose include
+  edges reach the set counts as a star importer and the plan is not kept; an include-edge
+  read cut at its bound makes the plan `edges_capped`. An import whose module cannot be
+  traced is unresolved, never guessed.
+- **TypeScript and JavaScript.** One scope walker (`js_scopes`) serves the `typescript`,
+  `tsx` and `javascript` grammars. Scope rules and the index bind the plan, not a type
+  checker, and structural typing, declaration merging, CommonJS interop and bundler
+  resolution lie outside them, so a TypeScript or JavaScript plan is never `complete`: it
+  carries the plan cause `scope_only`, whose next step runs the project's type check and
+  tests after applying. An occurrence the binder cannot prove is still a site, never an
+  edit.
+  - **Resolution.** A TypeScript name binds in the type space, the value space or both,
+    so an interface and a value of one name are two bindings, and a type reference reads
+    only the type space. A JSX tag that starts with a lowercase letter or holds a `-`
+    (`<title>`, `<my-title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is
+    a string that JSX passes to `createElement`: a mention, never a variable read. Any
+    other tag reads its variable, so a new name that starts with a lowercase letter is a
+    shadowing conflict at each tag of the target: `<card />` would name an element. Inside
+    an enum's body, a read of a name that a body of that enum in the file binds is a
+    `rebound_name` site: TypeScript merges the bodies of one enum and reads the merged
+    member there (`enum E { A = 1 }`, then `enum E { B = A }`), while the walker binds
+    it only in the body that declares it. Namespaces merge further: the bodies of one
+    namespace merge whatever spelling its path takes (`namespace A.B`,
+    `namespace A { namespace B }`), and an inner namespace reads its outer one's members.
+    So inside any named namespace's body, a read of a name that any named namespace's
+    body in the file binds is a `rebound_name` site (`namespace A { export const B = 1 }`,
+    then `namespace A.C { [B] }`).
+    A class member binds through `this` in the class's methods, field initializers
+    and static blocks, and through a receiver whose annotation is the class, or a
+    `const` constructed from it: a `let` or `var` may be assigned another object later.
+    `require`, `exports`, `module.exports` and a dynamic `import()`, the parameter of its
+    `.then` callback included, are not bound: their sites are `commonjs_module`, left to
+    the agent.
+  - **Imports and the module set.** An import resolves through its relative specifier
+    and the index's direct include edges (a barrel's forwards are not read). A path alias
+    only the ingest resolved names the one include that ends with the specifier's
+    segments past the alias head, when no other specifier of the file may name that
+    include; an npm scope reads as an alias head too, so several matches, or one another
+    specifier may name, leave the import unresolved. An include no specifier of the file
+    may name came through an alias whose name does not end like its file
+    (`"@env": ["src/environments/environment.ts"]`), so while the file has one, its
+    non-relative imports that name no include are unresolved, not a package's.
+    A definition's file starts the module set only when its module exports the
+    definition under the old name: a declaration no `export` names exports nothing, and
+    `export default` exports it as `default`, so an `export *` there hands out another
+    module's binding of the name. Otherwise imports of the name through the file are
+    unresolved, while the file's own declaration and reads are renamed.
+    `export *` and named re-exports join their files to the module set, and `export *`
+    binds no local name in its own file. An explicit export beats `export *`, so a
+    barrel that exports another binding under the name (`export { Foo } from` a module
+    outside the set, `export { X as Foo }`, `export * as Foo`) stays out, and reads
+    through it are unresolved. A namespace import (`import * as m`) of a file of the set
+    is the one binding whose members (`m.Foo`, `const { Foo } = m`) the plan renames; a
+    member read past its own member (`m.ns.Foo`) may be an `export * as` namespace and is
+    left to the agent.
+  - **Declaration twins.** A JavaScript file and the declaration file beside it (`x.js`
+    and `x.d.ts`, `x.mjs` and `x.d.mts`) are twins: one without a declaration of the
+    target is lost, and so is a declaration file whose JavaScript twin is lost, since
+    its importers run that file. A lost twin keeps what it declares under the old name,
+    so each of its occurrences in code is a site.
+  - **Proof of another binding.** An occurrence is no use of the target only when scope
+    resolution binds it to another declaration or its receiver is proven to be
+    something else: `this` in a class's method, or, read by its own name, a variable
+    typed by its annotation or a `new`, or an import whose every module is a package's.
+    A free name is a site, and so is a member read through any other value: `this` in an
+    object literal's method, a parameter, an untyped variable, a namespace import of a
+    repository module outside the set (which may hand the set's module out in a way the
+    set does not read, as `module.exports = require("./models")` does), an object's
+    member, or what any call returns. An object literal's key, method or accessor of the
+    name (a mock factory's `{ Foo: jest.fn() }`) and an assignment pattern's `{ Foo }`
+    are sites too, and so is every occurrence in a file with an ambient module or an
+    augmentation (`declare module "./m" {}`, `declare global {}`), whose declarations
+    merge into bindings outside it.
+  - **`export *` and shadowing.** For a module-level target, the rounds read each file
+    whose include edges reach a file of the set and whose text at `as_of` holds an
+    `export *` line (one `git grep -E` of the TypeScript, JavaScript and component files
+    per commit), whether or not it names the old name; one the plan cannot read is a
+    `star_import` site. The rounds also read the modules the `export *` lines of a
+    barrel or a file of the set reach outside the set, through nested barrels. A barrel
+    whose other `export *` reaches a package, or a module that defines or exports the
+    new name, is a shadowing conflict, and so is a file of the set that keeps edits and
+    has an `export *` that does: an explicit export beats `export *`, so its renamed
+    export would take over every import of the new name through it. While the index
+    defines the new name at module level in a TypeScript, JavaScript or component file
+    (`.vue`, `.svelte`, `.astro`, `.mdx`), so is one that reaches a module the plan
+    could not read or resolve.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
@@ -1204,8 +1306,8 @@ nothing but its cache rows; the agent applies the diff.
   refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
-  unresolved, and no plan cause says evidence was cut short. A repository without a
-  compiler tier can reach it.
+  unresolved, and no plan cause says evidence was cut short. A Python plan can reach it
+  without a compiler tier; a TypeScript or JavaScript plan never does (`scope_only`).
 - **File atomicity.** A file with a site that cannot be decided as a whole (changed
   locally, not read by the index at `as_of`, not parsed cleanly or in time, not UTF-8,
   too large, a rebound or dynamic scope) keeps none of its edits: a partly renamed file

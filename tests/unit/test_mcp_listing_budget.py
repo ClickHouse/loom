@@ -716,13 +716,16 @@ def test_listing_budget_chars_over_four():
     # on every listing here: no curated listing carries the op a string or a regex in
     # documents needs, or the one that filters documents by date, folder, format, block
     # type or every tag.
-    assert _tok({"tools": _listing("core", True)}) <= 10_201
+    # `blacklist.add`'s WHEN NOT sentence on keeping a name out of the entity graph (38
+    # tokens, 39 on the next listing): an agent asked to forget a name must not refuse
+    # every write that contains it when an admin can mark it not an entity.
+    assert _tok({"tools": _listing("core", True)}) <= 10_239
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_733
+    assert _tok({"tools": _listing("core", False)}) <= 6_772
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -1016,6 +1019,17 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
         for mode, count in counts.items():
             row = re.search(rf"^\| `{mode}`[^\n]*\| (\d+) tools:", text, re.MULTILINE)
             assert row and int(row.group(1)) == count, f"{page}: {mode}"
+    readme = (REPO_ROOT / "integrations/claude-code-plugin/README.md").read_text()
+    stated = re.search(
+        r"entry\s+lists\s+(\d+)\s+of\s+its\s+(\d+)\s+tools.*?about\s+(\d+)k\s+tokens",
+        readme,
+        re.DOTALL,
+    )
+    assert stated and stated.groups() == (
+        str(len(both)),
+        str(len(_listing("coding", False))),
+        str(round(_tok(list(both.values())) / 1000)),
+    ), "integrations/claude-code-plugin/README.md: the coding entry sentence"
     # each is strictly smaller than the listing of both planes
     assert _tok(list(listed["memory"].values())) < _tok(list(both.values()))
     assert _tok(list(listed["code"].values())) < _tok(list(both.values()))
@@ -1081,8 +1095,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
 
 def test_marked_fields_are_unlisted_but_still_accepted():
     """A field carrying MCP_HIDDEN is absent from every listed
-    schema, the op's model still validates it (HTTP / SDK / MCP by name), and
-    nothing a curated description or skill tells an agent to pass is marked."""
+    schema, the op's model still validates it (HTTP / SDK / MCP by name), and the
+    fields of `keep` stay listed. A marked field a skill names is one
+    `HELP_ONLY_ARGS` puts in the `loom_op` help row."""
     from server.operations.base import MCP_HIDDEN
 
     # `all` lists every core tool plus the stable surface.
@@ -1108,7 +1123,8 @@ def test_marked_fields_are_unlisted_but_still_accepted():
         {"org": "o", "namespace": "n", "query": "q", "kind_prior": "flat", "vector_shortlist": 50}
     )
     assert m.kind_prior == "flat" and m.vector_shortlist == 50
-    # the fields a description or a skill names stay listed
+    # these fields, each named by a description or a skill, stay listed; a marked field
+    # a skill names is in the help row instead (`HELP_ONLY_ARGS`)
     keep = {
         "code.grep": {"include_lessons"},
         "code.search": {"query", "expand", "namespaces", "top_k", "cursor"},

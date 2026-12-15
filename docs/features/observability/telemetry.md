@@ -500,14 +500,16 @@ minutes; the drill-down query in
 [monitoring](../../operations/monitoring.md#agent-trusts-surging) names the trusts behind
 them.
 
-| Metric                         | Type    | Meaning                                                                                                                                                                         |
-| ------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.auth.agents_provisioned` | counter | first exchanges of trusts' agents, by `outcome`: `made` (its namespace was made) or `at_cap` (refused: the trust has made `--max-agents`)                                       |
-| `loom.signup.orgs_created`     | counter | orgs a verified self-service sign-up created, with no attributes                                                                                                                |
-| `loom.auth.trust_agents`       | gauge   | live agents of every active trust (a released one does not count), as the caps count them                                                                                       |
-| `loom.auth.trusts`             | gauge   | active trusts with an agent claim                                                                                                                                               |
-| `loom.auth.trusts_at_cap`      | gauge   | active trusts that have made their `--max-agents`: every new agent of one is refused                                                                                            |
-| `loom.auth.trusts_surging`     | gauge   | active trusts that made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) or more agents in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s): a leaked issuer key or a runaway control plane |
+| Metric                              | Type    | Meaning                                                                                                                                                                         |
+| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.auth.agents_provisioned`      | counter | first exchanges of trusts' agents, by `outcome`: `made` (its namespace was made) or `at_cap` (refused: the trust has made `--max-agents`)                                       |
+| `loom.signup.orgs_created`          | counter | orgs a verified self-service sign-up created, with no attributes                                                                                                                |
+| `loom.signin.jit_orgs_created`      | counter | personal orgs a first platform sign-in created under `oidc_jit_org_mode=personal`, with no attributes                                                                           |
+| `loom.identity_index.posts_skipped` | counter | posts to the router's email-to-org index that failed and were left to the daily reconcile, with no attributes                                                                   |
+| `loom.auth.trust_agents`            | gauge   | live agents of every active trust (a released one does not count), as the caps count them                                                                                       |
+| `loom.auth.trusts`                  | gauge   | active trusts with an agent claim                                                                                                                                               |
+| `loom.auth.trusts_at_cap`           | gauge   | active trusts that have made their `--max-agents`: every new agent of one is refused                                                                                            |
+| `loom.auth.trusts_surging`          | gauge   | active trusts that made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) or more agents in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s): a leaked issuer key or a runaway control plane |
 
 ### Org deletion
 
@@ -649,7 +651,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.knowledge.hidden_passages_marked`        | counter   | hidden passages document writes stored as an ingest, a source sync or an instance import marked them (not those a write of the same text keeps), by `reason` and `excluded` (false for a hidden slide or sheet, which reads serve labelled)                                                 |
 | `loom.knowledge.hidden_reads`                  | counter   | reads that served hidden passages to a person who asked with `include_hidden`, by `op`                                                                                                                                                                                                      |
 | `loom.knowledge.hidden_spans_stale`            | counter   | reads whose stored hidden spans did not verify against the text they read, by `op`: the stored text was served, or the file hook printed its pointer; it stays 0 unless an older build wrote other text over the spans or parsed the text with its passages in                              |
-| `loom.knowledge.person_only_refusals`          | counter   | person-only acts refused, by `act` (`protection`, `prefixes`, `include_hidden`, `hidden_visible`) and `why`: `agent`, or `mcp` for a call not over HTTP                                                                                                                                     |
+| `loom.knowledge.person_only_refusals`          | counter   | person-only acts refused, by `act` (`protection`, `prefixes`, `include_hidden`, `hidden_visible`, `policy`, `draft`, `rules`) and `why`: `agent`, or `mcp` for a call not over HTTP                                                                                                         |
 | `loom.knowledge.hidden_recheck`                | counter   | hidden-text recheck runs (`knowledge.ingest recheck_hidden`), by `outcome`: `checked` (no chunk written), `reflagged` (chunks copied or cut again), `text_changed`, `conflict`, `failed`, `cancelled`, `retried` (the job runs again) or `published` (the row landed, a later step failed)  |
 | `loom.memory.attribute_tagged`                 | counter   | rows labelled `attribute:<class>` at write time                                                                                                                                                                                                                                             |
 | `loom.policy.decisions`                        | counter   | history-policy gate decisions                                                                                                                                                                                                                                                               |
@@ -661,9 +663,12 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 
 ### Run coordination
 
-| Metric                    | Type    | Meaning                                                                                                                                                                          |
-| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs |
+| Metric                     | Type    | Meaning                                                                                                                                                                                                                                                       |
+| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts`  | counter | the parts of `run.progress` calls, by `part` (`state`, `check`, `commit`, `pr`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed, not theirs or without a repository, or checks past a run's limit |
+| `loom.run.active.rows`     | counter | the runs `run.active` answers, by `state` and `tier` (`full`: a run of a namespace the caller reads); how many runs the boards and orchestrators polling the fleet see waiting or stuck                                                                       |
+| `loom.run.intent.overlaps` | counter | the overlaps `run.intent` answered, by `kind` (`same_path`, `same_symbol`, `radius`) and `tier` (`full`: the other run shown in full); a run in a namespace the caller does not read is never counted                                                         |
+| `loom.run.links.resolved`  | counter | the pending run commits the `code_pr_history` worker resolved, by `source` (`explicit`, `trailer`, `branch`, `sha`, `direct`); none while runs report commits means the resolver is failing                                                                   |
 
 ### Backlogs and process state
 

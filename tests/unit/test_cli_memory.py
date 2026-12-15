@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_memory
 from loom.cli_apply import APPLY_HINT
 
 from server.cli.login import SDK_COMMANDS
@@ -40,6 +40,8 @@ from server.memory.api.models_admin import (
     MemoryConsolidateResult,
 )
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
+from tests.unit.cli_commands import parsed
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
 
 _BIG = 2**53 + 1  # a version a JSON number in JavaScript rounds
@@ -500,6 +502,45 @@ def test_user_corrections_weeks_outside_1_to_12_is_a_usage_error(
     assert "--weeks" in capsys.readouterr().err
 
 
+def test_user_corrections_prints_the_notes_after_its_text_and_json_prints_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`list`, `dismiss` and `undecline`: fails when the listing or the one-line message
+    made from an answer that names a field the server did not apply and a part it could
+    not read is printed without those two lines on standard error, when they change
+    standard output or the exit code, or when `--json`, which prints the answer, prints
+    a note."""
+    answers: dict[str, dict[str, Any]] = {
+        "list": {"corrections": 2, "turns": 40, "counting": True, "shown": "mine", "events": []},
+        "dismiss": {"dismissed": 1},
+        "undecline": {"undeclined": 0},
+    }
+    noted: dict[str, Any] = {}
+
+    def wire(request: httpx.Request) -> httpx.Response:
+        command = request.url.path.removeprefix("/v1/memory.user_corrections.")
+        return httpx.Response(200, json={**answers[command], **noted})
+
+    _wired(monkeypatch, tmp_path, wire)
+    for command, target, exit_code in (
+        ("list", [], 0),
+        ("dismiss", ["package_manager"], 0),
+        ("undecline", ["package_manager"], 1),
+    ):
+        argv = ["memory", "user-corrections", command, *target, "--namespace", "team"]
+        noted.clear()
+        assert cli.main(argv) == exit_code
+        plain = capsys.readouterr()
+        assert plain.out and plain.err == ""
+        noted.update(NOTED)
+        assert cli.main(argv) == exit_code
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (plain.out, NOTES)
+        assert cli.main([*argv, "--json"]) == exit_code
+        printed = capsys.readouterr()
+        assert printed.err == "" and json.loads(printed.out) == {**answers[command], **NOTED}
+
+
 def test_the_help_says_the_two_forms_with_one_example_each(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -619,10 +660,38 @@ def test_a_preview_writes_the_rows_that_would_apply_with_their_versions_as_text(
         "  would_apply note/4",
         f"wrote 4 rows to {out_file}",
         "dry run: nothing was written; apply this plan with `loom memory apply "
-        f"--namespace team --from {out_file} --apply`",
+        f"--namespace team --from {out_file} --apply --org acme`",
         "",
     ]
     assert "  refused note/2: locked no_delete: audit" in out
+
+
+def test_the_apply_command_of_a_preview_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a preview with `--out` prints leaves out the `--org` and
+    `--server` the preview was read with: copied, it applies the plan on the server and
+    org of the default session. Fails too when a plan file whose path holds a space
+    reaches the next run as two words, or when a preview given neither option prints
+    one."""
+    _wired(monkeypatch, tmp_path, _Wire(_preview_of(5, refused=2)))
+    folder = tmp_path / "my plans"
+    folder.mkdir()
+    out_file = folder / "plan.jsonl"
+    flags = ("--out", str(out_file), "--server", "https://loom.example")
+    code, out, _ = _run(capsys, "--tag", "old", *_EXPIRE, *flags)
+    assert code == 0
+    again = parsed(out.split("`")[1])
+    assert (again.memory_command, again.namespace, again.plan) == ("apply", "team", str(out_file))
+    assert again.dry_run is False
+    assert (again.org, again.server, again.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option, with a plan file whose path is one plain word.
+    plain = tmp_path / "plan.jsonl"
+    preview = ["memory", "apply", "--namespace", "team", "--agent", "bot", "--tag", "old"]
+    assert cli.main([*preview, *_EXPIRE, "--out", str(plain)]) == 0
+    assert capsys.readouterr().out.split("`")[1] == (
+        f"loom memory apply --namespace team --from {plain} --apply"
+    )
 
 
 def test_a_delete_plan_has_no_block_in_its_head(
@@ -1216,6 +1285,36 @@ def test_a_plan_of_a_thousand_rows_round_trips(
 # sends a request, a cluster not reached is not sent again, and a cluster left unmerged
 # exits 0.
 
+
+def test_apply_prints_the_notes_after_its_lines_and_json_prints_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the preview or the apply of a plan prints an answer that names a field
+    the server did not apply and a part it could not read without those two lines on
+    standard error, when the notes change standard output, or when `--json`, which
+    prints the answer, prints a note."""
+    plan = str(_plan_file(tmp_path))
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER, write=_APPLIED))
+    for run, args in ((_run, ("--tag", "old", *_EXPIRE)), (_cli, ("--from", plan, "--apply"))):
+        wire.reply, wire.write = ANSWER, _APPLIED
+        code, plain, err = run(capsys, *args)
+        assert err == ""
+        wire.reply, wire.write = {**ANSWER, **NOTED}, {**_APPLIED, **NOTED}
+        assert run(capsys, *args) == (code, plain, NOTES)
+        code, out, err = run(capsys, *args, "--json")
+        assert err == "" and {name: json.loads(out)[name] for name in NOTED} == NOTED
+
+
+def test_a_dry_run_of_a_plan_file_prints_no_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--from FILE` without `--apply` sends nothing, so it holds no answer: a note
+    printed there would be of a call that was not made."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **NOTED}))
+    code, _, err = _cli(capsys, "--from", str(_plan_file(tmp_path)))
+    assert (code, wire.bodies) == (0, []) and "not applied by the server" not in err
+
+
 _CLAIM_HELD = "another merge of these memories is being applied; retry shortly"
 
 
@@ -1364,6 +1463,85 @@ def test_consolidate_out_sends_a_dry_run_and_writes_the_file(
     assert wire.timeouts == [600]
     assert json.loads(out_file.read_text(encoding="utf-8")) == answer
     assert out_file.stat().st_mode & 0o777 == 0o600
+
+
+_PREVIEW_OPTIONS = (
+    ("--limit", "500"),
+    ("--min-age-seconds", "0"),
+    ("--similarity-threshold", "0.9"),
+)
+
+
+def test_consolidate_out_sends_the_preview_options_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each option is sent under its own field beside the dry run, a 0 included: an age
+    of 0 seconds is a value, not a flag left out."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    options = [word for option in _PREVIEW_OPTIONS for word in option]
+    code, _, _ = _merge(capsys, "--out", str(tmp_path / "clusters.json"), *options)
+    assert code == 0
+    assert wire.calls == [
+        (
+            "memory.consolidate",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": "-",
+                "run_id": "-",
+                "dry_run": True,
+                "limit": 500,
+                "min_age_seconds": 0,
+                "similarity_threshold": 0.9,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize("option", _PREVIEW_OPTIONS)
+def test_the_preview_options_are_refused_beside_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: tuple[str, str],
+) -> None:
+    """An apply writes each cluster as previewed, so an option of the preview beside it
+    is refused, not dropped: before the file is read and before any request."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    refusal = (
+        "loom memory: --limit, --min-age-seconds and --similarity-threshold are flags of the "
+        "preview: use them with --out\n"
+    )
+    for path in (_file(tmp_path, _previewed(1)), str(tmp_path / "absent.json")):
+        code, out, err = _merge(capsys, "--apply", path, *option, *_only(1))
+        assert (code, out, err) == (1, "", refusal)
+    assert wire.calls == []
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ("--similarity-threshold", "1.5"),
+        ("--similarity-threshold", "nan"),
+        ("--limit", "many"),
+        ("--min-age-seconds", "1.5"),
+    ],
+)
+def test_a_preview_option_that_is_no_number_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: tuple[str, str],
+) -> None:
+    """A value that cannot be sent as the field's type is refused by the parser. A whole
+    number outside the operation's bounds is the server's to refuse."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    with pytest.raises(SystemExit) as ei:
+        _merge(capsys, "--out", str(tmp_path / "clusters.json"), *option)
+    assert ei.value.code == 2 and wire.calls == []
+    assert f"argument {option[0]}: " in capsys.readouterr().err
 
 
 def test_consolidate_out_says_what_the_preview_costs(
@@ -1809,6 +1987,95 @@ def test_a_claim_taken_between_two_calls_keeps_the_answers_of_the_first(
     assert "another merge of these memories is being applied; retry in 5 s" in err
 
 
+def test_consolidate_out_prints_the_notes_after_the_clusters_and_json_prints_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the preview's text ends without the two notes of its answer, when they
+    change standard output, or when `--json`, which prints the answer, prints a note."""
+    out_file = str(tmp_path / "clusters.json")
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(2)))
+    code, plain, err = _merge(capsys, "--out", out_file)
+    assert (code, err) == (0, cli_memory.PREVIEW_COST + "\n")
+    wire.preview = {**_previewed(2), **NOTED}
+    assert _merge(capsys, "--out", out_file) == (0, plain, err + NOTES)
+    code, out, said = _merge(capsys, "--out", out_file, "--json")
+    assert said == err and {name: json.loads(out)[name] for name in NOTED} == NOTED
+
+
+def test_a_preview_without_hashes_prints_the_notes_before_its_refusal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exit for a cluster without a hash prints nothing of the answer on standard
+    output in either mode, so the notes come before its line in both. Fails when they
+    are missing, or printed after the refusal."""
+    older = {**_previewed(2), **NOTED}
+    for cluster in older["consolidated"]:
+        del cluster["cluster_hash"], cluster["members"]
+    _wired(monkeypatch, tmp_path, _Merges(older))
+    refusal = f"loom memory: {cli_memory.NO_HASHES}\n"
+    for mode in ((), ("--json",)):
+        code, out, err = _merge(capsys, "--out", str(tmp_path / "clusters.json"), *mode)
+        assert (code, out) == (1, "")
+        assert err == cli_memory.PREVIEW_COST + "\n" + NOTES + refusal
+
+
+def test_consolidate_apply_prints_the_notes_of_every_call_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two calls whose answers name the same field and part: each line is printed once,
+    after the results, in text and under `--json`, whose object the command builds.
+    When the second call is refused, the notes of the first are still printed. Fails
+    when a line is missing or repeated, or when the notes change standard output."""
+    refuse_second = False
+
+    def apply(noted: dict[str, Any]) -> Any:
+        def answer(clusters: list[dict[str, Any]]) -> httpx.Response:
+            if len(clusters) == 1 and refuse_second:
+                return _claim_held()
+            results = [_result(clusters[0])]
+            results += [_result(c, "skipped", "not_reached") for c in clusters[1:]]
+            return httpx.Response(200, json={"clusters": results, **noted})
+
+        return answer
+
+    path = _file(tmp_path, _previewed(2))
+    again = "1 cluster not reached in this call: sending it again\n"
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    for mode in ((), ("--json",)):
+        wire.apply = apply({})
+        code, plain, err = _merge(capsys, "--apply", path, *_only(1, 2), *mode)
+        assert (code, err) == (0, again)
+        wire.apply = apply(NOTED)
+        assert _merge(capsys, "--apply", path, *_only(1, 2), *mode) == (0, plain, again + NOTES)
+    assert len(wire.sent) == 8
+    refuse_second = True
+    code, out, err = _merge(capsys, "--apply", path, *_only(1, 2))
+    assert code == 1 and out.startswith(f"applied: {_hash(1)} -> city/1, 2 retired\n")
+    assert err.startswith(again + NOTES + "loom memory: another merge of these memories")
+
+
+def test_consolidate_apply_prints_the_notes_of_a_call_that_answers_no_cluster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call that answers for no cluster prints no result, and its notes still, in text
+    and under `--json`. Fails when an answer that printed nothing loses them."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    wire.apply = lambda clusters: httpx.Response(200, json={"clusters": [], **NOTED})
+    path = _file(tmp_path, _previewed(1))
+    for mode in ((), ("--json",)):
+        assert _merge(capsys, "--apply", path, *_only(1), *mode) == (1, "", NOTES)
+
+
+def test_consolidate_apply_without_only_prints_no_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--apply FILE` alone reads the file and sends nothing: the notes a preview wrote
+    into the file are not of a call this run made."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    code, _, err = _merge(capsys, "--apply", _file(tmp_path, {**_previewed(1), **NOTED}))
+    assert (code, wire.calls) == (0, []) and "not applied by the server" not in err
+
+
 def test_the_consolidate_help_names_the_three_forms(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as ei:
         cli.main(["memory", "consolidate", "--help"])
@@ -1817,3 +2084,7 @@ def test_the_consolidate_help_names_the_three_forms(capsys: pytest.CaptureFixtur
     assert "loom memory consolidate --namespace team --agent bot --out clusters.json" in printed
     assert "--apply clusters.json --only <hash>" in printed
     assert "The command has no form that merges every cluster." in printed
+    # The preview's options are flags of the command: the help sends nobody to `loom call`.
+    assert "--out clusters.json \\ --limit 1000 --similarity-threshold 0.9" in printed
+    assert "--min-age-seconds N" in printed and "--similarity-threshold X" in printed
+    assert "loom call memory.consolidate" not in printed

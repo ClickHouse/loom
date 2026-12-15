@@ -140,8 +140,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
-    # the spelling counts, and the org's instance transfers
-    assert len(out) == 105 and sum(out.values()) == 0
+    # the spelling counts, the org's instance transfers, and the lineage edges of mined
+    # decisions
+    assert len(out) == 111 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -233,15 +234,25 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         # the links of the user's documents and those naming them
         "loom.document_links",
         "loom.document_link_targets",
+        # the drafts the user wrote, decided or authorized
+        "loom.document_drafts",
+        # the lineage edges quoting the user's documents
+        "loom.decision_sources",
     } <= set(out)
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user
     assert "loom.memory_spelling_freq" in out
     # the identity decisions the user made or revoked; the alias map is the prune's to check
     assert "loom.entity_decisions" in out and "loom.entity_canonical_map" not in out
-    # the live state of the runs the user began
-    assert "loom.run_state" in out
-    assert len(out) == 84
+    # the live state of the runs the user began, the checks those runs or the user reported,
+    # what those runs reported changing, and the commits and pull requests they produced
+    assert {
+        "loom.run_state",
+        "loom.run_checks",
+        "loom.run_intents",
+        "loom.code_run_links",
+    } <= set(out)
+    assert len(out) == 89
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

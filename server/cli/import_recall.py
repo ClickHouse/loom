@@ -14,7 +14,13 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.cli._client import error_line, refused_for_agent, resolve_token
+from server.cli._client import (
+    count_notes,
+    error_line,
+    refused_for_agent,
+    resolve_token,
+    run_notes,
+)
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.pg_lease import PublicationPending
 
@@ -632,6 +638,7 @@ def _recall_preview(payload: dict[str, Any]) -> dict[str, Any]:
     return p
 
 
+@run_notes()
 def _cmd_import_recall(args: argparse.Namespace) -> int:
     """Import an external vector-recall agent-memory SQLite export into Loom.
 
@@ -802,6 +809,7 @@ def _make_http_writer(
             answer = r.json()
         except ValueError:
             raise RuntimeError("HTTP 200, not a JSON answer") from None
+        count_notes(answer)
         return answer if isinstance(answer, dict) else {}
 
     return _http_writer, client.aclose

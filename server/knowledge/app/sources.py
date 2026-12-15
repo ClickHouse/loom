@@ -97,6 +97,7 @@ from server.knowledge.app import (
     copy_bounds,
     copy_freshness,
     document_rules,
+    legal_holds,
     source_access,
     source_probes,
     source_publication,
@@ -961,6 +962,7 @@ async def handle_knowledge_source_list(
             )
         )
     await _count_withheld(input.org, input.namespace, found, entries)
+    await legal_holds.fill_sources(input.org, input.namespace, entries)
     return KnowledgeSourceListOutput(
         accepts_sources=await _source_refusal(input.org, input.namespace) is None,
         sources=entries,
@@ -1055,6 +1057,7 @@ async def handle_knowledge_source_inspect(
                 output.permission_evidence = _permission_evidence(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
+            held = await legal_holds.fill_sources(src.org, src.namespace, [output])
             output.documents = [
                 KnowledgeSourceDocument(
                     source_uri=str(d.get("source_uri") or ""),
@@ -1066,6 +1069,10 @@ async def handle_knowledge_source_inspect(
                 )
                 for d in docs
             ]
+            for doc, d in zip(output.documents, docs, strict=True):
+                doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
+                    held, doc.source_uri, d.get("tags") or ()
+                )
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -1493,6 +1500,28 @@ async def handle_knowledge_source_update(
             config=domain.id_list_config(src) or {},
             repo=src.repo,
         )
+    updated, change = await _commit_update(src, input, plan, repo)
+    return KnowledgeSourceUpdateOutput(
+        name=updated.name,
+        items=updated.items,
+        include=_answered_include(updated),
+        config=domain.id_list_config(updated) or {},
+        added=change.added,
+        removed=change.removed,
+        probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
+        repo=updated.repo,
+    )
+
+
+async def _commit_update(
+    src: KnowledgeSource,
+    input: KnowledgeSourceUpdateInput,
+    plan: _UpdatePlan | None,
+    repo: str | None,
+) -> tuple[KnowledgeSource, _Change]:
+    """Write an update under the namespace's sources lease, to the source as it is now:
+    its items as `plan` changes them, and its switches. Returns the source as written and
+    the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -1535,16 +1564,7 @@ async def handle_knowledge_source_update(
             # Only a switch changes: every other column is carried forward, and nothing is
             # listed again; the sync turns retag the documents of a changed repository.
             await store.insert_source(updated)
-    return KnowledgeSourceUpdateOutput(
-        name=updated.name,
-        items=updated.items,
-        include=_answered_include(updated),
-        config=domain.id_list_config(updated) or {},
-        added=change.added,
-        removed=change.removed,
-        probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
-        repo=updated.repo,
-    )
+    return updated, change
 
 
 async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:

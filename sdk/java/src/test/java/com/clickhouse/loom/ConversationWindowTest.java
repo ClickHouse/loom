@@ -344,4 +344,74 @@ class ConversationWindowTest {
   void aBlankConversationIdIsRefused() {
     assertThrows(IllegalArgumentException.class, () -> window.read(" "));
   }
+
+  private ConversationWindow windowWithStore(RecordingStore store, NotStored onNotStored) {
+    LoomClient client =
+        LoomClient.builder().baseUrl(loom.url()).org("dev").namespace("local").agent("java-test")
+            .sessionProtection(store).build();
+    return new ConversationWindow(client, onNotStored);
+  }
+
+  @Test
+  void aWindowOnAProtectedClientStopsAppending() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);
+    guarded.replace("t", List.of(U1));
+    store.state = SessionProtectionStore.State.PROTECTED;
+
+    assertThrows(
+        AutomaticCaptureSuppressedException.class, () -> guarded.replace("t", List.of(U1, A1)));
+
+    assertEquals(1, loom.calls("conversation.append").size());
+    assertEquals(List.of(U1), guarded.read("t"));
+    assertEquals(List.of("t"), guarded.threadIds());
+    guarded.delete("t");
+    assertEquals(1, loom.calls("conversation.delete").size());
+  }
+
+  @Test
+  void aPointerMoveIsRefusedOnceProtected() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);
+    guarded.replace("t", List.of(U1, A1));
+    store.state = SessionProtectionStore.State.PROTECTED;
+    loom.clearCalls();
+
+    assertThrows(
+        AutomaticCaptureSuppressedException.class, () -> guarded.replace("t", List.of(A1)));
+
+    assertEquals(List.of(), loom.calls("conversation.create"));
+    assertEquals(List.of(), loom.calls("conversation.append"));
+    assertEquals(0, pointer("t"));
+  }
+
+  @Test
+  void ignoringNotStoredDoesNotIgnoreTheRefusal() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.IGNORE);
+    guarded.replace("t", List.of(U1));
+    store.state = SessionProtectionStore.State.PROTECTED;
+
+    assertThrows(
+        AutomaticCaptureSuppressedException.class, () -> guarded.replace("t", List.of(U1, A1)));
+
+    assertEquals(1, loom.calls("conversation.append").size());
+  }
+
+  @Test
+  void aWindowOnACleanStoreWritesWhatItWroteBefore() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);
+    guarded.replace("t", List.of(U1));
+    loom.clearCalls();
+    guarded.replace("t", List.of(U1, A1));
+
+    assertEquals(1, loom.calls("conversation.append").size());
+    String log = loom.threadMetadata("t").get(ConversationWindow.LOG).asText();
+    assertEquals(List.of("t:" + log + ":1"), appendedIds());
+    assertEquals("assistant", loom.calls("conversation.append").get(0).body().get("role").asText());
+    assertEquals(List.of(), loom.calls("conversation.create"));
+    assertEquals(List.of(U1, A1), guarded.read("t"));
+    assertEquals(SessionProtectionStore.State.CLEAN, store.state);
+  }
 }

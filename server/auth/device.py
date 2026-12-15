@@ -100,8 +100,6 @@ def _display(user_code: str) -> str:
 
 @router.post("/oauth/device_authorization")
 async def device_authorization(request: Request) -> JSONResponse:
-    if refused := await oauth.handed_off(request):
-        return refused
     f = await oauth.form_body(request)
     if f.get("client_id") != DEVICE_CLIENT_ID:
         raise oauth.OAuthError("invalid_client")
@@ -128,7 +126,7 @@ async def device_authorization(request: Request) -> JSONResponse:
             "ticket": "",
         }
     )
-    page = f"{await oauth.issuer(request)}/oauth/device"
+    page = f"{oauth.issuer(request)}/oauth/device"
     return JSONResponse(
         {
             "device_code": device_code,
@@ -169,7 +167,7 @@ async def _code_form(user_code: str, error: str = "", status_code: int = 200) ->
 
 @router.get("/oauth/device")
 async def device_page(request: Request, user_code: str = "") -> Response:
-    return await oauth.handed_off(request) or await _code_form(user_code)
+    return await _code_form(user_code)
 
 
 @router.post("/oauth/device")
@@ -181,8 +179,6 @@ async def device_sign_in(request: Request) -> Response:
         sso_only_refusal,
     )
 
-    if refused := await oauth.handed_off(request):
-        return refused
     f = await oauth.form_body(request)
     typed = f.get("user_code", "")
     address = client_address(request)

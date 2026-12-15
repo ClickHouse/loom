@@ -66,27 +66,12 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
-def _is_platform_admin(auth: AuthInfo | None) -> bool:
-    """A token that wields platform_admin (`AuthorizationClaims.wielded_roles`): the only
-    caller that names a mirror in an erasure or sees a saga naming mirrors only."""
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
-
-
 def _scope_for_reader(auth: AuthInfo | None, scope_type: str, scope_value: str) -> str:
     """A saga's scope as its reader gets it: whole to a platform admin, the only reader of
     a mirror's saga; without its mirrors (`shown_scope`) to everyone else."""
-    if _is_platform_admin(auth):
+    if authz.is_platform_admin(auth):
         return scope_value
     return shown_scope(scope_type, scope_value)
-
-
-def _org_wide_admin(auth: AuthInfo, org: str) -> bool:
-    """The org-wide view of erasure: a flat ORG_ADMIN of `org` (or of every
-    org) or a PLATFORM_ADMIN. Never a scoped token: its authority is its
-    namespaces, so its flat roles confer nothing org-wide."""
-    return _is_platform_admin(auth) or (
-        not auth.has_ns_roles() and auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org)
-    )
 
 
 async def _admin_of_scope_namespace(input: ErasureRequestInput) -> bool:
@@ -138,15 +123,15 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     # user_id and namespace_list span namespaces → the org-wide view.
     auth = auth_context.current_auth()
     # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
-    if names_reserved(input.scope_type, input.scope_value) and not _is_platform_admin(auth):
+    if names_reserved(input.scope_type, input.scope_value) and not authz.is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
         raise AuthInsufficientError(
             authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
         )
     if auth is not None:
-        allowed = _org_wide_admin(auth, input.org) or await _admin_of_scope_namespace(input)
+        allowed = authz.org_wide_admin(auth, input.org) or await _admin_of_scope_namespace(input)
         if not allowed:
-            # A platform admin erases any scope (`_org_wide_admin`): the role alone decides.
+            # A platform admin erases any scope (`authz.org_wide_admin`): the role alone decides.
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires admin on the target "
@@ -379,7 +364,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
             except PermissionError as e:
                 raise AuthInsufficientError(str(e)) from e
         else:
-            if not _org_wide_admin(auth, input.org):
+            if not authz.org_wide_admin(auth, input.org):
                 raise AuthInsufficientError(
                     authz.unwielded_note(
                         f"erasure.export scope_type={input.scope_type!r} requires org admin",
@@ -392,7 +377,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                 raise AuthInsufficientError(
                     f"cannot export {input.org}: namespace classification unavailable"
                 )
-            if not _is_platform_admin(auth):
+            if not authz.is_platform_admin(auth):
                 readable_collections = set(await sharing.readable(auth, input.org))
                 if input.scope_type == "user_id":
                     # The subject's own collection is theirs to have exported.
@@ -521,7 +506,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     """
     auth = auth_context.current_auth()
     if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
-        return _is_platform_admin(auth)
+        return authz.is_platform_admin(auth)
     if auth is None:
         return True
     row_org = str(row["org"])
@@ -529,11 +514,11 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         namespace = str(row["scope_value"])
         # An org admin may erase a collection its grants do not open (a deleted
         # one's documents go no other way), so it sees that erasure's status.
-        if sharing.is_collection(namespace) and _org_wide_admin(auth, row_org):
+        if sharing.is_collection(namespace) and authz.org_wide_admin(auth, row_org):
             return True
         return await authz.row_in_scope(row_org, namespace, Role.VIEWER)
     if str(row["scope_type"]) == "user_id":
-        return auth.org in ("*", row_org) and _org_wide_admin(auth, row_org)
+        return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     if str(row["scope_type"]) == "session":
         namespace = parse_session_scope(str(row["scope_value"])).namespace
         # Never '' here: with auth off the function answered above.
@@ -577,7 +562,7 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
-    if row.get("mirror_marked") and not _is_platform_admin(auth):
+    if row.get("mirror_marked") and not authz.is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     return out
 
@@ -619,13 +604,13 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
     me = session_owner()
-    admin_view = _org_wide_admin(auth, org)
+    admin_view = authz.org_wide_admin(auth, org)
     if admin_view or (not auth.has_ns_roles() and "*" in (auth.namespaces or ())):
         hidden = await auth_context.restricted_namespaces_hidden_from(org)
         if hidden == ["*"]:
             return None
         params: dict[str, object] = {}
-        where = "" if _is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
+        where = "" if authz.is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
         if not admin_view:
             # Namespace sagas and the caller's own session sagas. A collection's erasures
             # show only to whom the collection shows, and to an org admin, who may
@@ -683,7 +668,7 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor = encode_bound_cursor(
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
-    if not _is_platform_admin(auth):
+    if not authz.is_platform_admin(auth):
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     return ErasureListOutput(
         rows=[

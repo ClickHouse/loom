@@ -51,7 +51,7 @@
       "stdin": "json hook payload (prompt, session_id, cwd)"
     },
     "on_user_prompt": {
-      "description": "Each user prompt. The first one of a session opens a loom run (run ledger); later ones are no-ops.",
+      "description": "Each user prompt. The first one of a session opens a loom run (run.begin) with the checkout's repository, branch, HEAD and merge base; every prompt then reports the run's live state (run.progress).",
       "command": "sh ${LOOM_PLUGIN_DIR}/bin/loom-node ${LOOM_PLUGIN_DIR}/hooks/loom-run.mjs UserPromptSubmit",
       "stdin": "json hook payload (prompt, session_id, cwd)"
     },

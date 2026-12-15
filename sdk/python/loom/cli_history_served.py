@@ -61,11 +61,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from loom import cli_output
 from loom.cli_curator import _count, _line, _session_options
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import notes
@@ -202,10 +202,13 @@ def _revision_line(entry: Mapping[str, Any], marks: Sequence[str]) -> str:
     return _line("  ".join(cells))
 
 
-def render_served(answer: Mapping[str, Any], namespace: str) -> list[str]:
+def render_served(
+    answer: Mapping[str, Any], namespace: str, session: Sequence[str] = ()
+) -> list[str]:
     """The lines of a `run.revision_runs` answer: the item, one line a revision, what the
     listing leaves out, the command that compares two, and the op's statement last. An
-    answer that lists no revision is its statement alone."""
+    answer that lists no revision is its statement alone. The command ends with
+    `session`, the session options the run was given."""
     entries = [e for e in answer.get("revisions") or [] if isinstance(e, Mapping)]
     statement = _line(answer.get("statement") or "")
     if not entries:
@@ -233,7 +236,7 @@ def render_served(answer: Mapping[str, Any], namespace: str) -> list[str]:
         words += ["--namespace", namespace]
         if kind not in ("", "memory"):
             words += ["--kind", kind]
-        lines.append(f"compare two: {_line(shlex.join(words))}")
+        lines.append(f"compare two: {cli_output.printed_command(words, session)}")
     return [*lines, statement]
 
 
@@ -317,7 +320,8 @@ def _revisions(args: argparse.Namespace, base_url: str | None) -> int:
         # The report opens no item: the op's sentence says which way.
         said = f"loom history revisions: {_line(answer.get('statement') or '')}"
         return _print(args, answer, [], [said])
-    return _print(args, answer, render_served(answer, args.namespace), [])
+    session = cli_output.session_words(args)
+    return _print(args, answer, render_served(answer, args.namespace, session), [])
 
 
 def _compare_body(args: argparse.Namespace) -> dict[str, Any]:
@@ -357,7 +361,8 @@ def _compare(args: argparse.Namespace, base_url: str | None) -> int:
         listing += ["--kind", str(body["kind"])]
     refused = [
         f"loom history compare: {_line(answer.get('statement') or '')}",
-        f"  list the versions with: {_line(shlex.join(listing))}",
+        "  list the versions with: "
+        + cli_output.printed_command(listing, cli_output.session_words(args)),
     ]
     return _print(args, answer, [], refused)
 

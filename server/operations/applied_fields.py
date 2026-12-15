@@ -16,6 +16,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     # The switches of automatic anchors, which `ignored_args` alone tells.
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # A server a release behind searches `namespace` alone, and names `namespaces` in
+    # `ignored_args`.
+    "decision.precedents": {"namespaces": ""},
     # A server a release behind writes the decision without its depends_on edges.
     "decision.record": {"depends_on": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
@@ -23,14 +26,24 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
+        "document_review": "document_rules",
         "protected_prefixes": "document_rules",
     },
+    # A server that counts answers the counts on the rows it may; `ignored_args` tells.
+    "namespace.list_mine": {"include_review_counts": ""},
     "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
     "knowledge.source.update": {"repo": "", "members_notified": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`.
-    "knowledge.add": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
+    # `replaces_linked`. `change_note` and `expected_draft_sha256` change no answer field
+    # of every answer: `ignored_args` alone tells.
+    "knowledge.add": {
+        "change_note": "",
+        "derived_from": "",
+        "expected_draft_sha256": "",
+        "expected_revision": "outcome",
+        "replaces": "",
+    },
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
         "entries[].expected_revision": "outcomes",
@@ -40,7 +53,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied, and a document without
     # hidden passages answers alike with or without `include_hidden`.
-    "knowledge.get": {"include_hidden": "", "lines": ""},
+    "knowledge.get": {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
@@ -52,10 +65,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.list": {
         "delimiter": "",
         "exclude_replaced": "",
+        "has_open_draft": "",
         "hidden_not_checked": "",
         "holds_hidden_text": "",
         "mine": "",
+        "my_drafts": "",
         "property_equals": "",
+        "protected": "",
         "repo": "",
         "stale": "",
     },
@@ -74,7 +90,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
         "protected": "protected",
     },
-    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
+    # `change_note` and `expected_draft_sha256` change no answer field of every answer:
+    # `ignored_args` alone tells.
+    "knowledge.upsert": {
+        "change_note": "",
+        "derived_from": "",
+        "expected_draft_sha256": "",
+        "expected_revision": "outcome",
+        "replaces": "",
+    },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and

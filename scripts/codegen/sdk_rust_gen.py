@@ -21,7 +21,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
+from scripts.codegen.common import (  # noqa: E402
+    GeneratedFile,
+    OpFacts,
+    pascal,
+    past_time_ops,
+    session_content_ops,
+)
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
     NAMESPACE_FILTERS,
@@ -851,6 +857,11 @@ def build(selected: tuple[str, ...] | None = None) -> str:
             f"{rust_string(block)}),"
             for name, (fields, block) in past_time_ops().items()
         )
+        + "\n];\n"
+        + "\n/// The operations the registry marks session content: a client marked as sending\n"
+        "/// on its own refuses each of them once its session protection store reads protected.\n"
+        "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
+        + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()

@@ -344,6 +344,10 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "IDEMPOTENT_IN_PROGRESS": IdempotentInProgress,
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,
+    # Document drafts: one draft too many for an author or a namespace, and a publish of a
+    # draft a newer revision overtook. Both are 409s; `.code` tells them apart.
+    "DRAFT_LIMIT": PreconditionFailed,
+    "DRAFT_OUTDATED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
     # ClickHouse refused to store an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,

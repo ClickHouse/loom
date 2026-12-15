@@ -180,6 +180,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
+    monkeypatch.setattr(replay, "copy_refusals", zero)
     monkeypatch.setattr(memory_restore, "redactions_lost_by", empty)
     monkeypatch.setattr(memory_restore, "hold", zero)
     monkeypatch.setattr(memory_restore, "hold_heads_behind", zero)

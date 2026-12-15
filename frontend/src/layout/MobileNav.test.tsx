@@ -98,6 +98,7 @@ describe("mobileMoreItems", () => {
     expect(forAdmin.find((g) => g.group === "Review")?.items.map((i) => i.id)).toEqual([
       "admin:guardrails",
       "admin:policies",
+      "admin:legal_holds",
       "admin:suites",
     ]);
     // A role still being read has no entry anywhere in the sheet.

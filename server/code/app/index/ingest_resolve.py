@@ -21,8 +21,7 @@ from server.code.app.index.ingest_parse import (
     TS_LANGS,
 )
 from server.code.app.index.untrusted_files import PACKAGE_JSON_MAX_BYTES
-from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
-from server.code.domain.extract.lane_units import lane_module as _lane_module
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache
@@ -215,7 +214,7 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     if pf.lang in LANE_UNIT_LANGS:
         # A proto import's root is protoc's `-I`, unknown here — the file's directory and
         # its nearest ancestors (`MAX_ANCESTOR_DIRS` in all), then the root, + the specifier
-        unit_lane = _lane_module(pf.lang)
+        unit_lane = lane_module(pf.lang)
         specs = list(pf.includes)
         present = (
             live

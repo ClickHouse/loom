@@ -7,6 +7,7 @@ address, so a reader that asks the store before `copy_freshness.hidden` fails he
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,8 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     document_reads,
+    document_rules,
+    drafts,
     hit_documents,
     past_time,
     reads,
@@ -33,18 +36,22 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.drafts import DraftRow
 from server.knowledge.store import chunks as chunks_store
+from server.knowledge.store import document_drafts as drafts_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store import source_access as source_access_store
 from server.knowledge.store.documents import DocumentHead, DocumentRow, RevisionHead
-from tests.unit.withheld_copies import withhold
+from tests.unit.withheld_copies import SOURCE_ID, withhold
 
 ORG, NS = "acme", "team"
 THERE = "notes/there.md"  # an address the fake store holds a document at
 ABSENT = "notes/absent.md"  # an address that holds nothing
 # A copy of another source of the namespace, which holds no stamp past the bound.
 VERIFIED = assigned_uri("7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e", "doc-2")
+DRAFT_ID = "00000000-0000-4000-8000-000000000001"
+PROPOSED = "# Proposed\n\nAn agent's edit held for review.\n"
 
 
 class Store:
@@ -128,10 +135,113 @@ async def test_a_withheld_copy_answers_as_a_missing_document(store: Store, uri: 
     served = await document_reads.handle_knowledge_get(get(uri))
     assert _as_absent(served, uri) == absent.model_dump()
     mined = await document_reads.ordinary_get(get(uri))
-    assert _as_absent(mined, uri) == absent.model_dump()
+    # the mining read serves no drafts; to a writer, knowledge.get answers an empty list
+    assert _as_absent(mined, uri) == absent.model_dump() | {"drafts": None}
     assert await document_reads.document_copy(ORG, NS, uri, publish=False) is None
     assert await document_reads.document_copy(ORG, NS, uri, "", publish=False) is None
     assert store.asked == [ABSENT]
+
+
+class Drafts:
+    """The drafts store as knowledge.get and knowledge.list ask it: every address holds
+    one open draft of the caller with its text, `PROPOSED`. It fails the test when a
+    read names the withheld address."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, withheld: str) -> None:
+        self.withheld = withheld
+        self.excluded: list[dict[str, Any]] = []
+        for name in ("get", "of_document", "full_rows", "of_namespaces", "of_actor"):
+            monkeypatch.setattr(drafts_store, name, getattr(self, name))
+
+    def _row(self, uri: str) -> DraftRow:
+        assert uri != self.withheld, "the drafts store was asked for a withheld copy"
+        at = utc_now().replace(tzinfo=None)
+        return DraftRow(
+            org=ORG,
+            namespace=NS,
+            source_uri=uri,
+            draft_id=DRAFT_ID,
+            agent="ci-bot",
+            user_id="-",
+            session_id="s1",
+            actor=document_rules.review_actor(),
+            token_creator="",
+            title="Proposed",
+            description="",
+            content=PROPOSED,
+            tags=(),
+            metadata="{}",
+            source_class="direct",
+            content_sha256="a" * 64,
+            change_note="",
+            base_revision=0,
+            replaces=(),
+            derived_from="",
+            state="open",
+            state_note="",
+            decided_by="",
+            decided_channel="",
+            decided_at=None,
+            published_revision=0,
+            clears=(),
+            keeps_open=(),
+            anchor_commits=(),
+            created_at=at,
+            updated_at=at,
+            version=1,
+            bytes=len(PROPOSED),
+        )
+
+    async def get(self, org: str, namespace: str, uri: str, draft_id: str, **_: Any) -> DraftRow:
+        return self._row(uri)
+
+    async def of_document(self, org: str, namespace: str, uri: str, **_: Any) -> list[DraftRow]:
+        return [replace(self._row(uri), content="")]
+
+    async def full_rows(
+        self, org: str, keys: list[tuple[str, str, str]], **_: Any
+    ) -> list[DraftRow]:
+        return [self._row(uri) for _namespace, uri, _id in keys]
+
+    async def of_namespaces(self, org: str, namespaces: list[str], **kw: Any) -> list[DraftRow]:
+        return self._listed(kw["exclude"])
+
+    async def of_actor(self, org: str, namespaces: list[str], **kw: Any) -> list[DraftRow]:
+        return self._listed(kw["exclude"])
+
+    def _listed(self, exclude: Any) -> list[DraftRow]:
+        params: dict[str, Any] = {}
+        assert exclude(params), "the drafts were listed with no withheld address left out"
+        self.excluded.append(params)
+        return []
+
+
+@pytest.mark.document_drafts
+async def test_a_withheld_copy_serves_none_of_its_drafts(
+    store: Store, uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `knowledge.get` serves a draft of a withheld copy, asked by `draft_id`
+    or as the caller's own (`draft: "mine"`), or asks the drafts store for it, and when
+    knowledge.list's drafts leave its address in. The address that holds nothing, asked
+    by `draft_id`, is the control: its draft is served with its text."""
+    Drafts(monkeypatch, uri)
+    control = await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=ABSENT, draft_id=DRAFT_ID)
+    )
+    assert control.draft is not None and control.draft.content == PROPOSED
+    for asked in ({"draft_id": DRAFT_ID}, {"draft": "mine"}):
+        served = await document_reads.handle_knowledge_get(
+            KnowledgeGetInput(org=ORG, namespace=NS, source_uri=uri, **asked)
+        )
+        assert (served.found, served.your_draft, served.draft, served.drafts) == (
+            False,
+            None,
+            None,
+            [],
+        )
+    listing = Drafts(monkeypatch, uri)
+    await drafts.listed(ORG, actor="", mine=[NS], writer_namespaces=[NS])
+    assert [p["wh_pairs"] for p in listing.excluded] == [[(NS, SOURCE_ID)]] * 2
 
 
 @pytest.fixture

@@ -553,11 +553,21 @@ async def _redeem(
     password_hash: str,
 ) -> Response:
     """Spend the claim in the directory, then make the owner's account and org admin row.
-    Nothing else is written unless the directory spent the claim."""
+    Nothing else is written unless the directory spent the claim, but for the owner's row
+    of the router's email-to-org index, posted first: a post that fails spends nothing,
+    and a row with no account only misroutes a sign-in once."""
+    from server.auth import identity_index
     from server.auth.jit import JIT_TAG
     from server.auth.self_signup import provision_account
 
     org = found.org
+    try:
+        await identity_index.account_added(
+            contact_email, org, role="owner", verified=not password_hash
+        )
+    except LoomServerError as e:
+        log.warning("org claim of %r: the index did not take the owner's row: %s", org, e)
+        return _try_again(nothing_spent=True)
     refused = await _spend(found, claim, email)
     if refused is not None:
         return refused
@@ -574,6 +584,7 @@ async def _redeem(
             password_hash=password_hash,
             description="Created by the org's owner claim.",
             tags=[] if password_hash else [JIT_TAG],
+            index_role="",  # posted before the spend
         )
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
         log.error("org claim of %r: spent, but the account was not made: %s", org, e)
@@ -646,8 +657,8 @@ async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
 
 async def _ungrant(org: str, subject: str) -> None:
     """Revoke the admin row a failed redeem granted. A revoke that fails leaves the row
-    live: no account can take its name (JIT walks past it, every other account creator
-    refuses it), and `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
+    live: no other account can take its name (`jit.free_name`, sign-up refuses it), and
+    `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
     from server.observability import audit
 
     try:
@@ -695,18 +706,21 @@ async def _redeem_for_email(
 ) -> Response:
     """`finish_oidc` once the claim and the email check out. The accounts are read as of
     every write that landed, so a JIT sign-in that just made the email's account on another
-    replica is bound, not passed."""
-    from server.auth import jit, scim, sso_links
+    replica is bound, not passed. Under `oidc_jit_org_mode=personal` a sign-in resolves in
+    the org it names, so only the claimed org's accounts are read: one elsewhere does not
+    block the redeem."""
+    from server.auth import identity_index, jit, scim, sso_links
     from server.auth.login import resolve_identity_for_email
     from server.auth.revocation import subjects_revoked
     from server.core.ch import own_write_reads
 
     org = found.org
+    within = org if identity_index.personal() else ""
     # Reach first: a JIT account written after this read shows in a later read, and the
     # retry binds it.
     with own_write_reads():
-        reached = await sso_links.reaching(ident)
-        identity = await resolve_identity_for_email(ident) if reached else None
+        reached = await sso_links.reaching(ident, platform_org=within)
+        identity = await resolve_identity_for_email(ident, platform_org=within) if reached else None
     if reached:
         subject = reached[0][1] if len(reached) == 1 and reached[0][0] == org else ""
         if (

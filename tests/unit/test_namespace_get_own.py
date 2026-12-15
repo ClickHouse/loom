@@ -12,11 +12,13 @@ import pytest
 from server.auth import own_namespace
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import SACreator
+from server.core.ch import sequential_reads_active
 from server.identity.api.models import NamespaceGetInput, NamespaceRegisterInput
 from server.identity.app import namespace as ns_handler
 from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.api.models_conversations import ConversationSetLoggingInput
+from server.knowledge.store import document_rules as rules_store
 from server.observability.audit import input_subject
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -57,6 +59,7 @@ async def _get(
     monkeypatch: pytest.MonkeyPatch,
     *,
     auth: AuthInfo,
+    rule_reads: list[bool] | None = None,
     recording: bool = False,
     set_at: int = 0,
     ever_set: bool | Exception = False,
@@ -77,10 +80,12 @@ async def _get(
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", none)
     monkeypatch.setattr(ns_handler.namespace_guides, "summaries", none)
 
-    async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
-        return DocumentRulesOut(namespace=namespace)
+    async def no_rules(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        if rule_reads is not None:
+            rule_reads.append(sequential_reads_active())
+        return {}
 
-    monkeypatch.setattr(ns_handler.document_rules, "served_of", _no_rules)
+    monkeypatch.setattr(rules_store, "read", no_rules)
     audits: list[str] = []
 
     async def logging_ever_set(org: str, namespace: str, **_: Any) -> bool:
@@ -100,6 +105,18 @@ async def test_own_namespace_never_set(monkeypatch: pytest.MonkeyPatch) -> None:
     out, audits = await _get(monkeypatch, auth=_ana())
     assert (out.own, out.logging_never_set, out.own_with_personal_token) == (True, True, False)
     assert out.conversation_logging_set_at == 0
+
+
+@pytest.mark.asyncio
+async def test_the_rules_are_read_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A change that replaces the whole prefix list (the dashboard's Apply to child
+    collections and Protect every document) is built on these rules: a read that missed a
+    prefix set a moment ago on another replica would drop it."""
+    reads: list[bool] = []
+    out, _ = await _get(monkeypatch, auth=_ana(), rule_reads=reads)
+    assert reads == [True] and out.document_rules == DocumentRulesOut(namespace=NS)
 
 
 @pytest.mark.asyncio

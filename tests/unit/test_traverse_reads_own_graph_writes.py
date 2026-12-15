@@ -593,9 +593,7 @@ async def test_edges_wait_for_their_flush_unless_told_not_to() -> None:
     )
     for kw, want in (({}, 1), ({"wait_visible": False}, 0)):
         ch = _CH()
-        await write_entity_edges(
-            inp, [_BulkSetResult(memory_key="m", version=0)], ch=ch, entity_map={}, **kw
-        )
+        await write_entity_edges(inp, [_BulkSetResult(memory_key="m", version=0)], ch=ch, **kw)
         tables = {t for t, _ in ch.inserts}
         assert {"loom.entity_edges", "loom.entity_edge_memories"} <= tables
         assert all(s["wait_for_async_insert"] == want for _, s in ch.inserts)

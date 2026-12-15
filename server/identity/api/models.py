@@ -226,6 +226,12 @@ class NamespaceRegisterInput(BaseModel):
     protected_prefixes: list[str] | None = Field(
         default=None, max_length=20, json_schema_extra=MCP_HIDDEN
     )
+    # Agent drafts: `agent_drafts` holds an agent's text edit of a published document as a
+    # draft a person publishes or rejects, and refuses its other changes to one; `off`
+    # publishes them. A person's change only. None keeps the stored value.
+    document_review: Literal["off", "agent_drafts"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
 
     @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
     @classmethod
@@ -297,7 +303,7 @@ class NamespaceRegisterOutput(BaseModel):
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
     # The namespace's document rules as stored, when the call named `document_repo`,
-    # `document_auto_anchors` or `protected_prefixes`; None otherwise.
+    # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
 
 
@@ -465,11 +471,11 @@ class NamespaceGetOutput(BaseModel):
     # The guide's one-line summary; empty when there is no guide or it was cleared.
     guide_summary: str | None = None
     # The repository the namespace's documents describe when they name none, whether
-    # their names written as code become anchors, and its protected prefixes. None when
-    # not found.
+    # their names written as code become anchors, its protected prefixes and whether
+    # Agent drafts hold agents' edits. None when not found.
     document_rules: DocumentRulesOut | None = None
-    # To a person whose token writes as a person where documents are protected: that
-    # protection does not hold that token's writes. '' otherwise.
+    # To a person whose token writes as a person where documents are protected or Agent
+    # drafts is on: that neither holds that token's writes. '' otherwise.
     document_rules_note: str = ""
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
@@ -616,6 +622,9 @@ class NamespaceListMineInput(BaseModel):
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
     subject: str | None = None
+    # Also count, on collections and other namespaces where you can publish, their open
+    # document drafts and open marks.
+    include_review_counts: bool = False
 
 
 class _MineEntry(BaseModel):
@@ -650,6 +659,12 @@ class _MineEntry(BaseModel):
     # is judged: another kind, a collection or personal kind the knowledge fan-out does not
     # read, a status that is not `active`, or a take-up state that could not be read.
     in_sessions: bool | None = None
+    # With `include_review_counts`, on an active row where the caller can publish (writer
+    # through any grant, whatever role this row names): the open document drafts waiting
+    # for a person here, and the open marks on its documents. None when not asked, not a
+    # publisher, or not read.
+    open_document_drafts: int | None = None
+    open_marks: int | None = None
 
 
 class NamespaceListMineOutput(BaseModel):

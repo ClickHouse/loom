@@ -544,6 +544,7 @@ class Scenario:
         self.search_cursor_across()
         self.guarded_writes_across()
         self.stored_length_across()
+        self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
@@ -1550,6 +1551,52 @@ class Scenario:
             out = {}
         served = [hit.get("source_uri") for hit in out.get("results") or []]
         self.check(served == [uri], "N ranks a lexical search over a document N-1 added")
+
+    def decision_schema_across(self) -> None:
+        """A namespace whose `decision` schema N-1 registered with the fields it knows:
+        N's `decision.record` and `decision.outcome` add the optional provenance fields to
+        that schema, never a second schema of the name, and N-1 records into it after
+        them. What N reads of its decision after N-1 records an outcome on it is printed,
+        not checked: a base build that knows the fields keeps them (rule 287)."""
+        scope = {"org": self.org, "namespace": "mixed-decisions"}
+        token = mint(self.org, scope["namespace"])
+        decision = {
+            **scope,
+            "agent": "gate",
+            "category": "deploy",
+            "reasoning": "The runner image drifted twice this month.",
+            "outcome": "pin the runner image by digest",
+        }
+
+        def answered(label: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            try:
+                out = self.call(label, op, body, token)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            self.check(bool(out), f"{label} answers {op} beside a schema N-1 registered")
+            return out
+
+        answered("N-1", "decision.record", {**decision, "scenario": "which image N-1 pins"})
+        # The consumer an agent's command line names, which N stores as how the answer came.
+        mine = {**decision, "scenario": "which image N pins", "consumer": "loom-cli-agent"}
+        recorded = answered("N", "decision.record", mine)
+        self.check(recorded.get("answered_via") == "agent_http", "N stores how a decision came")
+        key = recorded.get("memory_key", "")
+        outcome = {**scope, "memory_key": key, "realized_outcome": "held"}
+        answered("N", "decision.outcome", outcome)
+        answered("N-1", "decision.record", {**decision, "scenario": "which image N-1 pins next"})
+        answered("N-1", "decision.outcome", {**outcome, "realized_outcome": "held again"})
+        chain = answered("N", "decision.chain", {**scope, "memory_key": key})
+        seed = chain.get("seed_decision") or {}
+        print(f"  after an N-1 outcome N reads answered_via {seed.get('answered_via', '')!r}")
+        listed = answered("N", "memory_schema.list", scope)
+        schemas = [s for s in listed.get("schemas") or [] if s.get("name") == "decision"]
+        names = {f.get("name") for s in schemas for f in s.get("fields") or []}
+        self.check(
+            len(schemas) == 1 and {"answered_via", "addressed_to", "question_id"} <= names,
+            "N adds the provenance fields to the decision schema N-1 registered",
+        )
 
     def withheld_copy_across(self) -> None:
         """A copy of an assigned source nobody verified for two days, in a namespace of

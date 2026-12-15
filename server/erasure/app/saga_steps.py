@@ -35,11 +35,12 @@ from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, recorded
+from server.erasure.store.mutations import current_saga, namespaces_of, recorded, recorded_at
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
@@ -227,6 +228,30 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
     return deleted
 
 
+async def _step_delete_document_drafts_by_user(org: str, user_id: str) -> int:
+    """Every version of each document draft the user wrote, decided or authorized, under
+    any spelling the directory ties to the user."""
+    return await living_steps.delete_drafts_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_document_drafts_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's document drafts."""
+    return await living_steps.delete_drafts_by_namespace(org, namespace)
+
+
+async def _step_release_erased(org: str, namespace: _NS) -> int:
+    """The namespace's legal holds placed by the second the erasure was recorded in:
+    active ones marked `erased_at` (they keep enforcing, and a release writes them
+    scrubbed), released ones scrubbed to their numbers. A hold placed later is neither."""
+    from server.knowledge.app import legal_holds
+
+    cut = recorded_at()
+    marked = await legal_holds.mark_erased(org, namespaces_of(namespace), placed_before=cut)
+    return marked + await ledger_steps.scrub_released_holds_by_namespace(
+        org, namespace, placed_before=cut
+    )
+
+
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
@@ -403,11 +428,27 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
-    """The user's originals first, as `_step_delete_documents_by_ns`, then
-    the documents they wrote."""
+    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
+    they wrote, then their name where another writer's document names them as its
+    publisher from a draft, its protector or the reviewer of its hidden passages: in the
+    Postgres authority's heads and owed rows first, then on ClickHouse's versions."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
-    return await memory_steps.delete_documents_by_user(org, user_id)
+    n = await memory_steps.delete_documents_by_user(org, user_id)
+    spellings = await folded_spellings(org, user_id)
+    await pg_steps.scrub_pg_document_people(org, spellings)
+    return n + await living_steps.scrub_document_people(org, spellings)
+
+
+async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
+    return await lineage_steps.scrub_user_edges(org, user_id)
+
+
+async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
+    """Delete the edges of the namespace's decisions, then stamp the other namespaces'
+    edges quoting its documents."""
+    deleted = await lineage_steps.delete_edges_by_namespace(org, namespace)
+    return deleted + await lineage_steps.scrub_cross_edges(org, namespace)
 
 
 async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
@@ -780,7 +821,14 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
+    # The lineage edges quoting the user's documents, stamped `erasure` with no text:
+    # after the chunks (nothing new is mined from them) and before the documents step,
+    # while the documents still name an edge written before its `doc_user_id` was known.
+    ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
+    # After the documents, as the parse records: a draft held after this step is residue
+    # the census finds, and a resumed saga runs it again.
+    ("document_drafts.delete", _step_delete_document_drafts_by_user),
     # After the documents: a parse that read a document before its delete and wrote
     # after this step is residue the census finds, and a resumed saga runs it again.
     ("living_documents.delete", _step_delete_living_documents_by_user),
@@ -838,6 +886,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
         "entity_canonical_map.tombstone",
         memory_steps.delete_entity_canonical_map_by_namespace,
     ),
+    ("entity_name_keys.delete", memory_steps.delete_entity_name_keys_by_namespace),
     ("entity_decisions.delete", memory_steps.delete_entity_decisions_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
@@ -849,6 +898,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_namespace),
     ("summaries.tombstone", graph_steps.delete_summaries_by_namespace),
     ("records.tombstone", graph_steps.delete_records_by_namespace),
+    # The lineage edges of the namespace's decisions, and the text other namespaces'
+    # edges quote of its documents.
+    ("decision_sources.delete", _step_delete_decision_sources_by_ns),
     ("entity_communities.delete", graph_steps.delete_entity_communities_by_namespace),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_namespace),
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_namespace),
@@ -865,7 +917,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
+    ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
+    ("legal_holds.release_erased", _step_release_erased),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.

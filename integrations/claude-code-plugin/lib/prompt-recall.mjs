@@ -46,8 +46,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { redactHead } from "./loom-client.mjs";
-import { sessionRunId } from "./run-hook.mjs";
-import { COMMIT_ID, gitBeside } from "./session-memory.mjs";
+import { COMMIT_ID, sessionRunId } from "./run-hook.mjs";
+import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 // The memory planes a prompt's recall reads.
 export const MEMORY_SECTIONS = ["memories", "decisions", "procedures"];

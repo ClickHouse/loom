@@ -116,10 +116,13 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
-    """The fields of a row that decide how its namespace is indexed beyond the path rules
-    (migration 236), as `RepoConfig` keywords. A column that reads NULL, or is absent from a
-    row an earlier build wrote, leaves the field at the default a row has always had."""
+    """The fields of a row that decide how its namespace is indexed beyond its prefixes,
+    `exclude` and the compiler tier (migrations 235 and 236): what it embeds, its further
+    tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
+    absent from a row an earlier build wrote, leaves the field at the default a row has
+    always had."""
     out: dict[str, Any] = {
+        "embed_exclude": _strings(r.get("embed_exclude")),
         "forge": str(r.get("forge") or ""),
         "depends_on": _strings(r.get("depends_on")),
         "scip_extra_producers": _strings(r.get("scip_extra_producers")),
@@ -136,6 +139,7 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
     """`cfg`'s indexing fields as row columns, the inverse of `_indexing`: every one is
     written, so the row says how the entry indexes and no later default moves it."""
     return {
+        "embed_exclude": list(cfg.embed_exclude),
         "forge": cfg.forge,
         "depends_on": list(cfg.depends_on),
         "scip_extra_producers": list(cfg.scip_extra_producers),
@@ -161,13 +165,12 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_branch=str(r.get("git_branch") or "master"),
         # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
         # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
-        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)) or WHOLE_TREE,
+        path_prefixes=_strings(r.get("path_prefixes")) or WHOLE_TREE,
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
         scip_checkout_dir=checkout_dir_for(namespace),
-        exclude=tuple(str(p) for p in (r.get("exclude") or ()) if str(p)),
-        embed_exclude=tuple(str(p) for p in (r.get("embed_exclude") or ()) if str(p)),
+        exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,
         source="registry",
@@ -305,7 +308,6 @@ async def insert_entry(
     path_prefixes: list[str],
     exclude: list[str],
     created_by: str,
-    embed_exclude: list[str] | None = None,
     git_remote: str = "",
     exclude_generated: bool = True,
     scip_producer: str = "",
@@ -331,7 +333,6 @@ async def insert_entry(
             "git_branch": branch,
             "path_prefixes": list(path_prefixes),
             "exclude": list(exclude),
-            "embed_exclude": list(embed_exclude or ()),
             "exclude_generated": bool(exclude_generated),
             "scip_producer": str(scip_producer or ""),
             "row_kind": "page",
@@ -342,6 +343,36 @@ async def insert_entry(
             "base_namespace": base_namespace,
             "created_by": created_by,
             "active": True,
+            "created_at": now,
+            "updated_at": now,
+            "version": time.time_ns(),
+        }
+    )
+
+
+async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | None = None) -> None:
+    """Record that a maintainer retired the operator entry `cfg`: a removed `page` row for
+    its namespace, which replaces an access row there. Every build reads that row as a
+    namespace the page owns and lists no operator entry for it (`repos._with_registry`),
+    so no replica indexes or serves the entry while the configuration still lists it. An
+    add from the page whose derived namespace (`namespace_for`) is this one writes the row
+    active again."""
+    from datetime import UTC, datetime
+
+    from server.code.store.index import CodeRepo
+
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    await CodeRepo(ch).insert_code_repo_row(
+        {
+            "org": cfg.org,
+            "namespace": cfg.namespace,
+            "repo": cfg.repo,
+            "git_remote": cfg.git_remote or remote_for(cfg.repo),
+            "git_branch": cfg.git_branch,
+            "classification": cfg.classification,
+            "row_kind": "page",
+            "created_by": retired_by,
+            "active": False,
             "created_at": now,
             "updated_at": now,
             "version": time.time_ns(),
@@ -378,7 +409,8 @@ async def registered_namespaces(org: str) -> frozenset[str]:
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     """`cfg`'s registry row read now, when active; None for an operator entry with no
     active row. NOT_A_REPO for a branch added from the page whose row is gone or
-    inactive, and for an operator entry whose namespace holds a member's row."""
+    inactive, and for an operator entry whose namespace holds a page row: a member's
+    branch, or the entry's own retirement."""
     from server.code.store.index import CodeRepo
     from server.core.ch import sequential_reads
     from server.core.errors import ValidationError
@@ -387,7 +419,8 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
         current = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
     if cfg.source == "config" and (current or {}).get("row_kind") == "page":
         raise ValidationError(
-            f"a member added {cfg.namespace} from the page; list the entry under another namespace",
+            f"{cfg.namespace} was added or retired on the Repositories page; remove the "
+            "entry from the deployment configuration, or list it under another namespace",
             code="NOT_A_REPO",
         )
     if current and current.get("active"):

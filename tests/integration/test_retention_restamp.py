@@ -4,8 +4,8 @@ deletes a namespace's expired rows and keeps the others, a lengthening is held u
 restamp, and the restamp writes the new value onto the rows written before the change.
 
 The test switches only the retention modules to the Postgres mode (`pg.enabled`); every
-statement it sends goes to ClickHouse. It changes `loom.conversations`' TTL and removes it
-again at the end. Every row belongs to a fresh org (`unique_org`), purged at session end.
+statement it sends goes to ClickHouse. A retention pass sets the TTL of every table it
+plans, `loom.conversations` among them, and each is removed again at the end. Every row belongs to a fresh org (`unique_org`), purged at session end.
 """
 
 from __future__ import annotations
@@ -44,9 +44,16 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     # Each run backfills again: a marker an earlier run finished starts over.
     await backfill_store.write_marker(backfill_store.Marker(TABLE, RETENTION), ch=c)
     yield c
-    if await retention_overrides.current_ttl(c, TABLE):
-        await c.execute(f"ALTER TABLE {TABLE} REMOVE TTL")
+    await _remove_ttls(c)
     await c.disconnect()
+
+
+async def _remove_ttls(ch: Any) -> None:
+    """The TTL of every table a pass plans goes, not only TABLE's: a clause naming this
+    test's orgs left on another table is what a later test of that table reads."""
+    for target in retention_overrides.TARGETS:
+        if await retention_overrides.current_ttl(ch, target.table):
+            await ch.execute(f"ALTER TABLE {target.table} REMOVE TTL")
 
 
 async def _directory(ch: Any, org: str, namespace: str, days: int, **times: Any) -> None:
@@ -169,6 +176,5 @@ async def test_a_clickhouse_only_deployment_keeps_the_clause_that_names_each_nam
         assert "multiIf" in installed and org in installed
         assert set(await _stamps(c, org)) == {"plain"}
     finally:
-        if await retention_overrides.current_ttl(c, TABLE):
-            await c.execute(f"ALTER TABLE {TABLE} REMOVE TTL")
+        await _remove_ttls(c)
         await c.disconnect()

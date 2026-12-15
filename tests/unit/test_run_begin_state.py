@@ -1,6 +1,8 @@
 """The live-state rows run.begin and run.complete write beside the run row: a begin
 carries what is stored (a re-begin is a retry) and sets the run's state only for its own
-person, a close closes the state, and each takes the version the version rule gives it."""
+person, a close closes the state, and each takes the version the version rule gives it. A
+close stores the checks it reports before it writes anything else, and one past the run's
+limit of checks, or whose checks fail to land, writes nothing else."""
 
 from __future__ import annotations
 
@@ -11,14 +13,17 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import sequential_reads_active
+from server.core.errors import RunChecksLimitError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import blacklist_guard
 from server.observability import degradations
-from server.tasks.api.models_run import RunBeginInput, RunCompleteInput
+from server.tasks.api.models_run import CheckIn, RunBeginInput, RunCompleteInput
 from server.tasks.app import run as h
 from server.tasks.app import run_progress
-from server.tasks.domain.run_states import MAX_SIGNAL_GAP
+from server.tasks.domain.run_states import MAX_SIGNAL_GAP, RUN_CHECKS_MAX
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.test_run_ledger import _run_row
 
@@ -391,3 +396,100 @@ def test_a_close_of_a_run_with_no_state_writes_none(monkeypatch: pytest.MonkeyPa
         )
     )
     assert ch.inserted("agent_runs") and ch.inserted("run_state") == []
+
+
+def _close_with_checks(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> Any:
+    async def no_match(**kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    check = CheckIn(check_id="c1", name="pytest", result="pass", requirement="R1")
+    return asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o", namespace="n", run_id="r1", status="completed", checks=[check]
+            )
+        )
+    )
+
+
+def test_a_close_stores_its_checks_with_the_run_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _install(monkeypatch, _stored(status="active"))
+    out = _close_with_checks(ch, monkeypatch)
+    assert out.checks_recorded == 1 and ch.inserted("agent_runs")
+    (row,) = ch.inserted("run_checks")
+    assert (row["run_id"], row["check_id"], row["requirement"], row["actor"]) == (
+        "r1",
+        "c1",
+        "R1",
+        ANA,
+    )
+    assert (row["agent"], row["session_id"]) == ("claude", "s1"), "the run row's identity"
+
+
+def test_a_close_past_the_runs_limit_of_checks_closes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit is read before any write, with sequential consistency: a refused close
+    leaves the run open, so the client can close it again without the checks."""
+    ch = _install(monkeypatch, _stored(status="active"))
+    consistent: list[bool] = []
+
+    def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        consistent.append(sequential_reads_active())
+        return [{"n": RUN_CHECKS_MAX, "present": 0}]
+
+    ch.on("FROM loom.run_checks", held)
+    with pytest.raises(RunChecksLimitError):
+        _close_with_checks(ch, monkeypatch)
+    assert [s.table for s in ch.calls if s.kind == "insert"] == [] and consistent == [True]
+
+
+def test_a_close_whose_checks_fail_to_land_closes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks land before the close writes anything or counts any usage: a failed
+    insert leaves the run open, so its retry counts the run's usage once."""
+    ch = _install(monkeypatch, _stored(status="active"))
+
+    async def unwritten(ch: Any, rows: Any) -> None:
+        raise server_error("Table loom.run_checks does not exist", code=60)
+
+    monkeypatch.setattr(run_progress.checks_store, "insert_checks", unwritten)
+    with pytest.raises(DatabaseError):
+        _close_with_checks(ch, monkeypatch)
+    assert [s.table for s in ch.calls if s.kind == "insert"] == []
+
+
+def test_a_close_stores_its_commits_and_pr_before_it_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The links land before the close writes anything, read on the run's live state with
+    sequential consistency, so a failed close's retry stores no sha twice."""
+    ch = _install(monkeypatch, _stored(status="active", branch="fix/ci"))
+    consistent: list[bool] = []
+
+    def links(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        consistent.append(sequential_reads_active())
+        return []
+
+    ch.on("FROM loom.code_run_links FINAL", links)
+    ch.install(monkeypatch, "server.code.app.run_links")
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                commits=[{"sha": "c" * 40}],
+                pr_number=77,
+            )
+        )
+    )
+    assert out.commits_recorded == 1 and consistent == [True]
+    tables = [s.table for s in ch.calls if s.kind == "insert"]
+    assert tables.index("loom.code_run_links") < tables.index("loom.agent_runs")
+    rows = ch.inserted("code_run_links")
+    assert {(r["pr_number"], r["sha"]) for r in rows} == {(77, "c" * 40), (77, "")}
+    assert {r["actor"] for r in rows} == {ANA_ALIAS}, "the run's person, as its state holds it"

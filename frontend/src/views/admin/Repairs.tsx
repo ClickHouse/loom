@@ -17,6 +17,7 @@ import { docsUrl } from "../../lib/docsLinks";
 import { saveJson } from "../../lib/download";
 import { listTimeTitle } from "../../lib/format";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { countRestingOn, rollbackAdds } from "../../lib/upstream";
 import { toast, toastError } from "../../components/Toast";
 import { Alert, ExternalLink, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { DateTimeField } from "../../flows/TaskDialogFrame";
@@ -131,9 +132,15 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       const total = preview.held_total ?? 0;
       if (total > 0) return setHeld({ entries: preview.held ?? [], total });
       const more = preview.truncated ? " (the first 5,000 keys)" : "";
+      // What rests on the rows it changes, counted over the preview's sample of them.
+      const keys = (preview.sample ?? []).map((m) => m.memory_key);
+      const resting = keys.length > 0 ? await countRestingOn(identity, keys) : null;
+      const changed = preview.reinstate + preview.remove;
       const ok = await confirmAction({
         title: `Roll ${identity.namespace} back to ${asOf.replace("T", " ")}?`,
-        message: `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.`,
+        message: `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.${
+          resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
+        }`,
         confirmLabel: "Roll back",
         danger: true,
       });

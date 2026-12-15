@@ -20,6 +20,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.identity.app import namespace_visibility
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -534,8 +535,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     recent = input.order == "recent"
     query_vec: list[float] = list(request.query_vec)
     if not recent and not query_vec:
+        # Bound embedding as in memory search so a stalled provider releases the request.
         with traced("embed.compute.query", model=embedder.model_name):
-            query_vec = await embedder.embed(input.query)
+            query_vec = await bounded_embed(embedder, input.query)
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = _rerank_pool(endpoint)
     dropped = _Dropped()

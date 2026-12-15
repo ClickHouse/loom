@@ -87,6 +87,16 @@ Never resend unchanged text to force a write. `knowledge.delete` takes
 write anyway: read the document back and compare its `revision` and text with
 what you meant to write.
 
+Send `change_note` with every document write: what it changes and why, in up to
+500 characters, for the people who read or review it.
+
+`outcome: draft` means the namespace holds agents' edits for review: your edit
+waits for a person and readers still get the live revision. Tell the user, and
+build your next edit of that document on your draft: `expected_draft_sha256`
+set to the answer's `content_sha256`. Never publish, reject or work around a
+draft yourself. A held edit carries text only: one that sends `derived_from`,
+`replaces` or an original is refused there with a 403.
+
 ## A page built from other documents
 
 A page you write from other documents (a summary, an FAQ) names them, so
@@ -110,6 +120,12 @@ another namespace's): the old page stays, its open marks close, and search and
 `knowledge.get` of it name the new one in `replaced_by`. To rename, also
 `knowledge.delete` the old address. A hit with `replaced_by` is out of date:
 read that document instead.
+
+## Finding documents by date, folder, format, block type or every tag
+
+These filters are `knowledge.search` via `loom_op` (`since`, `until`,
+`uri_prefix`, `formats`, `block_types`, `tags` with `tags_every: true`); of
+these `loom_search` takes only `tags`.
 
 ## Reading what Loom hands back
 

@@ -13,13 +13,14 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
+from server.auth import identity_index
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -28,7 +29,13 @@ from server.core import grant_cache
 from server.core.ch import CHClient, get_client
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    BadConfigError,
+    HoldsUnreadableError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.naming import (
     RESERVED_REFUSED,
     SSO_NAMESPACE_PREFIX,
@@ -64,12 +71,13 @@ from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import retention as retention_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
-from server.knowledge.app import client_channel, document_rules
+from server.knowledge.app import client_channel, document_rules, legal_holds
 from server.knowledge.app.sources import (
     deactivate_namespace_sources,
     is_personal_namespace,
     sources_lease,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget
@@ -625,6 +633,36 @@ async def _judge_retention(
     )
 
 
+async def _refuse_table_ttl_under_holds(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None
+) -> None:
+    """Refuse turning on or changing the namespace's own retention while a legal hold of
+    it is active, where that retention reaches the documents or their chunks: a table
+    TTL deletes by age and cannot honour a hold. Called under the namespace's directory
+    row, which `knowledge.legal_hold.place` takes before it writes a hold."""
+    from server.storage.retention_overrides import namespace_retention_applies
+
+    old_days = int((existing or {}).get("retention_days") or 0)
+    if not input.retention_days or input.retention_days == old_days:
+        return
+    if not (
+        namespace_retention_applies("loom.documents") or namespace_retention_applies("loom.chunks")
+    ):
+        return
+    try:
+        held = await legal_holds.active_hold_count(input.org, input.namespace)
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("holds")) from e
+    if held:
+        raise BadConfigError(
+            "This namespace has active legal holds, and a namespace retention deletes "
+            "documents by age, which can't honour them. Use a source's retention instead.",
+            reason="table_ttl",
+            ttl="namespace",
+            retention_days=input.retention_days,
+        )
+
+
 @asynccontextmanager
 async def retention_admitted(
     row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
@@ -690,6 +728,14 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     budget.forget(org, namespace)
 
 
+def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored row of an account with a contact email that a register puts back to
+    active (`active=True` on a soft-deleted row), else None."""
+    if existing is None or existing.get("active") or not row["active"]:
+        return None
+    return existing if existing.get("contact_email") else None
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -727,6 +773,7 @@ async def handle_namespace_register(
 
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
+        await _refuse_table_ttl_under_holds(input, existing)
         now = naive_utc_now_seconds()
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(
@@ -747,13 +794,20 @@ async def handle_namespace_register(
             document_repo=input.document_repo,
             document_auto_anchors=input.document_auto_anchors,
             protected_prefixes=input.protected_prefixes,
+            document_review=input.document_review,
         )
         setter = document_rules.review_setter()
         if change is not None:
             await document_rules.admit_rules_change(
                 input.org, input.namespace, change, actor=setter
             )
-        async with retention_admitted(row, existing, lengthens, ch):
+        # An account this call reactivates gets its row of the router's email-to-org index
+        # first, and one it deactivates loses it after (`identity_index.account_gone`).
+        revived = _reactivated(existing, row)
+        indexed = identity_index.bounded() if revived else nullcontext()
+        async with retention_admitted(row, existing, lengthens, ch), indexed:
+            if revived:
+                await identity_index.account_reactivated(revived, input.org)
             with identity_write(input.org):
                 # A changed rule is in the table before the call answers: the next
                 # write, through any replica, reads it.
@@ -776,6 +830,8 @@ async def handle_namespace_register(
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
+    if existing is not None and existing.get("active") and not row["active"]:
+        await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # The class this row implies is what the next request in this process runs as — no
     # re-read.
     from server.identity.app.traffic_class_registry import note_registered
@@ -1187,6 +1243,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             )
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(org)
+    await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
     )

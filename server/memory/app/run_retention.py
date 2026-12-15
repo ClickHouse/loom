@@ -186,9 +186,9 @@ async def apply(
         mirrors: list[tuple[Any, dict[str, Any]]] = []
 
         def _update(existing: Any) -> dict[str, Any]:
-            # Drawn after the row is read, so a write that landed before the
-            # read sorts below this version.
-            version = memory_repo.next_version()
+            # Drawn after the row is read, and above it under a clock behind its
+            # writer's, so the revision is the head as a label's or a demotion's is.
+            version = memory_repo.version_over(existing)
             revised.append(memory_change(existing, version))
             if mode == "demote":
                 lowered = demoted_confidence(
@@ -196,9 +196,9 @@ async def apply(
                     factor=demote_factor,
                     floor=demote_floor,
                 )
-                mirrors.append((existing, {"confidence": lowered}))
+                mirrors.append((existing, {"confidence": lowered, "version": version}))
                 return {"confidence": lowered, "version": version}
-            mirrors.append((existing, {"expires_at": expires_at}))
+            mirrors.append((existing, {"expires_at": expires_at, "version": version}))
             return {
                 "expires_at": expires_at,
                 "on_expire": "demote",

@@ -15,6 +15,14 @@ apply everywhere, or undoes that (`loom memory apply-everywhere --help`).
 
 `loom memory user-corrections` lists the turns where you corrected a coding agent,
 dismisses one, and has a declined offer made again (`loom memory user-corrections --help`).
+
+`loom memory health`, `consolidations` and `extractions` print a namespace's health
+report or its out-of-date memories, its consolidation runs and its deferred extraction
+batches (`loom memory health --help`).
+
+What the server did not apply or could not read is printed on standard error after the
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 """
 
 from __future__ import annotations
@@ -30,9 +38,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from loom import cli_apply_everywhere, cli_user_corrections
+from loom import cli_apply_everywhere, cli_memory_health, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes, printed_command, session_words
 from loom.errors import NETWORK_ERROR_CODE, BackendUnavailable, Overloaded
 
 APPLY_DOC = """`loom memory apply`: preview one change over a set of memories, save the rows that
@@ -97,6 +106,8 @@ CONSOLIDATE_DOC = """`loom memory consolidate`: preview the merges of one agent'
 memories to a file, then merge the clusters named by their hash.
 
   loom memory consolidate --namespace team --agent bot --out clusters.json
+  loom memory consolidate --namespace team --agent bot --out clusters.json \\
+      --limit 1000 --similarity-threshold 0.9
   loom memory consolidate --namespace team --agent bot --apply clusters.json
   loom memory consolidate --namespace team --agent bot --apply clusters.json --only <hash>
 
@@ -104,9 +115,9 @@ memories to a file, then merge the clusters named by their hash.
 near-duplicates found, and nothing is written to memory. The answer is written to FILE
 unchanged, replacing a file of that name. The file holds memory text, so only its owner
 can read it. One line is printed for each cluster: its hash, how many memories it merges
-and the key the merged memory takes; then the totals. The preview reads with the
-operation's defaults; `loom call memory.consolidate` takes another `limit`,
-`min_age_seconds` or `similarity_threshold`.
+and the key the merged memory takes; then the totals. The preview reads the agent's
+200 newest memories that are at least an hour old and clusters them at a similarity of
+0.85; `--limit`, `--min-age-seconds` and `--similarity-threshold` change that.
 
 `--apply FILE` alone prints the file's clusters and sends nothing. With `--only HASH`,
 repeated for each cluster and at most 50, it sends those clusters to
@@ -126,7 +137,8 @@ memories that belong to no user.
 Exit 0 when a preview was written, when `--apply` listed a file, and when every chosen
 cluster is `applied` or `already_applied`. Exit 1 when a chosen cluster was skipped or
 failed, when another merge of the same memories is being applied, when the preview
-carries no hashes, and when the file or a hash is refused before a request.
+carries no hashes, and when the file, a hash or a flag of the other form is refused
+before a request.
 """
 
 OP = "memory.apply"
@@ -196,7 +208,8 @@ def _limit(text: str) -> int:
 
 
 def _score(text: str) -> float:
-    """`--min-score`: a similarity, inside the operation's bounds."""
+    """`--min-score` and `--similarity-threshold`: a similarity, inside the operation's
+    bounds."""
     try:
         score = float(text)
     except ValueError:
@@ -252,7 +265,8 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "memory",
         help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
-        "make a scoped memory apply everywhere; list, dismiss and undecline user corrections",
+        "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
+        "print a namespace's health report, consolidation runs and extraction batches",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -260,6 +274,7 @@ def add_parser(sub: Any) -> None:
     _consolidate_parser(commands)
     cli_apply_everywhere.add_parser(commands)
     cli_user_corrections.add_parser(commands)
+    cli_memory_health.add_parsers(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -576,11 +591,17 @@ def _run_preview(args: argparse.Namespace, base_url: str | None) -> int:
         text, count = plan_text(args, org, request, answer)
         Path(args.out).write_bytes(text.encode("utf-8"))
         lines.append(f"wrote {count} rows to {_line(args.out)}")
+        apply = ["loom", "memory", "apply", "--namespace", args.namespace]
+        apply += ["--from", args.out, "--apply"]
         lines.append(
-            "dry run: nothing was written; apply this plan with `loom memory apply "
-            f"--namespace {_line(args.namespace)} --from {_line(args.out)} --apply`"
+            "dry run: nothing was written; apply this plan with "
+            f"`{printed_command(apply, session_words(args))}`"
         )
-    print(json.dumps(answer, indent=2, default=str) if args.json else "\n".join(lines))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+        print_notes(answer)
     return 0
 
 
@@ -623,13 +644,20 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
             print(f"loom memory: {NO_ANSWER}", file=sys.stderr)
             raise
     lines = render_written(answer)
-    print(json.dumps(answer, indent=2, default=str) if args.json else "\n".join(lines))
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        print("\n".join(lines))
+        print_notes(answer)
     return 1 if answer.get("refused") or answer.get("failed") else 0
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom memory apply`, `consolidate`, `apply-everywhere` or `user-corrections`; a
-    request that fails raises, as every command's does."""
+    """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections` or
+    one of the readers of `cli_memory_health`; a request that fails raises, as every
+    command's does."""
+    if args.memory_command in cli_memory_health.COMMANDS:
+        return cli_memory_health.run(args, base_url)
     if args.memory_command == "consolidate":
         return _run_consolidate(args, base_url)
     if args.memory_command == "apply-everywhere":
@@ -670,6 +698,12 @@ NOT_REACHED_HINT = "Run the command again with the clusters not reached."
 CLAIM_HELD = "another merge of these memories is being applied"
 # What a member of a cluster is sent back as: its text stays in the file.
 _MEMBER_FIELDS = ("memory_key", "memory_id", "content_sha256")
+# The fields of a dry run a flag of the preview sets, each sent only when given.
+_PREVIEW_FIELDS = ("limit", "min_age_seconds", "similarity_threshold")
+PREVIEW_FLAGS_ALONE = (
+    "--limit, --min-age-seconds and --similarity-threshold are flags of the preview: "
+    "use them with --out"
+)
 
 
 def _consolidate_parser(commands: Any) -> None:
@@ -702,6 +736,24 @@ def _consolidate_parser(commands: Any) -> None:
         action="append",
         metavar="HASH",
         help="with --apply: merge this cluster, by its full hash (repeat: at most 50)",
+    )
+    merge.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        help="with --out: cluster the agent's N newest memories (10 to 1000; default 200)",
+    )
+    merge.add_argument(
+        "--min-age-seconds",
+        type=int,
+        metavar="N",
+        help="with --out: leave out memories written in the last N seconds (default 3600)",
+    )
+    merge.add_argument(
+        "--similarity-threshold",
+        type=_score,
+        metavar="X",
+        help="with --out: the similarity at which two memories may cluster (0 to 1; default 0.85)",
     )
     merge.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(merge)
@@ -751,11 +803,18 @@ def _preview_totals(answer: Mapping[str, Any]) -> str:
     return line
 
 
+def _preview_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The fields of the dry run whose flag was given; a flag left out sends nothing, so
+    the default is the operation's."""
+    given = ((name, getattr(args, name)) for name in _PREVIEW_FIELDS)
+    return {name: value for name, value in given if value is not None}
+
+
 async def _consolidate_preview(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
     async with _session(args, base_url) as agent:
         answer: dict[str, Any] = await agent.call(
             "memory.consolidate",
-            {"agent": args.agent, "dry_run": True},
+            {"agent": args.agent, "dry_run": True, **_preview_options(args)},
             user_id=args.user_id,
             timeout_s=PREVIEW_TIMEOUT_S,
         )
@@ -778,12 +837,15 @@ def _run_consolidate_preview(args: argparse.Namespace, base_url: str | None) -> 
     _write_owner_only(args.out, json.dumps(answer, indent=2, ensure_ascii=False) + "\n")
     clusters = _clusters(answer)
     if any(not c.get("cluster_hash") for c in clusters):
+        # Nothing of the answer is printed here, so its notes are, in both modes.
+        print_notes(answer)
         print(f"loom memory: {NO_HASHES}", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
         print("\n".join([*_cluster_lines(clusters), _preview_totals(answer)]))
+        print_notes(answer)
     return 0
 
 
@@ -847,10 +909,11 @@ async def _send_chosen(
     base_url: str | None,
     chosen: list[dict[str, Any]],
     results: dict[str, Mapping[str, Any]],
+    answers: list[Mapping[str, Any]],
 ) -> None:
-    """Send the chosen clusters and put each one's answer in `results` by its hash. The
-    clusters a call did not reach are sent again, until none is left or a call reaches
-    none of the clusters it was sent."""
+    """Send the chosen clusters, put each one's answer in `results` by its hash and each
+    call's answer in `answers`. The clusters a call did not reach are sent again, until
+    none is left or a call reaches none of the clusters it was sent."""
     left = chosen
     async with _session(args, base_url) as agent:
         while left:
@@ -862,6 +925,7 @@ async def _send_chosen(
                 # One attempt: a held claim is reported at once, with its wait.
                 retry={"max_attempts": 1},
             )
+            answers.append(answer)
             answered = [r for r in answer.get("clusters") or [] if isinstance(r, Mapping)]
             results.update({str(r.get("cluster_hash")): r for r in answered})
             waiting = {str(r.get("cluster_hash")) for r in answered if _not_reached(r)}
@@ -911,15 +975,16 @@ def _print_results(
     args: argparse.Namespace,
     chosen: list[dict[str, Any]],
     results: Mapping[str, Mapping[str, Any]],
+    answers: list[Mapping[str, Any]],
 ) -> None:
-    """What the calls answered, in the order named; nothing when none answered."""
-    if not results:
-        return
-    if args.json:
+    """What the calls answered, in the order named, then the notes of those calls, which
+    the object `--json` prints does not hold; nothing when none answered."""
+    if results and args.json:
         ordered = [results[c["cluster_hash"]] for c in chosen if c["cluster_hash"] in results]
         print(json.dumps({"clusters": ordered}, indent=2, default=str))
-    else:
+    elif results:
         print("\n".join(_result_lines(chosen, results)))
+    print_notes(*answers)
 
 
 def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
@@ -927,6 +992,9 @@ def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
     the clusters `--only` names."""
     if args.clusters is None:
         return _run_consolidate_preview(args, base_url)
+    # An apply writes each cluster as previewed: refused before the file is read.
+    if _preview_options(args):
+        raise ValueError(PREVIEW_FLAGS_ALONE)
     answer, by_hash = read_clusters(args.clusters)
     if not args.only:
         if args.json:
@@ -937,14 +1005,15 @@ def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
         return 0
     chosen = _chosen(args.clusters, by_hash, args.only)
     results: dict[str, Mapping[str, Any]] = {}
+    answers: list[Mapping[str, Any]] = []
     busy: Overloaded | None = None
     try:
-        asyncio.run(_send_chosen(args, base_url, chosen, results))
+        asyncio.run(_send_chosen(args, base_url, chosen, results, answers))
     except Overloaded as e:
         busy = e
     finally:
         # Also when a call fails after another answered: what was merged is printed.
-        _print_results(args, chosen, results)
+        _print_results(args, chosen, results, answers)
     if busy is not None:
         held = CLAIM_HELD in str(busy.detail.get("message", ""))
         what = CLAIM_HELD if held else "the server is busy"

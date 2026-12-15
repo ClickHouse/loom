@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import uuid
 from typing import Any
 
@@ -154,3 +155,63 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
         "pkg/test_merge.py",
         "tests/test_sum.py",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_chunks_doc_rows_round_trip_through_the_ingest_write(ch_client: Any) -> None:
+    """Ingest's chunk row, written as ingest writes it, reads back field for field, and
+    `code.calibrate`'s read returns its doc rows."""
+    from server.code.app.index.ingest_chunks import chunk_row
+
+    org, ns = unique_org("calib-doc-rows"), "rows"
+    ch_client.insert(
+        "loom.code_symbols",
+        [_symbol(org, ns, "weigh", "Weigh each bucket.", path="a/weigh.py")],
+        column_names=_SYMBOL_COLUMNS,
+    )
+    dim = settings.embedding_dim
+    content = 'def weigh():\n    """Weigh each bucket."""\n    return 1\n'
+    row = chunk_row(
+        org,
+        ns,
+        "m",
+        "a/weigh.py",
+        chunk_id=str(uuid.uuid4()),
+        scope="weigh",
+        kind="function",
+        start_line=1,
+        end_line=3,
+        content=content,
+        content_hash=hashlib.sha256(content.encode()).hexdigest(),
+        context_text=f"a/weigh.py\n---\n{content}",
+        context_description="",
+        context_source="structural",
+        lexemes="weigh",
+        symbol_ids=["weigh"],
+        doc_lines=[2],
+        vector=[0.5] * dim,
+        embed_error="",
+        unembedded=False,
+        indexed_commit="c" * 40,
+    )
+    await get_client().connect()
+    await CodeRepo().insert_rows("code_chunks", [row])
+
+    (stored,) = ch_client.query(
+        "SELECT * FROM loom.code_chunks WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": ns},
+    ).named_results()
+    for key, want in row.items():
+        got = stored[key]
+        if isinstance(got, uuid.UUID):
+            got = str(got)
+        if isinstance(got, bytes):  # FixedString
+            got = got.decode()
+        if isinstance(want, dt.datetime):
+            assert abs(got.replace(tzinfo=None) - want.replace(tzinfo=None)) < dt.timedelta(
+                seconds=1
+            ), key
+            continue
+        assert got == want, key
+    units = await CodeRepo().calibration_units(org, ns, "m", limit=10)
+    assert [(u["path"], u["doc_lines"]) for u in units] == [("a/weigh.py", (2,))]

@@ -36,6 +36,8 @@ vi.mock("../api", async (importOriginal) => {
     countNewAgents: vi.fn(async () => 0), // The badge asks for a number
   };
 });
+// A writer's badge counts the document drafts that wait: none.
+vi.mock("../api/documentDraftCount", () => ({ countDocumentDrafts: vi.fn(async () => 0) }));
 // The sidebar asks through sharedHasAutoResolved, which calls api/audit.
 vi.mock("../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/audit")>()),
@@ -46,7 +48,12 @@ vi.mock("../api/skillDrafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/skillDrafts")>()),
   countSkillDrafts: vi.fn(async () => 0),
 }));
+// The Review queue's dot asks through sharedUpstreamProbe: no note waits.
+vi.mock("../api/upstreamProbe", () => ({
+  readUpstreamProbe: vi.fn(async () => ({ flagged: 0, lowerBound: false, edges: false })),
+}));
 import { getBudgetStatus, countNewAgents, countReview, listMine } from "../api";
+import { readUpstreamProbe } from "../api/upstreamProbe";
 import { hasAutoResolved } from "../api/audit";
 import { countSkillDrafts } from "../api/skillDrafts";
 
@@ -404,6 +411,28 @@ describe("Sidebar admin drawer", () => {
     expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
     // Five draws of the sidebar, each with its badge reads.
   }, 15_000);
+
+  // One upstream change can flag hundreds of memories: the entry says notes wait with a
+  // dot, never a count. Fails if the notes join the number, if no dot shows while notes
+  // wait, or if a count cut short at 0 takes the dot away.
+  it("puts a dot on the Review queue while upstream notes wait", async () => {
+    sessionStorage.clear();
+    vi.mocked(readUpstreamProbe).mockResolvedValueOnce({ flagged: 993, lowerBound: false, edges: true });
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "viewer")]);
+    const first = render(<Sidebar />);
+    await painted();
+    const entry = screen.getByRole("link", { name: /Review queue/ });
+    expect(within(entry).getByRole("img", { name: "upstream changes waiting" })).toBeInTheDocument();
+    expect(entry).not.toHaveTextContent(/\d/);
+    first.unmount();
+
+    // A count cut short at 0 keeps the dot as it was.
+    invalidateShared();
+    vi.mocked(readUpstreamProbe).mockResolvedValueOnce({ flagged: 0, lowerBound: true, edges: true });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("img", { name: "upstream changes waiting" })).toBeInTheDocument();
+  });
 
   // A decision on a skill's page changes how many drafts wait. Fails if the badge keeps
   // the number it held: the read after a decision goes past the answer the sidebar and

@@ -66,15 +66,15 @@ def test_merge_title_reads_the_body_for_a_merge_subject_and_the_subject_for_a_sq
 
 def test_log_records_parse_the_nul_and_rs_separated_format() -> None:
     text = f"{MIRROR_SHA}\x00Merge pull request #74989 from ClickHouse/fix-ssh\x00Fix SSH\n\x1e\n{SHA}\x00Title (#5)\x00\x1e\n"
-    recs = review_brief_sources._parse_log_records(text)
+    recs = review_brief_sources.parse_log_records(text)
     assert [(s, subj) for s, subj, _ in recs] == [
         (MIRROR_SHA, "Merge pull request #74989 from ClickHouse/fix-ssh"),
         (SHA, "Title (#5)"),
     ]
     assert recs[0][2].startswith("Fix SSH")
     assert (
-        review_brief_sources._parse_log_records("") == []
-        and review_brief_sources._parse_log_records("garbage\x00x") == []
+        review_brief_sources.parse_log_records("") == []
+        and review_brief_sources.parse_log_records("garbage\x00x") == []
     )
 
 

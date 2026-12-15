@@ -5,12 +5,14 @@ import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countDocumentDrafts } from "../api/documentDraftCount";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import {
   sharedBudgetStatus,
   sharedHasAutoResolved,
   sharedReviewCount,
   sharedSkillDraftCount,
+  sharedUpstreamProbe,
 } from "../lib/sharedReads";
 import { canAdministerOrgs, hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
@@ -22,8 +24,11 @@ import { LoomBrand } from "./LoomBrand";
 // How long a remembered badge answer is shown before the idle refresh replaces it — one
 // poll interval.
 const BADGE_SESSION_TTL_MS = 60_000;
-// The agents badge reads every fifth minute tick
+// The agents badge, and the Review queue's upstream dot, read every fifth minute tick
 const AGENTS_EVERY_N_TICKS = 5;
+// The Review queue's dot: upstream notes wait. Never a count: one upstream change can flag
+// hundreds of memories, which would drown the count of decisions.
+export const UPSTREAM_DOT = "upstream changes waiting";
 
 export interface NavItem {
   id: View;
@@ -40,6 +45,8 @@ export interface NavItem {
   // differently from a neutral count (review queue). Number >= 999
   // collapses to a dot rather than a numeric label.
   badgeTone?: "default" | "warn";
+  /** A dot beside the label, its accessible name: something waits that has no count. */
+  dot?: string;
 }
 
 // The phone's More dialog uses the same destinations so route labels stay in sync.
@@ -108,7 +115,7 @@ export function reviewEntry(
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the review items waiting: open conflicts,
- *  pending proposals and skill drafts. A count that is not known adds nothing. The sidebar
+ *  pending proposals, skill drafts and document drafts. A count that is not known adds nothing. The sidebar
  *  and the phone's More sheet both list these. */
 export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavGroup[] {
   if (entry === "listed") return RAIL_GROUPS;
@@ -120,7 +127,15 @@ export function railGroups(entry: ReviewEntry, badges: AdminBadges | null): NavG
       if (entry === "hidden") return [];
       // Open conflicts warn; otherwise the entry keeps the Auto-resolved tab's icon.
       const icon = conflicts ? "warning" : item.icon;
-      return [{ ...item, icon, badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + (badges?.skillDrafts ?? 0) }];
+      const drafts = (badges?.skillDrafts ?? 0) + (badges?.documentDrafts ?? 0);
+      return [
+        {
+          ...item,
+          icon,
+          badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + drafts,
+          ...(badges?.upstreamFlagged ? { dot: UPSTREAM_DOT } : {}),
+        },
+      ];
     }),
   }));
 }
@@ -146,6 +161,8 @@ export const ADMIN_GROUPS: NavGroup[] = [
       // Policies: history rules over what an agent may do next — forbid /
       // require an action based on the caller's own recent trace.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
+      // Legal holds: the documents a namespace admin preserves for a matter.
+      { id: "admin:legal_holds", label: "Legal holds", icon: "lock", scope: "namespace" },
       // Regression suites: the cases a change to the namespace's memory keys and document
       // addresses must not break. The entry opens the picked namespace's suites, and
       // `adminItems` lists it for a memory namespace alone. A shared collection's suites
@@ -340,6 +357,19 @@ export function Sidebar() {
             }),
         );
       }
+      // The document drafts that wait, counted for a role that publishes them (a writer):
+      // the badge alone asks, and each tick counts again.
+      if (canCall("knowledge.draft_decide", roleHere, whoami)) {
+        tasks.push(
+          countDocumentDrafts({ org: identity.org, namespace: identity.namespace })
+            .then((count) => {
+              next.documentDrafts = count;
+            })
+            .catch(() => {
+              /* hide */
+            }),
+        );
+      }
       // The three reads below are an admin's, as its drawer is: a viewer's token reaches
       // them too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin";
@@ -385,6 +415,21 @@ export function Sidebar() {
         );
       } else {
         next.newAgents = useStore.getState().adminBadges?.newAgents ?? 0;
+      }
+      // Whether upstream notes wait, for every role that reads the queue, on the agents
+      // badge's ticks. A count cut at 0, or none, keeps the dot as it was.
+      next.upstreamFlagged = useStore.getState().adminBadges?.upstreamFlagged;
+      if (canCall("memory.health", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+        tasks.push(
+          // Shared with the Review queue page, whose Upstream changes tab asks the same.
+          sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace })
+            .then((p) => {
+              if (p.flagged !== null && (p.flagged > 0 || !p.lowerBound)) next.upstreamFlagged = p.flagged > 0;
+            })
+            .catch(() => {
+              /* keep */
+            }),
+        );
       }
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
@@ -634,6 +679,7 @@ function NavBtn({
       {item.badge != null && item.badge > 0 && (
         <NavBadge count={item.badge} tone={item.badgeTone ?? "default"} collapsed={collapsed} />
       )}
+      {item.dot && <NavDot label={item.dot} collapsed={collapsed} />}
     </a>
   );
   return (
@@ -647,8 +693,20 @@ function NavBtn({
 /** A collapsed item's name: its label, and its badge's count, which the name would
  *  otherwise hide. */
 function collapsedName(item: NavItem | NavLink): string {
-  if (!item.badge) return item.label;
-  return item.badge >= 999 ? `${item.label}, attention required` : `${item.label}, ${item.badge}`;
+  const dot = item.dot ? `, ${item.dot}` : "";
+  if (!item.badge) return `${item.label}${dot}`;
+  return item.badge >= 999 ? `${item.label}, attention required${dot}` : `${item.label}, ${item.badge}${dot}`;
+}
+
+/** A nav entry's dot: something waits that has no count. */
+export function NavDot({ label, collapsed }: { label: string; collapsed: boolean }) {
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      className={`shrink-0 w-2 h-2 rounded-full bg-accent ${collapsed ? "absolute -bottom-0.5 -right-0.5" : ""}`}
+    />
+  );
 }
 
 /** A nav entry's count (Click UI's small solid badge), or a dot at 999+ for "attention". */

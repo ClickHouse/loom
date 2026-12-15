@@ -1,7 +1,8 @@
 """A server serves org hosts `<org>.<suffix>` (docs/architecture/cells.md, "Org hosts"):
 with no router the Host's label is the org, read from nothing; on a cell only an org its
 registry replica holds. Either way the host narrows the request to its org, is its own
-origin, and is the OAuth issuer only for a sign-in it can finish itself."""
+origin, and is its own OAuth issuer, handing the deployment IdP's round trip to the
+cell host when the org has no sign-in connection of its own."""
 
 from __future__ import annotations
 
@@ -625,19 +626,10 @@ def test_a_code_yields_the_same_token_at_either_host() -> None:
     assert _claims(at_org) == _claims(at_own)
 
 
-def test_a_refresh_at_the_org_host_outlives_its_issuer_turning_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_refresh_at_the_org_host_rotates_and_revokes_there() -> None:
     _, form = _code()
     c = _client()
     refresh = c.post("/oauth/token", data=form).json()["refresh_token"]
-
-    # As when the org's own sign-in is switched off: the own host signs in for it now.
-    async def not_issuer(org: str) -> bool:
-        return False
-
-    monkeypatch.setattr(org_host, "is_issuer", not_issuer)
-    assert c.get("/.well-known/oauth-authorization-server").status_code == 404
     r = c.post(
         "/oauth/token",
         data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": "loom-test"},
@@ -648,32 +640,18 @@ def test_a_refresh_at_the_org_host_outlives_its_issuer_turning_off(
 
 
 @pytest.mark.usefixtures("env_oidc")
-def test_under_env_oidc_the_org_host_hands_sign_in_to_the_own_host() -> None:
+def test_under_env_oidc_the_org_host_serves_its_own_oauth_endpoints() -> None:
     c = _client()
     prm = c.get("/.well-known/oauth-protected-resource").json()
-    assert prm == {**prm, "resource": f"{ACME}/mcp", "authorization_servers": [OWN]}
-    for r in (
-        c.get("/.well-known/oauth-authorization-server"),
-        c.get("/oauth/authorize", params={"client_id": "x"}),
-        c.post("/oauth/authorize", data={"client_id": "x"}),
-        c.post("/oauth/device_authorization", data={"client_id": "loom-cli"}),
-        c.get("/oauth/device"),
-        c.post("/oauth/device", data={"user_code": "ABCD-EFGH"}),
-    ):
-        assert r.status_code == 404
-        assert r.json()["authorization_server"] == OWN
-    # Token and revoke stay served: an unknown grant is refused as such, not 404.
+    assert prm == {**prm, "resource": f"{ACME}/mcp", "authorization_servers": [ACME]}
+    device = c.post("/oauth/device_authorization", data={"client_id": "loom-cli"}).json()
+    assert device["verification_uri"] == f"{ACME}/oauth/device"
+    assert c.get("/oauth/device").status_code == 200
+    # An unknown client and an unknown grant are refused as such, not sent elsewhere.
+    assert c.get("/oauth/authorize", params={"client_id": "x"}).status_code == 400
     bad = {"grant_type": "refresh_token", "refresh_token": "nope", "client_id": "loom-test"}
     assert c.post("/oauth/token", data=bad).status_code == 400
     assert c.post("/oauth/revoke", data={"token": "x", "client_id": "c"}).status_code == 200
-
-
-@pytest.mark.usefixtures("env_oidc")
-def test_under_env_oidc_the_sso_button_starts_on_the_own_host() -> None:
-    r = _client().get("/oauth/sso", params={"n": "a" * 20})
-    assert r.status_code == 303
-    assert r.headers["location"] == f"{OWN}/oauth/sso?n={'a' * 20}"
-    assert "set-cookie" not in r.headers
 
 
 @pytest.mark.usefixtures("env_oidc")
@@ -713,9 +691,9 @@ def test_under_env_oidc_an_org_host_with_its_own_connection_is_its_issuer() -> N
     assert meta["issuer"] == ACME and meta["authorization_endpoint"] == f"{ACME}/oauth/authorize"
     prm = _client().get("/.well-known/oauth-protected-resource").json()
     assert prm["authorization_servers"] == [ACME]
-    # beta has none: the own host signs it in, as before.
+    # beta has none: its host is its issuer too, and hands the IdP's round trip over.
     beta = _client(f"https://beta.{SUFFIX}").get("/.well-known/oauth-protected-resource").json()
-    assert beta["authorization_servers"] == [OWN]
+    assert beta["authorization_servers"] == [f"https://beta.{SUFFIX}"]
 
 
 @pytest.mark.usefixtures("acme_connection")
@@ -863,6 +841,19 @@ def test_no_cookie_names_a_domain() -> None:
                 assert "domain" not in {k.arg for k in node.keywords}, path
 
 
+def test_a_drafts_review_link_opens_on_the_host_the_write_came_in_on() -> None:
+    """Fails when the link an agent's write answers points a person on an org host at
+    the deployment's own host, where their dashboard session is not."""
+    from server.knowledge.app.drafts import review_link
+
+    assert review_link("ns", "a.md", "d1").startswith(f"{OWN}/")
+    token = org_host.bind("acme")
+    try:
+        assert review_link("ns", "a.md", "d1").startswith(f"{ACME}/")
+    finally:
+        org_host.unbind(token)
+
+
 # ── the census of own-host URLs ───────────────────────────────────────────
 # Every reader of the deployment's own address, classed: (a) an own-origin comparison
 # and (b) a URL handed to a client of this host follow the org host; (c) a callback
@@ -871,13 +862,13 @@ def test_no_cookie_names_a_domain() -> None:
 CENSUS = {
     "server/auth/oauth.py:own_issuer": "c",
     "server/auth/oauth.py:issuer": "b",
-    "server/auth/oauth.py:resource_base": "b",
-    "server/auth/oauth.py:handed_off": "c",
     "server/auth/oauth.py:as_metadata": "b",
     "server/auth/oauth.py:prm_metadata": "b",
-    "server/auth/oauth.py:dashboard_sso": "c",
+    "server/auth/platform_signin.py:start_hand_off": "c",
     "server/auth/oauth.py:_oidc_callback_url": "c",
     "server/auth/oauth.py:_offer_link": "c",
+    "server/auth/platform_signin.py:_offer_choice": "c",
+    "server/auth/platform_signin.py:_cell_origin": "c",
     "server/auth/oauth.py:token": "b",
     "server/auth/device.py:device_authorization": "b",
     "server/auth/public_url.py:public_base_url": "c",
@@ -903,6 +894,7 @@ CENSUS = {
     "server/knowledge/app/connection_routes.py:worker_start": "c",
     "server/knowledge/app/connections.py:handle_connection_list": "c",
     "server/knowledge/app/connected_accounts.py:client": "c",
+    "server/knowledge/app/drafts.py:review_link": "b",
     "server/knowledge/app/mcp_worker_setup_accounts.py:_choice": "c",
     "server/identity/app/admin_account_routes.py:sso_password_link": "b",
     "server/identity/app/me_service_accounts.py:_create_token": "b",
@@ -918,7 +910,7 @@ _READERS = re.compile(
     r"public_base_url\(|settings\.public_base_url|config\.public_base_url"
     r"|self\.public_base_url|settings\.oauth_issuer|config\.oauth_issuer|same_origin\("
     r"|[^_.\w]issuer\(request|oauth\.issuer\(|own_issuer\(|(?<![\w])own_origin\("
-    r"|resource_base\(|on_own_host\("
+    r"|on_own_host\("
 )
 
 

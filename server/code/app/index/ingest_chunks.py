@@ -24,8 +24,7 @@ from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.chunker import Chunk, chunk_file
 from server.code.domain.extract.context_text import build_context_text
 from server.code.domain.extract.edges_treesitter import call_sites
-from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
-from server.code.domain.extract.lane_units import lane_module as _lane_module
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
 from server.code.domain.extract.lang_hosts import host_kind
 from server.code.domain.extract.lang_py_islands import py_sql_units
 from server.code.domain.extract.lang_reference import REFERENCE_LANG, reference_chunk
@@ -116,17 +115,14 @@ def diff_chunks(
             continue
         old_span = (int(row.get("start_line") or 0), int(row.get("end_line") or 0))
         old_kind = str(row.get("kind") or kind)
-        old_doc = tuple(int(n) for n in (row.get("doc_lines") or ()))
-        if (
-            old_span != (start_line, end_line)
-            or old_kind != kind
-            or old_doc != tuple(int(n) for n in doc_lines)
-        ):
+        old_doc = [int(n) for n in (row.get("doc_lines") or ())]
+        doc = [int(n) for n in doc_lines]
+        if old_span != (start_line, end_line) or old_kind != kind or old_doc != doc:
             moved[chunk_id] = {
                 "start_line": start_line,
                 "end_line": end_line,
                 "kind": kind,
-                "doc_lines": list(int(n) for n in doc_lines),
+                "doc_lines": doc,
                 "indexed_commit": commit_sha,
             }
     held = {chunk_id for chunk_id, *_ in spans}
@@ -339,7 +335,7 @@ def _chunks_for(
         # a file whose parse failed is line windows
         from server.code.domain.extract.lane_units import span_chunks
 
-        lane = _lane_module(pf.lang)
+        lane = lane_module(pf.lang)
         return span_chunks(pf, max_chunk_chars, **lane.CHUNK_OPTIONS), {}, _lane_facets(lane, pf)
     lane = _lane_chunks(pf, path, source, max_chunk_chars)
     if lane is not None:

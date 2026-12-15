@@ -27,7 +27,8 @@ this build does not know) stops by two calls a pass makes:
 
 A leg that only deletes, and a worker that deletes by age or at its writer's request,
 are not checked: a deletion leaves nothing behind. Every worker is in `ORG_PICKS` or
-`ORG_FREE_WORKERS` below (tests/unit/test_worker_org_picks.py).
+`ORG_FREE_WORKERS` below, and the publication lanes, which every serving process runs
+outside the supervisor, are in `LANE_PICKS` (tests/unit/test_worker_org_picks.py).
 """
 
 from __future__ import annotations
@@ -328,7 +329,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "projection_repair_enabled",
         "projection_repair_interval_seconds",
     ),
-    # The Postgres authority's revisions a request did not publish.
+    # The Postgres authority's audit outbox; the revisions a request did not publish are
+    # the publication lanes' (`server.memory.app.pg_lanes`).
     _Worker(
         "pg_delivery",
         "server.memory.workers.pg_delivery",
@@ -434,6 +436,17 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="cell",
     ),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60, runs_under="cell"),
+    # Always on a cell with a router: the daily round reconciling the router's email-to-org
+    # index for each org the cell holds. A pass that stopped at its budget with orgs left is
+    # followed by the next one after the behind interval.
+    _Worker(
+        "identity_index_reconcile",
+        "server.identity.workers.identity_index_reconcile",
+        None,
+        86400,
+        runs_under="cell",
+        behind_interval="identity_index_reconcile_behind_interval_seconds",
+    ),
     # Always on under the Postgres authority. A pass may run two timed-out recounts besides
     # its budget: the headroom is the timeout's upper bound, the pass budget (PASS_BUDGET_S)
     # and a minute for connects and locks.
@@ -472,6 +485,16 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="graph_relink_interval_s",
         max_pass_attr="MAX_PASS_SECONDS",
         first_pass_due="first_pass_due",
+    ),
+    # Always on: the one-time identity pass keys every stored name, repairs the graph
+    # rows of reversed joins and sweeps the alias map, a namespace at a time; after its
+    # walk, a pass a minute catches up the orgs it stepped past.
+    _Worker(
+        "entity_redecide",
+        "server.memory.workers.entity_redecide",
+        None,
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
         "orphan_vector_reconcile",
@@ -722,6 +745,9 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Backfills the lineage edge of each standing mined decision that has none; a
+    # namespace whose write mark has not moved costs no statement.
+    _Worker("decision_cascade", "server.memory.workers.decision_cascade", None, 300),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -1028,7 +1054,11 @@ def _first_sentence(text: str | None) -> str:
     head = sentence[: limit - 1]
     if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
         head = head.rsplit(" ", 1)[0]
-    return head.rstrip(",;:—-/ ") + "…"
+    drop = ",;:—-/ "
+    if head.count("`") % 2 and not sentence.count("`") % 2:
+        # The cut falls inside a code span: end before it and the bracket around it.
+        head, drop = head[: head.rfind("`")], drop + "(["
+    return head.rstrip(drop) + "…"
 
 
 @dataclass(frozen=True)
@@ -1085,6 +1115,10 @@ _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
+    "identity_index_reconcile": _picks(
+        "server.identity.workers.identity_index_reconcile.run_pass",
+        "server.identity.workers.identity_index_reconcile._round",
+    ),
     "embedding_worker": _picks(
         "server.memory.store.sweeps.find_embedding_stubs",
         "server.memory.workers.embedding.run_pass",
@@ -1099,11 +1133,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.projection_repair.run_pass",
     ),
     "pg_delivery": _picks(
-        ("server.memory.store.pg_memory.claim_due", "server.memory.store.pg_memory.claim_outbox"),
-        (
-            "server.memory.app.pg_delivery.publish_claims",
-            "server.memory.app.pg_delivery.publish_audit_outbox",
-        ),
+        "server.memory.store.pg_memory.claim_outbox",
+        "server.memory.app.pg_delivery.publish_audit_outbox",
     ),
     "knowledge_pg_delivery": _picks(
         "server.knowledge.store.pg_documents.claim_due",
@@ -1123,6 +1154,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "decision_cascade": _picks(
+        (
+            "server.memory.store.decision_sources.edge_namespaces",
+            "server.memory.store.decision_sources.extractor_namespaces",
+        ),
+        "server.memory.app.decision_cascade.sweep_namespace",
+    ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
@@ -1138,6 +1176,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.conflict_resolver._resolve_one",
     ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
+    "entity_redecide": _picks(
+        "server.memory.store.entity_identity.next_namespace",
+        "server.memory.app.entity_redecide._Pass",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
@@ -1241,6 +1283,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
 }
 
+# The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
+# leaves out the refused orgs and each pass step checks its claims (`_Pass.takes`).
+LANE_PICKS = _picks(
+    "server.memory.store.pg_memory.claim_due", "server.memory.app.pg_delivery._Pass"
+)
+
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
@@ -1258,4 +1306,5 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
+    "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
 }

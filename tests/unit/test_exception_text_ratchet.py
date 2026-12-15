@@ -92,6 +92,7 @@ BASELINE = {
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
     "server/knowledge/app/conversations.py": 1,
+    "server/knowledge/app/document_checks.py": 2,
     "server/knowledge/app/download_routes.py": 2,
     "server/knowledge/app/extractors.py": 3,
     "server/knowledge/app/ingest_run.py": 2,

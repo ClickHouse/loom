@@ -766,7 +766,11 @@ describe("Assistant: the worklist card", () => {
       ],
     });
     expect(rowsOf(card, "Audit note")).toHaveLength(2);
-    expect(rowsOf(card, "Upstream changed")).toHaveLength(3);
+    expect(rowsOf(card, "Upstream changes")).toHaveLength(3);
+    // Each opens the Upstream changes tab on its upstream.
+    expect(
+      within(card).getAllByRole("button", { name: "Open the changes to assumption/pg in the Review queue" }),
+    ).toHaveLength(2);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
     expect(duplicates).toEqual([]);
@@ -1218,6 +1222,36 @@ describe("Assistant: the worklist card", () => {
     expect(within(row).queryByRole("button")).toBeNull();
     expect(row).toHaveTextContent("deploy-notes");
     expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails if a document draft opens anywhere but its review over its document in the Library.
+  it("opens a document draft in the Library's review", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("document_draft", 1, { settle_op: "knowledge.draft_decide", listing_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "document_draft",
+          target_kind: "document",
+          target_key: "runbooks/deploy.md",
+          agent: "-",
+          ref: "d1",
+          revision: 4,
+          state: "open",
+          label: "runbooks/deploy.md",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Document drafts");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Review the draft of runbooks/deploy.md in the Library" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { doc: "runbooks/deploy.md", draft: "d1" } });
   });
 
   // Fails when the row leaves out the revision an admin decides, or words a draft as

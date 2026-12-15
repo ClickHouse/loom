@@ -24,6 +24,8 @@ _NOT_A_VERSION = {
     # `turn_ms`: a transcript turn's time, compared with the plugin's off-record spans,
     # which are milliseconds (`turnMs`); no table stores it.
     "server/cli/client_state.py": 1,
+    # `_ms`: a decision's time in entity.history's page cursor; no table stores it.
+    "server/memory/app/entity_history.py": 1,
 }
 
 

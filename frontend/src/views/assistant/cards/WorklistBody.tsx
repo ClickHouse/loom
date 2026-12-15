@@ -10,6 +10,7 @@ import {
   type WorklistKind,
   type WorklistNotListed,
 } from "../../../api";
+import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading, Unavailable } from "../../../components/ui";
 import { BusyButton } from "../../../components/ui/BusyButton";
@@ -220,6 +221,18 @@ const KINDS: Record<string, KindSpec> = {
     // The worst state of the mark's open anchors.
     stateWords: stateWord,
   },
+  document_draft: {
+    label: docsText("ui.review.tab"),
+    // The Library's review of the draft, over its document.
+    link: (e, namespace) =>
+      e.ref
+        ? {
+            view: "knowledge",
+            query: reviewDraftQuery(namespace, e.target_key, e.ref),
+            name: docsText("ui.review.worklist_link", { uri: e.label }),
+          }
+        : null,
+  },
   stale_verification: { label: "Stale verifications", opens: "drawer" },
   suite_draft: {
     label: SUITE_DRAFTS,
@@ -229,6 +242,18 @@ const KINDS: Record<string, KindSpec> = {
     // A suite is named by its name; its label holds how many of its drafts wait.
     name: (e) => e.ref,
     stateWords: () => WAITING_FOR_REVIEW,
+  },
+  upstream_changed: {
+    label: "Upstream changes",
+    // The Upstream changes tab, showing the changed upstream alone, where a person settles.
+    link: (e) =>
+      e.upstream
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "upstream", upstream: e.upstream.key },
+            name: `Open the changes to ${e.upstream.key} in the Review queue`,
+          }
+        : null,
   },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
@@ -245,10 +270,11 @@ export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWo
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
 
 /** Opens an entry's address: a Library document through the store, which opens it once the
- *  page lists it; any other address by a navigation. */
+ *  page lists it; a draft's review, and any other address, by a navigation, whose `doc`
+ *  opens the document the same way. */
 function openLink({ view, query }: EntryLink) {
   const store = useStore.getState();
-  if (view === "knowledge" && query.doc) store.openDocument(query.doc, { mark: query.mark });
+  if (view === "knowledge" && query.doc && !query.draft) store.openDocument(query.doc, { mark: query.mark });
   else store.navigate(view, { query });
 }
 

@@ -42,8 +42,11 @@ from server.code.domain.rename.facts import (
     chain,
     class_of,
     function_of,
+    is_script,
+    lexical,
     lookup_chain,
     method_of,
+    star_binds,
     variables_by_scope,
 )
 from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFacts, strong
@@ -63,17 +66,20 @@ from server.code.domain.rename.plan import Edit
 
 TargetScope = Literal["module", "member", "nested"]
 
-# The variable kinds that can declare a target of each index kind.
+# The variable kinds that can declare a target of each index kind: a JavaScript variable
+# declares the function or class expression it is bound to (`const f = () => {}`).
+_VARIABLES: frozenset[VarKind] = frozenset({"const", "let", "var"})
 _FUNCTION: frozenset[VarKind] = frozenset({"def", "member"})
-_VALUE: frozenset[VarKind] = frozenset({"const", "let", "var", "assign"})
+_VALUE: frozenset[VarKind] = _VARIABLES | {"assign"}
+_CLASS: frozenset[VarKind] = _VARIABLES | {"class"}
 DECL_KINDS: dict[str, frozenset[VarKind]] = {
-    **dict.fromkeys(("function", "method", "fixture", "test"), _FUNCTION),
-    "class": frozenset({"class"}),
+    **dict.fromkeys(("function", "method", "fixture", "test"), _FUNCTION | _VARIABLES),
+    "class": _CLASS,
     "interface": frozenset({"interface"}),
     "enum": frozenset({"enum", "class"}),
     "type": frozenset({"type", "interface", "assign"}),
     **dict.fromkeys(("const", "variable", "constant"), _VALUE),
-    **dict.fromkeys(("field", "property"), _VALUE | _FUNCTION),
+    **dict.fromkeys(("field", "property"), _VALUE | _FUNCTION | {"enum_member"}),
 }
 _FIELD_KINDS = frozenset({"field", "variable", "property", "constant"})
 # What reads an attribute named by a string, by its callee's last segment or two, the
@@ -93,6 +99,19 @@ _ATTR_LOOKUPS = frozenset(
         "__getattribute__",
         "__setattr__",
         "__delattr__",
+        # JavaScript: a computed member, an `in` test, a spy, reflection
+        "[]",
+        "in",
+        "spyOn",
+        "Reflect.get",
+        "Reflect.has",
+        "Reflect.set",
+        "Reflect.deleteProperty",
+        "Reflect.defineProperty",
+        "Object.defineProperty",
+        "hasOwnProperty",
+        "hasOwnProperty.call",
+        "hasOwn",
     }
 )
 # ... and what reads a module or a global by name.
@@ -118,7 +137,15 @@ _TEXT_ROLES = _MENTION_ROLES | {
     "fixture_mark",
 }
 _SUPER_ARGS = re.compile(r"super\(\s*(\w+)\s*,\s*(\w+)\s*\)")  # super(C, self)
+# Tokens that key a property by the variable's name (`{ Foo }`): an edit keeps the key.
+_KEYED = frozenset({"shorthand", "pattern"})
+# TypeScript and JavaScript tokens that name a property, which only a proven receiver
+# ties to a member target (`_proven_other`).
+_PROPERTY_ROLES = frozenset({"key", "shorthand", "pattern", "commonjs"})
+# The site of a TypeScript or JavaScript occurrence `_proven_other` leaves unproven.
+_UNPROVEN: dict[TargetScope, str] = {"module": "unbound_import", "member": "dynamic_dispatch"}
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
+_ANY_NAMESPACE = ""  # every named namespace body merges with every other (`_merged_body`)
 _LINE = attrgetter("line")
 
 EDIT, SITE, MENTION, OTHER = "edit", "site", "mention", "other"
@@ -171,8 +198,14 @@ class Sites:
 
 
 def _owners(ff: FileFacts, scope: int) -> list[str]:
-    """The names of the classes and functions around `scope`, outermost first."""
-    return [s.owner for s in reversed(chain(ff.scopes, scope)) if s.owner]
+    """The names of the classes, functions, object literals and namespaces around
+    `scope`, outermost first; '' for an unnamed function, class or object literal, which
+    no qualified name matches."""
+    return [
+        s.owner
+        for s in reversed(chain(ff.scopes, scope))
+        if s.owner or s.kind in ("function", "class", "object")
+    ]
 
 
 def _target_scope(ff: FileFacts, scope: int) -> TargetScope:
@@ -203,7 +236,10 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
         for v in ff.variables:
             if v.name != head.name or ff.scopes[v.scope].kind == "annotation":
                 continue
-            if _owners(ff, v.scope) != owners:
+            # a TypeScript namespace's member is named like a class's and read through the
+            # namespace, which no target scope here follows
+            around = _owners(ff, v.scope)
+            if around != owners or (_target_scope(ff, v.scope) == "module") == bool(owners):
                 continue
             for i, kind in zip(v.decls, v.kinds, strict=True):
                 if kind in fits:
@@ -292,6 +328,9 @@ class _File:
     rivals: frozenset[int]
     # a module target: what facts do not read may bind any name here (`binds_unseen`)
     binds_unseen: bool
+    # (enum, name) of each searched name an enum's body here binds, and
+    # (_ANY_NAMESPACE, name) of each one a named namespace's body binds (`_merged_names`)
+    merged: frozenset[tuple[str, str]]
 
     def module_var(self, name: str) -> Variable | None:
         found = self.by_scope.get((0, name), ())
@@ -376,6 +415,7 @@ def bind(
             by_scope=by_scope,
             rivals=_rivals(plan, path, ff, by_scope, mine) if module else frozenset(),
             binds_unseen=module and binds_unseen(path, ff, resolve, modules.paths),
+            merged=_merged_names(ff),
         )
         _bind_file(f, states.get(path, ""), sites)
     whole = [u for u in whole if plan.can_name(u.path)]
@@ -492,7 +532,7 @@ def _family_base(
     head, _, last = written.rpartition(".")
     found = _reached(ff, bound, cls.parent, written.partition(".")[0])
     v = found[0] if len(found) == 1 else None
-    if v is None or (v.scope == 0 and (ff.star_specs or ff.scopes[0].dynamic)):
+    if v is None or (v.scope == 0 and (star_binds(ff) or ff.scopes[0].dynamic)):
         return False
     if not head and (
         (ff.path, v.id) in owners or any(_declares_class(ff, v, c) for c in family.get(last, ()))
@@ -513,7 +553,7 @@ def _imports_class(
     rebind; `head` read as no attribute of a module that may hold another object under
     its name (`may_hold`)."""
     specs = (
-        receiver_specs(v, head)
+        receiver_specs(v, head, ff.grammar)
         if head
         else [imp.module_spec for imp in v.imports if imp.imported == c.name]
     )
@@ -522,7 +562,7 @@ def _imports_class(
     if any(may_hold(a, facts) for a in module_attrs(ff.path, ff.grammar, v, head, resolve)):
         return False
     home = facts.get(c.path)
-    if home is None or home.status != "ok" or home.star_specs or home.scopes[0].dynamic:
+    if home is None or home.status != "ok" or star_binds(home) or home.scopes[0].dynamic:
         return False
     own = [w for w in home.variables if w.scope == 0 and w.name == c.name]
     return (
@@ -592,12 +632,18 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     atomic site, or with any site on a read that may be of a target variable, keeps none
     of its edits, since a partly renamed file neither parses nor resolves. In a file
     whose names computed ones may bind (`Scope.dynamic`: `exec`, `setattr`, `locals()`,
-    a `__dict__`), any binding or read of the name may be the target's or another's, and
-    every occurrence but one in a comment is the agent's (`dynamic_scope`), a string too,
-    since `exec` and `eval` run one as code; only its definition file names a nested
-    target."""
+    a `__dict__`), or whose TypeScript ambient module or augmentation declares into
+    bindings outside the file, any binding or read of the name may be the target's or
+    another's, and every occurrence but one in a comment is the agent's
+    (`dynamic_scope`), a string too, since `exec` and `eval` run one as code; only its
+    definition file names a nested target. A twin of a definition file (a stub or a
+    declaration file, or the module one describes) without a declaration of the target,
+    which the module set loses (`ModuleSet.lost_twins`), keeps what it declares under the
+    name, so no code occurrence there is an edit or no use of the target
+    (`unbound_import`)."""
     p, ff = f.plan, f.ff
     dynamic = any(s.dynamic for s in ff.scopes) and p.can_name(f.path)
+    twin = f.path in p.modules.lost_twins
     edits: list[Edit] = []
     unresolved: list[Unresolved] = []
     renamed: set[int] = set()  # the variables of the edits
@@ -626,11 +672,13 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
             what, text = _verdict(f, i, o, answers)
         if what == EDIT and file_cause:
             what, text = SITE, file_cause
+        elif twin and what in (EDIT, OTHER):
+            what, text = SITE, "unbound_import"
         elif what == OTHER and doubt and o.role in _CODE_ROLES:
             what, text = SITE, doubt
         if what == EDIT:
             edits.append((o.line, o.col, o.end_col, text))
-            if o.var >= 0:
+            if o.var >= 0 and o.role != "member":  # a member keeps its pattern's variable
                 renamed.add(o.var)
         elif what == SITE:
             unresolved.append(Unresolved(f.path, o.line, text))
@@ -647,6 +695,44 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
         sites.targets[f.path] = f.targets | renamed
 
 
+def _merged_body(s: Scope) -> str | None:
+    """Which merged bodies `s` is one of: a TypeScript enum's body (a named class scope)
+    by the enum's name, and every named namespace's body (`namespace N {}`) as one
+    (`_ANY_NAMESPACE`); None for any other scope. TypeScript merges the bodies of one
+    namespace however its path is spelled (`namespace A.B`, `namespace A { namespace B }`)
+    and reads an outer namespace's members inside an inner one, which no owner matches; an
+    enum's name has one spelling."""
+    if not s.owner:
+        return None
+    return s.owner if s.kind == "class" else _ANY_NAMESPACE if s.kind == "block" else None
+
+
+def _merged_names(ff: FileFacts) -> frozenset[tuple[str, str]]:
+    """(`_merged_body`, name) of each searched name bound directly in a TypeScript
+    enum's body (its members) or a named namespace's body. TypeScript merges the bodies
+    of the declarations of one enum or namespace, so a read in one body may find what
+    another binds."""
+    return frozenset(
+        (body, v.name)
+        for v in ff.variables
+        if (body := _merged_body(ff.scopes[v.scope])) is not None
+        and (body == _ANY_NAMESPACE or "enum_member" in v.kinds)
+    )
+
+
+def _merged_read(f: _File, o: Occ) -> bool:
+    """Whether `o` is a read inside an enum's body of a name that a body of that enum in
+    the file binds, or inside any named namespace's body of a name that any named
+    namespace's body in the file binds (`_merged_names`). TypeScript reads the merged
+    declaration's member there, which facts bind only in the body that declares it
+    (`enum E { A = 1 }`, then `enum E { B = A }`; `namespace A { export const B = 1 }`,
+    then `namespace A.C { [B] }`)."""
+    merged = f.merged
+    if not merged or o.role not in RESOLVED:
+        return False
+    return any((_merged_body(s), o.name) in merged for s in chain(f.ff.scopes, o.scope))
+
+
 def _answers(o: Occ) -> list[Occ]:
     """`o` read through each other binding it may find (`Occ.also`)."""
     if o.role == "member":
@@ -658,7 +744,11 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
     """What `o` becomes (`_classified`), unless one of the other bindings it may find,
     read as `answers`, makes it something else: past a class or module binding that may
     not run, or by position in an annotation an eager evaluation reads. Then which
-    binding it reads is the agent's (`rebound_name`)."""
+    binding it reads is the agent's (`rebound_name`), as it is for a read in an enum's
+    or a namespace's body of a name another body may merge into it (`_merged_read`) in a
+    file that can name the target."""
+    if f.plan.can_name(f.path) and _merged_read(f, o):
+        return SITE, "rebound_name"
     got = _classified(f, i, o)
     if any(_classified(f, i, a)[0] != got[0] for a in answers):
         return SITE, "rebound_name"
@@ -667,10 +757,72 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
 
 def _classified(f: _File, i: int, o: Occ) -> Verdict:
     """`o` by its classifier, a declaration token of the target as an edit; an edit only
-    through `certain`."""
+    through `certain`, keeping the key a shorthand gives a property (`{ Foo: Bar }`). In
+    a TypeScript or JavaScript file, no use of a module or member target only with proof
+    (`_proven_other`)."""
     p = f.plan
     got = (EDIT, p.new) if i in f.decls else _CLASSIFIERS[p.place.scope](f, i, o)
-    return (certain(f, i, o) or got) if got[0] == EDIT else got
+    if got[0] == EDIT:
+        return certain(f, i, o) or ((EDIT, f"{o.name}: {p.new}") if o.role in _KEYED else got)
+    scope = p.place.scope
+    if got == _OTHER and scope in _UNPROVEN and is_script(f.ff.grammar):
+        return got if _proven_other(f, o) else (SITE, _UNPROVEN[scope])
+    return got
+
+
+def _proven_other(f: _File, o: Occ) -> bool:
+    """Whether an occurrence in a TypeScript or JavaScript file, which its classifier
+    found is no use of the target, is proven so: scope resolution binds it to another
+    declaration, or the value it reads a member of is proven no module of the set and
+    no object of the family. For a member target, the member classifier answers so only
+    for a proven receiver; a module target's member read needs a receiver proven no
+    module (`_no_module`). The module set proves an import and a re-export, and the
+    public name an export gives (`export { X as Foo }`), and a label names a statement.
+    An object literal's key, method or accessor, and an object type's member, name a
+    property of a value no fact reads, which may stand for the target's module (a mock
+    factory's `{ Foo: jest.fn() }`) or, for a member target, an object of the owner's
+    type; so do a member target's shorthand and CommonJS export, and an assignment
+    pattern's shorthand for any target."""
+    member = f.plan.place.scope == "member"
+    if o.role == "member":
+        return member or _no_module(f, o)
+    if o.role == "pattern" or _object_member(f.ff, o) or (member and o.role in _PROPERTY_ROLES):
+        return False
+    if o.role == "key":
+        return o.spec == "export"
+    return o.var >= 0 or o.role in ("import_spec", "reexport_spec", "label")
+
+
+def _no_module(f: _File, o: Occ) -> bool:
+    """Whether the receiver of `o`, a member read the module classifier found reads no
+    module of the set, is proven no module: `this` in a class's method, its class's
+    object; or, read by its own name, a variable typed by its annotation or a `new`, or
+    an import whose every module is a package's. Any other receiver may hold a module of
+    the set: `this` in an object literal's method (`{ ...models, run() { this.Foo } }`),
+    a parameter or an untyped variable (`const api = m`), an object's member
+    (`s.m.Foo`), what a call returns (`wrap().Foo`), a package's call too
+    (`lib.wrap(m).Foo`), or a namespace import of a repository module, which may hand
+    the set's module out in a way the set does not read
+    (`module.exports = require("./models")`)."""
+    if (method := method_of(f.ff, o)) is not None:
+        return class_of(f.ff, method).kind == "class"
+    if o.receiver_var < 0:
+        return False
+    v = f.ff.variables[o.receiver_var]
+    if o.receiver != v.name:
+        return False
+    if v.value_type:
+        return True
+    resolve = f.plan.resolve
+    external = (resolve(f.path, i.module_spec, f.ff.grammar).kind == "external" for i in v.imports)
+    return bool(v.imports) and imported_only(v) and all(external)
+
+
+def _object_member(ff: FileFacts, o: Occ) -> bool:
+    """Whether `o` declares a member of an object literal or an object type
+    (`{ save() {} }`, `{ get save() {} }`, `{ save(): void }`), which names a property as
+    a key does."""
+    return o.role == "decl" and o.var >= 0 and ff.scopes[ff.variables[o.var].scope].kind == "object"
 
 
 # ---------------------------------------------------------------------------- the gate
@@ -692,7 +844,7 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     here, nor does a fixture request: pytest picks the fixture by name when the test
     runs, so its classifier leaves it to the agent (`fixture_request`)."""
     p = f.plan
-    if o.role in RESOLVED and o.var < 0 and f.ff.star_specs:
+    if o.role in RESOLVED and o.var < 0 and star_binds(f.ff):
         return SITE, "star_import"
     if o.role == "string_annotation" and o.scope != 0:
         return SITE, "annotation_string"
@@ -724,9 +876,12 @@ def _cross_checked(f: _File, o: Occ) -> Verdict | None:
 
 
 def _renamed(f: _File, o: Occ) -> Variable | None:
-    """The variable an edit of `o` renames or reads: its own; the module's binding of the
-    name for an `__all__` entry or a string annotation; the binding in its scope for a
-    type's own name in the call that makes it."""
+    """The variable an edit of `o` renames or reads: its own, except a member's, which
+    keeps the variable a pattern's shorthand binds (`{ Foo } = m`); the module's binding
+    of the name for an `__all__` entry or a string annotation; the binding in its scope
+    for a type's own name in the call that makes it."""
+    if o.role == "member":
+        return None
     if o.var >= 0:
         return f.ff.variables[o.var]
     if o.role in ("all_entry", "string_annotation"):
@@ -772,8 +927,8 @@ def _reached(ff: FileFacts, bound: Bindings, scope: int, name: str) -> list[Vari
     is local. A class or module body's binding may not have run when the read does (a
     later statement of a loop, a branch, a `del`), and the read then passes it."""
     out: list[Variable] = []
-    for s in lookup_chain(ff.scopes, scope):
-        found = bound.get((s.id, name), ())
+    for s in lookup_chain(ff.scopes, scope, ff.grammar):
+        found = [v for v in bound.get((s.id, name), ()) if lexical(v)]
         out += found
         if found and s.kind not in ("class", "module"):
             break
@@ -784,7 +939,8 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     """A member edit's receiver, proven: its root's bindings read, and bound in the
     occurrence's own def or lambda, or outside every function, since a closure reads the
     binding of a function around it late (a method's `self` from a nested def or
-    lambda); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
+    lambda), unless no statement can rebind it (a JavaScript `const` or import:
+    `_constant`); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
     root of the class a typed root names, bound, since a star import may supply either
     when nothing in the file binds it (`star_import`), and each proven (`_root_doubt`):
     the root read from the occurrence's scope, the class's root from each scope its
@@ -801,14 +957,14 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     root = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
     if o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
-    if root is not None and ff.scopes[root.scope].kind == "function":
+    if root is not None and ff.scopes[root.scope].kind == "function" and not _constant(ff, root):
         if fn is None or root.scope != fn.id:
             return SITE, "dynamic_dispatch"
     if sup and (fn is None or not fn.receiver):
         return SITE, "dynamic_dispatch"
     cls, typed = _class_name(o, root), _type_root(f, o, root)
     free_root = o.receiver_var == ROOT_FREE and not sup  # `super` names the method's class
-    if ff.star_specs and (free_root or (cls and typed is None)):
+    if star_binds(ff) and (free_root or (cls and typed is None)):
         return SITE, "star_import"
     reads = [(root, o.call_name or o.receiver, o.scope)]
     if root is not None and typed is not None:
@@ -825,6 +981,17 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     if p.overridden and (sup or o.receiver in RECEIVER_WORDS):
         return SITE, "override_family"
     return None
+
+
+# JavaScript bindings no later statement can change: what a closure reads late is what
+# its function bound.
+_CONSTANT_KINDS = frozenset(
+    {"const", "import", "import_alias", "default_import", "namespace_import"}
+)
+
+
+def _constant(ff: FileFacts, v: Variable) -> bool:
+    return is_script(ff.grammar) and _CONSTANT_KINDS.issuperset(v.kinds)
 
 
 def _root_doubt(f: _File, v: Variable, dotted: str, scope: int) -> Verdict | None:
@@ -847,7 +1014,7 @@ def _root_doubt(f: _File, v: Variable, dotted: str, scope: int) -> Verdict | Non
     if v.imports and not imported_only(v):
         return SITE, "dynamic_dispatch"
     proven = v.id in f.targets or (v.id in f.owner_vars and v.name == p.place.owner)
-    if v.scope == 0 and f.ff.star_specs and not proven:
+    if v.scope == 0 and star_binds(f.ff) and not proven:
         return SITE, "star_import"
     module = dotted if p.place.scope == "module" else dotted.rpartition(".")[0]
     attrs = module_attrs(f.path, f.ff.grammar, v, module, p.resolve)
@@ -872,7 +1039,7 @@ def _owner_doubt(f: _File, v: Variable, dotted: str) -> Verdict | None:
         )
     else:
         head, _, last = dotted.rpartition(".")
-        names = last == p.place.owner and bool(receiver_specs(v, head))
+        names = last == p.place.owner and bool(receiver_specs(v, head, f.ff.grammar))
     return (SITE, "dynamic_dispatch") if names and not _names_owner(f, v, dotted) else None
 
 
@@ -920,22 +1087,28 @@ def _bound(f: _File, i: int, o: Occ) -> Verdict:
     may supply: under one it may be the target, which `certain` leaves to the agent."""
     p = f.plan
     if o.var < 0:
-        return (EDIT, p.new) if f.ff.star_specs else _OTHER
+        return (EDIT, p.new) if star_binds(f.ff) else _OTHER
     v = f.ff.variables[o.var]
-    if _requests(f, v):
-        return _fixture_request(f, v)
-    got = _read(f, v)
-    return (EDIT, f"{o.name}: {p.new}") if got[0] == EDIT and o.role == "shorthand" else got
+    return _fixture_request(f, v) if _requests(f, v) else _read(f, v)
 
 
 def _read(f: _File, v: Variable) -> Verdict:
-    """What a binding or read of `v` is: the target's, an unbound import's, one a star
-    import that may supply the target competes with, or another variable's."""
+    """What a binding or read of `v` is: the target's, an unbound import's, a CommonJS
+    module's export's, one a star import that may supply the target competes with, or
+    another variable's."""
     if v.id in f.targets:
         return EDIT, f.plan.new
     if v.id in f.unbound:
         return SITE, "unbound_import"
+    if _loaded(f.ff, v):
+        return SITE, "commonjs_module"
     return (SITE, "star_import") if v.id in f.rivals else _OTHER
+
+
+def _loaded(ff: FileFacts, v: Variable) -> bool:
+    """Whether a CommonJS `require` or a dynamic `import()` binds `v`, whose module the
+    set does not follow."""
+    return any(ff.occs[d].role == "commonjs" for d in v.decls)
 
 
 def _rivals(
@@ -950,7 +1123,7 @@ def _rivals(
     file the set lost: which binding a read finds depends on the statements' order, or
     on whether the star import ran (a try/except fallback)."""
     supply = p.modules.paths | p.modules.lost
-    if not any(p.resolve(path, s, ff.grammar).path in supply for s in ff.star_specs):
+    if not any(p.resolve(path, s, ff.grammar).path in supply for s in star_binds(ff)):
         return frozenset()
     return frozenset(v.id for v in by_scope.get((0, p.place.old), ()) if v.id not in targets)
 
@@ -970,6 +1143,10 @@ def _import_spec(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _reexport(f: _File, i: int, o: Occ) -> Verdict:
+    """`export { Foo } from "./m"`: renamed when it re-exports the target; left to the
+    agent when the set cannot tell what `./m` exports."""
+    if (f.path, i) in f.plan.modules.unbound_sites:
+        return SITE, "unbound_import"
     return (EDIT, f.plan.new) if (f.path, i) in f.plan.modules.reexports else _OTHER
 
 
@@ -977,23 +1154,32 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     """`pm.Foo`: the target's when every import of the receiver names a module in the
     set; left to the agent when only some do, when it starts with a module imported by
     a computed name (`importlib.import_module(x).Foo`), when its root's bindings were
-    not read, or when its root is free and a star import may supply it (`certain`)."""
+    not read, or when its root is free and a star import may supply it (`certain`); a
+    module `require` or `import()` loads is CommonJS's, or a dynamic import's
+    (`commonjs_module`). `{ Foo } = m` reads `m.Foo` and keeps its variable
+    (`Bar: Foo`). A JavaScript receiver no import into the set names is no use of the
+    target only when `_no_module` proves it: through a repository module's export, it
+    may be a module (`export * as ns from`) or an object holding the target."""
     dynamic = o.receiver.partition("(")[0].strip() in DYNAMIC_IMPORTS
     if dynamic or o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
-    if o.receiver_var == ROOT_FREE and f.ff.star_specs:
+    if o.receiver_var == ROOT_FREE and star_binds(f.ff):
         return EDIT, f.plan.new
     if o.receiver_var < 0:
         return _OTHER
     v = f.ff.variables[o.receiver_var]
+    if _loaded(f.ff, v):
+        return SITE, "commonjs_module"
     if v.dynamic_module:
         return SITE, "dynamic_dispatch"
     if (f.path, i) in f.plan.modules.unbound_sites:
         return SITE, "unbound_import"
-    into = _into(f, receiver_specs(v, o.receiver))
+    into = _into(f, receiver_specs(v, o.receiver, f.ff.grammar))
     if not any(into):
         return _OTHER
-    return (EDIT, f.plan.new) if all(into) else (SITE, "unbound_import")
+    if not all(into):
+        return SITE, "unbound_import"
+    return EDIT, (f"{f.plan.new}: {o.name}" if o.var >= 0 else f.plan.new)
 
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
@@ -1076,7 +1262,7 @@ def _keyword(f: _File, i: int, o: Occ) -> Verdict:
     callee = o.receiver.rsplit(".", 2)
     if callee[-2:] == ["patch", "multiple"]:
         return SITE, "name_in_string"
-    field_target = f.plan.place.kind in _FIELD_KINDS and f.ff.grammar == "python"
+    field_target = f.plan.place.kind in _FIELD_KINDS and not is_script(f.ff.grammar)
     if field_target and f.plan.place.scope == "member":
         return SITE, "keyword_argument"
     return _OTHER
@@ -1143,10 +1329,14 @@ def _member_target(f: _File, i: int, o: Occ) -> Verdict:
         return EDIT, p.new
     if o.var >= 0 and _requests(f, f.ff.variables[o.var]):
         return _fixture_request(f, f.ff.variables[o.var])
-    rule = _MEMBER_ROLES.get(o.role)
-    if rule is not None:
-        return rule(f, i, o)
-    return _MENTION if o.role in _TEXT_ROLES else _OTHER
+    rule = _structural if _object_member(f.ff, o) else _MEMBER_ROLES.get(o.role)
+    if rule is None:
+        return _MENTION if o.role in _TEXT_ROLES else _OTHER
+    got = rule(f, i, o)
+    if got[0] == EDIT and o.role == "member" and o.var >= 0:
+        # `{ old } = x` binds a variable of the name too, which keeps it
+        return EDIT, f"{p.new}: {o.name}"
+    return got
 
 
 def _in_family(f: _File, cls: Scope) -> bool:
@@ -1200,7 +1390,7 @@ def _names_owner(f: _File, v: Variable, dotted: str) -> bool:
     if dotted == v.name:
         return v.id in f.owner_vars
     head, _, last = dotted.rpartition(".")
-    into = _into(f, receiver_specs(v, head)) if last == f.plan.place.owner else []
+    into = _into(f, receiver_specs(v, head, f.ff.grammar)) if last == f.plan.place.owner else []
     return bool(into) and all(into)
 
 
@@ -1271,7 +1461,7 @@ def _other_class(f: _File, cls: Variable, dotted: str) -> bool:
     p = f.plan
     head, _, last = dotted.rpartition(".")
     if head:  # `mod.Other` through `import pkg.mod as mod`
-        pairs = [(spec, last) for spec in receiver_specs(cls, head)]
+        pairs = [(spec, last) for spec in receiver_specs(cls, head, f.ff.grammar)]
     else:
         pairs = [(imp.module_spec, imp.imported) for imp in cls.imports]
     found = [(p.resolve(f.path, spec, f.ff.grammar), name) for spec, name in pairs]
@@ -1305,6 +1495,9 @@ def _alone(ff: FileFacts, o: Occ) -> bool:
 
 
 def _structural(f: _File, i: int, o: Occ) -> Verdict:
+    """A property an object literal names, by a key, a shorthand, a method or an
+    accessor, or an object type declares: a member of an interface or a type the object
+    may be (`structural_member`)."""
     owner = f.plan.ix.family.owner.kind if f.plan.ix.family is not None else ""
     return (SITE, "structural_member") if owner in ("interface", "type") else _OTHER
 
@@ -1321,7 +1514,7 @@ def _member_dotted(f: _File, i: int, o: Occ) -> Verdict:
 
 _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
     "member": _member_access,
-    "key": _structural,
+    **dict.fromkeys(("key", "shorthand"), _structural),
     "kwarg": _keyword,
     "type_name": _type_name,
     "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS),

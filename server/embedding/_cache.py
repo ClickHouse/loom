@@ -89,7 +89,7 @@ class _Flight:
         self.remote = remote
         self.fetching = asyncio.Event()
         self.vector: asyncio.Future[list[float]] = loop.create_future()
-        self.vector.add_done_callback(_consume_exception)
+        self.vector.add_done_callback(consume_exception)
 
 
 # key -> the embed of that text in flight right now.
@@ -176,7 +176,7 @@ class _OwnerGone(RuntimeError):
     """The task embedding a text was cancelled; its waiters embed it themselves."""
 
 
-def _consume_exception(fut: asyncio.Future[list[float]]) -> None:
+def consume_exception(fut: asyncio.Future[list[float]]) -> None:
     if not fut.cancelled():
         fut.exception()  # a failure nobody awaited is not a loop warning
 

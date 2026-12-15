@@ -15,6 +15,8 @@ import {
   type MemoryDuplicateDecision,
 } from "../../api";
 import { useIdentity } from "../../lib/state";
+import { deleteAdds, restingNow } from "../../lib/upstream";
+import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
@@ -122,6 +124,11 @@ function MemoryCluster({
 }) {
   const [working, setWorking] = useState(false);
   const busy = working || held;
+  // Read when the pair shows, so a delete's confirm can say what rests on the row it deletes.
+  useRestingOn(
+    scope,
+    cluster.canonical_key ? [cluster.canonical_key, ...cluster.duplicates.map((d) => d.memory_key)] : [],
+  );
   // The canonical was deleted: its duplicates point at nothing and no pair can be settled.
   if (!cluster.canonical_key) {
     return (
@@ -147,9 +154,13 @@ function MemoryCluster({
         keepsDuplicate && others > 0
           ? ` ${others === 1 ? "The other duplicate of it loses its" : `The other ${others} duplicates of it lose their`} canonical; Repair orphaned duplicates brings them back.`
           : "";
+      const deleted = keepsDuplicate ? cluster.canonical_key : duplicateKey;
+      const resting = restingNow(scope, [deleted]);
       const ok = await confirmAction({
-        title: `Delete ${keepsDuplicate ? cluster.canonical_key : duplicateKey}?`,
-        message: `It can be restored for 14 days from Memories → Recently deleted.${orphaned}`,
+        title: `Delete ${deleted}?`,
+        message: `It can be restored for 14 days from Memories → Recently deleted.${orphaned}${
+          resting ? ` ${deleteAdds(resting.n)}` : ""
+        }`,
         confirmLabel: "Delete",
         danger: true,
       });

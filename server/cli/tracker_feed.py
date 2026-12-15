@@ -220,6 +220,50 @@ async def _work(
     )
 
 
+def _error_code(exc: Exception) -> str:
+    """The code a failed run reports, a member of `FEED_ERROR_CODES`."""
+    from server.clients.github_feed import FeedProviderError, FeedTokenRefused
+    from server.tracker.domain.github_feed import FeedCapacityError
+
+    codes: tuple[tuple[type[Exception], str], ...] = (
+        (FeedTokenRefused, "credential"),  # before its base, FeedProviderError
+        (FeedProviderError, "provider"),
+        (FeedCapacityError, "capacity"),
+        (FeedInputError, "refused"),
+        (TimeoutError, "timeout"),
+    )
+    return next((code for kind, code in codes if isinstance(exc, kind)), "internal")
+
+
+async def _report(
+    args: argparse.Namespace, record: Any, owner: str, failure: Exception | None
+) -> None:
+    """Record how this sync run ended on its source, for `tracker.source.list`. The row
+    holds a provider name, the time and a result code, never the failure's text. The
+    run's outcome stands whatever happens here: no Exception leaves."""
+    from server.tracker.app import github_feed as feed
+    from server.tracker.app.sources import record_feed_run
+
+    provider = ""
+    if record is not None:
+        try:
+            provider = await feed.feed_provider(
+                record, org=args.org, owner_uuid=owner, repo=args.repo
+            )
+        except Exception:  # noqa: BLE001 — the report goes out without the provider
+            provider = ""
+    try:
+        await record_feed_run(
+            args.org,
+            args.source,
+            provider=provider,
+            ok=failure is None,
+            error="" if failure is None else _error_code(failure),
+        )
+    except Exception as exc:  # noqa: BLE001 — the run's outcome stands without its report
+        _say(f"run not reported: {type(exc).__name__}")
+
+
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from types import SimpleNamespace
 
@@ -236,6 +280,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
     deployment = get_client()
     record = None
+    report = False  # only a sync of a registered source reports how it ended
     try:
         await connect_verified(deployment)
         async with model_command():
@@ -253,9 +298,15 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     )
                 else:
                     endpoint, allowed, open_repos, _reader = await _registered(args)
+                    report = args.feed_command == "sync"
                 record = await _connection(args, endpoint, deployment)
                 result = await _work(args, record, owner, allowed, open_repos, application)
-            except BaseException:  # Keep work failure through the owned record close.
+                if report:
+                    await _report(args, record, owner, None)
+            except BaseException as exc:  # Keep work failure through the owned record close.
+                if report and isinstance(exc, Exception):
+                    with suppress(BaseException):
+                        await _report(args, record, owner, exc)
                 if record is not None:
                     with suppress(BaseException):
                         await record.disconnect()

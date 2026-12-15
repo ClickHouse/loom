@@ -2,19 +2,23 @@
 // opened, and when someone saved in between, their text is shown beside the person's to
 // merge before saving again on top of it. A save stores a draft that waits for review:
 // nothing is published. A revision that names what it was built from shows those entries:
-// a save keeps the ones left checked, and the dialog says which ones it cannot carry. A new
-// skill started from memories opens on the text built from them, with them as its evidence.
+// a save keeps the ones left checked, and the dialog says which ones it cannot carry. A run
+// or a memory of the skill's namespace is cited by its id, and a save names it after the
+// entries kept. A save carries the note typed under them. A new skill started from memories
+// opens on the text built from them, with them as its evidence.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   checkSkill,
+  evidencePosition,
   getLatestSkill,
   getSkill,
   revisionText,
   saveSkill,
   savedAt,
+  SKILL_EVIDENCE_MAX,
   type SkillCheckResponse,
   type SkillDetail,
   type SkillEvidence,
@@ -29,10 +33,13 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
+import { CITE_FULL, CITE_REMOVE, CITE_UNADDED, citeRefused, citeRemoveLabel, NOTE_ON_SAVE } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, CheckLists, MAX_FILE_CHARS } from "./CheckFolder";
+import { CiteEvidence } from "./CiteEvidence";
 import { entriesCount, isAvailable, kindLabel, withheldCount } from "./EvidencePanel";
 import type { SkillSeed } from "./fromMemories";
+import { checkNote, NoteField } from "./NoteField";
 import { lowerFirst, reviewLine, revisionLine } from "./revision";
 import { CheckedListing } from "./SessionListing";
 
@@ -130,9 +137,17 @@ function baseOf(detail: SkillDetail): Base {
   };
 }
 
-/** The entries a save names: the ones the revision cites that exist and were left checked.
- *  Null for a revision that names none: its save sends no evidence. `dropped` holds the
- *  positions the person unchecked. */
+/** An entry the person cited by its id in this dialog. `refused` marks one the answer of
+ *  the last save refused. */
+type Added = SkillEvidence & { refused?: boolean };
+
+/** Whether two entries name one row. */
+const sameRow = (a: SkillEvidence, b: SkillEvidence) =>
+  a.kind === b.kind && a.namespace === b.namespace && a.id === b.id;
+
+/** The cited entries a save names: the ones the revision cites that exist and were left
+ *  checked. Null for a revision that names none: its save sends no evidence unless the
+ *  person added an entry. `dropped` holds the positions the person unchecked. */
 function keptEvidence(cited: Cited, dropped: ReadonlySet<number>): SkillEvidence[] | null {
   if (cited.count <= 0) return null;
   return cited.entries
@@ -173,6 +188,13 @@ export function SkillEditor({
   const [opened, setOpened] = useState(start?.content ?? "");
   // The positions of the cited entries the person unchecked: the next save leaves them out.
   const [dropped, setDropped] = useState<ReadonlySet<number>>(new Set());
+  // The entries the person cited by id, in the order added: the next save names them after
+  // the ones kept.
+  const [added, setAdded] = useState<Added[]>([]);
+  // The id field's text: an id typed and not added is unsent work the save would leave out.
+  const [citeId, setCiteId] = useState("");
+  const citeButton = useRef<HTMLButtonElement>(null);
+  const [note, setNote] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   const [missing, setMissing] = useState(false);
   const [checked, setChecked] = useState<Checked | null>(null);
@@ -234,8 +256,9 @@ export function SkillEditor({
     };
   }, [org, namespace, base, text]);
 
-  // An entry taken out is unsent work, as typed text is.
-  const dirty = base !== null && (text !== opened || dropped.size > 0);
+  const noted = checkNote(note);
+  // An entry taken out, an entry added and a note are unsent work, as typed text is.
+  const dirty = base !== null && (text !== opened || dropped.size > 0 || added.length > 0 || noted.note !== "");
   // Leaving the page with unsent work drops it: the browser asks first.
   useEffect(() => {
     if (!dirty) return;
@@ -263,20 +286,33 @@ export function SkillEditor({
   const current = checked !== null && checked.text === text && checked.base === base ? checked : null;
   const report = current && "report" in current ? current.report : null;
   const checkError = current && "error" in current ? current.error : null;
-  const saveReason = whyNot(report, checkError, base?.name ?? null);
+  const kept = base === null ? null : keptEvidence(base.cited, dropped);
+  // How many entries the next save names: the server takes no more than its bound.
+  const cites = (kept?.length ?? 0) + added.length;
+  const saveReason =
+    whyNot(report, checkError, base?.name ?? null) ??
+    noted.reason ??
+    (citeId.trim() ? CITE_UNADDED : null) ??
+    (cites > SKILL_EVIDENCE_MAX ? CITE_FULL : null);
 
   const save = async () => {
     if (base === null || saveReason || busy) return;
     setBusy(true);
     setRefusals([]);
     setSaveError(null);
+    // The marks of the save before are of a list this save no longer sends.
+    const sent: SkillEvidence[] = added.map(({ kind, namespace, id }) => ({ kind, namespace, id }));
+    setAdded(sent);
     try {
       // A revision that named evidence is saved with the entries kept, an empty list when
-      // none is; one that named none is saved without the field.
-      const evidence = keptEvidence(base.cited, dropped);
-      const answer = evidence
-        ? await saveSkill({ org, namespace }, filesOf(base, text), base.revision, { evidence })
-        : await saveSkill({ org, namespace }, filesOf(base, text), base.revision);
+      // none is; one that named none is saved without the field. The entries added follow
+      // the ones kept.
+      const evidence = sent.length > 0 ? [...(kept ?? []), ...sent] : kept;
+      const opts = { ...(evidence ? { evidence } : {}), ...(noted.note ? { note: noted.note } : {}) };
+      const answer =
+        evidence || noted.note
+          ? await saveSkill({ org, namespace }, filesOf(base, text), base.revision, opts)
+          : await saveSkill({ org, namespace }, filesOf(base, text), base.revision);
       if (!mounted.current) return;
       if (answer.conflict) {
         stale.current = true;
@@ -304,9 +340,12 @@ export function SkillEditor({
           setHeldCites(held.cited.count);
           setConflict(answer.name);
         } else if (newer.found) {
-          // The entries shown are the newer revision's: the selection starts again from them.
-          setBase(baseOf(newer));
+          // The entries shown are the newer revision's: the selection starts again from them,
+          // and an entry the person added that it already cites is listed once, as its own.
+          const theirs = baseOf(newer);
+          setBase(theirs);
           setDropped(new Set());
+          setAdded(sent.filter((entry) => !theirs.cited.entries.some((cited) => sameRow(cited, entry))));
           setConflict(answer.name);
         } else {
           // What an earlier conflict showed is no longer the latest revision.
@@ -315,7 +354,19 @@ export function SkillEditor({
         }
         return;
       }
-      if ((answer.refusals ?? []).length > 0) return setRefusals(answer.refusals);
+      if ((answer.refusals ?? []).length > 0) {
+        // A refusal that names the place of an added entry in the list sent is drawn under
+        // that entry. Any other keeps the server's words: a kept entry may be in a namespace
+        // where this dialog's sentence would be false.
+        const first = (kept?.length ?? 0) + 1;
+        const placed = (r: SkillNote) => {
+          const at = evidencePosition(r);
+          return at >= first && at < first + sent.length ? at - first : -1;
+        };
+        const marked = new Set(answer.refusals.map(placed).filter((i) => i >= 0));
+        setAdded(sent.map((entry, i) => (marked.has(i) ? { ...entry, refused: true } : entry)));
+        return setRefusals(answer.refusals.filter((r) => placed(r) < 0));
+      }
       // A server one release behind stores the revision and none of its evidence.
       const unrecorded = answer.written && evidence !== null && (answer.ignored_args ?? []).includes("evidence");
       const saved = `Saved revision ${answer.revision} of ${answer.name} as a draft`;
@@ -423,19 +474,38 @@ export function SkillEditor({
             {report !== null && <CheckedListing report={report} />}
             {report !== null && <CheckLists report={report} refused="Blocks saving" />}
             {current === null && <Loading label="Checking the text" layout="inline" />}
-            <CitedEvidence
-              cited={base.cited}
-              dropped={dropped}
-              disabled={busy}
-              onToggle={(position, keep) =>
-                setDropped((held) => {
-                  const next = new Set(held);
-                  if (keep) next.delete(position);
-                  else next.add(position);
-                  return next;
-                })
-              }
-            />
+            <div className="space-y-2">
+              <CitedEvidence
+                cited={base.cited}
+                dropped={dropped}
+                added={added}
+                disabled={busy}
+                onToggle={(position, keep) =>
+                  setDropped((held) => {
+                    const next = new Set(held);
+                    if (keep) next.delete(position);
+                    else next.add(position);
+                    return next;
+                  })
+                }
+                onRemove={(entry) => {
+                  setAdded((held) => held.filter((e) => e !== entry));
+                  // The button pressed leaves with its line.
+                  citeButton.current?.focus();
+                }}
+              />
+              <CiteEvidence
+                namespace={namespace}
+                typed={citeId}
+                onTyped={setCiteId}
+                busy={busy}
+                full={cites >= SKILL_EVIDENCE_MAX}
+                cites={(kind, id) => [...base.cited.entries, ...added].some((e) => sameRow(e, { kind, namespace, id }))}
+                onAdd={(entry) => setAdded((held) => [...held, entry])}
+                opener={citeButton}
+              />
+            </div>
+            <NoteField id="skill-editor-note" value={note} onChange={setNote} helper={NOTE_ON_SAVE} busy={busy} />
             {(refusals.length > 0 || saveError !== null) && (
               <Alert
                 role="alert"
@@ -475,27 +545,32 @@ export function SkillEditor({
 /** Why an entry whose row is gone cannot be kept, after the entry's own words. */
 const GONE_REASON = " gone: a draft cannot cite it";
 
-/** The evidence the revision under the text cites: one checkbox an entry the reader was
- *  answered, and what a save from here cannot carry. The editor takes entries out and adds
- *  none. An entry whose row is gone stays in view, unchecked, with why: the server refuses
- *  a save that cites a row that does not exist. A revision that names none draws nothing. */
+/** The evidence the next save names: one checkbox an entry the revision under the text
+ *  cites and the reader was answered, then one line an entry the person added, with a
+ *  button that removes it, and what a save from here cannot carry. An entry whose row is
+ *  gone stays in view, unchecked, with why: the server refuses a save that cites a row that
+ *  does not exist. An added entry the last save's answer refused says so under its line. A
+ *  revision that names none, with nothing added, draws nothing. */
 function CitedEvidence({
   cited,
   dropped,
+  added,
   disabled,
   onToggle,
+  onRemove,
 }: {
   cited: Cited;
   dropped: ReadonlySet<number>;
+  added: Added[];
   disabled: boolean;
   onToggle: (position: number, keep: boolean) => void;
+  onRemove: (entry: Added) => void;
 }) {
-  if (cited.count <= 0) return null;
   const withheld = cited.withheld ? withheldCount(cited.count, cited.entries.length) : 0;
   const gone = cited.entries.filter((e) => !isAvailable(e)).length;
   return (
-    <div className="space-y-2">
-      {cited.entries.length > 0 && (
+    <>
+      {(cited.entries.length > 0 || added.length > 0) && (
         <fieldset className="m-0 min-w-0 space-y-2 border-0 p-0">
           <legend className="mb-1 p-0 text-sm font-semibold">Evidence this draft cites</legend>
           {cited.entries.map((entry) => (
@@ -516,6 +591,30 @@ function CitedEvidence({
               }
             />
           ))}
+          {added.map((entry) => (
+            <div key={`${entry.kind}:${entry.id}`} className="space-y-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="wrap-anywhere">
+                  {kindLabel(entry.kind)} <span className="font-mono text-xs">{entry.namespace}</span>{" "}
+                  <span className="font-mono text-xs">{entry.id}</span>
+                </span>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  disabled={disabled}
+                  aria-label={citeRemoveLabel(kindLabel(entry.kind), entry.id)}
+                  onClick={() => onRemove(entry)}
+                >
+                  {CITE_REMOVE}
+                </Button>
+              </div>
+              {entry.refused && (
+                <div role="alert" className="text-xs text-danger">
+                  {citeRefused(kindLabel(entry.kind))}
+                </div>
+              )}
+            </div>
+          ))}
         </fieldset>
       )}
       {withheld > 0 && (
@@ -530,7 +629,7 @@ function CitedEvidence({
           {gone === 1 ? "it" : "them"}.
         </p>
       )}
-    </div>
+    </>
   );
 }
 

@@ -39,6 +39,13 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "knowledge.corrections.apply",
         # A person undoes their own import from the CLI; an agent never removes imported history.
         "conversation.undo_import",
+        # A decision on a document draft is a person's, made outside the chat.
+        "knowledge.draft_decide",
+        # A collection's document rules hold agents' writes: a person sets them.
+        "collection.document_rules_set",
+        # A person lets held documents go: a release runs deferred deletions.
+        "knowledge.legal_hold.update",
+        "knowledge.legal_hold.release",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -153,6 +160,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
         "code.repo_group.set",
@@ -167,6 +176,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A session that read a draft must not publish it: a decision on a skill is an
         # administrator's, made outside the chat.
         "skill.decide",
+        # A person decides which names are one entity, from where a wrong join shows; an
+        # agent reads the decisions with entity.history and tells the user.
+        "entity.decide",
         # A regression suite holds the answers an agent is graded against: an agent on
         # its developer's admin token must not pull them into its context.
         "knowledge.suites.publish",
@@ -317,6 +329,8 @@ _MCP_TASK_OPS: frozenset[str] = frozenset(
         "task.list",
         "task.get",
         "inbox.list",
+        # An orchestrator polls the state of the runs it started.
+        "run.active",
     }
 )
 
