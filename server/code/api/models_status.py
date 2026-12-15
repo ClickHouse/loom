@@ -211,6 +211,24 @@ class CodeIndexStatusOutput(BaseModel):
     # Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when
     # true every org principal reads this entry regardless of visibility.
     org_readable: bool = False
+    # Whether the branch reads chunk rows of its own, no join: true for a branch that has
+    # no store yet (a pinned branch from day one) and for a pinned member of its
+    # repository's store, and for a member whose access keeps it out of the shared store
+    # (content of its own, whatever `pinned` was asked); false for a member that reads
+    # through the store.
+    pinned: bool = Field(
+        default=False,
+        description=(
+            "The branch reads chunk rows of its own, no join: a branch no store holds, a "
+            "pinned member, and a member whose access keeps it out of the shared store (a "
+            "branch with its own content reads as pinned whatever was asked). `store_shared` "
+            "and `store_reason` say whether it shares and why not."
+        ),
+    )
+    # Whether the branch shares content through its repository's store, and when not, why
+    # and what to change.
+    store_shared: bool = False
+    store_reason: str = ""
     # The path prefixes the entry indexes; `[""]` = the whole tree.
     path_prefixes: list[str] = Field(default_factory=list)
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty

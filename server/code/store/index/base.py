@@ -16,6 +16,7 @@ from server.code.domain.index.state import (
     IndexState,
     StateEntry,
 )
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_written_rows
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -70,6 +71,22 @@ class CodeRepoBase:
     async def _fenced_insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         with _fenced():
             await self._ch.insert(table, rows)
+
+    async def chunk_query_all(
+        self, org: str, ns: str, sql: str, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """`sql`, a read of `ns`'s chunk rows, as `ns` reads them: unchanged for a
+        namespace with its own content; through its view of the store for a member of
+        a multi-branch repository (`content_store`)."""
+        src = await content_store.chunk_source(org, ns)
+        return await self._ch.query_all(*src.bind(sql, params))
+
+    async def chunk_query_one(
+        self, org: str, ns: str, sql: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """`chunk_query_all` for a statement that returns at most one row."""
+        src = await content_store.chunk_source(org, ns)
+        return await self._ch.query_one(*src.bind(sql, params))
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if not rows:

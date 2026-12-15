@@ -38,6 +38,10 @@ KEEP_TABLES: frozenset[str] = frozenset(
         "loom.code_run_links",
     }
 )
+# Registries keyed by (org, namespace) that a purge never empties: a repository entry
+# is retired by `active = false`, and a multi-branch repository's membership is
+# forgotten by its own step, after the purge.
+REGISTRY_TABLES: frozenset[str] = frozenset({"loom.code_repos", "loom.code_stores"})
 
 
 # The table a refreshable view replaces whole on each refresh (`REFRESH ... TO`,
@@ -79,7 +83,7 @@ async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
     for r in rows:
         cols = set(r.get("cols") or [])
         full = f"loom.{r['table']}"
-        if {"org", "namespace"} <= cols and full not in KEEP_TABLES and full != "loom.code_repos":
+        if {"org", "namespace"} <= cols and full not in KEEP_TABLES | REGISTRY_TABLES:
             out.append(full)
     return out
 

@@ -16,6 +16,7 @@ from typing import Any
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
+from server.code.app.index.store_control import code_store_control
 from server.core import grant_cache
 from server.core.ch import sequential_reads
 from server.core.errors import caller_text
@@ -117,8 +118,12 @@ async def _step_verify_residue(
 async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     """A code namespace's repository index — every
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
-    work begun before the erasure was recorded may still write it."""
+    work begun before the erasure was recorded may still write it. An erased trunk of a
+    multi-branch repository that still has members hands its role on first, so the
+    repository's documents and tracker root move before the trunk's rows go."""
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
+    for ns in namespaces_of(namespace):
+        await code_store_control().succeed_trunk(org, ns)
     removed = await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
@@ -130,6 +135,27 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     for ns in namespaces_of(namespace):  # the seed document is the namespace's, no table row
         await seed_state.forget(org, ns)
     return removed
+
+
+async def _step_release_code_store_by_ns(org: str, namespace: _NS) -> int:
+    """After the purge: the store rows only the erased members named are reclaimed and
+    the store's statistics recounted without them; a store left with no member loses all
+    of its content (`code_store.forget` then tombstones it)."""
+    released = 0
+    leaving = list(namespaces_of(namespace))
+    for ns in leaving:
+        released += await code_store_control().release_member(org, ns, leaving=leaving)
+    return released
+
+
+async def _step_forget_code_store_by_ns(org: str, namespace: _NS) -> int:
+    """Beside `knowledge_mirrors.forget`, after every other Loom step: the erased
+    members' registry rows are made inactive, and a repository's when no member is
+    left."""
+    forgotten = 0
+    for ns in namespaces_of(namespace):
+        forgotten += await code_store_control().forget_member(org, ns)
+    return forgotten
 
 
 # how long a code-link erasure waits for a linking pass to give up the queue lease: longer
@@ -1142,6 +1168,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("legal_holds.release_erased", _step_release_erased),
     ("discussion_turns.delete", _step_delete_discussion_turns_by_ns),
     *_LATE_STEPS_NS,
+    ("code_store.release", _step_release_code_store_by_ns),
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first
     # Postgres-mode boot copied and left there.
@@ -1155,6 +1182,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("authority_copy.forget", _step_forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
+    ("code_store.forget", _step_forget_code_store_by_ns),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.
     ("copy_rules.delete", ledger_steps.delete_copy_rules_by_namespace),

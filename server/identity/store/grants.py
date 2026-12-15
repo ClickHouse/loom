@@ -346,6 +346,95 @@ async def member_count(
     return (int(row["people"]), int(row["shared"])) if row else (0, 0)
 
 
+# `VERIFIED_EMAIL_SQL` over the accounts of every org, for the subjects asked about: an
+# account of another org is verified by its own org's link, and one that reads live there
+# keeps its subject from being taken as retired. Binds `{subs:Array(String)}`.
+_VERIFIED_IN_ANY_ORG_SQL = (
+    "(password_hash = '' OR (org, namespace, contact_email) IN ("
+    "SELECT org, namespace, email FROM loom.sso_links FINAL"
+    " WHERE linked = 1 AND lower(email) IN {subs:Array(String)}))"
+)
+
+
+async def org_principals(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> set[str]:
+    """Which of `subjects` (returned lower-cased) carry a grant that admits no reader the
+    org rule does not. Two kinds:
+
+    - inside: the login handle of an active account of `org`, or the verified contact
+      email of one (an SSO account keeps its email there, its handle being derived), a live
+      service account of `org`, or a live service account of any org that holds
+      `platform_admin` and wields it (an unscoped one, made from no other token:
+      `AuthorizationClaims.wielded_roles`; the org rule admits it,
+      `authz._standard_code_read`).
+    - retired: a principal of any org that every row naming it shows can no longer
+      authenticate (an account deactivated or deleted, a service account revoked or
+      expired). It reads nothing, so its grant is neither inside nor outside.
+
+    An account is a row the account writers made: one with a login (`contact_email` or
+    `password_hash`, which `namespace.register` never takes from its caller and carries
+    forward from the row it rewrites; `admin_users._HUMANS` reads the same marker). A
+    namespace registered for an owner, whatever `owner_email` its caller wrote, is not
+    an account: it says nothing about whether the owner is the org's or signs in.
+
+    A subject outside that answer is a live principal of another org, or one no row
+    names (it may be created, or sign in, later), and its grant is outside."""
+    subs = list(dict.fromkeys(s.lower() for s in subjects if s))
+    if not subs:
+        return set()
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT subject FROM (
+            SELECT lower(owner_email) AS subject, org = {org:String} AS own,
+                   toUInt8(ifNull(active, true)) AS live, 0 AS platform
+            FROM loom.namespaces FINAL
+            WHERE lower(owner_email) IN {subs:Array(String)}
+              AND (contact_email != '' OR password_hash != '')
+            UNION ALL
+            SELECT lower(contact_email) AS subject, org = {org:String} AS own,
+                   toUInt8(ifNull(active, true)) AS live, 0 AS platform
+            FROM loom.namespaces FINAL
+            WHERE lower(contact_email) IN {subs:Array(String)}
+              AND contact_email != '' AND {verified}
+            UNION ALL
+            SELECT lower(sa_subject) AS subject, org = {org:String} AS own,
+                   toUInt8(
+                       revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+                   ) AS live,
+                   toUInt8(
+                       has(roles, 'platform_admin') AND ns_roles IN ('', '{}') AND empty(lineage)
+                   ) AS platform
+            FROM loom.service_accounts FINAL WHERE lower(sa_subject) IN {subs:Array(String)}
+        )
+        GROUP BY subject
+        HAVING max(own AND live) = 1 OR max(platform AND live) = 1 OR max(live) = 0
+        """.replace("{verified}", _VERIFIED_IN_ANY_ORG_SQL),
+        params={"org": org, "subs": subs},
+    )
+    return {str(r["subject"]) for r in rows}
+
+
+async def registered_creator(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[str, datetime] | None:
+    """`(created_by, created_at)` of the registry row of the code index `namespace`, as its
+    registration wrote them; None when it holds no active registered row (an operator's
+    entry, a maintainer's access row, a name nobody registered), or one whose creator is
+    blank. The registration writes the creator's admin grant (`grant_self_admin`) just
+    before this row, so a creator's grant is dated no later than `created_at`; a grant
+    written afterwards, by anyone, is not."""
+    row = await (ch or _default_client()).query_one(
+        """
+        SELECT created_by, created_at FROM loom.code_repos FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND active
+          AND row_kind != 'access' AND created_by != ''
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return None if row is None else (str(row["created_by"]), row["created_at"])
+
+
 async def reader_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:

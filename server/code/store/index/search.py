@@ -15,11 +15,12 @@ from server.code.domain.idents import whole_literal_pattern
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_guard
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.domain.search_scope import SearchScope
+from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
-from server.core.repo_base import query_all_sliced
 
 
 def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
@@ -101,13 +102,15 @@ class SearchMixin(CodeRepoBase):
             "{tokens:Array(String)}, {idfs:Array(Float32)}))"
         )
         scope_sql, scope_params = _scope_sql(scope)
-        return await self._ch.query_all(
+        src = await content_store.chunk_source(org, ns)
+        lines = content_store.prefetch_member_lines(self._ch, src)
+        rows = await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
                    {score} AS lex_score
             FROM loom.code_chunks FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               {gate}
               AND {score} > 0
@@ -126,8 +129,10 @@ class SearchMixin(CodeRepoBase):
                 **({"gate_query": " ".join(tokens)} if gate else {}),
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
+                **src.params(),
             },
         )
+        return await content_store.with_member_lines(self._ch, src, rows, prefetch=lines)
 
     async def definition_chunks(
         self,
@@ -148,7 +153,9 @@ class SearchMixin(CodeRepoBase):
         if not definitions:
             return []
         scope_sql, scope_params = _scope_sql(scope)
-        rows: list[dict[str, Any]] = await self._ch.query_all(
+        rows: list[dict[str, Any]] = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description
@@ -197,7 +204,9 @@ class SearchMixin(CodeRepoBase):
         wanted = sorted(set(paths))
 
         async def read(batch: list[str]) -> list[dict[str, Any]]:
-            return await self._ch.query_all(
+            return await self.chunk_query_all(
+                org,
+                ns,
                 f"""
                 SELECT chunk_id, path, scope, kind, start_line, end_line,
                        content, symbol_ids, context_description
@@ -256,6 +265,8 @@ class SearchMixin(CodeRepoBase):
             return []
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
         scope_sql, scope_params = _scope_sql(scope)
+        src = await content_store.chunk_source(org, ns)
+        lines = content_store.prefetch_member_lines(self._ch, src)
         rows: list[dict[str, Any]] = await self._ch.query_all(
             f"""
             SELECT {{literals:Array(String)}}[held] AS literal, chunk_id, path, scope, kind,
@@ -265,7 +276,7 @@ class SearchMixin(CodeRepoBase):
                 i -> match(content, {{patterns:Array(String)}}[i]),
                 arrayEnumerate({{patterns:Array(String)}})
             ) AS held
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               AND kind = 'function'
               AND {guard}
@@ -287,9 +298,10 @@ class SearchMixin(CodeRepoBase):
                 **guard_params,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
+                **src.params(),
             },
         )
-        return rows
+        return await content_store.with_member_lines(self._ch, src, rows, prefetch=lines)
 
     async def vector_search_cards(
         self,
@@ -357,7 +369,8 @@ class SearchMixin(CodeRepoBase):
         """`code.calibrate`'s documented units: the live opening chunk of up to `limit` source
         functions that have a doc comment, each with that comment and the function's name,
         in a hash order of their ids, so a rerun on an unchanged index reads the same
-        rows. The chunks are read in slices of ids that each fit one HTTP form field."""
+        rows. The chunks are read as the namespace reads them (a plain member of a store
+        through its member rows), in slices of ids that each fit one HTTP form field."""
         # Test files are dropped before the limit, so they cannot use up the budget.
         docs = await self._ch.query_all(
             """
@@ -374,27 +387,29 @@ class SearchMixin(CodeRepoBase):
         doc_of = {str(r["symbol_id"]): (str(r["doc"]), str(r["name"])) for r in docs}
         # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
         # field: read them a slice at a time and merge on the one draw order.
-        rows = await query_all_sliced(
-            self._ch,
-            f"""
-            SELECT path, context_text, doc_lines,
-                   symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
-            {_function_chunks(model)}
-              AND symbol_ids[1] IN {{ids:Array(String)}}
-              AND NOT arrayExists(prefix -> startsWith(content, prefix),
-                                  {{continuation_prefixes:Array(String)}})
-            ORDER BY symbol_id, start_line, chunk_id
-            LIMIT 1 BY symbol_id
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "model": model,
-                "ids": list(doc_of),
-                "continuation_prefixes": list(continuation_prefixes()),
-            },
-            "ids",
-        )
+        rows: list[dict[str, Any]] = []
+        for part in chunks(list(doc_of)):
+            rows += await self.chunk_query_all(
+                org,
+                ns,
+                f"""
+                SELECT path, context_text, doc_lines,
+                       symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
+                {_function_chunks(model)}
+                  AND symbol_ids[1] IN {{ids:Array(String)}}
+                  AND NOT arrayExists(prefix -> startsWith(content, prefix),
+                                      {{continuation_prefixes:Array(String)}})
+                ORDER BY symbol_id, start_line, chunk_id
+                LIMIT 1 BY symbol_id
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "ids": part,
+                    "continuation_prefixes": list(continuation_prefixes()),
+                },
+            )
         rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
         return [
             {
@@ -411,8 +426,10 @@ class SearchMixin(CodeRepoBase):
         self, org: str, ns: str, model: str, *, limit: int
     ) -> list[dict[str, Any]]:
         """`code.calibrate`'s distractor pool: up to `limit` live function chunks,
-        documented or not, in a hash order of their ids."""
-        rows = await self._ch.query_all(
+        documented or not, in a hash order of their ids, as the namespace reads them."""
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT path, context_text {_function_chunks(model)}
             ORDER BY cityHash64(chunk_id)
@@ -455,13 +472,15 @@ class SearchMixin(CodeRepoBase):
         # maps to (the coded column is one width per table); the served
         # label resolves to loom.code_chunks.
         table = code_vector_table(model)
+        src = await content_store.chunk_source(org, ns)
+        lines = content_store.prefetch_member_lines(self._ch, src)
         rows = await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
                    cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
             FROM {table} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND embedding_dim > 0
               AND tombstoned_at IS NULL
               {where_prefix}
@@ -478,8 +497,10 @@ class SearchMixin(CodeRepoBase):
                 "pool": pool,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
+                **src.params(),
             },
         )
+        rows = await content_store.with_member_lines(self._ch, src, rows, prefetch=lines)
         return _nearest_first(rows, "path", "start_line", "chunk_id")
 
     async def vector_shortlist_ids(
@@ -503,12 +524,13 @@ class SearchMixin(CodeRepoBase):
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
         scope_sql, scope_params = _scope_sql(scope)
         table = code_vector_table(model)
+        src = await content_store.chunk_source(org, ns)
         return await self._ch.query_all(
             f"""
             SELECT chunk_id, path,
                    cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
             FROM {table} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND embedding_dim > 0
               AND tombstoned_at IS NULL
               {where_prefix}
@@ -525,6 +547,7 @@ class SearchMixin(CodeRepoBase):
                 "n": n,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
+                **src.params(),
             },
         )
 
@@ -557,6 +580,8 @@ class SearchMixin(CodeRepoBase):
         if not keys:
             return []
         uniq = sorted({(str(p), str(c)) for p, c in keys})
+        src = await content_store.chunk_source(org, ns)
+        lines = content_store.prefetch_member_lines(self._ch, src)
         params = {
             "org": org,
             "ns": ns,
@@ -565,10 +590,11 @@ class SearchMixin(CodeRepoBase):
             "paths": sorted({p for p, _ in uniq}),
             "ids": sorted({c for _, c in uniq}),
             "lim": max(int(pool), len(uniq)) * 8,
+            **src.params(),
         }
-        ident = """org = {org:String} AND namespace = {ns:String}
-              AND embedding_model = {model:String}
-              AND path IN {paths:Array(String)} AND chunk_id IN {ids:Array(UUID)}"""
+        ident = f"""org = {{org:String}} AND {src.namespace_sql()}
+              AND embedding_model = {{model:String}}
+              AND path IN {{paths:Array(String)}} AND chunk_id IN {{ids:Array(UUID)}}"""
         rows, tombs = await asyncio.gather(
             self._ch.query_all(
                 f"""
@@ -603,6 +629,9 @@ class SearchMixin(CodeRepoBase):
         # the keys whose newest version is live (the null-safe idiom: a
         # re-inserted key reads live, not its old tombstone)
         live = {(str(r["path"]), str(r["chunk_id"])) for r in tombs} & set(uniq)
+        if src.shared:
+            rows = await content_store.with_member_lines(self._ch, src, rows, prefetch=lines)
+            rows.sort(key=lambda r: (r["distance"], r["path"], r["start_line"], str(r["chunk_id"])))
         out: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for r in rows:
@@ -631,11 +660,12 @@ class SearchMixin(CodeRepoBase):
         number before either leg scans."""
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
         scope_sql, scope_params = _scope_sql(scope)
+        src = await content_store.chunk_source(org, ns)
         row = await self._ch.query_one(
             f"""
             SELECT uniqExact(path) AS n
             FROM loom.code_chunks FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {src.namespace_sql()}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               {where_prefix}
               {scope_sql}
@@ -647,6 +677,7 @@ class SearchMixin(CodeRepoBase):
                 "model": model,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
+                **src.params(),
             },
         )
         return int((row or {}).get("n") or 0)
@@ -663,6 +694,17 @@ class SearchMixin(CodeRepoBase):
         of object storage per token on a cold cache."""
         if not tokens:
             return {}, 0, 0.0
+        src = await content_store.chunk_source(org, ns)
+        if src.shared:
+            from server.code.store.index.store_stats import store_term_stats
+
+            # A member scores with its store's recomputed statistics, which count only
+            # the chunks an eligible member names; the insert-fed rows read below count
+            # every chunk the store ever held, until the store's first recompute.
+            recomputed = await store_term_stats(self._ch, org, src.stats_namespace(), tokens)
+            if recomputed is not None:
+                return recomputed
+        ns = src.stats_namespace()
         snap = await self._ch.query_all(
             """
             SELECT term, df, avgdl

@@ -40,6 +40,12 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
+
+The lease alone also fences a store member against the pin toggle: an ingest pass holds
+the lease of every member entry it serves for its whole run, and a pin, an unpin or a
+withdrawal holds it from before its copy until the fleet has read its switch
+(`store_control.keeper.fence`). A task that holds an entry's lease that way is
+let through `entry_lock` for the same entry, which a seed copy inside the pass takes.
 """
 
 from __future__ import annotations
@@ -164,6 +170,59 @@ _current: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.Context
 )
 
 
+# The entries whose lease the enclosing task holds on behalf of an ingest pass or a pin
+# toggle (`entry_fence`): `entry_lock` on one of them takes no second lease.
+_FENCED: contextvars.ContextVar[frozenset[tuple[str, str]]] = contextvars.ContextVar(
+    "loom_entry_fenced", default=frozenset()
+)
+
+
+def fenced_here(org: str, namespace: str) -> bool:
+    """The task already holds the entry's lease for a pass or a toggle."""
+    return (org, namespace) in _FENCED.get()
+
+
+def set_fenced(
+    entries: frozenset[tuple[str, str]],
+) -> contextvars.Token[frozenset[tuple[str, str]]]:
+    return _FENCED.set(entries)
+
+
+def reset_fenced(token: contextvars.Token[frozenset[tuple[str, str]]]) -> None:
+    _FENCED.reset(token)
+
+
+def fenced_entries() -> frozenset[tuple[str, str]]:
+    return _FENCED.get()
+
+
+async def take_lease(
+    org: str,
+    namespace: str,
+    *,
+    wait_s: float,
+    poll_s: float = 2.0,
+    poll_max_s: float = 30.0,
+) -> leases.Lease:
+    """The entry's deployment-wide lease, waiting up to `wait_s`, not yet renewed.
+    `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
+    not be taken."""
+    name = entry_lease_name(org, namespace)
+    try:
+        lease = await leases.take(
+            name,
+            ttl_s=entry_lease_ttl_s(),
+            wait_s=wait_s,
+            poll_s=poll_s,
+            poll_max_s=poll_max_s,
+        )
+    except leases.LeaseUnavailable as e:
+        raise EntryLockUnavailable(f"entry lease {name}: {e.__cause__ or e}") from e
+    if lease is None:
+        raise EntryLockHeld(org, namespace, name)
+    return lease
+
+
 async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
     """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease).
     `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
@@ -260,6 +319,9 @@ async def entry_lock(org: str, namespace: str, *, wait: bool) -> AsyncIterator[P
     if fd is None:
         raise EntryLockHeld(org, namespace, path)
     try:
+        if fenced_here(org, namespace):
+            yield path  # the lease is held by this task's pass or toggle
+            return
         lease = await _take_lease(org, namespace, wait=wait)
         async with _holding(lease):
             yield path

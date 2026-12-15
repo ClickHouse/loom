@@ -17,11 +17,20 @@ from datetime import UTC, datetime
 
 import pydantic
 
+from server.code.app.index.entry_lock import EntryLockHeld, EntryLockUnavailable
+from server.code.app.index.store_control import code_store_control
+from server.code.domain.index.repos import RegistryUnread
+from server.code.store.index import content_store
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError, caller_text
+from server.core.errors import IndexingError, ValidationError, caller_text
+from server.core.leases import LeaseLost
 from server.workers import pass_context
 from server.workers.status import record_pass
+
+if TYPE_CHECKING:
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.scip_staging import PendingScipBatch
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
@@ -30,6 +39,9 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
+    # Batches left pending: the entry's lease was held by a pass, a pin or an unpin,
+    # or a store this process cannot read yet.
+    batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
     edges_new: int = 0
@@ -87,6 +99,7 @@ async def run_pass() -> CodeScipApplyResult:
         rec.outcome = {
             "batches_applied": result.batches_applied,
             "batches_failed": result.batches_failed,
+            "batches_held": result.batches_held,
             "files": result.files,
             "symbols_new": result.symbols_new,
             "edges_new": result.edges_new,
@@ -95,7 +108,6 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta, apply_delta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -107,38 +119,105 @@ async def _run(result: CodeScipApplyResult) -> None:
     batches = []
     if refused is not None:  # None: a shut cell gate, nothing may be taken
         batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
+    # A watermark whose batch could not apply: the namespace's later batches for it wait
+    # behind it, oldest first, or the older batch would move it back past them next pass.
+    held: set[tuple[str, str, str]] = set()
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
-        if not org_registry.takes_work(org, refused):
-            continue  # its org is not active on this cell: the batch waits
-        batch_id = str(batch["batch_id"])
-        commit = _fixed_str(batch.get("commit_sha"))
+        producer = str(batch.get("producer") or "")
+        watermark = (org, ns, watermark_key_for(producer))
+        if not org_registry.takes_work(org, refused) or watermark in held:
+            continue  # its org is not active on this cell, or it is behind a held batch
+        # A store member's rows are written under its entry lease, as an ingest pass does:
+        # a batch applied while a pin or an unpin moves them lands in rows that are gone.
+        # The apply is the entry's own build: a plain member an outside grant has just
+        # reached still reads its chunk spans until `store_move` gives it content of its
+        # own, as its ingest pass does, and the batch is not failed for waiting.
         try:
-            parts = await repo.scip_parts(org, ns, batch_id)
-            payload = "".join(str(p["payload"]) for p in parts)
-            for p in parts:
-                got = hashlib.sha256(str(p["payload"]).encode()).hexdigest()
-                want = _fixed_str(p.get("payload_hash"))
-                if want and got != want:
-                    raise ValidationError(f"part {p['seq']} hash mismatch")
-            try:
-                delta = ScipDelta.model_validate_json(payload)
-            except pydantic.ValidationError as e:
-                # The uploader reads `code.scip_status`: the first bad field, not its value.
-                where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
-                raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
-            if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
-                raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            producer = str(batch.get("producer") or "")
-            key = watermark_key_for(producer)
-            if key == "scip_commit_jvm" and not delta.indexed_at:
-                # Dated at the apply, the JVM watermark would read a file the fast tier
-                # rewrote while the build ran as current against the older commit's rows.
-                raise ValidationError(
-                    "a JVM upload without indexed_at (when the fast tier reached its commit)"
-                )
-            at = watermark_time(delta.indexed_at)
-            stats = await apply_delta(repo, org, ns, delta, tier=tier_for(producer))
+            async with code_store_control().member_write(org, ns):
+                with content_store.own_build(org, ns):
+                    await _apply_batch(repo, batch, result, held)
+        except (EntryLockHeld, EntryLockUnavailable, LeaseLost, IndexingError, RegistryUnread):
+            # stays pending; the next pass applies it (an apply is idempotent). An
+            # IndexingError or RegistryUnread is a store this process cannot name yet.
+            held.add(watermark)
+            result.batches_held += 1
+
+
+async def _apply_batch(
+    repo: CodeRepo,
+    batch: PendingScipBatch,
+    result: CodeScipApplyResult,
+    held: set[tuple[str, str, str]],
+) -> None:
+    """One pending batch: its parts checked and applied, the batch published and the
+    producer's watermark advanced; a failure marks the batch failed and the rest apply.
+    A store this process cannot read yet (`IndexingError`, `RegistryUnread`) is left
+    pending and holds its watermark."""
+    from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta, apply_delta
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    producer = str(batch.get("producer") or "")
+    watermark = (org, ns, watermark_key_for(producer))
+    batch_id = str(batch["batch_id"])
+    commit = _fixed_str(batch.get("commit_sha"))
+    try:
+        parts = await repo.scip_parts(org, ns, batch_id)
+        payload = "".join(str(p["payload"]) for p in parts)
+        for p in parts:
+            got = hashlib.sha256(str(p["payload"]).encode()).hexdigest()
+            want = _fixed_str(p.get("payload_hash"))
+            if want and got != want:
+                raise ValidationError(f"part {p['seq']} hash mismatch")
+        try:
+            delta = ScipDelta.model_validate_json(payload)
+        except pydantic.ValidationError as e:
+            # The uploader reads `code.scip_status`: the first bad field, not its value.
+            where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
+            raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
+        if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
+            raise ValidationError(f"unsupported delta_version {delta.delta_version}")
+        key = watermark_key_for(producer)
+        if key == "scip_commit_jvm" and not delta.indexed_at:
+            # Dated at the apply, the JVM watermark would read a file the fast tier
+            # rewrote while the build ran as current against the older commit's rows.
+            raise ValidationError(
+                "a JVM upload without indexed_at (when the fast tier reached its commit)"
+            )
+        at = watermark_time(delta.indexed_at)
+        stats = await apply_delta(repo, org, ns, delta, tier=tier_for(producer))
+        await repo.upsert_scip_batch(
+            org,
+            ns,
+            batch_id,
+            commit_sha=commit,
+            base_sha=_fixed_str(batch.get("base_sha")),
+            total_parts=int(batch.get("total_parts") or 0),
+            status="applied",
+            producer=producer,
+            applied_at=naive_utc_now(),
+            created_at=batch.get("created_at"),
+        )
+        # Producer-scoped watermark: the python tier (scip-python) and
+        # the C++ tier (scip-clang) run on different toolchains and
+        # cadences — a shared key would let a python backfill at an
+        # older commit REGRESS the C++ watermark and re-widen its next
+        # delta window. "scip_commit" stays the C++ key (the freshness
+        # gauge and delta worker read it); python batches advance
+        # "scip_commit_py".
+        await repo.set_state(org, ns, key, commit, detail=batch_id, at=at)
+        result.batches_applied += 1
+        result.files += stats.files
+        result.symbols_new += stats.symbols_new
+        result.edges_new += stats.edges_new
+    except (IndexingError, RegistryUnread):
+        raise  # not the batch's fault: the store is not readable here yet, so it waits
+    except Exception as e:
+        logger.exception("code_scip_apply: batch %s failed", batch_id)
+        result.batches_failed += 1
+        result.errors.append(f"{batch_id}: {type(e).__name__}: {e}")
+        pass_context.note_failure(e, ns)
+        try:
             await repo.upsert_scip_batch(
                 org,
                 ns,
@@ -146,45 +225,15 @@ async def _run(result: CodeScipApplyResult) -> None:
                 commit_sha=commit,
                 base_sha=_fixed_str(batch.get("base_sha")),
                 total_parts=int(batch.get("total_parts") or 0),
-                status="applied",
-                producer=producer,
-                applied_at=naive_utc_now(),
+                status="failed",
+                # `code.scip_status` returns it: the kind, or Loom's words about the
+                # uploader's batch (`VALIDATION_FAILED: ...`); the text is logged above.
+                error=caller_text(e)[:500],
+                producer=str(batch.get("producer") or ""),
                 created_at=batch.get("created_at"),
             )
-            # Producer-scoped watermark: the python tier (scip-python) and
-            # the C++ tier (scip-clang) run on different toolchains and
-            # cadences — a shared key would let a python backfill at an
-            # older commit REGRESS the C++ watermark and re-widen its next
-            # delta window. "scip_commit" stays the C++ key (the freshness
-            # gauge and delta worker read it); python batches advance
-            # "scip_commit_py".
-            await repo.set_state(org, ns, key, commit, detail=batch_id, at=at)
-            result.batches_applied += 1
-            result.files += stats.files
-            result.symbols_new += stats.symbols_new
-            result.edges_new += stats.edges_new
-        except Exception as e:
-            logger.exception("code_scip_apply: batch %s failed", batch_id)
-            result.batches_failed += 1
-            result.errors.append(f"{batch_id}: {type(e).__name__}: {e}")
-            pass_context.note_failure(e, ns)
-            try:
-                await repo.upsert_scip_batch(
-                    org,
-                    ns,
-                    batch_id,
-                    commit_sha=commit,
-                    base_sha=_fixed_str(batch.get("base_sha")),
-                    total_parts=int(batch.get("total_parts") or 0),
-                    status="failed",
-                    # `code.scip_status` returns it: the kind, or Loom's words about the
-                    # uploader's batch (`VALIDATION_FAILED: ...`); the text is logged above.
-                    error=caller_text(e)[:500],
-                    producer=str(batch.get("producer") or ""),
-                    created_at=batch.get("created_at"),
-                )
-            except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
-                logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
+        except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
+            logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
 
 
 def _fixed_str(v: object) -> str:

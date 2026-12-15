@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from server.code.domain.index import stores
+from server.code.domain.index.stores import MEMBERS_TABLE
 from server.code.store.index.base import CodeRepoBase, _fenced
 from server.code.store.index.rows import version_now
 
@@ -50,6 +52,22 @@ def chunk_tables() -> list[str]:
     return tables
 
 
+# A member of a store holds no chunk row: its member rows name the store's chunks, and
+# a branch built into the store copies its base's member rows (the store rows are
+# adopted, never copied).
+MEMBER_ROWS = SeedTable(MEMBERS_TABLE)
+
+
+def seed_tables(shared: bool = False) -> list[SeedTable]:
+    """Every table a build from a base copies, in copy order: the manifest, the chunk
+    rows of every vector table (the served one and each configured second-model or
+    prefix twin table), or the member rows when the branch shares its base's store
+    (`shared`), then the fast-tier graph."""
+    if shared:
+        return [MANIFEST, MEMBER_ROWS, *GRAPH]
+    return [MANIFEST, *(SeedTable(t) for t in chunk_tables()), *GRAPH]
+
+
 def served_chunk_tables(served_model: str) -> set[str]:
     """The tables holding the served model's chunk rows: the table its label maps to
     (`code_vector_table`) and its configured prefix twins (a twin mirrors the
@@ -61,12 +79,6 @@ def served_chunk_tables(served_model: str) -> set[str]:
     for _label, _dim, table in prefix_twins_for(served_model):
         tables.add(table)
     return tables
-
-
-def seed_tables() -> list[SeedTable]:
-    """Every table a build from a base copies, in copy order: the manifest, the chunk
-    rows of every vector table (`chunk_tables`), then the fast-tier graph."""
-    return [MANIFEST, *(SeedTable(t) for t in chunk_tables()), *GRAPH]
 
 
 def _live_rows_sql(t: SeedTable) -> str:
@@ -126,9 +138,13 @@ class SeedCopyMixin(CodeRepoBase):
         """The newest row version of `ns` in every table a build from it copies. Every
         writer stamps its rows with the time it writes them, so a mark that moved means
         something wrote to the namespace: a commit, a heal, a re-chunk, a dependents
-        drain, a summary."""
+        drain, a summary. A pinned member is copied from either way (its chunk rows into a
+        branch with content of its own, its member rows into a member), so both count."""
         out: list[int] = []
-        for t in seed_tables():
+        tables = seed_tables(bool(stores.store_of(org, ns)))
+        if stores.is_pinned(org, ns):
+            tables = [*tables, MEMBER_ROWS]
+        for t in tables:
             row = await self._ch.query_one(
                 f"SELECT max(version) AS v FROM {t.table}"
                 " WHERE org = {org:String} AND namespace = {ns:String}",
@@ -142,7 +158,7 @@ class SeedCopyMixin(CodeRepoBase):
         a copy that did not hold is discarded before the next one, so no row the base
         dropped in between stays live. Returns the rows tombstoned."""
         total = 0
-        for t in seed_tables():
+        for t in seed_tables(bool(stores.store_of(org, ns))):
             params = {"org": org, "ns": ns, "v": version_now()}
             inner = (
                 f"SELECT * FROM {t.table} FINAL WHERE org = {{org:String}}"
@@ -221,9 +237,10 @@ class SeedCopyMixin(CodeRepoBase):
 
     async def seed_target_rows(self, org: str, ns: str) -> int:
         """Live content and graph rows `ns` holds (the manifest, the served chunk table,
-        the fast-tier symbols): a build from a base starts only on an empty target."""
+        the member rows, the fast-tier symbols): a build from a base starts only on an empty
+        target."""
         n = 0
-        for table in ("loom.code_files", "loom.code_chunks", "loom.code_symbols"):
+        for table in ("loom.code_files", "loom.code_chunks", MEMBERS_TABLE, "loom.code_symbols"):
             row = await self._ch.query_one(
                 f"SELECT count() AS n FROM {table} FINAL WHERE org = {{org:String}}"
                 " AND namespace = {ns:String} AND tombstoned_at IS NULL",

@@ -106,6 +106,25 @@ _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
 # is not stored.
 _generation: defaultdict[_Key, int] = defaultdict(int)
+# Called with an org (every org: None) whose cached grants this process just dropped; a
+# cache that keeps an answer derived from grants drops it too.
+_listeners: list[Callable[[str | None], None]] = []
+
+
+def on_grants_dropped(listener: Callable[[str | None], None]) -> None:
+    """Have `listener(org)` called, in this process, whenever grants of `org` change
+    (`invalidate` of kind GRANTS) and, with None, whenever the cache is cleared. For a
+    cache of an answer derived from an org's grants; its other processes' view of the
+    same change is the org's mark (`mark`)."""
+    if listener not in _listeners:
+        _listeners.append(listener)
+
+
+def mark(org: str) -> int | None:
+    """The org's grants watermark as this process sees it: equal for as long as no
+    process has changed the org's grants since; None when this process does not poll
+    (the CLI, a unit test); negative, and new each time, while the watermark is stale."""
+    return _writes(org, GRANTS)
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
@@ -213,6 +232,8 @@ def invalidate(org: str, subjects: Iterable[str] | None = None, *, kind: str = G
         _org_values.pop((org, kind))
         _org_loading.pop((org, kind), None)
         return
+    for listener in _listeners:
+        listener(org)
     lowered = None if subjects is None else {s.lower() for s in subjects}
     _entries.pop_where(
         lambda key, entry: (
@@ -380,6 +401,8 @@ def clear() -> None:
     _polled_at = None
     _seen.clear()
     _marks.clear()
+    for listener in _listeners:
+        listener(None)
 
 
 # Every process polls the change counts in `loom.acl_versions` and keeps a mark

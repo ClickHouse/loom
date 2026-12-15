@@ -169,6 +169,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.remote_branches",
         "code.repo.add",
         "code.repo.add_branch",
+        # Nor does one copy or drop an index's rows between its own namespace and the store.
+        "code.repo.pin",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
         # Nor retire a whole repository in one call: a person does that in the dashboard.

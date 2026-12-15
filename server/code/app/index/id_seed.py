@@ -5,6 +5,9 @@ the base's seed (`chunk_id_seed` in the namespace's seed document, `seed_state`)
 chunk rows it copied keep their ids and an unchanged chunk of a file it ingests later keeps
 its id and its vector. The seed is fixed when the build from a base starts and never moves.
 
+A member of a multi-branch repository's store, pinned or not, computes its ids with the
+store's seed (the seed the namespace that created the store had).
+
 The ingest pass loads every namespace's seed once per run (`refresh`); a read that fails
 logs a warning and keeps the seeds already loaded, and a namespace with no document uses its
 name. A process that has never read the seeds does not know which namespaces have one:
@@ -58,8 +61,24 @@ def unknown() -> bool:
 
 
 def seed_for(org: str, ns: str) -> str:
-    """The seed `ns` computes its chunk ids with."""
-    return _SEEDS.get((org, ns)) or ns
+    """The seed `ns` computes its chunk ids with: its store's, fixed when the store was
+    created, for a member of a multi-branch repository's store, pinned or not (equal
+    content gives equal ids on every member, so adoption and publishing are a key match);
+    otherwise its own."""
+    return _store_seed(org, ns) or _SEEDS.get((org, ns)) or ns
+
+
+def _store_seed(org: str, ns: str) -> str:
+    """The id seed of the store `ns` is a member of; '' for a namespace no store holds,
+    and before the registry is read (a member's chunk statements refuse until then, so
+    nothing is written under the wrong seed)."""
+    from server.code.domain.index import stores
+
+    if stores.stores_unread():
+        return ""
+    name = stores.membership(org, ns)
+    s = stores.store(org, name) if name else None
+    return s.id_seed if s is not None else ""
 
 
 def remember(org: str, ns: str, seed: str) -> None:

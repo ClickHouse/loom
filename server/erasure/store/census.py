@@ -166,6 +166,7 @@ _HOLDS_QUESTION = "(answer != '' OR citations != '' OR question != '')"
 CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
+    "loom.code_chunk_members",
     "loom.code_chunks",
     "loom.code_chunks_prefix",
     "loom.code_commit_cache",
@@ -186,6 +187,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_scip_batches",
     "loom.code_scip_parts",
     "loom.code_search_memo",
+    "loom.code_store_term_df",
     "loom.code_summaries",
     "loom.code_symbol_ids",
     "loom.code_symbol_names",
@@ -921,6 +923,12 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
     "code_index.purge": ("loom.code_term_df",),
+    # A multi-branch repository's store rows only the erased members named, and its
+    # statistics: no table keyed by the scope. The step itself fails until every store
+    # row written before it that no member names is gone.
+    "code_store.release": (),
+    # Which store an erased member read through (`loom.code_stores`, names only).
+    "code_store.forget": (),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
@@ -1094,6 +1102,19 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "Versioned control state of a feature, one JSON value per key (`<feature>:<subject>`): "
         "names and ids of what the feature controls, holding no memory or source content; the "
         "owning feature tombstones its subject's key (the key name stays as a tombstone row)."
+    ),
+    "loom.code_stores": (
+        "The multi-branch repositories (keyed by their store) and their members (keyed by "
+        "their namespace): names, a pin flag and a version, holding no memory or source "
+        "content; retired by active=false."
+    ),
+    "loom.code_registry_versions": (
+        "Each process's multi-branch registry version (an instance id and a number), which "
+        "a member's move out of its store waits on; no content."
+    ),
+    "loom.code_store_intents": (
+        "A writer's short-lived pin on a path of a multi-branch repository's store while it "
+        "publishes the path (org, store, path, time); no content, expires by TTL."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------

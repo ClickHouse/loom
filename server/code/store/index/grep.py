@@ -19,6 +19,7 @@ from server.code.domain.symbol_body import (
     CONTINUED_LINE_SUFFIX,
     UNMAPPABLE_SOURCE_ENDINGS,
 )
+from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _scope_path_sql
 from server.core.ch_params import chunks
@@ -59,7 +60,9 @@ class GrepMixin(CodeRepoBase):
 
         The extra row detects a capped read; it cannot establish complete coverage.
         """
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT DISTINCT scope, symbol_ids, kind, start_line, end_line, content,
                    toString(indexed_commit) AS indexed_commit
@@ -103,7 +106,9 @@ class GrepMixin(CodeRepoBase):
             "limit": limit,
             **path_params,
         }
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             grep_sql.grep_files_sql(
                 cond, prefix_clause, path_sql, code_deadline.break_settings(max_execution_s)
             ),
@@ -158,7 +163,9 @@ class GrepMixin(CodeRepoBase):
             )
             params: dict[str, Any] = {"org": org, "ns": ns, "pats": batch, **gparams}
             params.update({f"pre_{i}": p for i, p in enumerate(prefixes)})
-            rows = await self._ch.query_all(
+            rows = await self.chunk_query_all(
+                org,
+                ns,
                 f"""
                 SELECT pi, path, count() AS chunks, min(start_line) AS first_line
                 FROM loom.code_chunks FINAL
@@ -217,24 +224,45 @@ class GrepMixin(CodeRepoBase):
         path_sql, path_params = _scope_path_sql(scope)
         literals = [pattern] if isinstance(pattern, str) else pattern
         endings = [literal for literal in literals if not regex and literal.endswith("\n")]
-        return await self._ch.query_all(
-            grep_sql.grep_chunks_sql(
+        params = {
+            "org": org,
+            "ns": ns,
+            **cond_params,
+            "prefix": path_prefix,
+            "limit": limit,
+            **path_params,
+        }
+        src = await content_store.chunk_source(org, ns)
+
+        def statement(**more: Any) -> str:
+            return grep_sql.grep_chunks_sql(
                 cond,
                 prefix_clause,
                 path_sql,
                 code_deadline.break_settings(max_execution_s),
                 with_endings=bool(endings),
                 endings_only=bool(endings) and len(endings) == len(literals),
-            ),
-            {
-                "org": org,
-                "ns": ns,
-                **cond_params,
-                "prefix": path_prefix,
-                "limit": limit,
-                **path_params,
-            },
+                **more,
+            )
+
+        if not src.shared or endings:
+            # Own content reads as before; so does a read for line endings, which joins the
+            # chunks' commit to the file rows of the member's own index.
+            return await self._ch.query_all(*src.bind(statement(), params))
+        # A member's scan reads the store's partition filtered to the chunk ids it names,
+        # with no join, and takes its own lines, kind and commit from its member rows
+        # (read beside the scan) once the page is cut. Where a member's lines order two
+        # chunks of a file otherwise than the store's, the page's last row can differ.
+        lines = content_store.prefetch_member_lines(self._ch, src)
+        rows = await self._ch.query_all(
+            statement(namespace_sql=src.namespace_sql(), chunk_id=True),
+            {**params, **src.params()},
         )
+        rows = await content_store.with_member_lines(self._ch, src, rows, prefetch=lines)
+        rows.sort(key=lambda r: (r["path"], r["start_line"]))
+        for r in rows:
+            del r["chunk_id"]
+        return rows
 
     async def grep_pattern_chunks(
         self,
@@ -262,7 +290,9 @@ class GrepMixin(CodeRepoBase):
         exclude_sql = "".join(
             f" AND path NOT IN {{{name}:Array(String)}}" for name in excluded_params
         )
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             grep_sql.grep_pattern_chunks_sql(
                 cond,
                 prefix_clause,
@@ -310,7 +340,9 @@ class GrepMixin(CodeRepoBase):
         sql = grep_sql.grep_message_sql(
             prefix_clause, path_sql, code_deadline.break_settings(max_execution_s)
         )
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             sql,
             {
                 "org": org,
@@ -336,7 +368,9 @@ class GrepMixin(CodeRepoBase):
         cond, cond_params = content_predicate(
             literal, regex=False, case_sensitive=True, param="lit"
         )
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT start_line, end_line, scope,
                    substring(content, greatest(1, position(content, {{lit:String}}) - 60), 160)
@@ -363,7 +397,9 @@ class GrepMixin(CodeRepoBase):
         if not cands or not pattern:
             return []
         cond, cond_params = content_predicate(pattern, regex=False, case_sensitive=True)
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT DISTINCT path FROM loom.code_chunks FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}

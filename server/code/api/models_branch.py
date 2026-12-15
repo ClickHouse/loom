@@ -132,7 +132,7 @@ class CodeBranchDiffOutput(BaseModel):
     # definition `namespace` changes, against the same `against`.
     overlaps: list[BranchDiffOverlap] = Field(default_factory=list)
     # Namespaces the overlap read left out, each {namespace, reason}: `not_readable`,
-    # `not_indexed` or `over_cap`.
+    # `not_indexed`, `indexing` (serving nothing now: waiting to be moved) or `over_cap`.
     overlaps_skipped: list[dict[str, str]] = Field(default_factory=list)
     # Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale).
     as_of: dict[str, Any] = Field(default_factory=dict)

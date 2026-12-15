@@ -1165,6 +1165,20 @@ class OverloadedError(LoomServerError):
         super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
+class IndexingError(LoomServerError):
+    """503 — a code read names a namespace whose chunks, shared with other branches of
+    its repository through a code store, cannot be read now. Either this build cannot
+    read the store, or the branch no longer qualifies to share it and is being given
+    content of its own. The answer is "retry later", never an empty result;
+    `retry_after_s` is the wait."""
+
+    code = "INDEXING"
+    status_code = 503
+
+    def __init__(self, message: str = "", *, retry_after_s: int = 60) -> None:
+        super().__init__(message, retry_after_s=retry_after_s)
+
+
 class OverrideBusyError(OverloadedError):
     """OVERLOADED because another web process was updating the same runtime
     override; the admin route waits it out, and nothing changed."""

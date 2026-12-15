@@ -9,7 +9,8 @@ calls after each insert (the memory plane's recent writes and the entity
 graph's write marks), the retention stamps it puts on each row of a table under
 namespace retention, the writer a Postgres commit's audit row names and a namespace's
 review rule judges, and the reader of the required regression suites a memory commit
-asks.
+asks. A domain's store layer reads another domain only through a seam too: the code
+store's members ask the identity domain whether every reader of a branch is an org-rule reader.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -23,12 +24,14 @@ def wire() -> None:
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
+    from server.code.store.index import content_store
     from server.core.ch import add_insert_observer
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
+    from server.identity.app.org_rule_readers import only_org_rule_readers
     from server.knowledge.app import anchor_lag
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.memory.app import (
@@ -58,6 +61,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     use_directory(IdentityDirectory())
     use_observer(schedule)
+    content_store.use_eligibility(only_org_rule_readers)
     pg_publish.use_writer(provenance.writer_actor)
     refusals.use_writer(provenance.writer_actor)
     review_gate.use_writer(provenance.writer_actor)

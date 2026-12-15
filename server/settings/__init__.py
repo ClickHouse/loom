@@ -210,6 +210,24 @@ class Settings(
             self._inferred_fields |= {"memory_conflict_resolver_enabled"}
         return self
 
+    @model_validator(mode="after")
+    def _check_code_store_bounds(self) -> Settings:
+        """The two pairs of store settings that only work in one order: a member that is
+        moved out above `code_store_rho_evict` must not qualify to move back in at
+        `code_store_rho_admit`, and a writer's pin on a path must outlive one sweep pass."""
+        if self.code_store_rho_evict <= self.code_store_rho_admit:
+            raise ValueError(
+                "LOOM_CODE_STORE_RHO_EVICT must be above LOOM_CODE_STORE_RHO_ADMIT, or a "
+                "member moves in and out of its store around one bound"
+            )
+        if self.code_store_intent_grace_seconds < self.code_store_sweep_interval_seconds:
+            raise ValueError(
+                "LOOM_CODE_STORE_INTENT_GRACE_SECONDS must be at least "
+                "LOOM_CODE_STORE_SWEEP_INTERVAL_SECONDS, or a sweep pass can reclaim a row a "
+                "writer pinned"
+            )
+        return self
+
     def ch_users_per_statement(self) -> bool:
         """Whether a statement can run as a ClickHouse user other than Loom's own (the
         analyst user, `LOOM_CH_READER_USER`). chDB runs every statement as its one user:

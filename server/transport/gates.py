@@ -84,6 +84,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
+from server.code.app.store_members import refuse_store_member_read
 from server.core import fail_open, request_work
 from server.core.errors import IdentityIncompleteError, ProviderRefusedError
 from server.core.logging_config import log_value
@@ -411,6 +412,7 @@ async def authorize(
     # or writes for the call (docs/architecture/cells.md).
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
+        refuse_store_member_read(op.name, target.org or "", target.namespace or "")
         _note_admitted(target)
         return
     from server.auth.answer_tokens import is_answer_token
@@ -466,6 +468,8 @@ async def authorize(
     except PermissionError as e:
         await _end_with_instead(op, e, auth, target)
         raise
+    # After the gate, so a caller it refuses learns nothing of the namespace.
+    refuse_store_member_read(op.name, target.org or "", target.namespace or "")
     _note_admitted(target)
 
 
@@ -511,7 +515,13 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     duplicate check and test signal); `tests/unit/test_code_read_guard.py` lists them.
     The check is of the moment before the handler: `serve_published` binds the answer to it.
     Raises BackendUnavailableError, which names the retry."""
-    if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
+    if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS:
+        return
+    from server.code.app.store_members import CHUNK_READ_OPS
+
+    # An op that changes state is not held, unless it reads chunks (`code.calibrate` fits
+    # and persists a row from a member's chunks, which a first index has not all written).
+    if not op.read_only and op.name not in CHUNK_READ_OPS:
         return
     from server.code.app.common import require_published, resolve_code_identity
     from server.code.domain.repo_groups import named_group

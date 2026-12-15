@@ -329,7 +329,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |
 | `truncated` | `bool` | True when any list above was cut at `limit`. |
 | `overlaps` | `list[BranchDiffOverlap]` | With `overlaps`: the other readable namespaces of the repository that change a definition `namespace` changes, against the same `against`. |
-| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable`, `not_indexed` or `over_cap`. |
+| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable`, `not_indexed`, `indexing` (serving nothing now: waiting to be moved) or `over_cap`. |
 | `as_of` | `dict[str, Any]` | Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale). |
 | `against_as_of` | `dict[str, Any]` | The same for `against`'s index. |
 
@@ -1276,6 +1276,9 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `last_refresh_at` | `str` | Last code.refresh request (the CI hook). |
 | `last_refresh_detail` | `str` | The caller of that request, as `agent=<agent> expected_head=<first 12 hex>`; a field the caller left empty is left out. |
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
+| `pinned` | `bool` | The branch reads chunk rows of its own, no join: a branch no store holds, a pinned member, and a member whose access keeps it out of the shared store (a branch with its own content reads as pinned whatever was asked). |
+| `store_shared` | `bool` | Whether the branch shares content through its repository's store, and when not, why and what to change. |
+| `store_reason` | `str` |  |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
 | `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode without the document sources' sync rows, which `knowledge.source.*` serve. |
@@ -1620,6 +1623,7 @@ Add a repository's branch as a new read-only index.
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
+| `store` | `CodeStoreShare \| None` | `add_branch`, and `add` of a branch of an indexed repository: whether the new branch shares content through the repository's store and, when it does not, why (a store is shared only among org-readable indexes). |
 
 ## `code.repo.add_branch`
 
@@ -1633,6 +1637,7 @@ Index another branch of a repository the caller maintains.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
 | `base` | `str` | `''` | An index of the same repository to build the branch from: its rows are copied and only the files that differ are indexed. |
+| `pinned` | `bool` | `False` | Keep the branch's chunk rows in its own namespace and read them plain, no join through the repository's store. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1649,6 +1654,25 @@ Index another branch of a repository the caller maintains.
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
+| `store` | `CodeStoreShare \| None` | `add_branch`, and `add` of a branch of an indexed repository: whether the new branch shares content through the repository's store and, when it does not, why (a store is shared only among org-readable indexes). |
+
+## `code.repo.pin`
+
+Pin or unpin a branch of a repository that has a store.
+
+`POST /v1/code.repo.pin` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `pinned` | `bool` | required | True keeps the branch's chunk rows in its own namespace; false reads the store. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `pinned` | `bool` |  |
+| `settled` | `bool` | False while a process has not yet read the switch the call wrote: after a pin, one still reads the branch through the store and the entry stays held for them; after an unpin, one still reads it as pinned and its own rows are dropped once… |
 
 ## `code.repo.remote_branches`
 

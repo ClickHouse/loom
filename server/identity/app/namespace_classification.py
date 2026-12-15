@@ -15,10 +15,10 @@ Two inputs, restricted wins:
   restricted by the operator.
 
 **This IS an authorization input**, unlike `namespace_visibility`, and it
-fails CLOSED: one statement per org, cached for `_TTL_S`; on a ClickHouse
+fails CLOSED: one statement per org, cached for `TTL_S`; on a ClickHouse
 error the last good snapshot for that org is served; with no snapshot the
 lookup raises `ClassificationUnavailable`, and the authorization gate denies.
-A stale snapshot can only delay a *new* restriction by `_TTL_S`; it can never
+A stale snapshot can only delay a *new* restriction by `TTL_S`; it can never
 widen access on a namespace already restricted, and the config input is
 never stale.
 """
@@ -43,7 +43,7 @@ CLASSIFICATIONS = (STANDARD, RESTRICTED)
 
 # Shorter than the visibility cache: a newly restricted namespace should be
 # enforced within half a minute on every process.
-_TTL_S = 30.0
+TTL_S = 30.0
 
 # org -> (expires_at_monotonic, frozenset of restricted namespaces)
 _cache: dict[str, tuple[float, frozenset[str]]] = {}
@@ -126,7 +126,7 @@ async def restricted_set(org: str) -> frozenset[str]:
     rows = [r for r in rows if r.get("namespace")]
     names = frozenset(str(r["namespace"]) for r in rows if r["restricted"])
     _closed[org] = frozenset(str(r["namespace"]) for r in rows if r["closed"])
-    _cache[org] = (time.monotonic() + _TTL_S, names)
+    _cache[org] = (time.monotonic() + TTL_S, names)
     return names
 
 
@@ -187,6 +187,7 @@ __all__ = [
     "CLASSIFICATIONS",
     "RESTRICTED",
     "STANDARD",
+    "TTL_S",
     "config_classification",
     "is_restricted",
     "is_restricted_cached",

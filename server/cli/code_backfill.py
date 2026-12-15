@@ -24,6 +24,7 @@ from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
+from server.core.errors import IndexingError
 from server.llm import customer
 
 if TYPE_CHECKING:
@@ -459,6 +460,27 @@ async def _backfill(args: argparse.Namespace) -> int:
         return await _backfill_run(args, stack)
 
 
+async def _hold_member(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+    """Hold the entry lease of a store member for the whole run, as an ingest pass does:
+    the run writes its chunk rows and vectors, which a pin or an unpin moves or drops under
+    that lease. False (the run is refused) when a pass, a pin or an unpin keeps it."""
+    from server.code.app.index import repo_registry
+    from server.code.app.index.entry_lock import EntryLockHeld, EntryLockUnavailable
+    from server.code.app.index.store_control import code_store_control
+
+    await repo_registry.read_stores()
+    try:
+        await stack.enter_async_context(code_store_control().member_write(org, ns))
+    except (EntryLockHeld, EntryLockUnavailable) as e:
+        print(
+            f"{org}/{ns} is a branch of a code store and its entry lease is not free "
+            f"({e}): an ingest pass, a pin or an unpin holds it; run again when it ends",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client, set_query_tag
@@ -472,6 +494,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
             return 2
+        if not await _hold_member(stack, *_identity(args)):
+            return 3
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
         try:
@@ -484,6 +508,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
+    if not await _hold_member(stack, org, ns):
+        return 3
     repo = CodeRepo()
 
     git_dir = cfg.git_dir
@@ -1410,12 +1436,32 @@ async def _record_manual_pass(
         log.debug("worker_status manual row not written: %s", e)
 
 
+async def _embed_scan(org: str, ns: str) -> tuple[str, list[str]]:
+    """What the embed phase scans for `ns`, and the namespaces whose published counts its
+    vectors complete. A member of a multi-branch repository's store holds no chunk rows of
+    its own, so its store is scanned in its place, as the embed worker does
+    (`embed_recovery._chunk_namespaces`), and every member of that store republishes. Any
+    other namespace scans itself."""
+    from server.code.app.index.repo_registry import read_stores
+    from server.code.domain.index import stores
+    from server.code.domain.index.repos import RegistryUnread
+
+    await read_stores()
+    try:
+        scan = stores.store_of(org, ns) or ns
+    except RegistryUnread as e:
+        raise SystemExit(f"{org}/{ns}: {e}") from None
+    members = stores.members_of(org, scan) if scan.startswith(stores.STORE_PREFIX) else []
+    return scan, members or [ns]
+
+
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
     from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
+    scan, published = await _embed_scan(org, ns)
     embedder = get_embedder()
     total = 0
     started = time.monotonic()
@@ -1434,7 +1480,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
-            await _republish_counts(repo, org, ns)
+            for name in published:
+                await _republish_counts(repo, org, name)
         await _record_manual_pass(
             "code_embed_recovery",
             org,
@@ -1459,7 +1506,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         # pass (inputs are bounded now).
         rows: list[Any] = await repo.pending_embed_chunks(
             org,
-            ns,
+            scan,
             embedder.model_name,
             settings.code_embed_max_attempts,
             500,
@@ -1472,7 +1519,12 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
     # pending rows nor chunks, so a `recording` cell records nothing, and the pass's
     # status row, keyed by namespace, needs no org.
     rows = await _pending()
-    declared = bool(rows) or await repo.published_chunks_behind(org, ns)
+    declared = bool(rows)
+    for name in published:
+        try:
+            declared = declared or await repo.published_chunks_behind(org, name)
+        except IndexingError:  # a sibling waiting for its move: its counts wait with it
+            continue
     if declared:
         from server.core.ch import get_client
 
@@ -1483,6 +1535,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if refused is None or not org_registry.takes_work(org, refused):
             print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
             return await _finish(1)
+        held_before = result.held
         n = await _embed_rows(
             repo,
             "code_chunks",
@@ -1513,6 +1566,13 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
+            return await _finish(1)
+        if n == 0 and result.held > held_before:
+            # Rows a store member's entry lease keeps from this run stay as they are, so
+            # the next page would be the same one.
+            print(
+                "  an entry lease of these rows is held — stopping; re-run later", file=sys.stderr
+            )
             return await _finish(1)
         rows = await _pending()
     print(f"embed phase complete: {total} chunks embedded")

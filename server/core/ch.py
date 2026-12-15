@@ -130,6 +130,22 @@ _NARROW = "a path prefix or globs, a more selective pattern, a filter"
 _narrow_var: ContextVar[str] = ContextVar("ch_caller_shaped_narrow", default=_NARROW)
 
 
+def shared_read_context(org: str, tag: str = "") -> Context:
+    """A fresh context for a read that every request of `org` asking at once shares, which
+    so belongs to none of them: it reads as the read-only reader under the caller-shaped
+    ceilings, and draws the org's shared quota bucket (`<org>:`, as
+    `server.auth.context.org_quota_key`), whatever the request that started it was. Its
+    statements carry `tag` as their `log_comment`: a fresh context has no request's tag,
+    and the caller named for an untagged one is read off the task's own frames, which are
+    the store layer's. Run the task in it (`create_task(..., context=)`)."""
+    ctx = Context()
+    ctx.run(caller_shaped_var.set, True)
+    ctx.run(quota_key_var.set, f"{org}:")
+    if tag:
+        ctx.run(query_tag_var.set, tag[:_QUERY_TAG_MAX])
+    return ctx
+
+
 @contextmanager
 def caller_shaped(narrow: str = _NARROW) -> Iterator[None]:
     """Every read statement in this block runs under the caller-shaped ceilings;

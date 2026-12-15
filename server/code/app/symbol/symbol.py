@@ -69,7 +69,7 @@ from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.domain.lesson import code_lessons
 from server.code.domain.repo_groups import named_group
 from server.code.store.index import CodeRepo
-from server.core.errors import ValidationError
+from server.core.errors import IndexingError, ValidationError
 from server.identity.app.request_scope import request_narrowed
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -142,7 +142,12 @@ async def _dependency_presence(
         return [], {}
     from server.auth.authz import row_reach
     from server.code.app import presence as code_presence
+    from server.code.app import store_members
+    from server.code.app.common import require_published
+    from server.core.errors import BackendUnavailableError
     from server.operations.base import Role
+
+    held: dict[str, dict[str, Any]] = {}
 
     def sub_for(dep: str) -> CodeSymbolInput:
         return input.model_copy(
@@ -159,6 +164,7 @@ async def _dependency_presence(
             }
         )
 
+    ran: list[dict[str, Any]] = []
     try:
         verdicts = await asyncio.gather(*(row_reach(org, d, Role.VIEWER) for d in deps))
         if None in verdicts:  # a grant read failed: a dependency may be missing, unnamed
@@ -166,19 +172,32 @@ async def _dependency_presence(
         readable = [d for d, ok in zip(deps, verdicts, strict=True) if ok]
         if not readable:
             return [], {}
-        with code_span("symbol.dependency", seeds=len(readable)):
-            rows = await code_presence.run(
-                input,
-                readable,
-                sub_for,
-                handle_code_symbol,
-                row_of=code_presence._symbol_row,
-                op="code.symbol",
-            )
+        # A readable dependency whose chunks this build cannot read is its own unknown row;
+        # refused inside the shared run, it would take every other dependency's verdict with
+        # it. One the caller cannot read stays unnamed, as before.
+        for dep in readable:
+            try:
+                store_members.refuse_store_member_read("code.symbol", org, dep)
+                await require_published(org, [dep])  # a first index not yet published
+            except (IndexingError, BackendUnavailableError) as e:
+                held[dep] = code_presence._row(dep, "unknown", ms=0, reason="error:" + e.code)
+        runnable = [d for d in readable if d not in held]
+        if runnable:
+            with code_span("symbol.dependency", seeds=len(runnable)):
+                ran = await code_presence.run(
+                    input,
+                    runnable,
+                    sub_for,
+                    handle_code_symbol,
+                    row_of=code_presence._symbol_row,
+                    op="code.symbol",
+                )
     except Exception as e:  # the miss is served without its dependency rows
         logger.info("code.symbol: dependency presence declined for %s/%s", org, ns, exc_info=True)
         degradations.partial("code_index", "dependency_presence_unread", e)
         return [], {}
+    by_ns = {**{r["namespace"]: r for r in ran}, **held}
+    rows = [by_ns[d] for d in deps if d in by_ns]
     return rows, code_presence.summarize(rows)
 
 

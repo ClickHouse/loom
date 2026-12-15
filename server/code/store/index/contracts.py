@@ -32,6 +32,7 @@ from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, content_pred
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched
 from server.core.ch_params import chunks
+from server.core.errors import IndexingError
 
 _EXACT_OFF = "SETTINGS use_skip_indexes_if_final_exact_mode = 0"
 # not a setting: one read of a target's facets past this many rows is cut
@@ -188,7 +189,9 @@ class ContractsMixin(CodeRepoBase):
         at most 200. The name's `lower(content) LIKE` term lets the n-gram index skip the
         chunks without it; the caller passes a name of at least `MIN_LITERAL_BYTES`."""
         guard, params = content_predicate(name, regex=False, case_sensitive=True, param="name")
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT path, start_line, end_line, content, kind
             FROM loom.code_chunks FINAL
@@ -266,36 +269,73 @@ class ContractsMixin(CodeRepoBase):
         return {str(r["namespace"]) for r in rows}
 
     async def site_lines(
-        self, org: str, model: str, sites: Sequence[tuple[str, str, int]]
+        self,
+        org: str,
+        model: str,
+        sites: Sequence[tuple[str, str, int]],
+        *,
+        unavailable: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """The chunks (namespace, path, start_line, end_line, content, kind) that cover
         one of `sites` (namespace, path, line), smallest first per path, at most 300: one
-        read for the line text of every site shown."""
-        return await self._ch.query_all(
+        read per namespace for the line text of every site shown, each as the namespace
+        reads its chunks (a branch that shares its repository's store reads through it).
+        A namespace whose chunks cannot be read yet (INDEXING) is added to `unavailable`
+        and contributes no row, so the others' lines are still returned; without the set
+        the error stands."""
+        by_ns: dict[str, list[tuple[str, int]]] = {}
+        for n, p, line in sites:
+            by_ns.setdefault(n, []).append((p, line))
+
+        async def one(n: str, at: list[tuple[str, int]]) -> list[dict[str, Any]]:
+            try:
+                return await self._site_lines_of(org, model, n, at)
+            except IndexingError:
+                if unavailable is None:
+                    raise
+                unavailable.add(n)
+                return []
+
+        parts = await asyncio.gather(*(one(n, at) for n, at in sorted(by_ns.items())))
+        rows = [r for part in parts for r in part]
+        rows.sort(
+            key=lambda r: (
+                str(r["namespace"]),
+                str(r["path"]),
+                int(r["end_line"]) - int(r["start_line"]),
+            )
+        )
+        return rows[:300]
+
+    async def _site_lines_of(
+        self, org: str, model: str, ns: str, sites: Sequence[tuple[str, int]]
+    ) -> list[dict[str, Any]]:
+        """`site_lines` of one namespace: the chunks (namespace, path, start_line, end_line,
+        content, kind) that cover one of `sites` (path, line), at most 300."""
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT namespace, path, start_line, end_line, content, kind
             FROM loom.code_chunks FINAL
             WHERE org = {org:String}
-              AND namespace IN {nss:Array(String)}
+              AND namespace = {ns:String}
               AND embedding_model = {model:String}
               AND path IN {paths:Array(String)}
               AND tombstoned_at IS NULL AND kind != 'class_skeleton'
-              AND arrayExists(
-                  (n, p, l) -> n = namespace AND p = path AND l >= start_line AND l <= end_line,
-                  {site_ns:Array(String)}, {site_paths:Array(String)}, {site_lines:Array(UInt32)}
-              )
-            ORDER BY namespace, path, end_line - start_line
-            LIMIT 1 BY namespace, path, start_line, end_line
+              AND arrayExists((p, l) -> p = path AND l >= start_line AND l <= end_line,
+                              {site_paths:Array(String)}, {site_lines:Array(UInt32)})
+            ORDER BY path, end_line - start_line
+            LIMIT 1 BY path, start_line, end_line
             LIMIT 300
             """,
             {
                 "org": org,
+                "ns": ns,
                 "model": model,
-                "nss": sorted({n for n, _, _ in sites}),
-                "paths": sorted({p for _, p, _ in sites}),
-                "site_ns": [n for n, _, _ in sites],
-                "site_paths": [p for _, p, _ in sites],
-                "site_lines": [line for _, _, line in sites],
+                "paths": sorted({p for p, _ in sites}),
+                "site_paths": [p for p, _ in sites],
+                "site_lines": [line for _, line in sites],
             },
         )
 

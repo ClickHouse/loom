@@ -99,6 +99,7 @@ OpName = Literal[
     "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
+    "code.repo.pin",
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.remove_all",
@@ -642,6 +643,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
+    "code.repo.pin",
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.remove_all",
@@ -1785,6 +1787,18 @@ OPS: dict[str, OpSpec] = {
         "CodeRepoAddBranchBody",
         "CodeRepoAddOutput",
         False,
+        "admin",
+        "stable",
+        30000,
+        True,
+        False,
+    ),
+    "code.repo.pin": OpSpec(
+        "code.repo.pin",
+        "CodeRepoPinInput",
+        "CodeRepoPinBody",
+        "CodeRepoPinOutput",
+        True,
         "admin",
         "stable",
         30000,
@@ -10436,6 +10450,9 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     last_refresh_at: NotRequired[str]
     last_refresh_detail: NotRequired[str]
     org_readable: NotRequired[bool]
+    pinned: NotRequired[bool]
+    store_shared: NotRequired[bool]
+    store_reason: NotRequired[str]
     path_prefixes: NotRequired[list[str]]
     counts: NotRequired[dict[str, int]]
     state: NotRequired[dict[str, dict[str, str]]]
@@ -11063,6 +11080,14 @@ class CodeRepoAddOutput(TypedDict, total=False):
     remote_head: NotRequired[str]
     also: NotRequired[list[dict[str, str]]]
     skipped: NotRequired[list[dict[str, str]]]
+    store: NotRequired[Optional["CodeStoreShare"]]
+
+
+class CodeStoreShare(TypedDict, total=False):
+    "Whether a branch reads through its repository's shared store."
+
+    shared: Required[bool]
+    reason: NotRequired[str]
 
 
 class CodeRepoAddBranchInput(TypedDict, total=False):
@@ -11072,6 +11097,7 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     namespace: Required[str]
     branch: Required[str]
     base: NotRequired[str]
+    pinned: NotRequired[bool]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -11081,6 +11107,29 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     namespace: NotRequired[str]
     branch: Required[str]
     base: NotRequired[str]
+    pinned: NotRequired[bool]
+
+
+class CodeRepoPinInput(TypedDict, total=False):
+    "Pin or unpin a branch of a repository that has a store. Pinning copies the rows"
+
+    org: Required[str]
+    namespace: Required[str]
+    pinned: Required[bool]
+
+
+class CodeRepoPinBody(TypedDict, total=False):
+    "Pin or unpin a branch of a repository that has a store. Pinning copies the rows"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    pinned: Required[bool]
+
+
+class CodeRepoPinOutput(TypedDict, total=False):
+    namespace: Required[str]
+    pinned: Required[bool]
+    settled: Required[bool]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -11457,6 +11506,9 @@ class CodeRepoSummary(TypedDict, total=False):
     join_policy: NotRequired[str]
     classification: NotRequired[str]
     my_status: NotRequired[str]
+    pinned: NotRequired[bool]
+    store_shared: NotRequired[bool]
+    store_reason: NotRequired[str]
     my_role: NotRequired[str]
     groups: NotRequired[list[str]]
     source: NotRequired[str]

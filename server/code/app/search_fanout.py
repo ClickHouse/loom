@@ -128,10 +128,13 @@ async def fan_out(
 async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
     """Fail closed: every namespace must be readable by the principal, else the request
     is refused (403) — never trimmed to the readable subset. A readable namespace that is
-    being built from a base is refused too (`seeding`), whoever named it: the transport
-    gate saw only the input's own names. Shared with the presence mode of code.symbol /
-    code.grep."""
+    being built from a base, or is a store member in its first index, is refused too
+    (`seeding`), whoever named it: the transport gate saw only the input's own names. Shared
+    with the presence mode of code.symbol / code.grep. A chunk read of a code store's member
+    whose store this process cannot name then answers INDEXING (`store_members`), never an
+    empty row for it."""
     from server.auth.authz import row_in_scope, scope_refusal
+    from server.code.app.store_members import refuse_store_member_reads
     from server.operations.base import Role
 
     verdicts = await asyncio.gather(*(row_in_scope(org, ns, Role.VIEWER) for ns in namespaces))
@@ -143,22 +146,29 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             org,
             *refused,
         )
+    refuse_store_member_reads(op, org, namespaces)
     from server.code.app.common import require_published
 
     await require_published(org, namespaces)
 
 
 async def readable_subset(
-    org: str, namespaces: list[str]
+    org: str, namespaces: list[str], *, op: str = "", skip_members: bool = False
 ) -> tuple[list[str], list[dict[str, str]]]:
     """The namespaces the principal may read, and the rest as `{namespace, reason:
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
     fails closed. One whose grant could not be read is skipped too and noted
-    (`identity: fanout_unverified`), naming no namespace. One being built from a base
-    (`seeding`) is skipped like an unreadable one."""
+    (`identity: fanout_unverified`), naming no namespace. One being built from a base, or a
+    store member in its first index (`seeding`), is skipped like an unreadable one. `op`,
+    when it reads chunks, answers INDEXING for a readable code store's member whose store
+    this process cannot name (`store_members`): left out, the member would read as one with
+    no match. A caller that discloses what it skips passes `skip_members`, and such a member
+    is skipped as `{namespace, reason: "indexing"}` instead."""
     from server.auth.authz import row_reach
     from server.code.app.common import seeding_each
+    from server.code.app.store_members import refuse_store_member_read
+    from server.core.errors import IndexingError
     from server.observability import degradations
     from server.operations.base import Role
 
@@ -172,12 +182,23 @@ async def readable_subset(
             [(org, ns) for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
         )
     }
-    readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok and ns not in held]
     skipped = [
         {"namespace": ns, "reason": "not_readable"}
         for ns, ok in zip(namespaces, verdicts, strict=True)
         if not ok or ns in held
     ]
+    readable: list[str] = []
+    for ns, ok in zip(namespaces, verdicts, strict=True):
+        if not ok or ns in held:
+            continue
+        try:
+            refuse_store_member_read(op, org, ns)
+        except IndexingError:
+            if not skip_members:
+                raise
+            skipped.append({"namespace": ns, "reason": "indexing"})
+            continue
+        readable.append(ns)
     return readable, skipped
 
 

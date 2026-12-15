@@ -188,19 +188,60 @@ def resolve_code_identity(org: str, namespace: str) -> tuple[str, str]:
     return org, namespace
 
 
+def repository_calibration_sources(org: str, ns: str) -> list[str]:
+    """The other members of `ns`'s repository, whose calibration row serves `ns` when it
+    has none of its own: the pinned members first (the store's `id_seed` namespace
+    leading them), then the members that read through the store, by name. Empty for a
+    namespace of a single-branch repository and before the registry is read (no I/O:
+    the registry snapshot)."""
+    from server.code.domain.index import stores
+
+    if stores.stores_unread():
+        return []
+    repository = stores.membership(org, ns)
+    if not repository:
+        return []
+    row = stores.store(org, repository)
+    seed = row.id_seed if row is not None else ""
+    pinned = set(stores.pinned_members_of(org, repository))
+    siblings = [n for n in (*pinned, *stores.members_of(org, repository)) if n != ns]
+    return sorted(siblings, key=lambda n: (n not in pinned, n != seed, n))
+
+
+async def repository_calibration(org: str, ns: str) -> Any:
+    """The calibration row of the first other member of `ns`'s repository that has one
+    serving this embedding space, else None. Each lookup is the per-namespace calibration
+    cache's."""
+    from server.memory.app.embedder_calibration import get_namespace_calibration
+
+    for sibling in repository_calibration_sources(org, ns):
+        if (calibration := await get_namespace_calibration(org, sibling)) is not None:
+            return calibration
+    return None
+
+
 async def resolve_code_thresholds(org: str, ns: str) -> tuple[float, float, float]:
     """(abstain_threshold, noise_floor, confident_similarity): the last is the cosine
     of a confident hit, the top of the scale `retrieval_confidence` is read on.
-    Per-namespace calibration when present (code.calibrate seeds it), else the
-    embedder's boot calibration, else the scalar fallbacks."""
+    The namespace's own calibration when present (code.calibrate seeds it), else its
+    repository's (a branch shares the calibration of the repository's other branches:
+    `repository_calibration`), else the embedder's boot calibration, else the scalar
+    fallbacks."""
     from server.memory.app.embedder_calibration import (
         effective_abstain_threshold,
         effective_noise_floor,
         effective_rerank_skip_above,
+        get_namespace_calibration,
         resolve_calibration,
     )
 
-    calibration = await resolve_calibration(org, ns)
+    calibration = None
+    if repository_calibration_sources(org, ns):
+        calibration = await get_namespace_calibration(org, ns)
+        if calibration is None:
+            calibration = await repository_calibration(org, ns)
+    if calibration is None:
+        calibration = await resolve_calibration(org, ns)
     return (
         effective_abstain_threshold(settings.memory_search_abstain_threshold, calibration),
         effective_noise_floor(settings.memory_search_min_similarity, calibration),
@@ -239,7 +280,11 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
 
 async def seeding(org: str, ns: str) -> bool:
     """Whether `ns` holds rows a build from a base has copied and not yet published:
-    its seed document is past `choose` (`seed_state.UNPUBLISHED`) and it has no `git_head`."""
+    its seed document is past `choose` (`seed_state.UNPUBLISHED`) and it has no
+    `git_head`; or, for a plain member of a repository's store, its first index is
+    still being written: either way it has no `git_head`, which is the last step of
+    a seed or a full build, written at one head. A member's rows name store chunks
+    that are complete only at that head."""
     return await seeding_among([(org, ns)]) is not None
 
 
@@ -267,8 +312,9 @@ def seeding_refusal(ns: str) -> Exception:
     from server.core.errors import BackendUnavailableError
 
     return BackendUnavailableError(
-        f"{ns} is being built from another branch and is not readable until it is "
-        "published; retry once its first index is done (code.index_status)"
+        f"{ns} is being built (from another branch, or its first index as a branch of a "
+        "repository's store) and is not readable until it is published; retry once "
+        "its first index is done (code.index_status)"
     )
 
 
@@ -314,11 +360,16 @@ async def _publication(
         generations[pair] = seed_state.generation(doc)
         if doc.body.get("phase") in seed_state.UNPUBLISHED:
             open_.append(pair)
+    store_pairs = [pair for pair in unique if _reads_through_store(*pair)]
     states: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
-    if open_:
-        states = await CodeRepo().state_versions(open_, ["git_head"])
+    if open_ or store_pairs:
+        read = list(dict.fromkeys([*open_, *store_pairs]))
+        states = await CodeRepo().state_versions(read, ["git_head"])
     held: set[tuple[str, str]] = set()
     for pair in open_:
+        if not states.get(pair, {}).get("git_head", ("", 0))[0]:
+            held.add(pair)
+    for pair in store_pairs:
         if not states.get(pair, {}).get("git_head", ("", 0))[0]:
             held.add(pair)
     return [pair for pair in unique if pair in held], generations
@@ -409,6 +460,19 @@ async def publication_moved() -> bool:
     seed had not reconciled is never left to be served as the published namespace's."""
     ledger = _LEDGER.get()
     return bool(ledger and await _moved(ledger))
+
+
+def _reads_through_store(org: str, ns: str) -> bool:
+    """`ns` is a plain member of a repository's store: its reads go through the store's
+    chunks by its member rows. A namespace no store holds, a pinned member and a member
+    with content of its own read rows of their own. False while the store registry is
+    unread: the chunk reads of a member answer RegistryUnread themselves until it is."""
+    from server.code.domain.index import stores
+    from server.code.domain.index.repos import store_member_flag
+
+    if store_member_flag(org, ns) is False or stores.stores_unread():
+        return False
+    return bool(stores.store_of(org, ns))
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count

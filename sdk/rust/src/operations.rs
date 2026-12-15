@@ -7789,6 +7789,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoAddOutput>, crate::CallFailure> {
         self.call("code.repo.add_branch", &request, options).await
     }
+    /// Call `code.repo.pin`.
+    pub async fn code_repo_pin(
+        &self,
+        request: crate::CodeRepoPinInput,
+    ) -> Result<crate::CodeRepoPinOutput, crate::Error> {
+        self.code_repo_pin_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.pin` with per-request options and metadata.
+    pub async fn code_repo_pin_with_options(
+        &self,
+        request: crate::CodeRepoPinInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoPinOutput>, crate::CallFailure> {
+        self.call("code.repo.pin", &request, options).await
+    }
     /// Call `code.repo.remove`.
     pub async fn code_repo_remove(
         &self,

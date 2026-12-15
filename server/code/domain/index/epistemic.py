@@ -115,6 +115,12 @@ CAUSE_CONTRACT_MATCH = "contract_match"
 CAUSE_DEPLOYMENT_UNKNOWN = "deployment_unknown"
 CAUSE_CROSS_REPO_NOT_SEARCHED = "cross_repo_not_searched"  # valued: ":<group>"
 CAUSE_CALLS_NOT_EXTRACTED = "calls_not_extracted"  # valued: ":<namespace>"
+# A member's matched sites are listed without their line: its chunks answered INDEXING
+# (the store they are read through is not ready); the same call later shows the lines.
+CAUSE_LINES_UNAVAILABLE = "lines_unavailable"  # valued: ":<namespace>"
+# The provider's registration lookup could not read its source lines (INDEXING): a handler
+# registered away from its definition is not keyed, the other keys still match.
+CAUSE_ROUTES_UNAVAILABLE = "routes_unavailable"  # valued: ":<namespace>"
 CAUSE_DEADLINE = "deadline"
 CAUSES: tuple[str, ...] = (
     CAUSE_UNRESOLVED,

@@ -39,7 +39,7 @@ from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
-from server.code.domain.index import repo_documents
+from server.code.domain.index import repo_documents, stores
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo, counts_kept_s
@@ -350,6 +350,22 @@ def published_lags(state: IndexState, marks: dict[str, str], clone_head: str) ->
     return out
 
 
+def _store_member_warning(org: str, ns: str) -> list[str]:
+    """A namespace whose chunks this build cannot read counts none of them here: the
+    warning says so, so its zero chunk count does not read as an empty index."""
+    from server.code.app import store_members
+    from server.core.errors import IndexingError
+
+    try:
+        store_members.refuse_store_member_read("code.search", org, ns)
+    except IndexingError:
+        return [
+            "Chunk reads answer INDEXING: this branch shares its chunks through a code "
+            "store this build cannot read, so its chunk counts read 0 here."
+        ]
+    return []
+
+
 async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeIndexStatusOutput:
     """One repo entry's health: watermarks, lag vs the bare-clone tip, row counts, the
     CI-refresh breadcrumb, and this replica's code_* worker snapshot. Shared by
@@ -439,10 +455,12 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         degradations.partial("code_index", "workers_unread", e)
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
+    store_shared, store_reason = stores.store_share(org, ns, org_readable=bool(cfg.store_eligible))
     coverage = coverage_fields(counts)
     candidates, warnings = await _index_quality(
         repo, cfg, state, git_head=git_head, fetch_overdue=fetch_overdue
     )
+    warnings += _store_member_warning(org, ns)
 
     return CodeIndexStatusOutput(
         repo=cfg.repo,
@@ -470,6 +488,9 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         last_refresh_at=val("last_refresh_at"),
         last_refresh_detail=detail("last_refresh_at"),
         org_readable=cfg.org_readable,
+        pinned=stores.pinned_branch(org, ns),
+        store_shared=store_shared,
+        store_reason=store_reason,
         path_prefixes=list(cfg.path_prefixes),
         counts=counts,
         state={

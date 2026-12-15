@@ -24,6 +24,9 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from server.code.app.index import store_control
+from server.code.app.index.store_control import code_store_control, load_earlier_registry
+from server.code.domain.index import stores
 from server.code.domain.index.remote import parse_remote
 from server.code.domain.index.repos import (
     WHOLE_TREE,
@@ -150,6 +153,15 @@ def indexing_columns(cfg: RepoConfig) -> dict[str, Any]:
     }
 
 
+def access_org_readable(classification: str, join_policy: str) -> bool:
+    """Whether a self-service entry's access settings admit it to the multi-branch
+    store: a standard classification with an open join policy. Any other combination
+    (restricted, approval, closed) is not. `row_to_config` reads it as the entry's
+    `share_open`. It is not a right to read: a row's `org_readable` stays False, so an
+    upgrade never widens who reads an index an earlier build kept to its grants."""
+    return classification == "standard" and join_policy == "open"
+
+
 def row_to_config(r: dict[str, Any]) -> RepoConfig:
     classification = str(r.get("classification") or "standard")
     restricted = classification == "restricted"
@@ -169,6 +181,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,
+        share_open=access_org_readable(classification, policy),
         scip_checkout_dir=checkout_dir_for(namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
@@ -178,6 +191,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         exclude_generated=bool(r.get("exclude_generated", False)),
         scip_producer=str(r.get("scip_producer") or ""),
         row_kind=str(r.get("row_kind") or ""),
+        store_member=bool(r.get("store_member")),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
         **_indexing(r),
@@ -185,39 +199,88 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
 
 
 async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> list[RepoConfig]:
-    """Re-read loom.code_repos when the snapshot is older than
-    ``code_repos_refresh_seconds`` (or ``force``) into the domain's registry
-    snapshot. Never raises: a directory that cannot be read keeps the last snapshot."""
-    if not settings.code_self_service_enabled:
-        return []
+    """Re-read loom.code_stores, and loom.code_repos with self-service on, when the
+    snapshots are older than ``code_repos_refresh_seconds`` (or ``force``) into the
+    domain's snapshots. Never raises: a table that cannot be read keeps the last snapshot."""
     if force or time.monotonic() - _LOADED_AT >= settings.code_repos_refresh_seconds:
         await read_registry(ch)
     return registry_repos()
 
 
+async def read_stores(ch: Any | None = None) -> bool:
+    """Read loom.code_stores into the stores snapshot now. False when the read failed
+    and the last snapshot was kept; until a first read `stores.store_of` refuses."""
+    return await code_store_control(ch=ch).read_stores()
+
+
+async def _report_registry_reads(ch: Any | None, reads: dict[str, int]) -> None:
+    """Report the key revisions this process maps members by, once it maps every flag by
+    them too. A cleanup of a membership switch waits for every live process to report its
+    revision of the key (`store_control`); a failed report only holds the cleanup back."""
+    await code_store_control(ch=ch).report_registry_reads(reads)
+
+
 async def read_registry(ch: Any | None = None) -> bool:
-    """Read loom.code_repos into the snapshot now. False when that read failed
-    and the last snapshot was kept, noted; True with self-service off."""
+    """Read loom.code_stores, and loom.code_repos with self-service on, into the
+    snapshots now. False when a read failed and its last snapshot was kept. One at a time
+    with every other read, and the revisions it reports are the ones its own read installed."""
+    async with code_store_control(ch=ch).reading():
+        return await _read_registry(ch)
+
+
+async def _read_registry(ch: Any | None) -> bool:
     global _LOADED_AT
+    stores_read = await read_stores(ch)
+    reads = stores.registry_reads()  # the flags below are read after the membership
     if not settings.code_self_service_enabled:
-        return True
+        _LOADED_AT = time.monotonic()
+        if stores_read:
+            await _report_registry_reads(ch, reads)
+        return stores_read
     try:
         from server.code.store.index import CodeRepo
+        from server.core.ch import sequential_reads
 
-        rows = await CodeRepo(ch).registry_rows()
+        with sequential_reads():  # read after the membership, so no older than the version reported
+            rows = await CodeRepo(ch).registry_rows()
         page = frozenset(
             (str(r["org"]), str(r["namespace"])) for r in rows if r.get("row_kind") == "page"
         )
         active = [r for r in rows if r.get("active") and r.get("namespace") and r.get("repo")]
         set_registry_repos([row_to_config(r) for r in active], page)
         _LOADED_AT = time.monotonic()
-        return True
+        if stores_read:
+            await _report_registry_reads(ch, reads)
+        return stores_read
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
         logger.warning(
             "code_repos: refresh failed, keeping %d entries: %s", len(registry_repos()), e
         )
         degradations.partial("code_index", "registry_unread", e)
         return False
+
+
+# A process reads the registry before it serves: a few tries, a doubling pause between
+# them, so a ClickHouse that is a moment late at start does not leave the process
+# answering RegistryUnread until the next timer.
+BOOT_READ_TRIES = 4
+BOOT_READ_PAUSE_S = 1.0  # not a setting: the first pause of a boot read; it doubles per try
+
+
+async def read_registry_at_boot(ch: Any | None = None) -> bool:
+    """`read_registry`, retried up to `BOOT_READ_TRIES` times. False when every try
+    failed: the process starts anyway and the refresh timer keeps reading."""
+    try:
+        await load_earlier_registry(ch)
+    except Exception as e:  # noqa: BLE001 — the next boot loads it; the read below still serves
+        logger.warning("code registry: the earlier registry was not loaded: %s", e)
+    for attempt in range(BOOT_READ_TRIES):
+        if await read_registry(ch):
+            return True
+        if attempt + 1 < BOOT_READ_TRIES:
+            await asyncio.sleep(BOOT_READ_PAUSE_S * 2**attempt)
+    logger.warning("code registry: unread after %d tries at boot", BOOT_READ_TRIES)
+    return False
 
 
 # What a command says when it needs the registry and its read failed.
@@ -259,7 +322,7 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     from server.knowledge.app import anchor_lag
     from server.memory.app import code_link_lag, event_coverage_gaps
 
-    await refresh_db_repos(force=True, ch=ch)
+    await read_registry_at_boot(ch)
     await tier_health.refresh_failing(ch)
     await ingest_trigger.refresh(ch)
     await code_link_lag.refresh(ch)
@@ -280,14 +343,27 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await anchor_lag.refresh(ch)  # never raises
             await event_coverage_gaps.refresh(ch)  # never raises
             await sandbox.probe_where_owed()  # never raises: the probe catches its own
+            await _resume_unpins(ch)  # never raises
 
     return asyncio.create_task(_loop(), name="loom-code-repos-refresh")
+
+
+async def _resume_unpins(ch: Any | None) -> None:
+    """Finish the unpins the fleet has read since the last tick: the call that began one
+    answered `unpinning` and nothing else is owed to finish it, so the bound is one
+    refresh tick after the last live process reports the switch."""
+    try:
+        await code_store_control(ch=ch).resume_unpins()
+    except Exception as e:  # noqa: BLE001 — the next tick and the sweep try again
+        logger.warning("store unpin: resume failed: %s: %s", type(e).__name__, e)
 
 
 def reset_for_tests() -> None:
     global _LOADED_AT
     reset_snapshot_for_tests()
+    stores.reset_for_tests()
     _LOADED_AT = -1e12
+    store_control.reset_for_tests()
 
 
 async def active_count(org: str, ch: Any | None = None) -> int:
@@ -313,6 +389,7 @@ async def insert_entry(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    store_member: bool = False,
     columns: Mapping[str, Any] | None = None,
     ch: Any | None = None,
 ) -> None:
@@ -341,6 +418,9 @@ async def insert_entry(
             "github_token_enc": encrypt_token(github_token),
             "git_proxy_identity": git_proxy_identity,
             "base_namespace": base_namespace,
+            # A member of a store: a build that cannot read stores answers its chunk
+            # reads INDEXING (`store_members`).
+            "store_member": int(store_member),
             "created_by": created_by,
             "active": True,
             "created_at": now,
@@ -442,18 +522,26 @@ async def upsert_access(
     """A maintainer's access row for `cfg`'s namespace: a new version of the registry
     row carrying the chosen classification and join policy. `current` is the row
     `live_row` read under the caller's account claim. It is copied whole (every column,
-    including ones added by later migrations) with only those two fields, `created_by`
-    and the stamps changed, so a member's add stays one. An operator entry with no
-    active row gets an access row built from the repository as configured, which
-    `_with_registry` lets win over the entry."""
+    including ones added by later migrations) with only those two fields and the stamps
+    changed, so a member's add stays one and the row keeps its recorded `created_by`. An
+    operator entry with no active row gets an access row built from the repository as
+    configured, which `_with_registry` lets win over the entry."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
 
     repo = CodeRepo(ch)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     if current:
         row = dict(current)
+        # `current` was read under the account claim, which a pin, an unpin or a move
+        # (the member's entry lease) does not take: a flag they wrote since is the
+        # row's, and this copy must not write the older one back over it.
+        with sequential_reads():
+            latest = await repo.code_repo_row(cfg.org, cfg.namespace)
+        if latest and latest.get("active") and "store_member" in latest:
+            row["store_member"] = latest["store_member"]
     else:
         row = {
             "org": cfg.org,
@@ -472,12 +560,14 @@ async def upsert_access(
         {
             "classification": classification,
             "join_policy": join_policy,
-            "created_by": created_by,
             "active": True,
             "updated_at": now,
             "version": time.time_ns(),
         }
     )
+    # The recorded creator is the registration's, and the org rule reads it (`grants.
+    # registered_creator`): a later administrator's change of access does not take it over.
+    row["created_by"] = (current or {}).get("created_by") or created_by
     await repo.insert_code_repo_row(row)
 
 

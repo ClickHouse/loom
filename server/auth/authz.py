@@ -1590,6 +1590,16 @@ async def is_org_readable_code_namespace(org: str, namespace: str) -> bool:
     return cfg.classification != "restricted" and cfg.org_readable
 
 
+async def is_store_share_open(org: str, namespace: str) -> bool:
+    """True for a configured code-plane entry whose registry access (standard, open join
+    policy) admits it to a shared code store. Not a right to read: the gate reads
+    `is_org_readable_code_namespace`, which a registry row never sets. No I/O."""
+    cfg = directory().code_entry(org, namespace)
+    if cfg is None:
+        return False
+    return cfg.classification != "restricted" and cfg.share_open
+
+
 async def _lookup_grant(org: str, namespace: str, subject: str) -> Role | None:
     """Return the granted role for (org, namespace, subject), or None.
 

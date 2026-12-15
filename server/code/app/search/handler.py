@@ -66,6 +66,17 @@ async def handle_code_search(input: CodeSearchInput) -> CodeSearchOutput:
             return await _code_search(input)
 
 
+async def _source_before_memo(org: str, ns: str) -> None:
+    """The memo replays a stored answer about chunk content, and a branch that reads its
+    repository's store cannot answer for that content while the store is unreadable. Ask the
+    source first, so a moving member answers INDEXING here as `code.grep` answers it, instead
+    of replaying a stored "no match" (`server/core/errors.py`: retry later, never an empty
+    result)."""
+    from server.code.store.index import content_store
+
+    await content_store.chunk_source(org, ns)
+
+
 async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
     # A repository group: its members, every one readable, searched as `namespaces` is; a
@@ -185,6 +196,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     # a seen-set shapes the result but is not in the memo key: skip the memo
     memo_on = memo.enabled(input) and not input.exclude_unit_ids
     if memo_on:
+        await _source_before_memo(org, ns)
         with code_span("search.memo_probe"):
             hit = await memo.get(org, ns, memo_key)
         if hit is not None:

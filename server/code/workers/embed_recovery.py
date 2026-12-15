@@ -38,7 +38,7 @@ from server.code.app.index import erasing
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import caller_text
+from server.core.errors import IndexingError, caller_text
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -121,6 +121,8 @@ class CodeEmbedRecoveryResult:
     poisoned: int = 0
     # Stubs left as they are: their org was switched off during the pass.
     switched_off: int = 0
+    # Namespaces left to the next pass: a store member whose entry lease was held.
+    held: int = 0
     # Stubs left as they are: the provider refused the credentials of their org's call.
     credentials_refused: int = 0
     # The orgs whose calls the provider refused this pass, with the refusal's status and
@@ -160,6 +162,7 @@ async def run_pass() -> CodeEmbedRecoveryResult:
             "failed": result.failed,
             "poisoned": result.poisoned,
             "switched_off": result.switched_off,
+            "held": result.held,
             "credentials_refused": result.credentials_refused,
             "rows_written": result.rows_written,
             "scans": result.scans,
@@ -201,7 +204,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
     for table, text_of in _TABLES:
         embedded = await _recover_table(
             table,
-            repos,
+            _chunk_namespaces(repos) if table == "code_chunks" else repos,
             repo,
             embedder,
             max_attempts,
@@ -233,6 +236,8 @@ async def _note_behind(
                 behind = await repo.published_chunks_behind(org, ns)
             if behind:
                 _unpublished.add((org, ns))
+        except IndexingError:  # waiting for its move out of the store: counted once it has
+            continue
         except Exception as e:  # noqa: BLE001 — the next full scan reads it again
             logger.warning("code_embed_recovery: %s/%s counts not read: %s", org, ns, e)
             result.errors.append(f"{org}/{ns}: published counts: {caller_text(e)}")
@@ -263,6 +268,8 @@ async def _republish(
                     continue  # its own stubs remain
                 await repo.refresh_coverage(org, ns, must_land=True)
                 await repo.refresh_table_counts(org, ns, must_land=True)
+        except IndexingError:  # waiting for its move out of the store: it stays unpublished
+            continue
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             logger.warning("code_embed_recovery: %s/%s not republished: %s", org, ns, e)
             result.errors.append(f"{org}/{ns}: republish: {caller_text(e)}")
@@ -424,12 +431,59 @@ async def _embed_rows(
     result: CodeEmbedRecoveryResult,
     refused: Sequence[str],
 ) -> int:
+    """`_embed_held` with the entry lease of each store member whose rows it writes held
+    until the insert has landed, as an ingest pass holds it: a pin or an unpin moves or
+    drops those rows under the same lease, and a vector written after it would land in
+    rows the toggle has just moved."""
+    if not rows:
+        return 0
+    from server.code.app.index.store_control import code_store_control
+
+    async with code_store_control().pass_holds(inherit=True) as holds:
+        return await _embed_held(
+            repo,
+            table,
+            rows,
+            embedder,
+            text_of=text_of,
+            max_attempts=max_attempts,
+            result=result,
+            refused=refused,
+            holds=holds,
+        )
+
+
+async def _held_by_another(holds: Any, org: str, ns: str) -> bool:
+    """A store member whose entry lease a pass, a pin or an unpin keeps, or one the lease
+    store cannot answer for: its stubs wait for the next pass, and the vectors embedded
+    for the other namespaces are still written."""
+    from server.code.app.index.entry_lock import EntryLockUnavailable
+    from server.code.app.index.store_control import code_store_control
+
+    if not code_store_control().is_member(org, ns):
+        return False
+    try:
+        return not await holds.take(org, ns)
+    except EntryLockUnavailable:
+        return True
+
+
+async def _embed_held(
+    repo: Any,
+    table: str,
+    rows: list[dict[str, Any]],
+    embedder: Any,
+    *,
+    text_of: Callable[[dict[str, Any]], str],
+    max_attempts: int,
+    result: CodeEmbedRecoveryResult,
+    refused: Sequence[str],
+    holds: Any,
+) -> int:
     """Embed the pass's rows per `(org, namespace)` — the provider spans and
     spend stay attributed to the namespace — `_batch()` texts an embed call,
     and write every replacement row of the table in one insert. A switch gone
     stale mid-pass (`SwitchUnread`) stops the pass before that insert."""
-    if not rows:
-        return 0
     from server.code.app.index.embed_text import clip_for_embedding
 
     counter = getattr(embedder, "_count_tokens", None)
@@ -442,14 +496,20 @@ async def _embed_rows(
     for (org, ns), whole in groups.items():
         if not org_registry.takes_work(org, refused):  # its stubs wait, attempts untouched
             continue
+        if table == "code_chunks" and await _held_by_another(holds, org, ns):
+            # read again by the next scan: the watermark goes back below these stubs
+            low = min(int(r.get("version") or 0) for r in whole) - 1
+            _watermark[table] = max(0, min(int(_watermark.get(table, 0)), low))
+            result.held += 1
+            continue
         set_worker_identity("code_embed_recovery", org=org, namespace=ns)
         pass_context.set_namespace(ns)
         batch = _batch()
-        source = _reuse_source(table, org, ns)
+        sources = _reuse_sources(table, org, ns)
         for start in range(0, len(whole), batch):
             group = whole[start : start + batch]
             texts = [clip_for_embedding(text_of(r), count_tokens=counter) for r in group]
-            staged = await _group_vectors(repo, org, ns, source, group, texts, embedder, result)
+            staged = await _group_vectors(repo, org, ns, sources, group, texts, embedder, result)
             if staged is None:
                 continue
             group, vectors, failures = staged
@@ -461,31 +521,79 @@ async def _embed_rows(
     await repo.insert_rows(table, replacements)
     result.rows_written += len(replacements)
     if table == "code_chunks":
+        landed = _members_of(landed)
         _unpublished.update(landed)
         result.chunks_landed.update(landed)
     return embedded
 
 
-def _reuse_source(table: str, org: str, ns: str) -> str:
-    """The namespace a code namespace copies identical chunk vectors from
-    (`embed_reuse_from`), or "" when none applies."""
+def _chunk_namespaces(repos: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The namespaces whose chunk rows the pass scans: a member of a multi-branch
+    repository's store holds none, so its store is scanned in its place, once for all
+    its members (the store's stubs are its own recovery's). A pinned member holds its own
+    and is scanned too, its store after it: the stubs it published are filled from its
+    vectors. A member read before the registry is skipped this pass."""
+    from server.code.domain.index import stores
+    from server.code.domain.index.repos import RegistryUnread
+
+    out: list[tuple[str, str]] = []
+    for org, ns in repos:
+        try:
+            member = stores.member(org, ns)
+        except RegistryUnread:
+            continue
+        if member is not None and member.pinned:
+            targets = [(org, ns), (org, member.repository)]
+        else:
+            targets = [(org, stores.store_of(org, ns) or ns)]
+        out.extend(t for t in targets if t not in out)
+    return out
+
+
+def _members_of(keys: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """`keys` with each store replaced by its members: they publish the counts and
+    coverage its vectors complete."""
+    from server.code.domain.index import stores
+
+    out: set[tuple[str, str]] = set()
+    for org, ns in keys:
+        if ns.startswith(stores.STORE_PREFIX):
+            out.update((org, m) for m in stores.members_of(org, ns))
+        else:
+            out.add((org, ns))
+    return out
+
+
+def _reuse_sources(table: str, org: str, ns: str) -> list[str]:
+    """The namespaces a code namespace copies identical chunk vectors from, in the order
+    tried: for a store, its pinned members (they publish their rows into it, a stub
+    whose vector they hold is filled from them), then the configured source
+    (`embed_reuse_from`). A store's stubs belong to all its members at once: its trunk
+    member's source applies."""
     if table != "code_chunks":
-        return ""
+        return []
+    from server.code.domain.index import stores
     from server.code.domain.index.repos import repo_for_namespace
 
+    held = stores.store(org, ns)
+    out = stores.pinned_members_of(org, ns) if held is not None else []
+    owner = held.trunk_namespace if held is not None else ns
     try:
-        cfg = repo_for_namespace(org, ns)
+        cfg = repo_for_namespace(org, owner)
     except Exception:  # noqa: BLE001 - no readable repo config means nothing to reuse
-        return ""
+        return out
     src = cfg.embed_reuse_from.strip() if cfg else ""
-    return src if src and src != ns else ""
+    if src and src != owner and src not in out:
+        out.append(src)
+    return out
 
 
 async def _reused_vectors(
-    repo: Any, org: str, source: str, group: list[dict[str, Any]]
+    repo: Any, org: str, sources: list[str], group: list[dict[str, Any]]
 ) -> dict[int, list[float]]:
     """`{index -> vector}` for the group's stubs whose path, content hash and stored
-    context text match a live, embedded chunk in `source`, one lookup per path."""
+    context text match a live, embedded chunk in one of `sources`, one lookup per path
+    and source; a later source is asked only for what the earlier ones lacked."""
     from server.code.app.index.embed_reuse import reusable_vectors
 
     by_path: dict[tuple[str, str], list[int]] = {}
@@ -498,17 +606,21 @@ async def _reused_vectors(
         ):
             by_path.setdefault((str(r["path"]), str(r["embedding_model"])), []).append(i)
     out: dict[int, list[float]] = {}
-    for (path, model), idx in by_path.items():
-        found = await reusable_vectors(
-            repo,
-            org,
-            source,
-            embedding_model=model,
-            path=path,
-            content_hashes=[str(group[i]["content_hash"]) for i in idx],
-            context_texts=[str(group[i]["context_text"]) for i in idx],
-        )
-        out.update({idx[j]: vec for j, vec in found.items()})
+    for source in sources:
+        for (path, model), idx in by_path.items():
+            asked = [i for i in idx if i not in out]
+            if not asked:
+                continue
+            found = await reusable_vectors(
+                repo,
+                org,
+                source,
+                embedding_model=model,
+                path=path,
+                content_hashes=[str(group[i]["content_hash"]) for i in asked],
+                context_texts=[str(group[i]["context_text"]) for i in asked],
+            )
+            out.update({asked[j]: vec for j, vec in found.items()})
     return out
 
 
@@ -516,17 +628,17 @@ async def _group_vectors(
     repo: Any,
     org: str,
     ns: str,
-    source: str,
+    sources: list[str],
     group: list[dict[str, Any]],
     texts: list[str],
     embedder: Any,
     result: CodeEmbedRecoveryResult,
 ) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
     """The rows of one embed call to write, with their vectors and failures: vectors
-    copied from `source` first, the rest embedded. None when the org is switched off
+    copied from `sources` first, the rest embedded. None when the org is switched off
     or the provider refused its credentials and nothing was copied, so its stubs stay
     as they are."""
-    reused = await _reused_vectors(repo, org, source, group) if source else {}
+    reused = await _reused_vectors(repo, org, sources, group) if sources else {}
     result.reused += len(reused)
     todo = [i for i in range(len(group)) if i not in reused]
     vectors: dict[int, list[float]] = dict(reused)

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names
+from server.core import ch_names, pg
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
+from server.core.control_state import control_state
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
@@ -84,9 +85,9 @@ _ERASURE_SCOPE = (
 )
 # Tables outside the erasure census whose live rows a later owner of the name would
 # inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
-# link, an open erasure), each with the condition that makes its row live. Every other
-# table keyed by namespace is counted by the census or exempt with a reason
-# (tests/unit/test_in_use_coverage.py).
+# link, a store membership, an open erasure), each with the condition that makes its row
+# live. Every other table keyed by namespace is counted by the census or exempt with a
+# reason (tests/unit/test_in_use_coverage.py).
 STATE_TABLES: dict[str, str] = {
     "loom.namespace_grants": f"FINAL WHERE {_AT} AND {LIVE_GRANT}",
     "loom.memory_webhooks": f"FINAL WHERE {_AT} AND is_deleted = 0",
@@ -98,6 +99,11 @@ STATE_TABLES: dict[str, str] = {
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
     "loom.code_repos": f"FINAL WHERE {_AT} AND active",
+    # A member row routes the name's chunk reads to a store: a new owner of the name
+    # would be read through the earlier owner's.
+    "loom.control_state": "WHERE startsWith(key, 'code_store/')"
+    " AND JSONExtractString(body, 'org') = {org:String}"
+    " AND JSONExtractBool(body, 'members', {ns:String}, 'active')",
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",
@@ -138,6 +144,25 @@ REQUEST_TRACES: frozenset[str] = frozenset(
 )
 
 
+# The prefix of the store documents in loom.control_state: under the Postgres authority they
+# are rows of the control-state backend, not of the ClickHouse table of the same name, so
+# `in_use` asks the backend for them (`_store_member_in_control_state`).
+_STORE_DOCUMENT_PREFIX = "code_store/"
+
+
+async def _store_member_in_control_state(org: str, namespace: str) -> bool:
+    """Whether a `code_store/` document of the control-state backend holds `namespace` as an
+    active member of `org`: the same reading as the ClickHouse branch of `STATE_TABLES` for
+    `loom.control_state`, asked of the backend `pg.enabled()` picks."""
+    for doc in await control_state().read_prefix(_STORE_DOCUMENT_PREFIX):
+        if doc.body.get("org") != org:
+            continue
+        member = (doc.body.get("members") or {}).get(namespace) or {}
+        if member.get("active"):
+            return True
+    return False
+
+
 async def in_use(
     org: str, namespace: str, tables: list[str], *, ch: _CHClient | None = None
 ) -> bool:
@@ -149,9 +174,19 @@ async def in_use(
     each branch reads to the end of its range: the name's (org, namespace) range, or the
     org's rows for the few tables keyed by org alone (listed in the sort-key test), and
     never another org's. On a replicated or shared table, each table read under
-    `sequential_reads` costs a Keeper round trip, and three state tables are read twice."""
+    `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
+
+    Under the Postgres authority the store documents live in that backend: the
+    `loom.control_state` branch is asked of it (`_store_member_in_control_state`) and left
+    out of the ClickHouse statement, whose table holds no store document there."""
     ch = ch or _default_client()
-    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
+    postgres = pg.enabled()
+    if postgres and await _store_member_in_control_state(org, namespace):
+        return True
+    state_tables = STATE_TABLES
+    if postgres:
+        state_tables = {t: c for t, c in STATE_TABLES.items() if t != "loom.control_state"}
+    branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in state_tables.items()]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
     branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]

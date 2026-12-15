@@ -162,6 +162,158 @@ exactly as it authorizes a namespace named directly, and a branch the repository
 index, or the caller cannot read, answers `UNKNOWN_BRANCH` naming the branches the caller
 can read.
 
+### Multi-branch repositories
+
+A repository with several branches keeps their chunk content once, in a hidden `crs-` store
+namespace no token names. Each branch is a member of the store and keeps its namespace,
+graph, state and grants. A member is pinned or plain. A pinned member keeps chunk rows of
+its own and reads them exactly as the layout above does, with no join and no eligibility
+question; its rows are also published into the store, so the branches added from it share
+them. A plain member holds no chunk rows of its own: it holds member rows
+(`loom.code_chunk_members`: which store chunks it holds, with its own lines, kind and
+indexed commit) and reads the store through them. A repository with one branch has no
+store: its namespace is a pinned branch whose store does not exist yet.
+
+**Forming the store.** `code.repo.add_branch` on a source no store holds (and `code.repo.add` of a
+branch of a repository that is already indexed, alone or with `branches`) gives the
+repository its store (`repo_admin.convert_to_store`) and returns at once: the source is
+recorded as the store's trunk and becomes a pinned member, the store takes the chunk-id
+seed the source's ids were computed with, and every other self-service index of the
+repository joins as a pinned member (`backfill_members`). Nothing in those namespaces
+moves and they serve plain throughout. The new branch's member row is written inside its
+registration, after the namespace claim and before its seed offer, so a registration that
+fails leaves no member row. A branch added with `pinned` is pinned; any other add of a
+repository that holds a store is plain, unless the branch is not org-readable (restricted,
+or a join policy other than open), or the store's last recorded scan factor is above its
+admission mark, which gives it content of its own from the start. The
+same rule is the sweep's (`org_rule_readers.admits_only_org_rule`), and the creator's own
+admin grant never counts against it.
+
+A repository that already holds two or more indexed branches when this build starts needs
+no add to form its store: the store sweep (`store_sweep.backfill_repositories`, first in
+every pass) gives such a repository its store and brings every index that no member row
+names in as a pinned member, while the indexes serve. The store's trunk is the repository's
+trunk branch (`main` or `master`, else its newest release branch, as `trunk_order` ranks
+the branches) among the indexed ones, not the first by name. Only self-service (registry)
+entries form a store this way; an operator-configured repository of several branches stays
+as it is (`store_members`: an operator entry never carries the flag). Each pinned member is then published
+into the store by its own ingest pass, in batches.
+
+**Publication.** A pinned member is published into the store
+(`code/app/index/store_publish.py`) at the end of every ingest pass that wrote its chunk
+rows, at most `code_store_publish_batches_per_pass` batches of 200 paths a pass, resuming
+from a cursor: member rows naming its live chunks, the store rows (chunk table, prefix
+twin, each model's vector table) the store lacks with their vectors copied, and
+tombstoned member rows for chunks it dropped. A publication never re-versions or deletes a
+store row, and a member whose chunk ids were numbered with another seed is published
+under the store's ids, recomputed from path, scope, content hash and ordinal, with the
+vectors copied by the recomputed id and never embedded again. Its published marker names
+`(commit, newest own version)` and is written only after every batch landed and the
+source was read again: a publication starts only from a settled index
+(`seed.settled_index_refusal`: `git_head` set, no commit slice, no bootstrap cursor, stage
+not `indexing`), and if the head or the top version moved while it ran, no marker is
+stamped and the cursor restarts on the new commit, so a published marker never describes a
+mix of commits.
+
+**Reads.** A pinned member reads its own rows. A plain member's chunk reads go through
+`content_store.chunk_source`, which names the member rows and the store rows they point at;
+every statement that reads chunks does so through it. A namespace with a `git_head` of its
+own is served; a plain member with none (its first index, still being seeded or built) is
+held back by `gates.refuse_unpublished`, the one gate a namespace being seeded passes,
+which answers 503 `BACKEND_UNAVAILABLE` (retryable). The same refusal is applied where Loom
+reads a namespace the request did not name in `namespace` or `namespaces`
+(`common.require_published`, called by `search_fanout.authorize`, so a listed `against` or
+base, and by `code.symbol` for a `depends_on` entry, which answers as an `unknown` row).
+`readable_subset` leaves out a release branch or sibling Loom adds that is on its first
+index, as it leaves out one the caller cannot read.
+`store_members.refuse_store_member_read` answers 503 `INDEXING` (retryable) for a member whose
+store this process cannot name (a rolling upgrade, or a flag that arrived before the
+membership), and so does `content_store.chunk_source` itself, whatever the caller checked. Writes of a plain member go through
+`code/app/index/store_write.py`: the writer pins the file's path, then a chunk the store
+already holds costs the member its member row only, and a chunk the store lacks is written
+there once, under the store's lease after a re-check. A writer never writes a new version
+of an existing store row.
+
+**Seeding across the store.** A plain branch is built from the member whose files differ
+least from its head (the nearest-base rule, below): a plain base's member rows are copied and the store
+rows adopted, and a pinned base's chunk rows are copied. A pinned base must be published at
+its head first (`published_at_head`), and the copy is taken only while the marker still
+names it. A pinned branch built from an unpinned member is built in full.
+
+**Pin and unpin.** `code.repo.pin` toggles a member (`code/app/index/store_control/keeper/pin.py`).
+Pinning copies the rows the member names into its own namespace and reads them plain;
+unpinning reads the store again and drops the own rows once every live process has read the
+switch (the sweep finishes it). Both hold the member's entry lease (`store_control/keeper/fence.py`) from
+before the copy until that point, and an ingest pass, a SCIP apply and `loom code backfill`
+hold it for the member they write, so no write of a commit is lost to the copy or to the
+drop. A toggle that finds the lease held waits up to `LOOM_CODE_STORE_LEASE_WAIT_SECONDS`
+and answers `OVERLOADED` when it is still held. The member rows stay through both, so
+reads answer the same before and after.
+
+**Access.** A plain member is eligible only while every reader of it is a reader the org
+rule admits (`content_store.member_eligible`). A grant to a principal outside the rule
+moves the member out to rows of its own (`store_control/keeper/move.py`): its readers get a copy of the rows
+it names, none of a sibling's, and until the rows are in place its chunk reads fail closed
+with `INDEXING`. The answer is derived from the grants watermark, so every serving
+process, not only the one that took the grant, refuses or serves from isolated rows
+within the watermark's poll. A pinned member already reads rows of its own, so a grant
+changes nothing it reads; the sweep withdraws an ineligible pinned member from the store
+(its member rows are released and the store rows only it named reclaimed).
+
+**The registry.** One key of `loom.control_state` per repository (`code_store/<org>:<hash of
+the repository's key>`) registers the repository (its store's name: remote, recorded trunk,
+chunk-id seed, extraction profile, marks of the scan factor) and its members (keyed by the
+member's namespace: its store, or none for a member with content of its own, `pinned`, and the
+move, unpin or join a member is in). It is read with the registry snapshot on every process
+(`code/domain/index/stores.py`). `stores.store_of` answers which store a namespace reads
+its chunks through (`''` for a pinned member) and raises `RegistryUnread` until the
+table has been read, so a member never reads its own empty rows as if it held nothing.
+`loom.code_store_intents` holds a writer's pin on a store path while it publishes it, and
+the `code_store_reads/` documents of `loom.control_state` the key revisions each process maps members by.
+`loom.code_repos.store_member` marks a member that reads through the store.
+
+**The control.** Callers touch the keys, the reads table, the store's lease and the toggles'
+state only through `CodeStoreControl` (`code/app/index/store_control/contract.py`), whose
+implementation `code_store_control()` hands out. It is Keeper's: a repository's whole control
+state is one KeeperMap key and every change is one compare-and-set on the key's `rev` (the
+generic layer is `core/control_state.py`, the way `core/leases.py` takes a lease), so a mapping
+and the move, unpin or join beside it are one write, the fence a switch waits on is the `rev`
+the fleet reports reading (the `code_store_reads/` documents) and the member's entry lease is held until
+then. Where the content changes too the order is the key's intent, the content idempotently,
+the key's completion: a crash leaves a key that names the unfinished step and the sweep
+finishes it. ClickHouse-only and Lite (chDB, which embeds a Keeper) run the same code. The
+package docstring (`code/app/index/store_control/keeper/`) holds the table of each step.
+Nothing outside the package names the tables (`tests/unit/test_store_control_guard.py`), and
+`tests/unit/test_store_control_contract.py` holds the implementation to the contract.
+
+**Reclaiming.** A store row lives while a live member row names its chunk id, or while a
+writer's intent younger than `LOOM_CODE_STORE_INTENT_GRACE_SECONDS` pins its path. Nothing a
+member writes deletes one; two paths reclaim the rest, both by mark generation and
+version-bounded deletes (a retried delete never takes a row written after the mark).
+
+1. The `code_store_sweep` worker runs one pass per store under the store's lease (hourly,
+   `LOOM_CODE_STORE_SWEEP_INTERVAL_SECONDS`): it reclaims what the previous pass marked,
+   checks each member's eligibility, records the scan factor against its admission and
+   eviction marks, recomputes the store's statistics when they are due
+   (`LOOM_CODE_STORE_STATS_INTERVAL_SECONDS`) and marks anew. A member that stops
+   qualifying, and a member found eligible while it holds content of its own, move or join
+   after the pass has let go of the lease.
+2. Erasing a member runs `code_store.release` after `code_index.purge`, which drops its
+   bindings and reclaims at once; `code_store.forget` then forgets its membership, last.
+   An erased trunk hands its role to the member naming the most store chunks first.
+
+A member's lexical statistics are its store's, recomputed from the rows an eligible
+member names into `loom.code_store_term_df` (`store/index/store_stats.py`).
+
+**Upgrades.** Migrations 251 to 256 add the tables and the `store_member` column (and,
+to the member rows, `doc_lines`); an older
+build ignores them and keeps serving every row it wrote. A store is created, a plain
+member added and a member unpinned only while every live process reads stores
+(`store_control/keeper/fleet.py`: `machines.fleet_at` at migration 256); until then the call answers
+`OVERLOADED`. A pinned member is never held, since its rows are plain: an older build reads
+it correctly. The rollback past this build is
+[rule 269](rolling-upgrades.md).
+
 ## Git mirrors on every replica
 
 Every serving process can answer a history read (blame, bisect, citations, PR

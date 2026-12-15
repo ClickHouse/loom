@@ -8,7 +8,7 @@ from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.store.index.base import CodeRepoBase
-from server.core.repo_base import query_all_sliced
+from server.core.ch_params import chunks
 
 
 class EmbedQueueMixin(CodeRepoBase):
@@ -26,7 +26,9 @@ class EmbedQueueMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """Stub rows awaiting a vector. `include_poisoned` also returns rows
         that exhausted their attempts (embed_failed_at set) — the backfill's
-        `--include-poisoned` retry."""
+        `--include-poisoned` retry. The rows are the namespace's as it reads them: a plain
+        member of a store reads the stubs of the store rows it names (its own partition
+        holds none), a namespace with rows of its own reads them as before."""
         poison_filter = (
             ""
             if include_poisoned
@@ -59,7 +61,9 @@ class EmbedQueueMixin(CodeRepoBase):
             else "AND argMax(embed_attempts, version) < {max_attempts:UInt16}"
             " AND argMax(embed_failed_at IS NULL, version) = 1"
         )
-        candidates = await self._ch.query_all(
+        candidates = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT path, chunk_id FROM loom.code_chunks
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -80,21 +84,23 @@ class EmbedQueueMixin(CodeRepoBase):
         # caller writes the new one; under FINAL the column would still be read
         # for every row of the candidates' granules. Four pages of keys outgrow one
         # form field: each slice is read, then the rows are ordered and capped together.
-        rows = await query_all_sliced(
-            self._ch,
-            f"""
-            SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}}
-              AND (path, chunk_id) IN {{keys:Array(Tuple(String, UUID))}}
-              AND embedding_dim = 0 AND tombstoned_at IS NULL
-              {poison_filter}
-            ORDER BY created_at
-            LIMIT {{limit:UInt32}}
-            """,
-            {**params, "keys": keys},
-            "keys",
-        )
+        rows: list[dict[str, Any]] = []
+        for part in chunks(keys):
+            rows += await self.chunk_query_all(
+                org,
+                ns,
+                f"""
+                SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND (path, chunk_id) IN {{keys:Array(Tuple(String, UUID))}}
+                  AND embedding_dim = 0 AND tombstoned_at IS NULL
+                  {poison_filter}
+                ORDER BY created_at
+                LIMIT {{limit:UInt32}}
+                """,
+                {**params, "keys": part},
+            )
         rows.sort(key=lambda r: r["created_at"])
         return rows[: int(limit)]
 

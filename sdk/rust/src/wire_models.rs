@@ -2188,6 +2188,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("code.repo.pin", true, false, &["namespace", "org"], &[]),
     ("code.repo.remove", true, false, &["namespace", "org"], &[]),
     (
         "code.repo.remove_all",
@@ -18453,6 +18454,12 @@ pub struct CodeIndexStatusOutput {
     pub last_refresh_detail: String,
     #[serde(default = "default_code_index_status_output_org_readable")]
     pub org_readable: bool,
+    #[serde(default = "default_code_index_status_output_pinned")]
+    pub pinned: bool,
+    #[serde(default = "default_code_index_status_output_store_shared")]
+    pub store_shared: bool,
+    #[serde(default = "default_code_index_status_output_store_reason")]
+    pub store_reason: String,
     #[serde(default = "default_code_index_status_output_path_prefixes")]
     pub path_prefixes: Vec<String>,
     #[serde(default = "default_code_index_status_output_counts")]
@@ -20356,6 +20363,14 @@ impl CodeRenamePlanInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CodeStoreShare {
+    pub shared: bool,
+    #[serde(default = "default_code_store_share_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoAddOutput {
     pub org: String,
     pub namespace: String,
@@ -20377,6 +20392,8 @@ pub struct CodeRepoAddOutput {
     pub also: Vec<std::collections::HashMap<String, String>>,
     #[serde(default = "default_code_repo_add_output_skipped")]
     pub skipped: Vec<std::collections::HashMap<String, String>>,
+    #[serde(default = "default_code_repo_add_output_store")]
+    pub store: Option<CodeStoreShare>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20578,6 +20595,12 @@ pub struct CodeRepoAddBranchInput {
         deserialize_with = "present_value"
     )]
     pub base: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned: Option<bool>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -20586,6 +20609,7 @@ impl CodeRepoAddBranchInput {
             namespace: None,
             branch: branch.into(),
             base: None,
+            pinned: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -20600,12 +20624,66 @@ impl CodeRepoAddBranchInput {
         self.base = Some(base.into());
         self
     }
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = Some(pinned);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeRepoAddOutput>, crate::CallFailure> {
         client.call("code.repo.add_branch", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoPinOutput {
+    pub namespace: String,
+    pub pinned: bool,
+    pub settled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoPinInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub pinned: bool,
+}
+impl CodeRepoPinInput {
+    pub fn new(pinned: bool) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            pinned,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoPinOutput>, crate::CallFailure> {
+        client.call("code.repo.pin", &self, options).await
     }
 }
 
@@ -21708,6 +21786,24 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub my_status: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pinned: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub store_shared: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub store_reason: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -102931,6 +103027,15 @@ fn default_code_index_status_output_last_refresh_detail() -> String {
 fn default_code_index_status_output_org_readable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_code_index_status_output_pinned() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_index_status_output_store_shared() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_index_status_output_store_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_index_status_output_path_prefixes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -103254,6 +103359,12 @@ fn default_code_repo_add_output_also() -> Vec<std::collections::HashMap<String, 
 }
 fn default_code_repo_add_output_skipped() -> Vec<std::collections::HashMap<String, String>> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_store_share_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_add_output_store() -> Option<CodeStoreShare> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_repo_remote_branches_output_remote() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -20,7 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.code.app.index import id_seed
+from server.code.app.index import id_seed, store_write
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_denylist
 from server.code.app.index.describe import _describe_new_chunks
@@ -546,6 +546,28 @@ async def _chunk_stage(
         commit_sha,
     )
     to_insert = [chunks[i] for i in diff.new]
+    # A member of a store adopts the new chunks its store already holds: its own row
+    # only, no chunk row, no description, no embed.
+    adoption = await store_write.adoption(
+        repo, org, ns, path, embedding_model, [c.chunk_id(seed) for c in to_insert]
+    )
+    adopted: list[dict[str, Any]] = []
+    if adoption is not None and adoption.adoptable:
+        adopted = [
+            {
+                "path": path,
+                "chunk_id": c.chunk_id(seed),
+                "content_hash": c.content_hash,
+                "start_line": c.start_line,
+                "end_line": c.end_line,
+                "kind": c.kind,
+                "doc_lines": list(c.doc_lines),
+                "indexed_commit": commit_sha,
+            }
+            for c in to_insert
+            if c.chunk_id(seed) in adoption.adoptable
+        ]
+        to_insert = [c for c in to_insert if c.chunk_id(seed) not in adoption.adoptable]
     moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
     stats.chunks_moved = len(moved_rows)
     stats.chunks_kept = len(chunks) - len(to_insert) - len(moved_rows)
@@ -642,8 +664,18 @@ async def _chunk_stage(
         )
     )
 
-    await repo.insert_rows("code_chunks", chunk_rows + moved_rows + tombstones)
-    return bool(chunk_rows or moved_rows or tombstones)
+    await store_write.write_chunk_rows(
+        repo,
+        org,
+        ns,
+        path=path,
+        model=embedding_model,
+        fresh=chunk_rows,
+        moved=moved_rows,
+        tombstones=tombstones,
+        adopted=adopted,
+    )
+    return bool(chunk_rows or moved_rows or tombstones or adopted)
 
 
 _STAGES: tuple[str, ...] = STAGES
@@ -875,7 +907,14 @@ async def tombstone_file(
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
-    await repo.insert_rows("code_chunks", [CodeRepo.tombstone_of("code_chunks", r) for r in chunks])
+    await store_write.write_chunk_rows(
+        repo,
+        org,
+        ns,
+        path=path,
+        model=embedding_model,
+        tombstones=[CodeRepo.tombstone_of("code_chunks", r) for r in chunks],
+    )
     stats.chunks_tombstoned = len(chunks)
     syms = await repo.live_symbols_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_symbols", [CodeRepo.tombstone_of("code_symbols", r) for r in syms])

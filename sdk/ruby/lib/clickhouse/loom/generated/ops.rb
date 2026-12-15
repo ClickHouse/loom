@@ -67,7 +67,8 @@ module ClickHouse
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
         "code.rename_plan" => OpSpec.new("code.rename_plan", "code", "rename_plan", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id new_name changed_paths include_mentions offset format].freeze, %w[new_name].freeze),
         "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer branches].freeze, %w[org repo].freeze),
-        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch base].freeze, %w[org namespace branch].freeze),
+        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch base pinned].freeze, %w[org namespace branch].freeze),
+        "code.repo.pin" => OpSpec.new("code.repo.pin", "code", "repo_pin", true, false, "admin", "stable", %w[org namespace pinned].freeze, %w[org namespace pinned].freeze),
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
         "code.repo.remove" => OpSpec.new("code.repo.remove", "code", "repo_remove", true, false, "admin", "stable", %w[org namespace confirm].freeze, %w[org namespace].freeze),
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
@@ -973,6 +974,13 @@ module ClickHouse
         # Required: org, namespace, branch.
         def repo_add_branch(body = nil, request_options: nil, **fields)
           call_op("code.repo.add_branch", body, fields, request_options)
+        end
+
+        # `code.repo.pin` (admin, Idempotency-Key).
+        # Pin or unpin a branch of a repository that has a store. Pinning copies the rows
+        # Required: org, namespace, pinned.
+        def repo_pin(body = nil, request_options: nil, **fields)
+          call_op("code.repo.pin", body, fields, request_options)
         end
 
         # `code.repo.remote_branches` (viewer, read-only).

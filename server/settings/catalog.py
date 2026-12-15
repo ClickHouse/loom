@@ -1245,6 +1245,35 @@ class CodeSettings(BaseModel):
     # Active self-service entries per org (branches count); past it the add
     # refuses with a message.
     code_self_service_max_repos: int = 20
+    # A branch joins a repository's store only while the store's chunk rows
+    # stay at most this many times its largest member's.
+    code_store_rho_admit: float = Field(default=2.0, ge=1.0)
+    # Above this many times its largest member's chunk rows, a store moves one member
+    # out to content of its own. Above `code_store_rho_admit`, so a member does not move
+    # in and out around one bound.
+    code_store_rho_evict: float = Field(default=2.5, ge=1.0)
+    # The store sweep: one pass per multi-branch repository's store, reclaiming the store
+    # rows no member names that its previous pass marked.
+    code_store_sweep_enabled: bool = True
+    # Seconds between store sweep passes.
+    code_store_sweep_interval_seconds: int = Field(default=3600, ge=60)
+    # Seconds a writer's pin on a store path keeps the path's rows live. At least one
+    # sweep pass plus a writer's cursor life, so a pass in flight never loses a row it
+    # pinned; at most half a day, because `loom.code_store_intents` drops a row after one
+    # day and a longer grace would count on pins already gone.
+    code_store_intent_grace_seconds: int = Field(default=3600, ge=2700, le=43200)
+    # Seconds after which the sweep recounts a store's lexical statistics even when its
+    # members did not change (a release and a member that stops qualifying recount at once).
+    code_store_stats_interval_seconds: int = Field(default=21600, ge=60)
+    # Seconds a store write, a member's move out of its store or a member's release waits
+    # for the store's lease while a sweep pass holds it, before it fails and is retried.
+    # At least the lease's own 60 seconds, so a holder that died frees it within the wait.
+    code_store_lease_wait_seconds: float = Field(default=120.0, ge=60.0)
+    # Batches of 200 paths one ingest pass publishes of a pinned member into its store
+    # before it leaves the rest for the next pass (a store seeded from a large index takes
+    # a few passes, and each pass of the member resumes where the last one stopped). 0
+    # publishes whatever is owed in one call.
+    code_store_publish_batches_per_pass: int = Field(default=25, ge=0)
     # Files indexed per pass while a new entry's initial index builds; the
     # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
@@ -2073,9 +2102,11 @@ class CodeSettings(BaseModel):
     # "prefix:512:text-embedding-3-large"); only the vector leg switches. Empty = the
     # override is refused.
     code_search_vector_models: str = ""
-    # JSON {label: {"table": "loom.x", "dim": 256}}: where a label's chunk
+    # JSON {label: {"table": "loom.code_chunks_x", "dim": 256}}: where a label's chunk
     # rows live (the coded vector column is fixed-width).
-    # Absent label = loom.code_chunks. Inserts and the vector leg route by it.
+    # Absent label = loom.code_chunks. Inserts and the vector leg route by it. Name a
+    # table loom.code_chunks_<suffix> in lowercase: a repository's store binds and
+    # sweeps those only.
     code_vector_tables: Annotated[str, JsonObject] = ""
     # With a vector_model set and this > 0, the second model's top-N ids are
     # rescored by exact cosine on the served vectors. 0 = its own distances
@@ -7503,6 +7534,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.rename_plan": 5000,
     "code.repo.add": 30000,
     "code.repo.add_branch": 30000,
+    "code.repo.pin": 30000,
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
     # one retirement per branch the caller administers

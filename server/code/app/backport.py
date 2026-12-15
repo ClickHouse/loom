@@ -847,8 +847,9 @@ async def _implicit_branches_readable(
 ) -> tuple[list[tuple[str, str]], list[dict[str, str]]]:
     """When the caller names no branches, Loom expands to every configured release branch;
     the ones this principal cannot read (a branch just added to the registry, not yet
-    registered or joined) are skipped and disclosed instead of refusing the whole call.
-    Named branches fail closed, here, before any stage reads them."""
+    registered or joined), and the ones whose chunks this build cannot read, are skipped
+    and disclosed instead of refusing the whole call. Named branches fail closed, here,
+    before any stage reads them."""
     if not branches:
         return branches, []
     from server.code.app import search_fanout as fanout
@@ -856,6 +857,8 @@ async def _implicit_branches_readable(
     if explicit:
         await fanout.authorize(org, [b for b, _ in branches], op="code.backport_gap")
         return branches, []
-    readable, skipped = await fanout.readable_subset(org, [b for b, _ in branches])
+    readable, skipped = await fanout.readable_subset(
+        org, [b for b, _ in branches], op="code.backport_gap", skip_members=True
+    )
     keep = set(readable)
     return [b for b in branches if b[0] in keep], skipped

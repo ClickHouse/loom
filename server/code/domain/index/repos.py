@@ -66,6 +66,10 @@ class RepoConfig:
     # Every authenticated org principal may read this entry (see
     # settings.code_org_readable). Directory row is registered public too.
     org_readable: bool = False
+    # A registry entry whose access (a standard classification, an open join policy) lets
+    # its content be shared through a code store. It says nothing about who reads the
+    # entry: `org_readable` alone is the right to read, and a registry row never sets it.
+    share_open: bool = False
     # Working tree the compiler tier (scip-clang / scip-python) indexes for
     # THIS branch. One per entry: two branches cannot share a checkout, but
     # they can and should share the bare clone (`git_dir`).
@@ -148,10 +152,21 @@ class RepoConfig:
     # pull request: its merged PRs are read from the mirror's first-parent history.
     # '' = the host says (`pr_source`).
     forge: str = ""
+    # The namespace shares its chunks with other branches of its repository through a code
+    # store (loom.code_repos.store_member). Only a registry entry carries it; a build that
+    # cannot read stores answers its chunk reads with INDEXING
+    # (server/code/app/store_members.py).
+    store_member: bool = False
     # Who builds this entry's index: "local" (this deployment's workers clone, fetch and
     # index it) or "external" (another Loom instance ships the index, and this deployment
     # starts no git for the entry).
     indexer: str = "local"
+
+    @property
+    def store_eligible(self) -> bool:
+        """Whether the entry's access admits it to a shared store: org-readable by its
+        configuration, or a registry entry on a standard, open access. Never restricted."""
+        return self.classification != "restricted" and (self.org_readable or self.share_open)
 
     @property
     def label(self) -> str:
@@ -884,6 +899,33 @@ def repo_for_namespace(org: str, namespace: str) -> RepoConfig | None:
     return None
 
 
+def store_member_flag(org: str, namespace: str) -> bool | None:
+    """Whether this process reads `namespace`'s chunks through a store (no I/O, never
+    raises): what the store registry says, the one source of it (`stores.store_of`), so
+    no copy of it can disagree. True for an unpinned member that shares its store; False
+    for a namespace no store holds, a pinned member and a member with content of its own.
+    None while this process has not read the store registry."""
+    from server.code.domain.index import stores
+
+    if stores.stores_unread():
+        return None
+    return bool(stores.store_of(org, namespace))
+
+
+def store_member_marker(org: str, namespace: str) -> bool | None:
+    """The entry's `store_member` column (no I/O, never raises): the marker a build that
+    reads no store goes by (`store_members`). It is written beside a membership switch and
+    can lag or trail it, so no read of this build decides by it: it only says that a
+    membership is expected. None when this process does not know the namespace's entry:
+    the registry is unread, or none names it."""
+    if registry_unread():
+        return None
+    cfg = next(
+        (c for c in _configured_entries() if c.org == org and c.namespace == namespace), None
+    )
+    return None if cfg is None else cfg.store_member
+
+
 # The tail of the mirror gates' answer for an externally indexed entry.
 INDEXED_ELSEWHERE = "is indexed by another Loom instance"
 
@@ -906,7 +948,15 @@ TRUNK_BRANCHES: tuple[str, ...] = ("master", "main")
 def trunk_entry(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk entry (`master` / `main`) on `cfg`'s mirror (same org, same bare clone),
     for a release-branch entry; None when `cfg` is itself a trunk or no trunk of its
-    repository is configured. Two trunks on one mirror: the first by namespace."""
+    repository is configured. Two trunks on one mirror: the first by namespace. A
+    member of a multi-branch repository has the trunk its repository records, whatever
+    the branch names (`stores.recorded_trunk`)."""
+    from server.code.domain.index import stores
+
+    if recorded := stores.recorded_trunk(cfg.org, cfg.namespace):
+        if recorded == cfg.namespace:
+            return None
+        return next((c for c in entries if c.org == cfg.org and c.namespace == recorded), None)
     if cfg.git_branch in TRUNK_BRANCHES:
         return None
     trunks = [
@@ -934,6 +984,13 @@ def _trunk_rank(branch: str) -> tuple[int, Any]:
     return (2, branch)
 
 
+def trunk_order(cfg: RepoConfig) -> tuple[tuple[int, Any], str]:
+    """The sort key of a repository's branch order (`repo_members`): the trunk branch
+    (`master` / `main`) first, then the release branches newest first, then the rest by
+    name; a tie goes to the namespace."""
+    return (_trunk_rank(str(cfg.git_branch or "")), cfg.namespace)
+
+
 def repo_members(
     org: str, repo: str, entries: Iterable[RepoConfig] | None = None
 ) -> list[RepoConfig]:
@@ -942,12 +999,18 @@ def repo_members(
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
     access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them. `entries` is one snapshot to read, default the configured entries."""
+    one of them. A multi-branch repository's trunk is the one it records, whatever the
+    branch names (`stores.recorded_trunk`). `entries` is one snapshot to read, default
+    the configured entries."""
+    from server.code.domain.index import stores
+
+    group = [
+        c
+        for c in (configured_repos() if entries is None else entries)
+        if c.org == org and c.repo == repo
+    ]
+    recorded = {t for c in group if (t := stores.recorded_trunk(c.org, c.namespace))}
     return sorted(
-        (
-            c
-            for c in (configured_repos() if entries is None else entries)
-            if c.org == org and c.repo == repo
-        ),
-        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+        group,
+        key=lambda c: (c.namespace not in recorded, *trunk_order(c)),
     )

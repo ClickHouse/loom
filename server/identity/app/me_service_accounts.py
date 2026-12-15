@@ -24,6 +24,7 @@ from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
+from server.core import grant_cache
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
@@ -697,6 +698,9 @@ async def me_service_accounts_revoke(
                     ],
                 )
 
+    # A grant to this account no longer names a principal of the org
+    # (`grants.org_principals`): what the share rule kept of it is stale.
+    grant_cache.invalidate(org, [str(row["sa_subject"])])
     # The row keeps no jti, so revoke by `sub` (the sa_subject); its children
     # die with it through `parent_subjects`. Through `revoke`, so this replica
     # holds it at once, whatever a refresh in flight reads.

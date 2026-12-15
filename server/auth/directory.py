@@ -42,6 +42,9 @@ class CodeEntry(Protocol):
     @property
     def org_readable(self) -> bool: ...
 
+    @property
+    def share_open(self) -> bool: ...
+
 
 class NamespaceDirectory(Protocol):
     async def is_restricted(self, org: str, namespace: str) -> bool:

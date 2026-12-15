@@ -108,7 +108,9 @@ async def handle_code_backport_gaps(input: Any) -> Any:
     branches = resolve_branches(org, ns, wanted)
     skipped_branches: list[dict[str, str]] = []
     if branches and not wanted:  # an expansion Loom made skips and discloses
-        readable, skipped_branches = await fanout.readable_subset(org, [b for b, _ in branches])
+        readable, skipped_branches = await fanout.readable_subset(
+            org, [b for b, _ in branches], skip_members=True
+        )
         branches = [b for b in branches if b[0] in set(readable)]
     branch_ns = [b for b, _ in branches]
     if branch_ns:

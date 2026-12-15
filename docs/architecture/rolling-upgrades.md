@@ -7383,6 +7383,95 @@ full stop covers it.
      `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
+269. **Code stores** (migrations `251_control_state.sql`, `252_code_repo_store_member.sql`,
+     `253_code_stores.sql`, `254_code_store_term_df.sql`,
+     `255_code_registry_versions.sql` and `256_code_chunk_member_doc_lines.sql`): N adds
+     `loom.code_stores`, `loom.code_chunk_members`, `loom.code_store_intents`,
+     `loom.code_store_term_df`, `loom.code_registry_versions` and `loom.control_state`, and
+     `code_repos.store_member` (default 0), and `code_chunk_members.doc_lines` (default `[]`,
+     additive: a member row from before it reads as no doc rows until its file is next
+     indexed), and reads the `code_store/` keys of `loom.control_state` on every registry
+     refresh (the registry an earlier build kept in `loom.code_stores` is loaded into them once, at
+     boot, for each repository that has no key; neither it nor `loom.code_registry_versions` is
+     read or written after, and a later migration drops them: do not add or remove a branch while a
+     rollout from such a build is under way, since a change an N-1 process writes there after N
+     loaded the repository is not seen); N-1 reads none of them and ignores the column, copying a row whole, so it
+     keeps a value N wrote. A pinned member keeps chunk rows of its own, so every build
+     serves it correctly; only a plain member (a member that shares its store: its
+     `code_stores` row names the store and `store_member` is 1) holds no chunk row under its
+     own name, and a build that does not read stores would answer its chunk reads from an
+     empty namespace. So the calls that make a branch plain, creating a store
+     (`code.repo.add_branch` on a source no store holds, `code.repo.add` of a branch, or with `branches`, of a repository
+     already indexed, or the sweep's upgrade backfill, which waits for its next pass),
+     adding a plain member, unpinning one and pinning one (a toggle hands its entry lease on until every live process reports the switch's key revision, which N-1 never does), answer 503 `OVERLOADED` while any live process's schema version is below 256, or no heartbeat has
+     been read: the gate counts the live rows of every deployment on the ClickHouse
+     (`machines.fleet_at`, through `store_control/keeper/fleet.py`), so a branch or A/B server counts; a workers
+     child runs the build of the server that started it, and a process that writes no
+     heartbeat (a `loom` command run by hand) is not counted, so run it from the build the
+     deployment runs. A pinned member added to an existing store is not gated: its rows are plain, and a store
+     exists only once every process read stores.
+
+     N answers a chunk read of a namespace whose `store_member` is set, whether the request
+     names it or lists it, with `INDEXING` (503, retryable) and never an empty result, while
+     its registry snapshot names no store for the namespace (the flag arrived before the
+     membership, or the member moved out before the flag was cleared); its graph, ledger and
+     PR reads answer as for any namespace. A plain member whose first index is not complete
+     answers 503 `BACKEND_UNAVAILABLE` (retryable) from its own `git_head` state, which N-1 writes as
+     before, so a first index is held back whichever namespace field of a request names it, or
+     when Loom adds it (`gates.refuse_unpublished`, `search_fanout.authorize` and
+     `readable_subset`). N's
+     ingest pass publishes a pinned member from the rows written after its published mark,
+     whichever build wrote them, so rows an N-1 process wrote reach the store on the next N
+     pass; a publication a pass cut resumes from its cursor, and its published marker is
+     written only when every batch landed. Each process reports the key revisions it
+     maps members by in the `code_store_reads/` documents of `loom.control_state`; N-1 reports none, so while an N-1
+     process is live a member moved out of its store keeps its member rows (the move drops
+     them only once every live process reports the switch's revision). An erasure saga N-1
+     started has no `code_store.*` steps: N resumes it by step name and runs them, and a saga
+     N-1 finishes leaves store rows nobody names, which the sweep reclaims (rule 14).
+
+     **Rollback procedure.** Run it after the first plain (shared-only) branch is published
+     and before any process moves to a build below 251. A plain branch holds no chunk row
+     under its own name, and what a build answers for it depends on the build. A build below
+     251 has no `store_member` column and no reader refusal, so `code.search` and `code.grep`
+     answer no match for a branch whose index state says it is indexed (`code.read` reads
+     file rows and git, which a plain member keeps, and answers as before). A
+     build at 251 or later that cannot name the branch's store answers `INDEXING` (503,
+     retryable). So before the rollback, freeze the creation of plain branches, then pin
+     every plain branch, or remove the ones nobody needs:
+     (0) stop what makes a new plain member: stop calling `code.repo.add_branch`,
+     `code.repo.add` (a branch of a repository that is already indexed, alone or with `branches`) and
+     `code.repo.pin` with `pinned: false`, and restart with `LOOM_CODE_STORE_SWEEP_ENABLED=false`
+     (a restart setting), because the sweep's joins make a member with content of its own plain
+     again while an N process serves; all of them stay off until the last N process is gone. Keep
+     `code_self_service_enabled` on: off, the registry snapshot is empty, so step (2)'s
+     `code.repo.remove` answers `NOT_A_REPO` for every self-service branch and the reads of the
+     branches still shared answer `INDEXING`;
+     (1) list them with
+     `SELECT JSONExtractString(body, 'org') AS org, m.1 AS namespace FROM loom.control_state ARRAY JOIN JSONExtractKeysAndValuesRaw(body, 'members') AS m WHERE startsWith(key, 'code_store/') AND JSONExtractBool(m.2, 'active') AND JSONExtractString(m.2, 'store') != '' AND JSONExtractUInt(m.2, 'pinned') = 0`,
+     the membership registry and not the `store_member` flag: an operator-configured branch
+     has no `code_repos` row to carry the flag, and a `set_access` write can reset it, while
+     either serves empty on a build below 251;
+     (2) `code.repo.pin` each with `pinned: true`, which copies the rows the branch names
+     into its own namespace, writes the member row as pinned and clears the flag (the
+     answer says `settled`; `settled: false` means the switch is written and the fleet is
+     still reading it, which ends by itself, so do not repeat the pin to find out, since a
+     repeat answers `settled: true` at once); a branch that is not needed is removed with `code.repo.remove`
+     instead, which releases its member rows and erases it as any namespace;
+     (3) run the listing again, once the freeze holds, and roll back when it is empty; a member the
+     sweep moved out to content of its own before the freeze is no longer in the listing and
+     needs nothing. The store rows and the member
+     rows stay as they were: pinning moves none, and the sweep still frees a store row only
+     when no member names it. N-1 ignores the store tables, reads and ingests a pinned
+     branch's rows, and N publishes what it wrote on the next pass after the rollout is done.
+     Pin before the first process moves to the older build, and unpin a branch only once every
+     process reads stores again (both are gated like the add; the sweep's move of a member
+     out of its store waits for the same fleet). `tests/integration/test_code_store_rollback_live_ch.py` walks it: a published plain
+     branch, the listing, an older build's read of the namespace (empty), the pin, the same
+     read returning the branch and the store rows unchanged. `tests/unit/test_code_store_fleet.py`
+     checks the gate, `tests/unit/test_store_member_reads.py` the flag and the refusals, and
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

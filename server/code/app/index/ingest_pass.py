@@ -39,9 +39,10 @@ from server.code.app.index.pass_budget import (
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg
-from server.core.errors import caller_text
+from server.core.errors import IndexingError, caller_text
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -144,6 +145,43 @@ def selected_repos(org: str = "", namespace: str = "") -> list[Any]:
 
 
 async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> None:
+    """One pass over the selected entries, holding the entry lease of each store member it
+    serves from before its first write to the end of the pass (`entry_fence`); the pass
+    itself is `_run_held`."""
+    from server.code.app.index.store_control import code_store_control
+
+    async with code_store_control().pass_holds() as holds:
+        await _run_held(result, holds, org, namespace)
+
+
+async def _hold_members(repos: list[Any], holds: Any, result: CodeIngestResult) -> list[Any]:
+    """`repos` less the store members whose entry lease another holder keeps (a pin toggle
+    in its window, a compiler-tier pass): those wait for the next pass. The lease of each
+    member kept is held until the pass ends, so a toggle never copies or drops rows under
+    a pass that wrote by the mapping it replaces."""
+    from server.code.app.index.entry_lock import EntryLockUnavailable
+    from server.code.app.index.store_control import code_store_control
+
+    kept: list[Any] = []
+    for cfg in repos:
+        if not code_store_control().is_member(cfg.org, cfg.namespace):
+            kept.append(cfg)
+            continue
+        try:
+            if await holds.take(cfg.org, cfg.namespace):
+                kept.append(cfg)
+            else:
+                result.note = f"{cfg.namespace}: its entry lease is held; served by the next pass"
+                result.held(cfg)
+        except EntryLockUnavailable as e:
+            result.errors.append(f"{cfg.label}: {caller_text(e)}")
+            result.tier_failed(cfg, "ingest", caller_text(e))
+    return kept
+
+
+async def _run_held(
+    result: CodeIngestResult, holds: Any, org: str = "", namespace: str = ""
+) -> None:
     """One pass over the selected entries, in this order: every entry's new commits (the
     watermark is the cursor, written per commit) → the bootstrap slices owed → the walk
     (retiring the paths an entry's rules refuse, the queued dependents while
@@ -186,6 +224,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     repos = _without_unread_seeds(repos, result)
+    repos = await _hold_members(repos, holds, result)
     if not pg.enabled() or (org and namespace):
         await _serve(result, budget, repos, starts, None)
         return
@@ -270,6 +309,11 @@ async def _serve(
         await prefetch_mirrors(repos, result)  # One fetch per mirror
         plans: list[RepoPass] = []
         for i, cfg in enumerate(repos):
+            from server.code.app.index.store_control import code_store_control
+
+            await code_store_control().release_erased()
+            if code_store_control().departed(cfg.org, cfg.namespace):
+                continue
             if commit_budget.exhausted():
                 result.cut(f"{cfg.namespace}:commits", cfg=cfg)
                 logger.warning(
@@ -295,6 +339,7 @@ async def _serve(
                 with (
                     entry_fenced(cfg.org, cfg.namespace),
                     customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+                    content_store.own_build(cfg.org, cfg.namespace),
                 ):
                     plan = await _run_repo(cfg, result, commit_budget)
             except customer.HOLDS:
@@ -429,7 +474,12 @@ async def _run_leg(
     turn, whatever its outcome. With `equal_parts` each entry runs under an equal part of
     the time the leg has left (`PassBudget.part`), so one entry's long work leaves the
     entries behind it their turn."""
+    from server.code.app.index.store_control import code_store_control
+
     for i, plan in enumerate(plans):
+        await code_store_control().release_erased()
+        if code_store_control().departed(plan.cfg.org, plan.cfg.namespace):
+            continue
         if budget.exhausted():
             for unserved in plans[i:]:
                 result.cut(f"{unserved.cfg.namespace}:{leg}", cfg=unserved.cfg)
@@ -451,6 +501,7 @@ async def _run_leg(
                 customer.for_org(
                     plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
                 ),
+                content_store.own_build(plan.cfg.org, plan.cfg.namespace),
             ):
                 await run(plan, result, budget.part(len(plans) - i) if equal_parts else budget)
         except customer.HOLDS:
@@ -524,13 +575,17 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
     pass never loses them (`_serve` says when): the lags the pass left behind
     (`tier_lags`), the change-driven table counts for an entry whose commits moved rows
     this pass, where the head now sits in the merged-PR ledger (`history_bound`), and the
-    `embedding` → `ready` flip for a self-service entry whose first index exists."""
+    `embedding` → `ready` flip for a self-service entry whose first index exists. A pinned
+    member's rows are published first (`publish_pinned`)."""
+    await publish_pinned(plan.cfg, result)
     await tier_lags.publish(plan.repo, plan.cfg, plan.head)
     if plan.commits:
         # The pass that moved the rows publishes their counts,
         # so the Repositories page reads a point instead of seven FINAL scans.
         try:
             await plan.repo.refresh_table_counts(plan.cfg.org, plan.cfg.namespace)
+        except IndexingError:  # a member waiting for its move out of the store: its counts wait
+            pass
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: table_counts: {type(e).__name__}: {e}")
         # The same pass publishes the coverage the
@@ -538,6 +593,8 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
         # FINAL aggregates over the index while it builds.
         try:
             await plan.repo.refresh_coverage(plan.cfg.org, plan.cfg.namespace)
+        except IndexingError:  # as above
+            pass
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
     await history_bound.publish(plan.cfg, plan.repo)
@@ -547,11 +604,38 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
 
     try:
         stage = await maybe_finish_embedding(plan.cfg, plan.repo)
+    except IndexingError:  # the card keeps its stage until the member has moved
+        return
     except Exception as e:  # noqa: BLE001 — the card keeps its last stage
         result.errors.append(f"{plan.cfg.label}: ready flip: {type(e).__name__}: {e}")
         return
     if stage:
         result.note = f"bootstrap {stage}"
+
+
+async def publish_pinned(cfg: Any, result: CodeIngestResult) -> None:
+    """The end of a pinned member's pass: publish into its store whatever the pass's
+    writers (commits, bootstrap, heal, re-chunk, embed) changed since the last publish.
+    A failure is the pass's error and the publish repeats on the next pass, the member's
+    own rows and its reads being untouched. A member owing more than
+    `code_store_publish_batches_per_pass` batches (a store being seeded from a large index)
+    publishes that many per pass and continues from its cursor on the next."""
+    from server.code.app.index import store_publish
+    from server.code.domain.index import stores
+
+    if not stores.is_pinned(cfg.org, cfg.namespace):
+        return
+    try:
+        await store_publish.publish(
+            cfg.org,
+            cfg.namespace,
+            max_batches=int(settings.code_store_publish_batches_per_pass),
+        )
+    except store_publish.ErasedError:
+        return  # its purge is under way: nothing more is published for it
+    except Exception as e:  # a failed publication resumes on the next pass
+        result.errors.append(f"{cfg.label}: publish: {caller_text(e)}")
+        logger.warning("code_ingest: publish of %s failed: %s", cfg.label, e, exc_info=True)
 
 
 async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:

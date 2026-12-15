@@ -52,7 +52,7 @@ import logging
 import time
 from typing import Any
 
-from server.code.app.index import id_seed, seed_state
+from server.code.app.index import id_seed, seed_state, store_publish
 from server.code.app.index.seed_access import access_refusal
 from server.code.app.index.seed_state import (
     CHOOSE,
@@ -63,10 +63,20 @@ from server.code.app.index.seed_state import (
     GIVING_UP,
     HEAL,
 )
+from server.code.app.index.store_control import code_store_control
+from server.code.domain.index import stores
+from server.core import leases
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
 
+# Why a base that publishes into the store is not yet one to build from: the branch waits
+# for it (its first index starts when the base's published marker names its head).
+PUBLISHING = "its rows are not yet published into the store"
+# The detail of the `git_head` row the seed's own finish writes (`bootstrap.finish_first_index`):
+# any other build that finishes the branch leaves its own, so a `finish` phase over a head
+# written by one of those is not the seed publishing (`publishing`).
+SEEDED_HEAD = "seeded"
 # Tries of the copy in one call while the base keeps moving under it; the next pass
 # tries again.
 _COPY_TRIES = 3
@@ -124,6 +134,32 @@ def _same_profile(base: Any, cfg: Any) -> bool:
     )
 
 
+def _content_matches(base: Any, cfg: Any) -> bool:
+    """Whether the base's rows can be copied into `cfg`. A branch the registry does not
+    hold yet (the add's check) joins the store its repository has or is about to get. A
+    member that reads through its store is built from a base that holds member rows: a
+    member of that store that reads through it, or a pinned one (it publishes its own rows
+    as member rows first). Not from a member that keeps content of its own and is not
+    pinned (an index the sweep moved out of the store): it holds no member rows, so the
+    copy would take its manifest and none of its chunks. A member with content of its own,
+    a pinned one included, is built from a base whose chunk rows are its own (a pinned
+    member's are). A pinned branch is not built from a member that reads through the store:
+    its chunk rows would have to be materialised from the store's, which a full build does
+    at the same result."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    target = stores.member(cfg.org, cfg.namespace)
+    source = stores.member(base.org, base.namespace)
+    if target is None:
+        # An index of its own that no store holds is built from one that none holds either.
+        return source is None or repo_for_namespace(cfg.org, cfg.namespace) is None
+    if source is None or source.repository != target.repository:
+        return False
+    if target.store and not target.pinned:
+        return bool(source.store or source.pinned)
+    return not (source.store and not source.pinned)
+
+
 def carries(key: str) -> bool:
     """Whether the copy hands the `key` state row of the base to the branch: what the
     base owes and the extractor stamps its rows are at."""
@@ -132,23 +168,22 @@ def carries(key: str) -> bool:
     return key in (PENDING_KEY, OWED_KEY, _EDGES_OWED_KEY) or key.startswith(_STAMP_PREFIX)
 
 
-async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
-    """Why `base` cannot seed `cfg` now; '' when it can. The base must be another
-    branch of the same repository with the same extraction profile, indexed, with no
-    first index or build under way. A base that is behind (dependents queued or owed, a
-    second edge pass owed, files to heal, an extractor stamp migration in progress) is
-    no reason to refuse: a live repository is always in some of those states, and the
-    copy carries them (`carries`), so the branch converges at its own head as the base
-    does at its."""
+async def settled_index_refusal(repo: Any, org: str, ns: str) -> str:
+    """Why the index of (org, ns) is not a settled one to take rows from or to stamp as
+    published; '' when it is: it has a `git_head`, no commit is mid-slices
+    (`pass_stream.SLICE_KEY`), and no first index or build is under way (a bootstrap
+    cursor, or a stage of `queued`, `cloning` or `indexing`). A base to build from
+    (`base_refusal`) and a member to publish into its store (`store_publish.publish`,
+    `store_publish.published_at_head`) are held to this one rule."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
     from server.code.app.index.pass_stream import SLICE_KEY as COMMIT_SLICE
     from server.code.domain.index.state import STAGE_KEY
+    from server.core.ch import sequential_reads
 
-    if not same_repository(base, cfg) or base.namespace == cfg.namespace:
-        return "it is not another branch of this repository"
-    if not _same_profile(base, cfg):
-        return "its path prefixes or exclusion rules differ"
-    state = await repo.all_state(base.org, base.namespace)
+    # A decision read: a replica behind the ingest's last write would call an index that
+    # is mid-commit settled (the publication stamps over it).
+    with sequential_reads():
+        state = await repo.all_state(org, ns)
     if not _value(state, "git_head"):
         return "it has no index yet"
     if _value(state, COMMIT_SLICE):
@@ -157,7 +192,50 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
         return MID_COMMIT
     if _value(state, SLICE_KEY) or _value(state, STAGE_KEY) in ("queued", "cloning", "indexing"):
         return "its first index is not finished"
-    return await access_refusal(base, cfg)
+    return ""
+
+
+async def base_refusal(repo: Any, base: Any, cfg: Any, *, publication: bool = False) -> str:
+    """Why `base` cannot seed `cfg` now; '' when it can. With `publication`, a base that
+    publishes into the store the branch reads through is also refused until its published
+    marker names its head (`PUBLISHING`: a wait, not a refusal to seed). The base must be
+    another branch of the same repository with the same extraction profile, indexed, with
+    no first index or build under way (`settled_index_refusal`). A base that is behind
+    (dependents queued or owed, a second edge pass owed, files to heal, an extractor stamp
+    migration in progress) is no reason to refuse: a live repository is always in some of
+    those states, and the copy carries them (`carries`), so the branch converges at its
+    own head as the base does at its."""
+    if not same_repository(base, cfg) or base.namespace == cfg.namespace:
+        return "it is not another branch of this repository"
+    from server.code.store.index.content_store import member_eligible
+
+    if not _same_profile(base, cfg):
+        return "its path prefixes or exclusion rules differ"
+    if not _content_matches(base, cfg):
+        return "its chunk content is not where this branch's is"
+    if why := await settled_index_refusal(repo, base.org, base.namespace):
+        return why
+    if why := await access_refusal(base, cfg):
+        return why
+    if _reads_base_through_store(base, cfg):
+        if not await member_eligible(base.org, base.namespace):
+            # A pinned base that shares nothing (an outside grant reaches it) publishes no
+            # member rows, and never stands published: the branch is built another way.
+            return "it shares no content with the store"
+        if publication and await store_publish.awaiting_publication(
+            base.org, base.namespace, repo=repo
+        ):
+            return PUBLISHING
+    return ""
+
+
+def _reads_base_through_store(base: Any, cfg: Any) -> bool:
+    """Whether the branch is built from the base's member rows in the store: a pinned base
+    and a branch that reads through its store."""
+    target = stores.member(cfg.org, cfg.namespace)
+    return bool(
+        target and target.store and not target.pinned and stores.is_pinned(base.org, base.namespace)
+    )
 
 
 async def offer(org: str, ns: str, candidates: list[str]) -> None:
@@ -241,6 +319,10 @@ async def _build_step(
         base = await _choose(repo, cfg, head, detail)
         if base is None:
             return None
+        if base == PUBLISHING:
+            # The base is still being published into the store: the branch waits (the
+            # next pass asks again), it is not built in full.
+            return await _progress(repo, cfg, CHOOSE, "", partial=False, waiting=PUBLISHING)
         phase, detail = COPY, {"base": base}
     base_ns = str(detail.get("base") or "")
     # Before the copy and before every step a resume can start at, finish included: the
@@ -511,6 +593,8 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
         )
         return None
     best, best_diff, best_total, why = await _nearest(repo, cfg, head, detail)
+    if why == PUBLISHING:
+        return PUBLISHING
     if not best:
         await _give_up(repo, cfg, why, expect=(CHOOSE,), epoch=epoch)
         return None
@@ -558,12 +642,14 @@ async def _nearest(
         p: b for p, b in tree.items() if takes_path(cfg.path_prefixes, rules, p, declared=True)
     }
     best, best_diff, best_total, why = "", -1, 0, "no candidate"
+    waiting = False
     for ns in [str(c) for c in detail.get("candidates") or []]:
         base = repo_for_namespace(cfg.org, ns)
         if base is None:
             why = f"{ns}: it is not indexed here"
             continue
-        refusal = await base_refusal(repo, base, cfg)
+        refusal = await base_refusal(repo, base, cfg, publication=True)
+        waiting = waiting or refusal == PUBLISHING
         if not refusal:
             base_head = await repo.get_state(cfg.org, ns, "git_head")
             if await load_denylist(base, base_head, gitrepo.show_file) != rules:
@@ -580,7 +666,9 @@ async def _nearest(
         diff = sum(1 for p in paths if wanted.get(p) != held.get(p))
         if best_diff < 0 or diff < best_diff:
             best, best_diff, best_total = ns, diff, len(paths)
-    return (best, best_diff, best_total, "") if best else ("", 0, 0, why)
+    if best:
+        return best, best_diff, best_total, ""
+    return "", 0, 0, PUBLISHING if waiting else why
 
 
 # What `_copy_phase` returns once the base no longer qualifies and the give-up has run:
@@ -665,6 +753,23 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
                         return "moved"
                     await repo.seed_discard(org, ns)
                     return why
+                through_store = _reads_base_through_store(base, cfg)
+                if through_store:
+                    # What the copy reads are the base's member rows: bring them up to date
+                    # with its own rows, before the marks that prove nothing wrote to it.
+                    try:
+                        await store_publish.publish(org, base_ns)
+                    except leases.LeaseBusy:
+                        await repo.seed_discard(org, ns)
+                        return "busy"
+                    except store_publish.PublishIncompleteError:
+                        # Another writer was writing the base's chunks: the same as a base
+                        # that moved during the copy.
+                        await repo.seed_discard(org, ns)
+                        return "moved"
+                    except store_publish.ErasedError:
+                        await repo.seed_discard(org, ns)
+                        return "the base is being erased"
                 before = (
                     await repo.get_state(org, base_ns, "git_head"),
                     await repo.seed_write_mark(org, base_ns),
@@ -672,10 +777,22 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
                 )
                 if not await target_is_copy():
                     return "moved"
+                if through_store and not await store_publish.published_at_head(
+                    org, base_ns, repo=repo
+                ):
+                    # The base advanced between its publication and the marks above: the
+                    # member rows to copy are not the base as it stands. Publish again.
+                    logger.info("seed: %s: %s advanced after its publication", cfg.label, base_ns)
+                    continue
                 await repo.seed_discard(org, ns)
+                if store := stores.store_of(org, ns):
+                    # Pin every path before the member rows land: the registry row is
+                    # written, the intents next, then the copy (the sweep's liveness).
+                    paths = [str(p) for p, _c, _b in await repo.file_identities(org, base_ns)]
+                    await code_store_control(repo).pin_paths(org, store, paths)
                 try:
                     copied = {}
-                    for t in seed_tables():
+                    for t in seed_tables(bool(store)):
                         check_held()
                         copied[t.table] = await repo.seed_copy_table(t, org, base_ns, ns)
                 except SeedCopyMismatch as e:
