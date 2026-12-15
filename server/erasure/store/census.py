@@ -32,6 +32,8 @@ from server.erasure.store.predicates import (
     CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
     DECISION_PERSON,
+    DOCUMENT_PERSON,
+    DRAFT_PERSON,
     HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -341,6 +343,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # judged while those rows exist, and counts what it deleted again itself, since a
     # census after the saga could no longer tell the user's names from anyone's.
     Substrate("loom.entity_canonical_map", None, "entity_canonical_map.tombstone", None),
+    # The map's blocking keys hold the names it maps and parts of them. Namespace axis only,
+    # as the map: `entity_names.prune` deletes a gone name's keys with its map rows.
+    Substrate("loom.entity_name_keys", None, "entity_name_keys.delete", None),
     # Identity decisions: names, reasons and the principals that made and revoked them.
     # A namespace erasure deletes them; a user's replaces the user as either principal,
     # empties their words, and the decision stays as it is in force. The one-time pass's
@@ -617,9 +622,11 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.code_chunks", None, "code_index.purge", None),
     Substrate("loom.code_summaries", None, "code_index.purge", None),
     # The knowledge plane: chunk text, and the whole documents with their uploaded
-    # originals, every version. A user's are the ones they wrote (`user_id`); an original
-    # shared with another writer's document stays, so originals are counted by namespace
-    # only.
+    # originals, every version. A user's are the ones they wrote (`user_id`), and the
+    # documents that name them as the person who published a revision from a draft,
+    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names the step
+    # blanks; an original shared with another writer's document stays, so originals are
+    # counted by namespace only.
     Substrate("loom.chunks", UID, "chunks.supersede", "chunks.supersede"),
     # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
     # its address and writer. A namespace counts every row; a user the chunk rows that
@@ -628,7 +635,7 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.chunk_terms", UID, "chunk_terms.erase", "chunk_terms.erase"),
     Substrate(
         "loom.documents",
-        UID,
+        f"({UID} OR {DOCUMENT_PERSON})",
         "documents.tombstone",
         "documents.tombstone",
     ),
@@ -661,6 +668,16 @@ _CENSUS: tuple[Substrate, ...] = (
             ns_pred="(namespace = {ns:String} OR target_namespace = {ns:String})",
         )
         for table in ("loom.document_links", "loom.document_link_targets")
+    ),
+    # Agents' held edits of documents: the text, the change note and the author, decider
+    # and token creator. A user's drafts go whole, every version at once. Counted with
+    # sequential consistency.
+    Substrate(
+        "loom.document_drafts",
+        DRAFT_PERSON,
+        "document_drafts.delete",
+        "document_drafts.delete",
+        sequential=True,
     ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate("loom.blob_uploads", UID, "documents.tombstone", "documents.tombstone"),
@@ -704,10 +721,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
-#   entity_names.prune               — the alias map rows and the one-time pass's
-#                                       entries of the names only the user's rows
-#                                       held: namespace-axis census tables, whose
-#                                       user rows the step counts again itself
+#   entity_names.prune               — the alias map rows, their blocking keys and
+#                                       the one-time pass's entries of the names only
+#                                       the user's rows held: namespace-axis census
+#                                       tables, whose user rows the step counts again
+#                                       itself
 #                                       before the user's rows go.
 #   agent_events.scrub               — identity scrubbed, rows kept for cost;
 #                                       the user's rows of the hourly spend
@@ -791,8 +809,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
-    # Deletes rows of two census tables of the namespace axis (the alias map and the
-    # identity decisions) and fails while any of the rows it deleted is still stored.
+    # Deletes rows of three census tables of the namespace axis (the alias map, its
+    # blocking keys and the identity decisions) and fails while any of the rows it deleted
+    # is still stored.
     "entity_names.prune": (),
     "agent_events.scrub": (
         "loom.agent_events",
@@ -1343,7 +1362,7 @@ async def residue_census(
     verify and `evidence_census` add. A session's raw turns are only in ClickHouse."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     if scope_type != "session":
-        out.update(await pg_residue(org, scope_type, scope_value))
+        out.update(await pg_residue(org, scope_type, scope_value, spellings=spellings or ()))
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -1429,7 +1448,7 @@ async def evidence_census(
     if scope_type == "session":  # a session's raw turns are only in ClickHouse
         return out, errors
     try:
-        out.update(await pg_residue(org, scope_type, scope_value))
+        out.update(await pg_residue(org, scope_type, scope_value, spellings=spellings or ()))
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed

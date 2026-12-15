@@ -1819,7 +1819,7 @@ past that row: a batch that publishes meanwhile holds a later version and keeps 
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 291). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 294). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to

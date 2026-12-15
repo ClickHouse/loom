@@ -40,7 +40,7 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
-import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
+import { NO_STATED_DATE, NOT_ANSWERED, RECORDED, SINCE } from "../lib/pastTimeWords";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, Panel, SectionHeading, Unavailable } from "../components/ui";
@@ -329,10 +329,16 @@ function formatCell(v: unknown): string {
   return v === null || v === undefined ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
+// Under 769 px Click UI's Table lays each row out as a card of wrapping cells: with a time
+// chosen the key and the recorded time take a whole line each.
+const CARD_WIDE = "[@media(max-width:768px)]:min-w-0 [@media(max-width:768px)]:basis-full";
+
 /** The records of one schema as they stand, or with a time chosen as they were then,
- *  and the fields where a newer record disagreed with the one it superseded; a
- *  disagreement opens the superseded record's versions. The two times are kept in the
- *  address. An answer for a time that carries no coverage is not shown: it is today's. */
+ *  each with when its version was recorded, a mark where it states no date and what
+ *  happened to it since; and the fields where a newer record disagreed with the one it
+ *  superseded, where a disagreement opens the superseded record's versions. The two times
+ *  are kept in the address. An answer for a time that carries no coverage is not shown:
+ *  it is today's. */
 function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () => void }) {
   const identity = useIdentity();
   const [time, setTime] = usePastTime();
@@ -394,7 +400,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
             size="sm"
             headers={[
               { label: "Key" },
-              ...(then ? [{ label: "Since then" }] : []),
+              ...(then ? [{ label: RECORDED }, { label: "Since then" }] : []),
               ...columns.map((c) => ({ label: c })),
             ]}
             rows={rows.rows.map((r) => {
@@ -402,8 +408,28 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
               return {
                 id: r.record_id,
                 items: [
-                  { label: <span className="font-mono text-xs">{r.memory_key}</span> },
-                  ...(then ? [{ label: since ? <Badge size="sm" state={since.state} text={since.text} /> : "" }] : []),
+                  {
+                    className: then ? CARD_WIDE : undefined,
+                    label: <span className="font-mono text-xs">{r.memory_key}</span>,
+                  },
+                  ...(then
+                    ? [
+                        {
+                          className: CARD_WIDE,
+                          label: r.recorded_at ? (
+                            <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-xs">
+                              <ListTime time={r.recorded_at} quiet />
+                              {r.valid_basis === "first_write" && (
+                                <span className="text-xs text-text-muted">{NO_STATED_DATE}</span>
+                              )}
+                            </span>
+                          ) : (
+                            ""
+                          ),
+                        },
+                        { label: since ? <Badge size="sm" state={since.state} text={since.text} /> : "" },
+                      ]
+                    : []),
                   ...columns.map((c) => ({ label: <span className="text-xs">{formatCell(r.record[c])}</span> })),
                 ],
               };

@@ -8,6 +8,9 @@ import (
 	"github.com/ClickHouse/loom/sdk/go/wire"
 )
 
+// ActiveRun is a model used by Loom operations.
+type ActiveRun = wire.ActiveRun
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput = wire.AdminUsersInput
 
@@ -1400,6 +1403,9 @@ type DocumentRulesOut = wire.DocumentRulesOut
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
 
+// DraftOut is a model used by Loom operations.
+type DraftOut = wire.DraftOut
+
 // ErasureExportInput is the request to erasure.export.
 type ErasureExportInput = wire.ErasureExportInput
 
@@ -1973,6 +1979,12 @@ type KnowledgeDeleteOutput = wire.KnowledgeDeleteOutput
 // KnowledgeDocCluster is a model used by Loom operations.
 type KnowledgeDocCluster = wire.KnowledgeDocCluster
 
+// KnowledgeDraftDecideInput is the request to knowledge.draft_decide.
+type KnowledgeDraftDecideInput = wire.KnowledgeDraftDecideInput
+
+// KnowledgeDraftDecideOutput is the response from knowledge.draft_decide.
+type KnowledgeDraftDecideOutput = wire.KnowledgeDraftDecideOutput
+
 // KnowledgeEntryRefusal is a model used by Loom operations.
 type KnowledgeEntryRefusal = wire.KnowledgeEntryRefusal
 
@@ -2509,6 +2521,9 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
+
+// LastDecisionOut is a model used by Loom operations.
+type LastDecisionOut = wire.LastDecisionOut
 
 // LearningEntry is a model used by Loom operations.
 type LearningEntry = wire.LearningEntry
@@ -4117,6 +4132,12 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RunActiveInput is the request to run.active.
+type RunActiveInput = wire.RunActiveInput
+
+// RunActiveOutput is the response from run.active.
+type RunActiveOutput = wire.RunActiveOutput
 
 // RunBeginInput is the request to run.begin.
 type RunBeginInput = wire.RunBeginInput
@@ -7843,6 +7864,17 @@ func (s KnowledgeService) Delete(ctx context.Context, sourceURI string, opts ...
 	return callOperation[KnowledgeDeleteOutput](s.client, ctx, "knowledge.delete", in)
 }
 
+// DraftDecide calls knowledge.draft_decide.
+func (s KnowledgeService) DraftDecide(ctx context.Context, in KnowledgeDraftDecideInput) (*KnowledgeDraftDecideOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeDraftDecideOutput](s.client, ctx, "knowledge.draft_decide", in)
+}
+
 // Formats calls knowledge.formats.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) Formats(ctx context.Context, opts ...Option[KnowledgeFormatsInput]) (*KnowledgeFormatsOutput, error) {
@@ -11183,6 +11215,19 @@ func (s ProfileSchemaService) Set(ctx context.Context, in ProfileSchemaSetInput)
 	return callOperation[ProfileSchemaSetOutput](s.client, ctx, "profile_schema.set", in)
 }
 
+// Active calls run.active.
+// Use WithInput to supply additional request fields.
+func (s RunService) Active(ctx context.Context, opts ...Option[RunActiveInput]) (*RunActiveOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunActiveOutput](s.client, ctx, "run.active", in)
+}
+
 // Begin calls run.begin.
 // Use WithInput to supply additional request fields.
 func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBeginInput]) (*RunBeginOutput, error) {
@@ -12461,6 +12506,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.dedup_list":                   {idempotent: true, readOnly: false},
 	"knowledge.dedup_resolve":                {idempotent: true, readOnly: false},
 	"knowledge.delete":                       {idempotent: true, readOnly: false},
+	"knowledge.draft_decide":                 {idempotent: true, readOnly: false},
 	"knowledge.formats":                      {idempotent: true, readOnly: true},
 	"knowledge.gaps.draft":                   {idempotent: true, readOnly: false},
 	"knowledge.gaps.list":                    {idempotent: true, readOnly: false},
@@ -12713,6 +12759,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.clear":                   {idempotent: true, readOnly: false},
 	"profile_schema.get":                     {idempotent: true, readOnly: true},
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
+	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},
 	"run.complete":                           {idempotent: false, readOnly: false},

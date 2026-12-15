@@ -547,7 +547,7 @@ async def state_view(
     stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
     summaries = (await checks).summaries if checks is not None else []
     label, reason, since = state_of(
-        _facts(existing, stored),
+        state_facts(existing, stored),
         summaries,
         Waits(),
         naive_utc_now_ms(),
@@ -579,7 +579,7 @@ async def state_view(
     return view, await _own(org, actor)
 
 
-def _facts(run: RunLedgerRow, stored: RunStateRow) -> StateFacts:
+def state_facts(run: Mapping[str, Any], stored: RunStateRow) -> StateFacts:
     """What `state_of` reads: the run row's status (the truth) and the state row's
     reports, unknown stored values read as their safe default."""
     started = to_naive_utc(run["started_at"])
@@ -676,21 +676,20 @@ async def _checks(ch: Any, run: RunLedgerRow) -> RunChecks:
     return RunChecks(check_summaries(found).get((ns, run_id), []), rows)
 
 
-def _summary_views(summaries: Sequence[CheckSummary]) -> list[CheckSummaryView]:
-    """One view per check name, sorted by name."""
-    return _CHECK_SUMMARIES.validate_python(
-        [
-            {
-                "name": c.name,
-                "latest": c.latest,
-                "streak": c.streak,
-                "failures": c.failures,
-                "last_ran_at": _iso(c.last_ran_at),
-                "requirements": list(c.requirements),
-            }
-            for c in sorted(summaries, key=lambda c: c.name)
-        ]
-    )
+def summary_views(summaries: Sequence[CheckSummary]) -> list[dict[str, Any]]:
+    """One `CheckSummaryView` per check name, sorted by name, as a dict for a reader that
+    validates its whole answer once."""
+    return [
+        {
+            "name": c.name,
+            "latest": c.latest,
+            "streak": c.streak,
+            "failures": c.failures,
+            "last_ran_at": _iso(c.last_ran_at),
+            "requirements": list(c.requirements),
+        }
+        for c in sorted(summaries, key=lambda c: c.name)
+    ]
 
 
 def _check_views(rows: Sequence[Mapping[str, Any]]) -> list[CheckRowView]:
@@ -715,6 +714,6 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
         "decisions": decisions.result(),
         "state": state.result()[0],
         "own": state.result()[1],
-        "checks": _summary_views(found.summaries),
+        "checks": _CHECK_SUMMARIES.validate_python(summary_views(found.summaries)),
         "check_runs": _check_views(found.rows),
     }

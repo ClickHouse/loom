@@ -1,7 +1,8 @@
 """A namespace's rules for its documents: the repository its documents describe when
 nothing in a document names one (`document_repo`), whether automatic anchors are on
-(`document_auto_anchors`), and the address prefixes under which only a person may change
-a document (`protected_prefixes`); and the review every document act passes (`judge`).
+(`document_auto_anchors`), the address prefixes under which only a person may change a
+document (`protected_prefixes`), and whether agents' text writes are held as drafts for a
+person (`document_review`); and the review every document act passes (`judge`).
 
 Every parse reads the anchor rules (`anchor_rules_of`); every agent's document act reads
 the review rules (`rules_for_many`), never from a cache. `namespace.register` resolves the
@@ -12,10 +13,10 @@ documents to the new rules, closing the marks of anchors the switch turned off i
 setter's name.
 
 A person is a `human:` actor (`review_actor`, `document_review.is_person`): protection
-holds agents' writes only. The acts only a person may take (changing protection, reading
-hidden text with `include_hidden`, choosing the hidden passages agents read with
-`hidden_visible`) pass one test, `require_person`: the acting actor is a person and the
-call came over HTTP.
+holds agents' writes only. The acts only a person may take (changing protection or
+Agent drafts, deciding a draft, reading hidden text with `include_hidden`, choosing the
+hidden passages agents read with `hidden_visible`) pass one test, `require_person`: the
+acting actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations
@@ -48,7 +49,13 @@ from server.knowledge.app import link_targets
 from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
 from server.knowledge.app.link_targets import Address, LinkPlan, ResolvedTarget
 from server.knowledge.domain import document_review, mark_notes, review_rules
-from server.knowledge.domain.document_review import NO_RULES, ReviewRules, ScopeAct, Verdict
+from server.knowledge.domain.document_review import (
+    NO_RULES,
+    ReviewRules,
+    ScopeAct,
+    Verdict,
+    normalized_prefixes,
+)
 from server.knowledge.domain.mark_notes import ReaderVerdict
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import TextOwner, text_owner
@@ -70,13 +77,15 @@ ROLLOUT_RETRY_S = 30  # not a setting: the wait while a replica runs an older bu
 
 # The acts only a person may take, and the reason and text (a `mark_notes.REFUSALS` key)
 # each act's refusal answers; a `person_only` refusal names its act in `refused_action`.
-PersonAct = Literal["protection", "prefixes", "include_hidden", "hidden_visible"]
+PersonAct = Literal["protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft"]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "protection": ("person_only", "protection_person_only"),
     "prefixes": ("person_only", "protection_person_only"),
     "include_hidden": ("include_hidden_person_only", "include_hidden_person_only"),
     "hidden_visible": ("person_only", "hidden_visible_person_only"),
+    "policy": ("person_only", "policy_person_only"),
+    "draft": ("person_only", "draft_person_only"),
 }
 
 
@@ -119,6 +128,7 @@ class RulesChange:
     repo: Mapping[str, str] | None  # the `document_repo` columns; '' values clear it
     auto_anchors: bool | None
     protected_prefixes: Sequence[str] | None
+    document_review: str | None = None
 
 
 async def rules_change(
@@ -127,17 +137,19 @@ async def rules_change(
     document_repo: str | None,
     document_auto_anchors: bool | None,
     protected_prefixes: Sequence[str] | None,
+    document_review: str | None = None,
 ) -> RulesChange | None:
     """The rules a call names ('' clears the repository); None when it names none. A
     repository the caller cannot read is refused as an unknown one is, and a prefix that
     is no address with 422 `prefixes` (`document_review.normalized_prefixes`)."""
-    if document_repo is None and document_auto_anchors is None and protected_prefixes is None:
+    named = (document_repo, document_auto_anchors, protected_prefixes, document_review)
+    if all(v is None for v in named):
         return None
     repo = await _repo_fields(org, document_repo) if document_repo is not None else None
     prefixes = None
     if protected_prefixes is not None:
-        prefixes = document_review.normalized_prefixes(protected_prefixes)
-    return RulesChange(repo, document_auto_anchors, prefixes)
+        prefixes = normalized_prefixes(protected_prefixes)
+    return RulesChange(repo, document_auto_anchors, prefixes, document_review)
 
 
 async def set_namespace_rules(
@@ -147,9 +159,9 @@ async def set_namespace_rules(
     namespace's rules lease, as the caller's identity tuple with `actor`
     (`review_setter`) as the setter, and have the reconcile leg bring its documents to
     changed anchor rules; a change that differs in nothing writes nothing. An agent's
-    change that would close marks on protected documents is refused
-    (`judge_scope_change`), and only a person changes the protected prefixes.
-    OverloadedError `rules_busy` while another setter holds the lease."""
+    change that would close marks on protected documents or documents held for review is
+    refused (`judge_scope_change`), and only a person changes the protected prefixes or
+    Agent drafts. OverloadedError `rules_busy` while another setter holds the lease."""
     # both import anchoring, which reads these rules
     from server.knowledge.app import anchor_reconcile
     from server.knowledge.app.writes import authorship_of
@@ -176,6 +188,8 @@ async def set_namespace_rules(
                 "auto_anchors_set_at": now,
                 "auto_anchors_channel": channel,
             }
+        if "document_review" in fields:
+            fields |= {"review_set_by": actor, "review_set_at": now, "review_channel": channel}
         author = authorship_of(agent="", session_id="", source_class=None)
         identity = {k: author[k] for k in ("agent", "user_id", "session_id")}
         row = document_rules.rules_row(
@@ -191,6 +205,18 @@ async def set_namespace_rules(
             subject={
                 "added": list(prefixes.added),
                 "removed": list(prefixes.removed),
+                "channel": channel,
+            },
+        )
+    if "document_review" in fields:
+        await audit.emit(
+            "knowledge.document_review",
+            org=org,
+            namespace=namespace,
+            actor=actor,
+            subject={
+                "from": existing["document_review"] if existing is not None else "off",
+                "to": fields["document_review"],
                 "channel": channel,
             },
         )
@@ -220,25 +246,31 @@ async def _judged(
     """The columns `change` sets to other values than `existing` holds, and what it does
     to the protected prefixes (None when it sends none), once judged: refused when it
     closes marks on protected documents for an agent (`_judge_rules_change`), or changes
-    the prefixes where only a person may (`_prefixes_change`)."""
+    the prefixes or Agent drafts where only a person may (`_prefixes_change`,
+    `_admit_policy`)."""
     stored = document_rules.rules_row(org, namespace, existing, updated_at=at)
     fields = _differing(stored, change)
     await _judge_rules_change(org, namespace, fields, actor=actor)
-    if change.protected_prefixes is None:
-        return fields, None
-    prefixes = await _prefixes_change(
-        stored["protected_prefixes"], change.protected_prefixes, actor=actor, at=at
-    )
-    if prefixes.changed:
-        fields["protected_prefixes"] = list(prefixes.stored)
+    prefixes = None
+    if change.protected_prefixes is not None:
+        prefixes = await _prefixes_change(
+            stored["protected_prefixes"], change.protected_prefixes, actor=actor, at=at
+        )
+        if prefixes.changed:
+            fields["protected_prefixes"] = list(prefixes.stored)
+    if "document_review" in fields:
+        await _admit_policy(fields["document_review"], actor=actor)
     return fields, prefixes
 
 
 def _differing(stored: RulesRow, change: RulesChange) -> dict[str, Any]:
-    """The anchor-rule columns `change` sets to another value than `stored` holds."""
+    """The anchor-rule and policy columns `change` sets to another value than `stored`
+    holds."""
     wanted: dict[str, Any] = dict(change.repo or {})
     if change.auto_anchors is not None:
         wanted["document_auto_anchors"] = int(change.auto_anchors)
+    if change.document_review is not None:
+        wanted["document_review"] = change.document_review
     return {k: v for k, v in wanted.items() if stored[k] != v}  # type: ignore[literal-required]
 
 
@@ -271,6 +303,14 @@ async def _prefixes_change(
     if change.added:
         await require_review_ready(migration=document_review.PROTECTION_MIGRATION)
     return change
+
+
+async def _admit_policy(sent: str, *, actor: str) -> None:
+    """Refuse changing Agent drafts to `sent` when the caller is no person, or turning it
+    on before every replica holds drafts."""
+    require_person("policy", actor=actor)
+    if sent != "off":
+        await require_review_ready(migration=document_review.POLICY_MIGRATION)
 
 
 async def _repo_fields(org: str, ref: str) -> dict[str, str]:
@@ -306,6 +346,9 @@ async def served(row: RulesRow | None, namespace: str) -> DocumentRulesOut:
         auto_anchors_set_by=row["auto_anchors_set_by"],
         auto_anchors_set_at=row["auto_anchors_set_at"],
         protected_prefixes=[ProtectedPrefixOut(**p) for p in row["protected_prefixes"]],
+        document_review="off" if row["document_review"] == "off" else "agent_drafts",
+        review_set_by=row["review_set_by"],
+        review_set_at=row["review_set_at"],
         updated_by=row["updated_by"],
         updated_at=row["updated_at"],
     )
@@ -355,11 +398,13 @@ def text_owner_of(
 
 async def rules_note(org: str, namespace: str, rules: DocumentRulesOut) -> str:
     """What namespace.get tells a caller whose token writes as a person where documents
-    are protected: protection holds agents' writes, so that token's writes pass it."""
+    are protected or Agent drafts holds: both hold agents' writes, so that token's writes
+    pass them."""
     actor = review_actor()
     if not document_review.is_person(actor):
         return ""
-    if not rules.protected_prefixes and not await documents.holds_protected(org, namespace):
+    held = rules.protected_prefixes or rules.document_review != "off"
+    if not held and not await documents.holds_protected(org, namespace):
         return ""
     return mark_notes.refusal_text(
         "person_token_rules", subject=actor.removeprefix(trust.HUMAN_PREFIX), ns=namespace
@@ -407,7 +452,13 @@ async def rules_for_many(
         log.warning("review rules of %d namespaces unread: %s", len(namespaces), type(e).__name__)
         raise _rules_unread(next(iter(namespaces)) if len(namespaces) == 1 else "") from e
     return {
-        ns: review_rules.review_rules_of(rows[ns]["protected_prefixes"]) if ns in rows else NO_RULES
+        ns: (
+            review_rules.review_rules_of(
+                rows[ns]["protected_prefixes"], rows[ns]["document_review"]
+            )
+            if ns in rows
+            else NO_RULES
+        )
         for ns in namespaces
     }
 
@@ -446,9 +497,10 @@ class ReaderDoc:
 
 
 def reader_verdict(doc: ReaderDoc, rules: ReviewRules, *, actor: str) -> ReaderVerdict:
-    """The verdict `actor`'s write would get on `doc`, which its notes, get line and edit
-    lines tell the reader: judged on the route that writes it, `knowledge.ingest` for an
-    ingested document and `knowledge.upsert` for any other."""
+    """The verdict `actor`'s write would get on `doc`, a live document, which its notes,
+    get line and edit lines tell the reader: judged on the route that writes it,
+    `knowledge.ingest` for an ingested document (refused under Agent drafts) and
+    `knowledge.upsert` for any other (held as a draft)."""
     if doc.owner_kind == "repository":  # its mode does not depend on it
         return "publish"
     route_name = "knowledge.ingest" if doc.owner_kind == "file" else "knowledge.upsert"
@@ -457,10 +509,12 @@ def reader_verdict(doc: ReaderDoc, rules: ReviewRules, *, actor: str) -> ReaderV
         actor=actor,
         owner_kind=doc.owner_kind,
         uri=doc.source_uri,
+        exists=True,
         protected_by=doc.protected_by,
         rules=rules,
     )
-    return "locked" if verdict.decision == "locked" else "publish"
+    decision = verdict.decision
+    return "publish" if decision == "mirrored" else decision
 
 
 async def read_verdicts(
@@ -506,13 +560,14 @@ def require_person(act: PersonAct, *, actor: str | None = None) -> None:
 
 
 async def require_review_ready(*, migration: int) -> None:
-    """Refuse turning protection on where it would not hold: 422 `signed_out` when the
-    server neither requires sign-in nor answers its single user on their own HTTP call
-    (anyone could write as the person), and 503 `rollout_incomplete` until every live
-    replica runs `migration` (an older build writes past protection)."""
+    """Refuse turning protection or Agent drafts on where it would not hold: 422
+    `signed_out` when the server neither requires sign-in nor answers its single user on
+    their own HTTP call (anyone could write as the person), and 503 `rollout_incomplete`
+    until every live replica runs `migration` (an older build writes past it)."""
     if not settings.auth_actually_required() and not single_user_person():
         raise ValidationError(
-            "This server does not require sign-in, so protection would not hold; turn sign-in on.",
+            "This server does not require sign-in, so document review would not hold; turn "
+            "sign-in on.",
             reason="signed_out",
         )
     if not await fleet_at(get_client(), migration):
@@ -535,19 +590,24 @@ async def judge(
     confirm: bool = False,
     rules: ReviewRules | None = None,
     links: LinkPlan | None = None,
-) -> None:
-    """Raise the review's refusal of `actor`'s act through `route_name` on the document at
-    `uri` of `namespace`, whose newest row is `prior` (None for a create, which
-    `write_tags` describe): DocumentLockedError 423 `mirrored_from_repository` for new
-    text on a repository's document by anyone but its mirror, 423 `document_protected`
-    for an agent's act on a protected document or under a protected prefix, then for a
-    protected document the write's `links` newly replace (`replaced_refusal`),
-    OverloadedError 503 `rules_unread` when the rules could not be read; return when the
-    act publishes. Reads the rules only for an agent's act that they decide, those of the
-    namespace and of the newly replaced documents' in one read, unless the caller read
-    them already (`rules`, for a batch of one namespace). Every text route judges twice:
-    before it embeds, from the row it read then, and inside the source's claim, from the
-    head read there."""
+    replaces_existing: bool = False,
+) -> Verdict:
+    """The review verdict on `actor`'s act through `route_name` on the document at `uri`
+    of `namespace`, whose newest row is `prior` (None for a create, which `write_tags`
+    describe): publish or draft, or the refusal raised: DocumentLockedError 423
+    `mirrored_from_repository` for new text on a repository's document by anyone but its
+    mirror, 423 `document_protected` for an agent's act on a protected document or under
+    a protected prefix, then for a protected document the write's `links` newly replace
+    (`replaced_refusal`), AuthInsufficientError 403 `review_required` for an agent's
+    change under Agent drafts that cannot be held as a draft, OverloadedError 503
+    `rules_unread` when the rules could not be read. Reads the rules only for an agent's
+    act that they decide, those of the namespace and of the newly replaced documents' in
+    one read, unless the caller read them already (`rules`: a batch's rules of its
+    namespace). `replaces_existing` says whether the write's `replaces` names a live
+    document, for a batch, which judges its entries' `replaces` apart
+    (`replaced_refusals`) and sends no `links`. Every text route judges twice: before it
+    embeds, from the row it read then, and inside the source's claim, from the head read
+    there."""
     owner = text_owner_of(prior, uri=uri, write_tags=write_tags)
     read: dict[str, ReviewRules] | None = None
     if rules is None:
@@ -562,18 +622,33 @@ async def judge(
         actor=actor,
         owner_kind=owner.kind,
         uri=uri,
+        exists=prior is not None and prior.superseded_at is None,
         protected_by=prior.protected_by if prior is not None else "",
         protected_at=prior.protected_at if prior is not None else None,
         rules=rules,
+        replaces_existing=replaces_existing or replaces_live(links),
     )
-    if verdict.decision == "publish":
+    if verdict.decision in ("publish", "draft"):
         await replaced_refusal(org, links, route_name=route_name, actor=actor, rules=read)
-        return
+        return verdict
     if verdict.decision == "mirrored":
         raise _mirrored(org, uri, owner)
+    if verdict.decision == "review_required":
+        raise review_required(route_name, namespace, confirm=confirm)
     created = prior is None or (prior.superseded_at is not None and not prior.protected_by)
     raise _locked(
         route_name, verdict, namespace=namespace, uri=uri, created=created, confirm=confirm
+    )
+
+
+def review_required(
+    route_name: str, namespace: str, *, confirm: bool = False
+) -> AuthInsufficientError:
+    """403 `review_required`: an agent's change under Agent drafts that no draft holds."""
+    return AuthInsufficientError(
+        mark_notes.refusal_text("review_required", op=route_name, ns=namespace),
+        reason="review_required",
+        refused_action=document_review.refused_action(route_name, confirm=confirm),
     )
 
 
@@ -611,6 +686,12 @@ async def judge_all(
         first = refusals[0][1]
         first.extra["source_uris"] = [uri for uri, _ in refusals[:REFUSED_URIS_MAX]]
         raise first
+
+
+def replaces_live(links: LinkPlan | None) -> bool:
+    """Whether `links`' `replaces` newly names a live document: under Agent drafts an
+    agent's write that does so is held for review (FR-51)."""
+    return any(not t.head.deleted for t in _newly_replaced(links))
 
 
 def _newly_replaced(links: LinkPlan | None) -> list[ResolvedTarget]:
@@ -735,7 +816,7 @@ def _locked(
 ) -> DocumentLockedError:
     """423 `document_protected`; worded as a refused create when no live or protected
     document is at `uri` and a prefix covers it, the prefix '' as the whole namespace, and
-    naming no one when the setter is blank (a user erasure blanks a prefix's)."""
+    naming no one when the protector is blank or erased."""
     if not created:
         key, fields = "document_protected", {"op": route_name, "uri": uri}
     elif verdict.prefix:
@@ -748,7 +829,8 @@ def _locked(
 
 def _protected(verdict: Verdict, key: str, action: str, **fields: str) -> DocumentLockedError:
     """423 `document_protected` worded by the text `key`, or by its `_no_actor` form when
-    the setter is blank (a user erasure blanks a prefix's)."""
+    the protector is blank or erased (a user erasure blanks a prefix's setter and writes
+    `<erased>` for a document's protector)."""
     person = mark_notes.actor_label(verdict.protected_by)
     return DocumentLockedError(
         mark_notes.refusal_text(key if person else f"{key}_no_actor", person=person, **fields),
@@ -786,17 +868,18 @@ async def judge_scope_change(
     namespaces: Collection[str] = (),
     code_namespace: str = "",
 ) -> None:
-    """Refuse an agent's setting change that would close marks on protected documents,
-    before the setter stores it: one judged as a confirm on every document of its scope
-    (`document_review.SCOPE_SETTERS`). The scope is `namespaces`, or, with
-    `code_namespace`, every namespace holding a live anchor in that repository, a
-    superset of the documents whose marks would close. A person passes with no read. In
-    namespace order, the first namespace with a protected prefix or a live protected
-    document refuses: 423 `document_protected`, naming no document (the caller may not
-    read it); 403 `person_only` naming nothing of it when the caller cannot read that
-    namespace, or when the repository's anchors reach more namespaces than one read lists
-    or one parameter binds (none of them is judged, so none passes). 503 `rules_unread`
-    naming no namespace when the rules could not be read."""
+    """Refuse an agent's setting change that would close marks on protected documents or
+    on documents held for review, before the setter stores it: one judged as a confirm on
+    every document of its scope (`document_review.SCOPE_SETTERS`). The scope is
+    `namespaces`, or, with `code_namespace`, every namespace holding a live anchor in that
+    repository, a superset of the documents whose marks would close. A person passes with
+    no read. In namespace order, the first namespace under Agent drafts (403
+    `review_required`), with a protected prefix or with a live protected document (423
+    `document_protected`, naming no document: the caller may not read it) refuses; 403
+    `person_only` naming nothing of it when the caller cannot read that namespace, or when
+    the repository's anchors reach more namespaces than one read lists or one parameter
+    binds (none of them is judged, so none passes). 503 `rules_unread` naming no
+    namespace when the rules could not be read."""
     if document_review.is_person(actor):
         return
     reached = (
@@ -812,6 +895,9 @@ async def judge_scope_change(
     except OverloadedError as e:  # the scope may hold a namespace the caller cannot read
         raise _rules_unread() from e
     refusals: list[tuple[str, Verdict]] = []
+    held = next((ns for ns in scope if document_review.policy_on(rules[ns])), None)
+    if held is not None:
+        refusals.append((held, Verdict("review_required")))
     prefixed = next((ns for ns in scope if rules[ns].protected_prefixes), None)
     if prefixed is not None:
         first = min(rules[prefixed].protected_prefixes, key=lambda p: p.prefix)
@@ -821,7 +907,8 @@ async def judge_scope_change(
         verdict = Verdict("locked", protected.protected_by, protected.protected_at)
         refusals.append((protected.namespace, verdict))
     if refusals:
-        ns, verdict = min(refusals, key=lambda r: r[0])  # within a namespace, its prefix first
+        # within a namespace, its policy first, then its prefix
+        ns, verdict = min(refusals, key=lambda r: r[0])
         raise await _scope_refusal(org, ns, verdict, act=act)
 
 
@@ -832,6 +919,12 @@ async def _scope_refusal(
     namespace when the caller cannot read it (an unverified answer reads as no)."""
     if not await authz.row_reach(org, namespace, Role.VIEWER):
         return _person_only_scope(act)
+    if verdict.decision == "review_required":
+        return AuthInsufficientError(
+            mark_notes.refusal_text("scope_review_required", op=_setter_op(act), ns=namespace),
+            reason="review_required",
+            refused_action=act,
+        )
     return DocumentLockedError(
         mark_notes.refusal_text("scope_protected", op=_setter_op(act), ns=namespace),
         reason="document_protected",

@@ -5644,7 +5644,56 @@ full stop covers it.
      and which stay until an erasure deletes them. The mixed-version gate does not check
      this rule.
 
-290. **A Go module the tier moved past without building** (no migration): N's
+290. **Names stored as written and the blocking index** (migration
+     `240_entity_name_keys.sql`): nothing is gated. N stores every name as written in
+     `memory.entities`, edges, triples, types, vectors and derived facts; N-1 stores a
+     bulk write's names, and the names its projections write, as the map resolves them.
+     Both builds resolve names through the identity on read, so a name N-1 stored
+     resolved and its spelling N stored as written read as one cluster. N files each name
+     it maps under its blocking keys in `loom.entity_name_keys`, before its map row, and
+     reads a new name's candidates there; N-1 neither writes nor reads the table, so a
+     name only N-1 mapped is no candidate, and N maps a new spelling of it to itself. N-1
+     still re-points map rows when a name it sees again outweighs its canonical; N never
+     rewrites a map row. N replays a triples failure N-1 recorded with the names it
+     resolved (`triples_entity_map`) with the names as written; N-1 replays one N
+     recorded, which carries no map, by resolving the names again, as for a failure
+     recorded before the map rode the payload. An erasure N-1 runs knows no
+     `entity_name_keys.delete` step: a namespace erasure leaves the namespace's keys, and
+     a user erasure leaves the keys of the names it removes. A completed saga is not run
+     again by `loom erasure-re-verify`, so file those erasures again once every process
+     runs N: that reaches a namespace's keys, not the keys of the names whose rows N-1
+     already removed. A rollback leaves the table, which N-1 ignores, and the names N
+     stored as written, which N-1 reads through the identity as N does.
+
+291. **Agent drafts and the change note** (`loom.document_rules.document_review`,
+     `review_set_by`, `review_set_at` and `review_channel`;
+     `loom.documents.change_note` and `published_by`; `loom.document_drafts`; migrations
+     `241_document_review_policy.sql` and `242_document_drafts.sql`): turning Agent
+     drafts on is gated. N's `namespace.register` `document_review: "agent_drafts"`
+     answers 503 `rollout_incomplete` until every live replica runs migration 241
+     (`machines.fleet_at`), since N-1 publishes an agent's write; turning it off is not
+     gated. N-1 names `document_review`, `change_note`, `expected_draft_sha256`, the
+     `knowledge.get` `draft` and `draft_id` and the `knowledge.list` `has_open_draft`
+     and `my_drafts` in `ignored_args` and drops a bulk entry's; `APPLIED_FIELDS` names
+     them, so the SDKs raise `NotAppliedError`. `knowledge.draft_decide` is unknown to
+     N-1 (404). N-1 writes no drafts effect: the drafts a revision it publishes
+     overtakes read `outdated` everywhere, since every reader derives a draft's state
+     from the live head, and the next claimed act on the document stores it. A text
+     write by N-1 carries the previous revision's `change_note` and `published_by`
+     through `rmt_carry` until N's next text write. N's write answers carry `draft_id`,
+     `content_sha256` and `last_decision`, its `knowledge.get` `your_draft`, `draft`,
+     `drafts`, `change_note` and `published_by`, its `knowledge.list` `drafts`; N-1
+     serves none of them. A rollback leaves the drafts stored and serves none of them,
+     and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
+     before rolling back ([upgrades](../operations/upgrades.md)).
+
+292. **The fleet read is served by N only** (`run.active`, no migration): N-1 answers
+     404 to it, which a client reads as a server that predates the op. N reads the
+     status of each run from its run row, so a run N-1 closed, whose live state still
+     says active, lists as closed. Nothing is written, so a rollback leaves nothing
+     behind. The mixed-version gate does not check this rule.
+
+293. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5658,7 +5707,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 291)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 294)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5689,7 +5738,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-291. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+294. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror

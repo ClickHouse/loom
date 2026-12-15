@@ -6,14 +6,16 @@ seo:
 # Storage authority: Postgres for live memory, ClickHouse for search
 
 Loom runs with one of two memory authorities, chosen per deployment by
-`LOOM_STORAGE_AUTHORITY`. Under `clickhouse` (the default) ClickHouse holds
-everything, as described in [memory architecture](memory-architecture.md). Under
-`postgres`, Postgres holds the current content of every memory key, every committed
-revision and what each revision still owes ClickHouse, and the head of every knowledge
-document ([knowledge documents](#knowledge-documents)); ClickHouse keeps every vector,
-every search leg, the history and the analytics. This page describes the Postgres
-authority: its tables, the write and read paths, admission under concurrency,
-idempotency, erasure, failure, and the two Postgres deployment profiles.
+`LOOM_STORAGE_AUTHORITY`. Under `clickhouse`, the default, on a ClickHouse server or on
+embedded chDB ([Loom Lite](loom-lite.md)), ClickHouse holds everything, as described in
+[memory architecture](memory-architecture.md). A deployment opts into `postgres` for its
+write path at scale ([why two stores](#why-two-stores)). Under `postgres`, Postgres
+holds the current content of every memory key, every committed revision and what each
+revision still owes ClickHouse, and the head of every knowledge document ([knowledge
+documents](#knowledge-documents)); ClickHouse keeps every vector, every search leg, the
+history and the analytics. This page describes the Postgres authority: its tables, the
+write and read paths, admission under concurrency, idempotency, erasure, failure, and
+the two Postgres deployment profiles.
 
 ## Why two stores
 

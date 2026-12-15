@@ -14,6 +14,7 @@ import pytest
 
 from server.cli import knowledge_source as cli
 from tests.unit.cli_declaration_cases import HINT
+from tests.unit.cli_notes import NOTED, NOTES
 
 COMMON = ["--namespace", "docs", "--org", "acme", "--server-url", "http://x", "--token", "t"]
 NO_LIVE = "This server does not search live sources by name."
@@ -307,9 +308,36 @@ def test_an_answer_without_a_live_section_says_so_and_exits_one(
     monkeypatch: pytest.MonkeyPatch, posted: Server
 ) -> None:
     """Fails when an answer of a server that ignored the selection reads as a search that
-    found nothing: it exits 0, prints an outcome, or prints no reason."""
+    found nothing: it exits 0, prints an outcome, prints no reason, or does not name the
+    field."""
     posted.answer = {"results": [], "ignored_args": ["live_sources"]}
     for flags in ([], ["--json"]):
         out, err = _streams(monkeypatch)
         assert _run(["q", *COMMON, "--source", "wiki", *flags]) == 1
-        assert out.getvalue() == "" and err.getvalue().splitlines() == [NO_LIVE]
+        assert out.getvalue() == ""
+        assert err.getvalue().splitlines() == [
+            NO_LIVE,
+            "not applied by the server: live_sources",
+        ]
+
+
+def test_the_notes_follow_the_live_section_in_both_forms(
+    monkeypatch: pytest.MonkeyPatch, posted: Server
+) -> None:
+    """Fails when a search whose answer is missing a part, such as a source's hits that
+    were dropped, or names a field the server did not apply says nothing of it: the text
+    prints each source's outcome, and `--json` prints the `live` section, an object that
+    holds neither key."""
+    live = _live(_outcome("ok", hits=1), results=[{"title": "T", "source": {"name": "wiki"}}])
+    printed = ""
+    for flags in ([], ["--json"]):
+        posted.answer = {"results": [], "live": live}
+        out, err = _streams(monkeypatch)
+        assert _run(["q", *COMMON, "--source", "wiki", *flags]) == 0
+        printed = out.getvalue()
+        assert printed and err.getvalue() == ""
+        posted.answer = {"results": [], "live": live} | NOTED
+        out, err = _streams(monkeypatch)
+        assert _run(["q", *COMMON, "--source", "wiki", *flags]) == 0
+        assert (out.getvalue(), err.getvalue()) == (printed, NOTES)
+    assert json.loads(printed) == live

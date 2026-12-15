@@ -139,7 +139,9 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         input.org, input.namespace, input.source_uri, include_superseded=True
     )
     # New text on a repository's document, and an agent's on a protected one, is refused
-    # before the job is queued (423); the publish judges again under the source's claim.
+    # before the job is queued (423), as is an agent's over a published document under
+    # Agent drafts (403 review_required: a draft holds text, not an original); the
+    # publish judges again under the source's claim.
     await document_rules.judge(
         "knowledge.ingest",
         org=input.org,

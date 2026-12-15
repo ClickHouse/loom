@@ -19,19 +19,21 @@ Without `--patch` it prints one page of the plan as the server's JSON; the page'
 lists their sites, and prints every page's diff on standard output byte for byte. On
 standard error it prints the verdict and the counts, then each cause of the sites the
 plan could not bind with its next step once and those sites below it, then the
-`local_check` line to run after applying.
+`local_check` line to run after applying, then what the server did not apply or could
+not read.
 
 `--include-mentions` also lists the comments, strings and docs that still name it.
 
-Exit 0 for a complete plan. Exit 1 when the plan leaves sites to rename by hand; with
-`--patch` the diff is printed. Exit 2 for a usage error, a request the server refuses as
-invalid, and `--patch` outside a checkout. Exit 3 when the server refuses the rename or
-the rename is over a plan's caps; with `--patch` nothing is printed on standard output
-and standard error says why. Exit 4 when `as_of` is not in this clone (`git fetch`, then
-run it again) or git cannot list the files that differ from it. Exit 5 when the server
-needs a session and none is stored (`loom login`), when the server answers an error or
-cannot be reached, and when the index's commit or the files changed in the checkout keep
-moving while the plan is made.
+Exit 0 for a complete plan. Exit 1 when the plan leaves sites to rename by hand, or is a
+TypeScript or JavaScript plan, which is never complete (`scope_only`: run the project's
+type check and tests after applying); with `--patch` the diff is printed. Exit 2 for a
+usage error, a request the server refuses as invalid, and `--patch` outside a checkout.
+Exit 3 when the server refuses the rename or the rename is over a plan's caps; with
+`--patch` nothing is printed on standard output and standard error says why. Exit 4 when
+`as_of` is not in this clone (`git fetch`, then run it again) or git cannot list the
+files that differ from it. Exit 5 when the server needs a session and none is stored
+(`loom login`), when the server answers an error or cannot be reached, and when the
+index's commit or the files changed in the checkout keep moving while the plan is made.
 """
 
 from __future__ import annotations
@@ -168,6 +170,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
         verdict = str(reply.get("verdict"))
         if verdict not in _EXIT:
             print(_summary(reply, args), file=sys.stderr)
+            cli_output.print_notes(reply)
             return 3
         as_of = str(reply.get("as_of") or "")
         if not _in_clone(top, as_of):
@@ -191,6 +194,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
             sys.stdout.buffer.write(str(reply.get("diff") or "").encode("utf-8"))
             sys.stdout.flush()
             print(_summary(reply, args), file=sys.stderr)
+            cli_output.print_notes(reply)
             return _EXIT[verdict]
         changed = now
         edited |= touched

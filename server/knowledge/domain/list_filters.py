@@ -18,6 +18,8 @@ DELIMITER_EXCLUSIVE: tuple[str, ...] = (
     "repo",
     "holds_hidden_text",
     "hidden_not_checked",
+    "has_open_draft",
+    "my_drafts",
 )
 
 ONE_FOLDER = "delimiter lists one folder: send at most one uri_prefix"

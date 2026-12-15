@@ -1,12 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi } from "./fixtures";
+import { installApi, isRecord, NAMESPACE } from "./fixtures";
 
 // The Review queue's Definitions tab: the names whose current definitions differ, each
 // dispute's definitions side by side (one column under 768 px), then the namespace's shared
 // definitions in a Click UI Table (a list of cards under 769 px), each with its status and the
 // names another definition serves. At desktop and phone width it has rows, stays clean under
-// axe and never scrolls the page sideways.
+// axe and never scrolls the page sideways. With a record time chosen the list is the one
+// shared then and the tab takes no edit.
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
@@ -107,6 +108,46 @@ const DEFINITIONS = {
   ],
 };
 
+// The list as recorded at a time: one governed definition, and a copy whose text matches a
+// deletion, listed by its key with no term and no verdict.
+const THEN = "2030-01-31T09:00:00Z";
+const COVERED = `Definitions as recorded at ${THEN} in ${NAMESPACE}. Complete.`;
+const DEFINITIONS_THEN = {
+  count: 2,
+  ceiling: 3,
+  definitions: [
+    {
+      memory_key: "definition/bookings",
+      promoted_at: "2030-01-20T10:00:00Z",
+      capped: false,
+      term: "Bookings",
+      aliases: ["orders booked"],
+      verdict: "governed",
+      lapse_reason: null,
+      lost: [],
+    },
+    {
+      memory_key: "definition/margin",
+      promoted_at: "2030-01-10T10:00:00Z",
+      capped: false,
+      term: null,
+      aliases: [],
+      verdict: null,
+      lapse_reason: null,
+      lost: [],
+    },
+  ],
+  coverage: {
+    clock: "record",
+    known_as_of: THEN,
+    namespace: NAMESPACE,
+    complete: true,
+    kinds: [{ kind: "memory", level: "exact" }],
+    gaps: [],
+    summary: COVERED,
+  },
+};
+
 /** Neither the document nor the scrolling main is wider than the window. */
 async function sideways(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -175,5 +216,57 @@ for (const width of [1400, 375]) {
     await expect(table.getByRole("button", { name: "definition/retention-window", exact: true })).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
+  });
+
+  test(`the Definitions tab reads a record time, read-only, axe clean at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    // The time each read of the list sent; null for a read of today.
+    const asked: Array<string | null> = [];
+    await page.route("**/v1/memory.definitions.list", (route) => {
+      const body: unknown = route.request().postDataJSON();
+      const at = isRecord(body) && typeof body.known_as_of === "string" ? body.known_as_of : null;
+      asked.push(at);
+      return route.fulfill({ json: at ? DEFINITIONS_THEN : DEFINITIONS });
+    });
+    await page.route("**/v1/memory.definitions.disputes", (route) => route.fulfill({ json: DISPUTES }));
+    await page.goto("/admin/review_queue");
+    await page.getByRole("tab", { name: "Definitions", exact: true }).click();
+    const table = page.getByRole("table", { name: "Shared definitions", exact: true });
+    await expect(table.locator("tbody tr")).toHaveCount(4);
+    expect(asked).toEqual([null]);
+
+    const field = page.getByLabel("As recorded at");
+    await field.fill(THEN);
+    await page.getByRole("button", { name: "Show", exact: true }).click();
+    const line = page.getByRole("status").filter({ hasText: `Definitions as recorded at ${THEN}. Editing is off.` });
+    await expect(line).toBeVisible();
+    await expect.poll(() => asked).toEqual([null, THEN]);
+    expect(new URL(page.url()).searchParams.get("known_as_of")).toBe(THEN);
+    await expect(page.getByTestId("past-time-coverage")).toContainText(COVERED);
+    // The rows of then, and none of today's.
+    await expect(table.locator("tbody tr")).toHaveCount(2);
+    await expect(table.getByRole("button", { name: "Bookings", exact: true })).toBeVisible();
+    await expect(table.getByText("The text matches a deletion and is not shown.", { exact: true })).toBeVisible();
+    await expect(table.getByText("Engagement", { exact: true })).toHaveCount(0);
+    await expect(table.getByText("Lapsed", { exact: true })).toHaveCount(0);
+    // The differing names are today's: they say so, and their edit controls stay in view.
+    const differing = page.getByRole("region", { name: "Names with definitions that differ", exact: true });
+    await expect(differing.getByText("Today's names and definitions, not those of the time asked.")).toBeVisible();
+    const scope = differing.getByRole("button", { name: "Applies to… definition/active-user", exact: true });
+    await expect(scope).toHaveAttribute("aria-disabled", "true");
+    await expect(scope).toHaveAccessibleDescription("Return to today to edit.");
+    await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    // Today, by keyboard: its button leaves, and the time field takes the focus.
+    await page.getByRole("button", { name: "Today", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await expect(line).toHaveCount(0);
+    await expect.poll(() => asked).toEqual([null, THEN, null]);
+    await expect(table.locator("tbody tr")).toHaveCount(4);
+    expect(new URL(page.url()).searchParams.has("known_as_of")).toBe(false);
   });
 }

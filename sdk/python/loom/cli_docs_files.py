@@ -53,7 +53,7 @@ from loom.cli_docs import (
     resolve_document,
     warn,
 )
-from loom.cli_output import notes
+from loom.cli_output import notes, print_note_lines, print_notes
 from loom.errors import NotFound
 
 if TYPE_CHECKING:
@@ -226,9 +226,7 @@ async def run_ls(args: argparse.Namespace, agent: Agent) -> int:
             break
     if args.json:
         print(json.dumps(listed, indent=2, default=str))
-    sys.stdout.flush()
-    for note in dict.fromkeys(said):
-        print(note, file=sys.stderr)
+    print_note_lines(said)
     return EXIT_OK if entries else EXIT_NEGATIVE
 
 
@@ -260,25 +258,31 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
         content = str(doc.get("content") or "")
         if args.json:
             print(json.dumps(doc, indent=2, default=str))
-        elif content:
-            sys.stdout.write(line(content, keep="\t\n") + ("" if content.endswith("\n") else "\n"))
+        else:
+            if content:
+                text = line(content, keep="\t\n")
+                sys.stdout.write(text + ("" if content.endswith("\n") else "\n"))
+            print_notes(doc)
         return EXIT_OK if content else EXIT_NEGATIVE
     return await _cat_lines(args, agent, source_uri)
 
 
 async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:
-    """Lines A to B (B: the document's last line unless given), CAT_PAGE_LINES a call."""
+    """Lines A to B (B: the document's last line unless given), CAT_PAGE_LINES a call,
+    then once each what the pages printed as text say they are missing."""
     start, end = args.lines or (1, None)
     at, printed = start, 0
+    said: list[str] = []
     while True:
         last = at + CAT_PAGE_LINES - 1 if end is None else min(end, at + CAT_PAGE_LINES - 1)
         doc = await agent.knowledge.get(
             source_uri, lines=(at, last), include_hidden=args.include_hidden
         )
         if doc is None:
+            print_note_lines(said)
             return _no_such_document(args.address)
         if not doc.get("found"):
-            return _replaced(args, doc, namespace=agent.namespace)
+            return _replaced(args, doc, namespace=agent.namespace, said=said)
         count = int(doc.get("line_count") or 0)
         lines = _range_lines(str(doc.get("content") or ""), at, min(last, count))
         if args.json:
@@ -286,9 +290,11 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             return EXIT_OK if lines else EXIT_NEGATIVE
         for k, text in enumerate(lines):
             print(f"{line(args.address)}:{at + k}:{line(text)}" if args.numbered else line(text))
+        said += notes(doc)
         printed += len(lines)
         at = last + 1
         if at > (count if end is None else min(end, count)):
+            print_note_lines(said)
             return EXIT_OK if printed else EXIT_NEGATIVE
 
 
@@ -303,10 +309,12 @@ def _no_such_document(target: str) -> int:
     return EXIT_FAILED
 
 
-def _replaced(args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: str) -> int:
+def _replaced(
+    args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: str, said: Sequence[str] = ()
+) -> int:
     """A deleted address a live document replaces exits as no such document: with --json
     the answer, else that document, as an address `cat` reads, when the reader may know
-    of it."""
+    of it, after what the pages before it (`said`) and this answer say they are missing."""
     if args.json:
         print(json.dumps(doc, indent=2, default=str))
         return EXIT_FAILED
@@ -317,14 +325,17 @@ def _replaced(args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: st
         ns, uri = str(replacer["namespace"]), str(replacer["source_uri"])
         named = address(ns, uri, qualified=ns != namespace)
         text = CLI_TEXT["cli.files.replaced"].format(address=target, replacer=line(named))
+    print_note_lines([*said, *notes(doc)])
     print(text, file=sys.stderr)
     return EXIT_FAILED
 
 
 async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
-    """Every matching line of the documents in scope, a page at a time, up to --limit."""
+    """Every matching line of the documents in scope, a page at a time, up to --limit.
+    Then, once each, what the answers say they are missing."""
     out = _GrepOutput(qualified=bool(args.also), context=args.context)
     found: list[Mapping[str, Any]] = []
+    said: list[str] = []
     scanned, cursor, stopped = 0, None, False
     while True:
         try:
@@ -346,6 +357,7 @@ async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
             return refuse_not_applied(["knowledge.grep"], what="searched")
         page = answer.get("lines") or []
         found += page
+        said += notes(answer)
         scanned += int(answer.get("scanned_documents") or 0)
         if not args.json:
             for match in page:
@@ -361,6 +373,8 @@ async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(result, indent=2, default=str))
     elif stopped:
         print(CLI_TEXT["cli.files.grep_stopped"].format(n=len(found)), file=sys.stderr)
+    # The object --json prints is built here and holds neither key of an answer.
+    print_note_lines(said)
     return EXIT_OK if found else EXIT_NEGATIVE
 
 

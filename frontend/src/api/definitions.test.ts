@@ -4,6 +4,7 @@ import {
   confirmDisagreement,
   declareAppliesTo,
   listDefinitionDisputes,
+  listDefinitions,
   NotADefinition,
 } from "./definitions";
 
@@ -78,6 +79,26 @@ describe("listDefinitionDisputes", () => {
       [op, ID],
       [op, ID],
       [op, { ...ID, term: "active user" }],
+    ]);
+  });
+});
+
+describe("listDefinitions", () => {
+  // Fails when a read of today sends the field, or a read at a time leaves it out: a
+  // server then answers today's list for the time asked.
+  it("listDefinitions sends known_as_of only when a time is chosen", async () => {
+    const calls = serve({});
+    const then = "2030-01-31T09:00:00Z";
+    await listDefinitions(ID, { known_as_of: then });
+    await listDefinitions(ID, { known_as_of: null });
+    await listDefinitions(ID, { known_as_of: "" });
+    await listDefinitions(ID);
+    const op = "memory.definitions.list";
+    expect(calls).toEqual([
+      [op, { ...ID, known_as_of: then }],
+      [op, ID],
+      [op, ID],
+      [op, ID],
     ]);
   });
 });

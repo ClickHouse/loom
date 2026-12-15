@@ -177,7 +177,10 @@ describe("what fills a source", () => {
       expect(feedErrorText(code)).toBe(FEED_ERROR_TEXT[code]);
       expect(feedErrorText(code)).toMatch(/\.$/);
     }
-    expect(feedErrorText("credential")).toMatch(/refused the feed's credential/);
+    // "token or key" holds for a GitHub token, a GitHub application key and a Linear API key.
+    expect(feedErrorText("credential")).toBe(
+      "The provider refused the feed's credential. Give the feed a valid token or key.",
+    );
     expect(feedErrorText("quota")).toBe("The feed failed (quota).");
     expect(feedErrorText("")).toBe("The feed failed.");
     // A code named like an Object member is still an unknown code.

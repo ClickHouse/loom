@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -31,6 +32,7 @@ from server.core.errors import (
     SourceReplacedError,
     ValidationError,
 )
+from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceChannel,
@@ -76,7 +78,7 @@ _STATUS_WORDS = {
 }
 _NAMED = 10  # not a setting: channels one message names
 # The sources whose lost config was logged by this process, by source id: once each.
-_CONFIG_LOST: set[str] = set()
+_CONFIG_LOST: TtlCache[str, bool] = TtlCache(math.inf, name="slack.config_lost", maxsize=10_000)
 
 
 def require_add_fields(input: KnowledgeSourceAddInput, kind: str) -> int:
@@ -268,7 +270,7 @@ def config_of(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Any]:
     if backfill is None:
         backfill = 0
         if src.source_id not in _CONFIG_LOST:
-            _CONFIG_LOST.add(src.source_id)
+            _CONFIG_LOST.put(src.source_id, True)
             log.warning(
                 "slack source %s/%s: backfill_days unknown (row and sync-state copy lost); "
                 "reading from each channel's read_from",

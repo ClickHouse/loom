@@ -140,7 +140,7 @@ export function feedProviderLabel(provider: string): string {
 /** The sentence for each result code a failed feed run reports
  *  (`FEED_ERROR_CODES`, server/tracker/app/sources.py). */
 export const FEED_ERROR_TEXT: Record<string, string> = {
-  credential: "The provider refused the feed's credential. Give the feed a valid token or application key.",
+  credential: "The provider refused the feed's credential. Give the feed a valid token or key.",
   provider: "The provider did not answer, or gave an answer the feed does not accept. The job's output names it.",
   capacity: "The run reached its page limit before it could move on. Raise the feed's page limit.",
   refused:

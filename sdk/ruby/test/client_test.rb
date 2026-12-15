@@ -107,7 +107,19 @@ class ClientTest < LoomTest
   def test_search_with_no_hits_returns_an_empty_list
     respond_json(200, { results: [], abstain: true })
 
-    assert_empty client.search("nothing like this").results
+    out = client.search("nothing like this")
+
+    assert_empty out.results
+    assert_equal [], out.degraded
+  end
+
+  def test_search_returns_the_degraded_notes
+    respond_json(200, { results: [], degraded: ["memory.search: read_your_writes_unchecked (Timeout)"] })
+
+    out = client.search("deploy window")
+
+    assert_equal ["memory.search: read_your_writes_unchecked (Timeout)"], out.degraded
+    assert_empty out.results
   end
 
   def test_delete_posts_the_key_and_reports_the_tombstone

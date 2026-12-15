@@ -24,6 +24,7 @@ from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_marks import gone_names, section_ordinal
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
@@ -718,6 +719,45 @@ def test_json_prints_the_rows_and_check_states(
     code, out, _ = docs(capsys, "stale", "--namespace", "team", "--json")
     assert (code, json.loads(out)) == (0, {"rows": rows, "checked": [check()], "mine_note": ""})
     assert server.sent("namespace.list_mine") == []
+
+
+def test_stale_prints_the_notes_of_every_page_once(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Two pages of the listing that name the same part: each line once, after the rows,
+    and under `--json` after the object, which the command builds. Fails when a line is
+    missing or repeated for each page, or when the notes change standard output."""
+
+    def pages(**noted: Any) -> list[dict[str, Any]]:
+        more = {"degraded": ["zz_part", "zz_other"]} if noted else {}
+        return [
+            page(doc("a.md", mark()), checked=[check()], **{**noted, "next_cursor": "c1"}),
+            page(doc("b.md", mark()), checked=[check()], **more),
+        ]
+
+    for mode in ((), ("--json",)):
+        argv = ("stale", "--namespace", "team", "--limit", "2", *mode)
+        wired(ScriptedServer(knowledge_list=pages()))
+        code, plain, err = docs(capsys, *argv)
+        assert (code, err) == (0, "") and "b.md" in plain
+        wired(ScriptedServer(knowledge_list=pages(**NOTED)))
+        assert docs(capsys, *argv) == (0, plain, NOTES + "degraded: zz_other\n")
+
+
+def test_stale_of_an_unknown_repository_prints_the_notes_after_its_line(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The exit for a repository the server does not know prints the listing's line for
+    it: the listing's notes follow, in text and under `--json`."""
+    note = "nope: not checked: unknown to this server, or you cannot read it"
+    unknown = check(
+        note, repo="nope", state="not_checked", reason="unknown", name="", code_namespace=""
+    )
+    wired(ScriptedServer(knowledge_list=[page(checked=[unknown], **NOTED)]))
+    assert docs(capsys, "stale", "--repo", "nope") == (2, note + "\n", NOTES)
+    wired(ScriptedServer(knowledge_list=[page(checked=[unknown], **NOTED)]))
+    code, out, err = docs(capsys, "stale", "--repo", "nope", "--json")
+    assert (code, err) == (2, NOTES) and json.loads(out)["checked"] == [unknown]
 
 
 SPEC = "docs/specs/auth.md"

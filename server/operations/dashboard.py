@@ -201,6 +201,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
+            # an orchestrator, the SDK and `loom call` poll the fleet of runs
+            "run.active",
             "run.retract_credit",
         ),
         CLIENT_CALL,
@@ -293,6 +295,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
+        "knowledge.draft_decide": "decided over HTTP by a person",
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

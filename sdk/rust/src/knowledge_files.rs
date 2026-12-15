@@ -82,6 +82,18 @@ pub struct FileIngestOptions {
     pub description: String,
     pub tags: Vec<String>,
     pub metadata: HashMap<String, Value>,
+    /// An https link to where the document came from, stored and never fetched.
+    ///
+    /// A server that does not know one of the three source fields serves the ingest
+    /// and names it in the `metadata.ignored_args` that
+    /// `knowledge_start_file_ingest_with_options` returns.
+    /// `knowledge_ingest_file_with_options` returns the metadata of its last status
+    /// read, which does not hold the submission's notes.
+    pub source_link: Option<String>,
+    /// When the source last changed, ISO 8601 with an offset.
+    pub source_modified_at: Option<String>,
+    /// `derived`, `external` or `imported` when the content is not the writer's own.
+    pub source_class: Option<String>,
     pub expected_revision: Option<Integer>,
     pub allow_partial: bool,
     pub options: KnowledgeIngestOptions,
@@ -96,6 +108,9 @@ impl Default for FileIngestOptions {
             description: String::new(),
             tags: Vec::new(),
             metadata: HashMap::new(),
+            source_link: None,
+            source_modified_at: None,
+            source_class: None,
             expected_revision: None,
             allow_partial: false,
             options: KnowledgeIngestOptions::default(),
@@ -127,6 +142,21 @@ impl FileIngestOptions {
 
     pub fn metadata(mut self, metadata: HashMap<String, Value>) -> Self {
         self.metadata = metadata;
+        self
+    }
+
+    pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
+        self.source_link = Some(source_link.into());
+        self
+    }
+
+    pub fn source_modified_at(mut self, source_modified_at: impl Into<String>) -> Self {
+        self.source_modified_at = Some(source_modified_at.into());
+        self
+    }
+
+    pub fn source_class(mut self, source_class: impl Into<String>) -> Self {
+        self.source_class = Some(source_class.into());
         self
     }
 
@@ -172,6 +202,15 @@ impl FileIngestOptions {
             .metadata(self.metadata.clone())
             .allow_partial(self.allow_partial)
             .options(self.options.clone());
+        if let Some(link) = &self.source_link {
+            request = request.source_link(link.clone());
+        }
+        if let Some(modified_at) = &self.source_modified_at {
+            request = request.source_modified_at(modified_at.clone());
+        }
+        if let Some(class) = &self.source_class {
+            request = request.source_class(class.clone());
+        }
         if let Some(revision) = &self.expected_revision {
             request = request.expected_revision(revision.clone());
         }

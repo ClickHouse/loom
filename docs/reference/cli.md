@@ -51,7 +51,13 @@ Commands fall into two kinds:
     that server answers 401. A stored session that cannot give a token ends the command
     (exit 1): no saved token stands in for it. The session is read through the Python SDK
     (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
-    and refuse `--profile`.
+    and refuse `--profile`. `memory-search` and the `knowledge source`,
+    `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
+    commands print after their text, on standard error,
+    `not applied by the server: <field>, ...` for a field the server served the call without
+    and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
+    answer printed holds both, and `knowledge source search --json`, which prints the `live`
+    section alone, prints the lines too.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

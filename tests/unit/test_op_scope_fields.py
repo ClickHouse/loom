@@ -78,6 +78,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("decision.precedents", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # an unreadable name is left out of the read, never refused
+    ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
         "run.compare_revisions",

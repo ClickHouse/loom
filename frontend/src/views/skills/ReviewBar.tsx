@@ -11,6 +11,7 @@ import {
   decideSkill,
   getSkill,
   heldRevisions,
+  SKILL_NOTE_MAX,
   type SkillDetail,
   type SkillOperation,
   type WhoAmI,
@@ -22,6 +23,7 @@ import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { ACCESS_LOADING } from "../../lib/callReason";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
+import { notOverMcpLine } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
@@ -31,9 +33,6 @@ import { lineageLine, noPublisherLine, signInOff, singleUser, sourceLine, STAYS_
 
 // The members dialog pulls in the grants forms; its chunk loads on the first open.
 const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
-
-/** The longest note the server takes with a decision. */
-const NOTE_CHARS_MAX = 500;
 
 /** The id of the section's heading, which the page focuses after a decision. */
 export const DECISION_HEADING_ID = "skill-decision";
@@ -225,6 +224,9 @@ export function ReviewBar({
   const drafted = sourceLine(detail.origin?.source);
   // Of the revision drawn: the report the page read with it.
   const unknown = unserved(detail.operations);
+  // How many names the build holds that a session on MCP cannot call. An unknown name has
+  // its own line, and an answer that says nothing of MCP counts none.
+  const offMcp = (detail.operations ?? []).filter((o) => o.known && o.mcp === "none").length;
   // A draft forked from another namespace's skill and edited since is no longer that text.
   const lineage = draft ? lineageLine(detail) : null;
   const edited = lineage?.changed ? lineage.original : null;
@@ -314,6 +316,8 @@ export function ReviewBar({
               }
             />
           )}
+          {/* A warning, and Publish stays live: the Checks tab names each one. */}
+          {offMcp > 0 && <Alert state="warning" text={notOverMcpLine(offMcp)} />}
           {evidenceBlocks && !refusedForEvidence && (
             <Alert
               state="warning"
@@ -384,7 +388,7 @@ export function ReviewBar({
                 value={note}
                 onChange={setNote}
                 rows={4}
-                maxLength={NOTE_CHARS_MAX}
+                maxLength={SKILL_NOTE_MAX}
               />
               {notSent !== null && (
                 <Alert role="alert" state="danger" text={<span>{inline(humanizeError(notSent))}</span>} />

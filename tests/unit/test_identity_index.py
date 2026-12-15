@@ -491,13 +491,19 @@ async def test_a_reconcile_round_goes_on_where_the_last_pass_stopped(
 async def test_a_reconcile_pass_stops_at_its_budget_and_skips_a_lone_failure(
     cell_orgs: dict[str, Any],
 ) -> None:
+    from server.workers import registry, supervisor
+
+    spec = registry.worker_spec(identity_index_reconcile.WORKER)
     ctx, counts = await _round(json.dumps({"after": "b"}), until=0.0)
     assert counts == (0, 0) and ctx.behind and ctx.cursor == ""  # the cursor holds
+    behind_s = settings.identity_index_reconcile_behind_interval_seconds
+    assert supervisor.next_interval_seconds(spec, ctx) == behind_s  # goes on soon
     cell_orgs["failing"] = {"b"}
     ctx, counts = await _round("")
     assert counts == (4, 1) and cell_orgs["done"] == ["a", "c", "d", "e"]
     # The failed org waits for the next round, which comes a day on, not sooner.
     assert json.loads(ctx.cursor) == {"after": ""} and ctx.skip_partial_retry
+    assert supervisor.next_interval_seconds(spec, ctx) == 86400
 
 
 @pytest.mark.parametrize("held", [False, True])

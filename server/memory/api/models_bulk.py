@@ -609,8 +609,8 @@ class MemoryBulkSetOutput(BaseModel):
     # carries the same content: entry key -> the keeper's key.
     # The keeper was reinforced instead.
     identity_duplicates: dict[str, str] = Field(default_factory=dict)
-    # Wall time per phase of the write (existing_lookup, entity_resolution,
-    # prepare, embed, verdicts, insert, value_updates, projections, total) —
+    # Wall time per phase of the write (existing_lookup, prepare, embed,
+    # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.
     stage_ms: dict[str, float] = Field(default_factory=dict)
 

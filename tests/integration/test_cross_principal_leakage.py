@@ -2350,6 +2350,38 @@ def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     assert not [c for c in got.get("check_runs") or [] if c["name"] == "tenant B"], got
 
 
+def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.active from namespace B, naming namespace A among its namespaces or not, answers
+    200 with no run of A and leaves A out of `namespaces_read`: a name the caller cannot
+    read is left out, never refused, so the answer says nothing a 403 would not. A's own
+    call lists A's run, so the check is not vacuous."""
+    assert seed.run_id, "the seed began no run"
+    window = {"closed_within_seconds": 86_400}
+    own = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **window},
+    )
+    assert own.status_code == 200, own.text[:200]
+    assert seed.run_id in {run["run_id"] for run in own.json()["runs"]}, own.text[:300]
+    for who in ("b_writer", "b_viewer"):
+        for named in ({"namespaces": [seed.ns_a]}, {}):
+            r = _post(
+                control_plane_url,
+                tokens[who],
+                "run.active",
+                {"org": seed.org, "namespace": seed.ns_b, **window, **named},
+            )
+            assert r.status_code == 200, (who, named, r.text[:200])
+            answer = r.json()
+            assert answer["namespaces_read"] == [seed.ns_b], (who, named, answer)
+            assert all(run["namespace"] == seed.ns_b for run in answer["runs"]), (who, named)
+            assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with
@@ -11238,3 +11270,136 @@ async def test_hidden_text_filters_and_counts(control_plane_url, mint_test_token
     assert (hidden["holding"], hidden["by_reason"]) == (0, []), hidden
     r = _past_own_pace(control_plane_url, bob, "knowledge.inspect", mine)
     assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]
+
+
+@dataclasses.dataclass
+class _HeldDraft:
+    """A namespace under Agent drafts holding an agent's draft whose text carries
+    `canary`, with the people who reach it and those who do not."""
+
+    org: str
+    ns_a: str
+    ns_b: str
+    uri: str
+    draft_id: str
+    sha: str
+    canary: str
+    tokens: dict[str, str]
+
+
+def _held_draft(base: str, mint_test_token: Any) -> _HeldDraft:
+    """A fresh org whose namespace A holds an agent's open draft of a published document:
+    its admin (a person) turns Agent drafts on and publishes the document, and its agent
+    (a service account) writes the canary over it."""
+    org = unique_org("leak-drafts")
+    ns_a, ns_b = f"drafts-a-{uuid.uuid4().hex[:6]}", f"drafts-b-{uuid.uuid4().hex[:6]}"
+
+    def person(subject: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=roles, subject=subject, is_service_account=False
+        )
+
+    tokens = {
+        "a_person": person("ana@example.com", [ns_a], ["admin", "writer"]),
+        "a_agent": mint_test_token(org=org, namespaces=[ns_a], roles=["writer"], subject="ci-bot"),
+        "a_viewer": person("val@example.com", [ns_a], ["viewer"]),
+        "b_person": person("ben@example.com", [ns_b], ["admin", "writer"]),
+        "other_org": mint_test_token(
+            org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+        ),
+    }
+    a = {"org": org, "namespace": ns_a}
+    r = _post(
+        base,
+        tokens["a_person"],
+        "namespace.register",
+        {**a, "owner_email": "ana@example.com", "document_review": "agent_drafts"},
+    )
+    assert r.status_code == 200, r.text
+    uri, canary = "runbooks/deploy.md", _canary()
+    doc = {**a, "source_uri": uri, "title": "Deploy", "content": "# Deploy\n\nRoll it.\n"}
+    r = _post(base, tokens["a_person"], "knowledge.upsert", doc)
+    assert r.status_code == 200 and r.json()["outcome"] == "published", r.text
+    edit = {**doc, "content": f"# Deploy\n\nRoll it with {canary}.\n", "expected_revision": 1}
+    r = _post(base, tokens["a_agent"], "knowledge.upsert", edit)
+    assert r.status_code == 200 and r.json()["outcome"] == "draft", r.text
+    out = r.json()
+    return _HeldDraft(org, ns_a, ns_b, uri, out["draft_id"], out["content_sha256"], canary, tokens)
+
+
+def test_drafts_reach_no_viewer_and_no_other_namespace(control_plane_url, mint_test_token) -> None:
+    """An agent's draft is read by the writers of its namespace only: a viewer of it gets
+    the live revision with no draft and lists none, a writer of another namespace is
+    refused namespace A and finds nothing under the draft's id in their own, and a token
+    of another org reads nothing. A positive control proves a writer of A reads it."""
+    base = control_plane_url
+    h = _held_draft(base, mint_test_token)
+    at = {"org": h.org, "namespace": h.ns_a, "source_uri": h.uri}
+    listing = {"org": h.org, "namespace": h.ns_a, "has_open_draft": True, "my_drafts": True}
+    r = _post(base, h.tokens["a_person"], "knowledge.get", {**at, "draft_id": h.draft_id})
+    assert r.status_code == 200 and h.canary in r.json()["draft"]["content"], r.text
+    r = _post(base, h.tokens["a_person"], "knowledge.list", listing)
+    assert [d["draft_id"] for d in r.json()["drafts"]] == [h.draft_id], r.text
+
+    for body in ({**at, "draft_id": h.draft_id}, {**at, "draft": "mine"}, at):
+        r = _post(base, h.tokens["a_viewer"], "knowledge.get", body)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert (out["revision"], out.get("draft"), out.get("your_draft")) == (1, None, None)
+        assert not out.get("drafts") and h.draft_id not in r.text and h.canary not in r.text
+    r = _post(base, h.tokens["a_viewer"], "knowledge.list", listing)
+    assert r.status_code == 200 and r.json()["drafts"] == [], r.text
+    assert h.draft_id not in r.text and h.canary not in r.text
+
+    for who in ("b_person", "other_org"):
+        for op, body in (
+            ("knowledge.get", {**at, "draft_id": h.draft_id}),
+            ("knowledge.list", listing),
+        ):
+            r = _post(base, h.tokens[who], op, body)
+            assert r.status_code in (403, 404), (who, op, r.status_code, r.text[:200])
+            assert h.draft_id not in r.text and h.canary not in r.text, (who, op)
+    own = {**at, "namespace": h.ns_b, "draft_id": h.draft_id}
+    r = _post(base, h.tokens["b_person"], "knowledge.get", own)
+    assert r.status_code == 200 and r.json()["found"] is False, r.text
+    assert r.json().get("draft") is None and h.canary not in r.text
+    r = _post(base, h.tokens["b_person"], "knowledge.list", {**listing, "namespace": h.ns_b})
+    assert r.status_code == 200 and r.json()["drafts"] == [], r.text
+
+
+def test_a_draft_is_decided_only_in_its_namespace_by_its_writers(
+    control_plane_url, mint_test_token
+) -> None:
+    """knowledge.draft_decide addresses a draft within the namespace the request names: a
+    person who writes namespace B and sends A's draft id with B gets 404, as for an
+    unknown id; one sending namespace A, a viewer of A and a token of another org are
+    refused without its state. The draft stays open for A's writers."""
+    base = control_plane_url
+    h = _held_draft(base, mint_test_token)
+    decide = {
+        "org": h.org,
+        "namespace": h.ns_a,
+        "source_uri": h.uri,
+        "draft_id": h.draft_id,
+        "decision": "publish",
+        "approved_sha256": h.sha,
+        "note": "Not this one.",
+    }
+    r = _post(base, h.tokens["b_person"], "knowledge.draft_decide", {**decide, "namespace": h.ns_b})
+    unknown = {**decide, "namespace": h.ns_b, "draft_id": str(uuid.uuid4())}
+    r_unknown = _post(base, h.tokens["b_person"], "knowledge.draft_decide", unknown)
+    assert (r.status_code, r_unknown.status_code) == (404, 404), (r.text, r_unknown.text)
+    same = ("code", "message")
+    assert [r.json()["detail"][k] for k in same] == [r_unknown.json()["detail"][k] for k in same]
+    assert h.canary not in r.text
+    for who in ("b_person", "a_viewer", "other_org"):
+        for decision in ("publish", "reject"):
+            r = _post(
+                base, h.tokens[who], "knowledge.draft_decide", {**decide, "decision": decision}
+            )
+            assert r.status_code in (403, 404), (who, decision, r.status_code, r.text[:200])
+            assert h.canary not in r.text and '"state"' not in r.text, (who, decision)
+    at = {"org": h.org, "namespace": h.ns_a, "source_uri": h.uri}
+    r = _post(base, h.tokens["a_person"], "knowledge.get", at)
+    assert r.status_code == 200 and r.json()["revision"] == 1, r.text
+    assert [(d["draft_id"], d["state"]) for d in r.json()["drafts"]] == [(h.draft_id, "open")]

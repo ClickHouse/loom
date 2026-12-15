@@ -354,6 +354,38 @@ def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
     ) = before
 
 
+@pytest.fixture(autouse=True)
+def _no_document_drafts(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A document read, and the drafts effect of a document write, read the document's
+    drafts (`document_drafts`). The unit fakes hold none, so every document reads as
+    having no draft, unless a test is marked `document_drafts`. No `monkeypatch`, as
+    `_no_page_documents`."""
+    from server.knowledge.store import document_drafts
+
+    names = ("get", "of_document", "of_documents", "full_rows", "open_of_documents", "open_counts")
+    before = {name: getattr(document_drafts, name) for name in names}
+    if not request.node.get_closest_marker("document_drafts"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _no_rows(*_args: Any, **_kwargs: Any) -> list[Any]:
+            return []
+
+        async def _no_counts(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        document_drafts.get = _none  # type: ignore[assignment]
+        document_drafts.of_document = _no_rows  # type: ignore[assignment]
+        document_drafts.of_documents = _no_rows  # type: ignore[assignment]
+        document_drafts.full_rows = _no_rows  # type: ignore[assignment]
+        document_drafts.open_of_documents = _no_rows  # type: ignore[assignment]
+        document_drafts.open_counts = _no_counts  # type: ignore[assignment]
+    yield
+    for name, fn in before.items():
+        setattr(document_drafts, name, fn)
+
+
 class RequestMarkers:
     """The request markers of document sources, in memory: the latest value per (org,
     namespace, source name), with every read and write in order."""

@@ -203,7 +203,7 @@ async def test_a_triples_replay_retires_only_within_the_writers_scope(monkeypatc
     seen: list = []
 
     async def write_entity_triples(
-        input, results, *, ch, dedup_token, arrived_at, inserted_at, repaired, entity_map
+        input, results, *, ch, dedup_token, arrived_at, inserted_at, repaired
     ):
         seen.append(request_scope())
 
@@ -246,7 +246,7 @@ async def test_a_retry_an_admin_runs_replays_under_the_writers_scope(monkeypatch
     seen: list = []
 
     async def write_entity_triples(
-        input, results, *, ch, dedup_token, arrived_at, inserted_at, repaired, entity_map
+        input, results, *, ch, dedup_token, arrived_at, inserted_at, repaired
     ):
         seen.append(request_scope())
 
@@ -329,7 +329,7 @@ async def test_a_failed_interval_repair_replays_only_the_repair(monkeypatch) -> 
     )
     results = [projections._BulkSetResult(**r) for r in failure.payload["results"]]
     with pytest.raises(TriplesRepairFailed) as raised:
-        await projections.write_entity_triples(write, results, ch=_GraphCH(), entity_map={})
+        await projections.write_entity_triples(write, results, ch=_GraphCH())
     inserted_at = raised.value.inserted_at
     # To the microsecond, as the rows' `seen_at` is: the replay reuses that instant.
     assert inserted_at == arrived
@@ -361,24 +361,17 @@ class _OpenCH(_GraphCH):
         return [{"subject": s, "relation": r, "object": o} for s, r, o in triples]
 
 
-async def test_a_repair_replay_resolves_names_as_the_write_did(monkeypatch) -> None:
-    # The write resolved `bob` to itself (resolution failed open) and inserted
-    # (alice, works_with, bob). If the replay resolved again and got `robert`, it
-    # would look for a triple that was never written and repair nothing.
+async def test_a_repair_replay_repairs_the_names_the_write_stored(monkeypatch) -> None:
+    # The write inserted (alice, works_with, bob) as written; its replay repairs that
+    # triple, not one named by a map.
     import json
 
     from server.memory.app import projections
     from server.memory.app.projection_errors import TriplesRepairFailed, bulk_projection_payload
 
-    answers = [{}, {"bob": "robert"}]
-
-    async def resolver(input, texts, *, ch):
-        return answers.pop(0) if answers else {"bob": "robert"}
-
     async def failing_repair(input, triples, *, ch, at):
         raise RuntimeError("repair read timed out")
 
-    monkeypatch.setattr(projections, "resolve_projection_entity_map", resolver)
     monkeypatch.setattr(projections, "_repair_contradictory_triples", failing_repair)
     failure = _graph_failure("entity_triples")
     write = projections.MemoryBulkSetInput(
@@ -433,7 +426,7 @@ async def test_a_replay_finishes_the_closes_the_failed_repair_made(monkeypatch) 
     )
     results = [projections._BulkSetResult(**r) for r in failure.payload["results"]]
     with pytest.raises(TriplesRepairFailed) as raised:
-        await projections.write_entity_triples(write, results, ch=_GraphCH(), entity_map={})
+        await projections.write_entity_triples(write, results, ch=_GraphCH())
     failure.payload.update(
         json.loads(json.dumps(bulk_projection_payload(write, results, error=raised.value)))
     )
@@ -617,7 +610,7 @@ async def test_a_replayed_triples_insert_is_dated_at_the_write(monkeypatch) -> N
     )
     results = [projections._BulkSetResult(**r) for r in failure.payload["results"]]
     with pytest.raises(Exception) as raised:
-        await projections.write_entity_triples(write, results, ch=_InsertFailsCH(), entity_map={})
+        await projections.write_entity_triples(write, results, ch=_InsertFailsCH())
     payload = json.loads(json.dumps(bulk_projection_payload(write, results, error=raised.value)))
     assert payload["triples_arrived_at"] == arrived.isoformat()
     # Nothing landed: the replay still inserts.
@@ -657,24 +650,17 @@ class _KeyLinkFailsCH(_GraphCH):
         await super().insert(table, rows, settings)
 
 
-@pytest.mark.parametrize("resolved", [{}, {"bob": "robert"}])
-async def test_a_failed_triples_insert_replays_the_names_the_write_resolved(
-    monkeypatch, resolved
+@pytest.mark.parametrize("recorded_map", [None, {"bob": "robert"}])
+async def test_a_failed_triples_insert_replays_the_names_as_written(
+    monkeypatch, recorded_map
 ) -> None:
-    # The triples may have landed: the replay names them as the write did, even when
-    # the write resolved no name ({}), not as names resolve by the replay.
+    # The triples may have landed: the replay names them as the write stored them. A map
+    # an older build recorded with the failure is not read.
     import json
 
     from server.memory.app import projections
     from server.memory.app.projection_errors import bulk_projection_payload
 
-    def resolve_as(names):
-        async def resolve(input, entity_texts, *, ch):
-            return names
-
-        return resolve
-
-    monkeypatch.setattr(projections, "resolve_projection_entity_map", resolve_as(resolved))
     failure = _graph_failure("entity_triples")
     write = projections.MemoryBulkSetInput(
         org="o", namespace="n", agent="a", entries=failure.payload["entries"]
@@ -683,7 +669,9 @@ async def test_a_failed_triples_insert_replays_the_names_the_write_resolved(
     with pytest.raises(Exception) as raised:
         await projections.write_entity_triples(write, results, ch=_KeyLinkFailsCH())
     payload = json.loads(json.dumps(bulk_projection_payload(write, results, error=raised.value)))
-    assert payload["triples_entity_map"] == resolved
+    assert "triples_entity_map" not in payload
+    if recorded_map is not None:
+        payload["triples_entity_map"] = recorded_map
 
     objects: list = []
 
@@ -697,10 +685,9 @@ async def test_a_failed_triples_insert_replays_the_names_the_write_resolved(
         return []
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", repair)
-    monkeypatch.setattr(projections, "resolve_projection_entity_map", resolve_as({"bob": "bobby"}))
     failure.payload.update(payload)
     assert (await retry_failures([failure], ch=_Recording()))[0].resolved
-    assert objects == [resolved.get("bob", "bob")]
+    assert objects == ["bob"]
 
 
 async def test_an_insert_failure_recorded_without_its_arrival_replays_as_it_did(

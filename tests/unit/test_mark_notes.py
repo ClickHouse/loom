@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.mark_notes import ReaderVerdict, ServedPlace
@@ -574,6 +575,8 @@ _CATALOGUE = frozenset(
         "warnings_note",
         "written_when",
         # REFUSALS
+        "approved_sha256",
+        "author_drafts_max",
         "cannot_read_change",
         "confirm_forms_combined",
         "confirm_mark_names_sources",
@@ -586,12 +589,22 @@ _CATALOGUE = frozenset(
         "confirm_source_section",
         "conflict",
         "conflict_create_only",
+        "conflict_draft_decided",
+        "conflict_draft_unknown",
         "conflict_no_actor",
         "conflict_nothing_live",
+        "conflict_own_draft",
         "conflict_unnumbered",
         "derived_from_unknown",
         "document_protected",
         "document_protected_no_actor",
+        "draft_decided",
+        "draft_live",
+        "draft_outdated",
+        "draft_person_only",
+        "draft_stored",
+        "draft_stored_source",
+        "namespace_drafts_max",
         "download_hidden",
         "include_hidden_person_only",
         "hidden_visible_person_only",
@@ -609,15 +622,20 @@ _CATALOGUE = frozenset(
         "namespace_protected",
         "namespace_protected_no_actor",
         "person_token_rules",
+        "policy_person_only",
         "prefix_protected",
         "prefix_protected_no_actor",
         "protect_repository_document",
         "protection_owner",
+        "protection_owner_no_actor",
         "protection_person_only",
+        "review_required",
+        "rules_changed",
         "rules_unread",
         "rules_unread_many",
         "scope_person_only",
         "scope_protected",
+        "scope_review_required",
     }
 )
 
@@ -714,6 +732,13 @@ def test_confirm_refusals_are_appendix_text() -> None:
         "Not confirmed: you cannot read the change behind this mark. Tell the user; someone "
         "who can read it must check the section."
     )
+
+
+def test_an_erased_writer_is_named_as_no_one() -> None:
+    """A user erasure writes `<erased>` over the user's name: a note names no one rather
+    than an agent called `<erased>`."""
+    assert mark_notes.actor_label(ERASED) == ""
+    assert mark_notes.actor_label("human:dana") == "dana (person)"
 
 
 def test_every_refusal_formats_and_names_no_person_tool() -> None:

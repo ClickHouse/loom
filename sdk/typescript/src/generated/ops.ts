@@ -5207,6 +5207,8 @@ export interface KnowledgeAddInput {
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
+  change_note?: string;
+  expected_draft_sha256?: string | null;
 }
 
 export interface DocumentCurrent {
@@ -5221,6 +5223,15 @@ export interface MarkRef {
   section: string;
   cause: "code" | "source";
   parts?: string[];
+}
+
+export interface LastDecisionOut {
+  draft_id: string;
+  state: "outdated" | "published" | "rejected";
+  note?: string;
+  decided_by?: string;
+  decided_at?: string | null;
+  published_revision?: number;
 }
 
 export interface AnchorWarningOut {
@@ -5241,7 +5252,7 @@ export interface LinkWarningOut {
 }
 
 export interface KnowledgeAddOutput {
-  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | "draft" | null;
   revision?: number | null;
   written?: boolean | null;
   conflict?: boolean;
@@ -5249,6 +5260,9 @@ export interface KnowledgeAddOutput {
   marks_cleared?: MarkRef[];
   marks_open?: MarkRef[];
   note?: string;
+  draft_id?: string;
+  content_sha256?: string;
+  last_decision?: LastDecisionOut | null;
   doc_id: string;
   chunks_created: number;
   embedding_model: string;
@@ -5272,6 +5286,8 @@ export interface KnowledgeBulkEntry {
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
+  change_note?: string;
+  expected_draft_sha256?: string | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -5303,12 +5319,14 @@ export interface DocumentChecksHeld {
 
 export interface KnowledgeBulkEntryOutcome {
   source_uri: string;
-  outcome: "published" | "unchanged" | "conflict" | "refused";
+  outcome: "published" | "unchanged" | "conflict" | "refused" | "draft";
   revision: number;
   written: boolean;
   conflict?: boolean;
   current?: DocumentCurrent | null;
   refused?: KnowledgeEntryRefusal | null;
+  draft_id?: string;
+  content_sha256?: string;
   anchor_warnings?: AnchorWarningOut[];
   properties_skipped?: string[];
   link_warnings?: LinkWarningOut[];
@@ -6126,6 +6144,48 @@ export interface KnowledgeDeleteOutput {
   chunks_tombstoned: number;
 }
 
+export interface KnowledgeDraftDecideInput {
+  org: string;
+  namespace: string;
+  source_uri: string;
+  draft_id: string;
+  decision: "publish" | "reject";
+  approved_sha256?: string;
+  note?: string;
+  client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
+}
+
+export interface DraftOut {
+  draft_id: string;
+  namespace: string;
+  source_uri: string;
+  title: string;
+  author: string;
+  author_kind: "person" | "agent";
+  session_id: string;
+  base_revision: number;
+  content_sha256: string;
+  change_note?: string;
+  state: "open" | "outdated" | "published" | "rejected";
+  note?: string;
+  decided_by?: string;
+  decided_channel?: string;
+  decided_at?: string | null;
+  published_revision?: number;
+  bytes?: number;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+  content?: string | null;
+}
+
+export interface KnowledgeDraftDecideOutput {
+  outcome: "published" | "rejected";
+  revision: number;
+  draft: DraftOut;
+  marks_cleared?: MarkRef[];
+  outdated_drafts?: string[];
+}
+
 export interface KnowledgeFormatsInput {
   org: string;
   namespace: string;
@@ -6195,6 +6255,8 @@ export interface KnowledgeGetInput {
   revision?: number | null;
   lines?: LineRange | null;
   include_hidden?: boolean;
+  draft?: "mine" | null;
+  draft_id?: string | null;
 }
 
 export interface ReplacesOut {
@@ -6255,6 +6317,11 @@ export interface KnowledgeGetOutput {
   protected_by?: string | null;
   protected_at?: string | null;
   protected_prefix?: string | null;
+  change_note?: string | null;
+  published_by?: string | null;
+  your_draft?: DraftOut | null;
+  draft?: DraftOut | null;
+  drafts?: DraftOut[] | null;
   as_recorded?: "" | "exact" | "identified";
   passages?: DocumentPassage[] | null;
   doc_version?: number | null;
@@ -6827,6 +6894,8 @@ export interface KnowledgeListInput {
   cursor?: string | null;
   delimiter?: "/" | null;
   fields?: string[] | null;
+  has_open_draft?: boolean;
+  my_drafts?: boolean;
   stale?: boolean;
   repo?: string;
   mine?: boolean;
@@ -6878,6 +6947,7 @@ export interface KnowledgeListOutput {
   rows: KnowledgeListEntry[];
   prefixes?: DirectoryPrefix[];
   next_cursor?: string | null;
+  drafts?: DraftOut[];
   checked?: CheckStateOut[];
   mine_note?: string;
 }
@@ -9119,10 +9189,12 @@ export interface KnowledgeUpsertInput {
   expected_revision?: number | null;
   derived_from?: DerivedFromIn[] | null;
   replaces?: string[] | null;
+  change_note?: string;
+  expected_draft_sha256?: string | null;
 }
 
 export interface KnowledgeUpsertOutput {
-  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | "draft" | null;
   revision?: number | null;
   written?: boolean | null;
   conflict?: boolean;
@@ -9130,6 +9202,9 @@ export interface KnowledgeUpsertOutput {
   marks_cleared?: MarkRef[];
   marks_open?: MarkRef[];
   note?: string;
+  draft_id?: string;
+  content_sha256?: string;
+  last_decision?: LastDecisionOut | null;
   doc_id: string;
   chunks_created: number;
   chunks_superseded: number;
@@ -13602,6 +13677,9 @@ export interface DocumentRulesOut {
   auto_anchors_set_by?: string;
   auto_anchors_set_at?: string | null;
   protected_prefixes?: ProtectedPrefixOut[];
+  document_review?: "off" | "agent_drafts";
+  review_set_by?: string;
+  review_set_at?: string | null;
   updated_by?: string;
   updated_at?: string | null;
 }
@@ -13984,6 +14062,7 @@ export interface NamespaceRegisterInput {
   document_repo?: string | null;
   document_auto_anchors?: boolean | null;
   protected_prefixes?: string[] | null;
+  document_review?: "off" | "agent_drafts" | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
@@ -15510,6 +15589,64 @@ export interface ProfileSchemaSetInput {
   json_schema: Record<string, unknown>;
 }
 
+export interface RunActiveInput {
+  org: string;
+  namespace: string;
+  namespaces?: string[];
+  repos?: string[];
+  states?: Array<"working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled">;
+  mine?: boolean;
+  actors?: string[];
+  clients?: string[];
+  task_id?: string;
+  closed_within_seconds?: number;
+  stuck_idle_seconds?: number | null;
+  limit?: number;
+}
+
+export interface ActiveRun {
+  run_id: string;
+  namespace: string;
+  agent: string;
+  client: string;
+  actor: string;
+  repo: string;
+  repo_id: string;
+  branch: string;
+  state: "working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled";
+  reason: string;
+  state_since: string;
+  last_activity_at: string;
+  started_at: string;
+  checks: CheckSummaryView[];
+  user_id?: string | null;
+  session_id?: string | null;
+  head_sha?: string | null;
+  task_id?: string | null;
+  goal?: string | null;
+  doing?: string | null;
+  last_action?: string | null;
+  closed_at?: string | null;
+  own?: boolean | null;
+  cwd?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface RunActiveOutput {
+  runs?: ActiveRun[];
+  truncated?: boolean;
+  namespaces_read?: string[];
+  generated_at?: string;
+}
+
 export interface Requirement {
   id: string;
   text?: string;
@@ -15787,15 +15924,6 @@ export interface RunStateView {
   presence?: "on" | "off";
   client?: string;
   actor?: string;
-}
-
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
 }
 
 export interface CheckRowView {
@@ -17858,6 +17986,7 @@ export type OpName =
   | "knowledge.dedup_list"
   | "knowledge.dedup_resolve"
   | "knowledge.delete"
+  | "knowledge.draft_decide"
   | "knowledge.formats"
   | "knowledge.gaps.draft"
   | "knowledge.gaps.list"
@@ -18110,6 +18239,7 @@ export type OpName =
   | "profile_schema.clear"
   | "profile_schema.get"
   | "profile_schema.set"
+  | "run.active"
   | "run.begin"
   | "run.compare_revisions"
   | "run.complete"
@@ -18367,6 +18497,7 @@ export interface OpMap {
   "knowledge.dedup_list": { input: KnowledgeDedupListInput; output: KnowledgeDedupListOutput };
   "knowledge.dedup_resolve": { input: KnowledgeDedupResolveInput; output: KnowledgeDedupResolveOutput };
   "knowledge.delete": { input: KnowledgeDeleteInput; output: KnowledgeDeleteOutput };
+  "knowledge.draft_decide": { input: KnowledgeDraftDecideInput; output: KnowledgeDraftDecideOutput };
   "knowledge.formats": { input: KnowledgeFormatsInput; output: KnowledgeFormatsOutput };
   "knowledge.gaps.draft": { input: KnowledgeGapsDraftInput; output: KnowledgeGapsDraftOutput };
   "knowledge.gaps.list": { input: KnowledgeGapsListInput; output: KnowledgeGapsListOutput };
@@ -18619,6 +18750,7 @@ export interface OpMap {
   "profile_schema.clear": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.get": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
+  "run.active": { input: RunActiveInput; output: RunActiveOutput };
   "run.begin": { input: RunBeginInput; output: RunBeginOutput };
   "run.compare_revisions": { input: RunCompareRevisionsInput; output: RunCompareRevisionsOutput };
   "run.complete": { input: RunCompleteInput; output: RunCompleteOutput };
@@ -18859,7 +18991,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
-  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"derived_from": "", "expected_revision": "outcome", "replaces": ""} },
+  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
@@ -18876,16 +19008,17 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.dedup_resolve", group: "knowledge", method: "dedupResolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.delete", group: "knowledge", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: true, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
+  { name: "knowledge.draft_decide", group: "knowledge", method: "draftDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false },
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"include_hidden": "", "lines": ""} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"draft": "", "draft_id": "", "include_hidden": "", "lines": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "property_equals": "", "repo": "", "stale": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -18944,7 +19077,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": ""} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected"} },
-  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"derived_from": "", "expected_revision": "outcome", "replaces": ""} },
+  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
@@ -19070,7 +19203,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -19128,6 +19261,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

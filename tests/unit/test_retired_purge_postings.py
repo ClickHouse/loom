@@ -228,6 +228,7 @@ async def test_the_statements_are_sent_chunks_then_postings_then_retirement_rows
         "stopped": "",
         "swept": True,
         "tombstones": 0,  # `run_pass` purges old tombstones, after this walk
+        "drafts": 0,  # and expires drafts
     }
     assert table.retired == keys and result.after == keys[-1]
     # A later pass reads the versions again and sends the three deletes.
@@ -338,5 +339,6 @@ async def test_a_namespace_without_postings_is_purged_as_before(tmp_path: Path) 
         "stopped": "",
         "swept": True,
         "tombstones": 0,  # `run_pass` purges old tombstones, after this walk
+        "drafts": 0,  # and expires drafts
     }
     assert await _held(ch) == {"chunks": {LIVE}, "postings": set(), "retired": set()}
