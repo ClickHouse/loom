@@ -961,17 +961,16 @@ def test_a_change_to_a_config_a_member_extends_converts_every_member(
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
-@pytest.mark.parametrize(
-    ("layout", "link"),
-    [("umbrella", "base"), ("root", "base"), ("root", "x" * 300)],
-    ids=["umbrella-loop", "root-loop", "root-name-too-long"],
-)
+@pytest.mark.parametrize("link", ["base", "x" * 300], ids=["loop", "name-too-long"])
+@pytest.mark.parametrize("layout", ["umbrella", "root"])
 def test_a_change_to_the_config_read_past_a_link_it_cannot_stat_converts_the_index(
     tmp_path: Path, layout: str, link: str
 ) -> None:
     """A tsconfig extends `config/base`, a link to itself or to a name too long for the
     filesystem, which TypeScript passes over to read `config/base.json`. A window that
-    edits only that file converts every member, or the root project's whole index."""
+    edits only that file converts every member, or the root project's whole index. The
+    root's named package.json lists it as a workspace package, so the paths step reads
+    the chain too."""
     repo = _repo(tmp_path) if layout == "umbrella" else _root_repo(tmp_path)
     tsconfig, spec = (
         ("packages/app/tsconfig.json", "../../config/base")
@@ -979,6 +978,7 @@ def test_a_change_to_the_config_read_past_a_link_it_cannot_stat_converts_the_ind
         else ("tsconfig.json", "./config/base")
     )
     (repo / tsconfig).write_text(json.dumps({"extends": spec, "include": ["src"]}))
+    (repo / "package.json").write_text('{"name": "root", "private": true}\n')
     (repo / "config").mkdir()
     (repo / "config/base").symlink_to(link)
     (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')

@@ -543,9 +543,8 @@ def _extended_config(config: Path, spec: str) -> Path | None:
 
     def first(ranged: bool) -> Path | None:
         candidates = _extends_candidates(config, spec, ranged=ranged)
-        # `os.path`, not `Path.is_file`: TypeScript passes over a name whose stat fails
-        # for any reason (a link loop, a name too long), where `Path.is_file` raises on
-        # most of them.
+        # Not `Path.is_file`, which raises on a stat error such as ENAMETOOLONG: TypeScript
+        # reads any as no file.
         return next((path for path in candidates if os.path.isfile(path)), None)
 
     found = first(True)

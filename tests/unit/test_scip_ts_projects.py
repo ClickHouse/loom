@@ -1207,6 +1207,24 @@ def test_an_extends_name_typescript_cannot_stat_counts_and_the_next_one_is_read(
     assert out.returncode == 0, out.stderr
 
 
+def test_a_package_subpath_too_long_to_stat_reads_the_config_types_versions_maps_it_to(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 maps a subpath too long for the filesystem through the package's
+    `typesVersions` to `real.json`: the subpath's own `package.json`, which no stat can
+    read, is no file."""
+    spec = "@org/config/" + "x" * 300
+    _versioned_package(tmp_path, spec, {"typesVersions": {"*": {"*": ["./real.json"]}}})
+    _write(tmp_path, "packages/config/real.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config/real.json"
+    assert {"packages/config/package.json", "packages/config/real.json"} <= (
+        _MOD.extended_configs(tmp_path)
+    )
+
+
 def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
     """1 answers "no config changed", so a check that cannot answer says otherwise."""
     changed = tmp_path / "changed.txt"
