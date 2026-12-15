@@ -1926,7 +1926,7 @@ async def test_a_go_pass_that_owes_deletions_claims_its_tiers_rows_only_after_it
         return Unmasked(b"done a\n")
 
     async def apply_delta(repo, org, ns, delta, *, tier):
-        await entry_lock.claim_tier_rows(org, ns)
+        await entry_lock.claim_tier_rows(repo, org, ns)
         a_batch_applies("deletions" if delta.deleted_files else "apply")
 
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:

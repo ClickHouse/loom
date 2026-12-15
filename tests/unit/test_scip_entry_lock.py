@@ -706,9 +706,9 @@ async def test_a_pass_claims_its_tiers_rows_at_its_first_apply_until_its_run_end
     with el.tier_rows("scip_commit_go", "o", "n"):
         with el.batch_held("go", "o", "n"):  # the pass builds
             pass
-        await el.claim_tier_rows("o", "other")
-        await el.claim_tier_rows("o", "n")  # its first apply
-        await el.claim_tier_rows("o", "n")
+        await el.claim_tier_rows(AsyncMock(), "o", "other")
+        await el.claim_tier_rows(AsyncMock(), "o", "n")  # its first apply
+        await el.claim_tier_rows(AsyncMock(), "o", "n")
         with pytest.raises(EntryLockHeld):
             with el.batch_held("go", "o", "n"):
                 pass
@@ -727,7 +727,7 @@ async def test_a_pass_s_first_apply_waits_while_a_batch_of_its_tier_holds_the_ro
     monkeypatch.setattr(el, "_POLL_S", 0.01)
     with el.tier_rows("scip_commit_ts", "o", "n"):
         with el.batch_held("typescript", "o", "n"):
-            apply = asyncio.ensure_future(el.claim_tier_rows("o", "n"))
+            apply = asyncio.ensure_future(el.claim_tier_rows(AsyncMock(), "o", "n"))
             assert await _blocked(asyncio.shield(apply))
         await asyncio.wait_for(apply, timeout=1)
         with pytest.raises(EntryLockHeld):
@@ -746,7 +746,7 @@ async def test_a_pass_waiting_for_a_batch_stops_at_its_deadline(
     monkeypatch.setattr(pass_context, "stop_requested", lambda: True)
     with el.tier_rows("scip_commit_py", "o", "n"), el.batch_held("python", "o", "n"):
         with pytest.raises(pass_context.PassStopped):
-            await el.claim_tier_rows("o", "n")
+            await el.claim_tier_rows(AsyncMock(), "o", "n")
     with el.batch_held("python", "o", "n"):  # the pass never took the rows
         pass
 
@@ -763,7 +763,7 @@ async def test_a_tier_pass_runs_each_entry_under_its_claim(
     held: list[bool] = []
 
     async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
-        await el.claim_tier_rows(cfg.org, cfg.namespace)
+        await el.claim_tier_rows(repo, cfg.org, cfg.namespace)
         try:
             with el.batch_held("python", cfg.org, cfg.namespace):
                 held.append(False)
@@ -784,3 +784,79 @@ async def test_a_tier_pass_runs_each_entry_under_its_claim(
     assert held == [True]
     with el.batch_held("python", "o", "n"):
         pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [False, True], ids=["unmoved", "moved"])
+async def test_a_pass_whose_watermark_a_batch_moved_while_it_built_applies_nothing(
+    moved: bool,
+) -> None:
+    """The pass read the watermark's row before it built (`read_watermark`). A batch of
+    its tier that published while it built wrote a later row: the pass's first apply takes
+    the claim, finds that row and gives the build up, whose rows are older than the
+    batch's. The claim holds to the end of the run either way."""
+    from server.code.app.index import entry_lock as el
+
+    repo = AsyncMock()
+    repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
+    cfg = repo_config(org="o", namespace="n")
+    with el.tier_rows("scip_commit_ts", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")
+        with el.batch_held("typescript", "o", "n"):  # the pass builds: a batch publishes
+            if moved:
+                repo.get_state_entry.return_value = {"value": "b" * 40, "version": 9}
+        claim = el.claim_tier_rows(repo, "o", "n")
+        with pytest.raises(el.BuildSuperseded) if moved else contextlib.nullcontext():
+            await claim
+        with pytest.raises(EntryLockHeld):
+            with el.batch_held("typescript", "o", "n"):
+                pass
+
+
+@pytest.mark.asyncio
+async def test_a_watermark_the_pass_wrote_itself_is_the_one_it_builds_from() -> None:
+    """A Go pass clears the watermark for a module failure before it builds
+    (`_clear_for_module_failure`): its apply finds the row it wrote, not a batch's."""
+    from server.code.app.index import entry_lock as el
+    from server.code.workers import scip_go_delta
+
+    repo = AsyncMock()
+    repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
+    repo.set_state.return_value = 7
+    cfg = repo_config(org="o", namespace="n")
+    with el.tier_rows("scip_commit_go", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_go")
+        await scip_go_delta._clear_for_module_failure(repo, cfg, "a" * 40, [], 5)
+        repo.get_state_entry.return_value = {"value": "", "version": 7}
+        await el.claim_tier_rows(repo, "o", "n")
+
+
+@pytest.mark.asyncio
+async def test_a_tier_pass_whose_build_a_batch_superseded_skips_the_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A superseded build is no failure: the entry is skipped with its record kept, and
+    the next pass builds from the batch's watermark."""
+    from server.code.app.index import entry_lock as el
+    from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
+
+    async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
+        raise el.BuildSuperseded("scip_commit_py moved while the pass built")
+
+    cfg = repo_config(org="o", namespace="n")
+    record, success = AsyncMock(), AsyncMock()
+    with (
+        patch("server.code.store.index.CodeRepo"),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+        patch.object(compiler_tier, "worker_owns", AsyncMock(return_value=True)),
+        patch.object(compiler_tier.erasing, "being_erased", AsyncMock(return_value=False)),
+        patch.object(compiler_tier.tier_health, "record", record),
+        patch.object(compiler_tier, "_record_success", success),
+    ):
+        result = await compiler_tier.run_tier(
+            "code_scip_py_delta", "python", "scip_commit_py", CodeScipPyDeltaResult(), run_repo
+        )
+    assert result.skipped == ["n: scip_commit_py moved while the pass built"]
+    assert result.errors == []
+    record.assert_not_awaited()
+    success.assert_not_awaited()

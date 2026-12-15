@@ -6155,11 +6155,13 @@ full stop covers it.
      not run every module. In N's process that runs the workers, a native pass holds its
      tier's compiler rows of the entry from its first apply to the end of its run, and a
      batch from its apply through its move: a batch that finds them held waits for a later
-     pass, and a pass's apply waits for the batch. The claim is the process's own, so a
-     pass of another process (a `loom code scip-full` run, or N-1's workers while they
-     hand over) and a batch can still overlap, as N-1's always can: a native pass that
-     applies between a batch's apply and its move leaves its older rows, which read current
-     under the batch's watermark until an apply of the file. A rollback leaves the marks,
+     pass, and a pass's apply waits for the batch. Under its claim, a pass's first apply
+     reads the watermark again and applies nothing when a batch of any process moved it
+     since the pass read it before it built. The claim is the process's own, so a pass of
+     another process (a `loom code scip-full` run, or N-1's workers while they hand over)
+     and a batch can still overlap from the pass's first apply to its move, as N-1's always
+     can: a native pass that applies between a batch's apply and its move leaves its older
+     rows, which read current under the batch's watermark until an apply of the file. A rollback leaves the marks,
      which read stale as above until an apply of the file.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence,
      the version an N batch takes past a pass's write and the stamp a restamp leaves on a

@@ -6,6 +6,7 @@ stale until its own delta applies."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -602,7 +603,7 @@ async def test_a_batch_stays_pending_while_a_native_pass_of_its_tier_writes_the_
     namespace's next batch of the tier waits behind it."""
     repo = _Uploads([_module_b(), _module_b()], producer, rows={"a/x.go", "b/y.go"})
     with entry_lock.tier_rows(watermark_key_for(producer), "o", "n"):
-        await entry_lock.claim_tier_rows("o", "n")
+        await entry_lock.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
         result = await _run(monkeypatch, repo)
     assert (result.batches_applied, result.batches_held, result.errors) == (0, 1, [])
     assert scip_delta._apply_files.await_count == 0  # type: ignore[attr-defined]
@@ -623,7 +624,7 @@ async def test_a_batch_holds_its_tier_from_its_apply_through_its_move(
     def native_pass_applies() -> None:
         async def run() -> None:
             with entry_lock.tier_rows("scip_commit_go", "o", "n"):
-                await entry_lock.claim_tier_rows("o", "n")
+                await entry_lock.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
 
         native.append(asyncio.ensure_future(run()))
 
@@ -648,6 +649,46 @@ async def test_a_batch_holds_its_tier_from_its_apply_through_its_move(
     await scip_apply._run(result)
     assert result.batches_applied == 1 and len(native) == 2
     await asyncio.wait_for(asyncio.gather(*native), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_a_native_pass_that_read_its_watermark_before_a_batch_published_applies_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A native pass read the watermark, then a batch of its tier applied and moved it
+    while the pass built, one whose files' bytes the pass's build holds too (an alias of an
+    unchanged caller moved). The pass's apply would put its older edges back under the
+    batch's watermark, with no mark, as the bytes tie: it finds the batch's row and applies
+    nothing."""
+    from server.code.app.index import compiler_tier
+    from tests.unit.code_fixtures import repo_config
+
+    repo = _Uploads([_module_b()], rows={"b/y.go"})
+    moves: list[str] = []
+    set_state = repo.set_state
+
+    async def moved(org: str, ns: str, key: str, value: str, *a: Any, **kw: Any) -> None:
+        moves.append(key)
+        await set_state(org, ns, key, value, *a, **kw)
+
+    async def entry(org: str, ns: str, key: str) -> dict[str, Any]:
+        return {"value": C, "detail": "", "updated_at": FOUND_AT, "version": 1 + moves.count(key)}
+
+    monkeypatch.setattr(repo, "set_state", moved)
+    monkeypatch.setattr(repo, "get_state_entry", entry)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(scip_delta, "_apply_files", files := AsyncMock())
+    with entry_lock.tier_rows("scip_commit_go", "o", "n"):
+        cfg = repo_config(org="o", namespace="n")
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_go")  # type: ignore[arg-type]
+        result = scip_apply.CodeScipApplyResult()
+        # while the pass builds, in a task of its own, outside the pass's claim
+        await asyncio.create_task(scip_apply._run(result), context=contextvars.Context())
+        assert result.batches_applied == 1 and moves == ["scip_commit_go"]
+        assert files.await_count == 1
+        with pytest.raises(entry_lock.BuildSuperseded):
+            await scip_delta.apply_delta(repo, "o", "n", _module_b(), tier="go")  # type: ignore[arg-type]
+    assert files.await_count == 1  # the pass applied nothing
 
 
 @pytest.mark.asyncio

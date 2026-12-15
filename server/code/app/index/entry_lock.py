@@ -39,7 +39,9 @@ takes, `code_refresh:<org>/<namespace>`.
 
 A tier's native pass and an uploaded batch of the tier in one process never write the
 entry's compiler rows at once: the pass claims them from its first apply to the end of
-its run (`tier_rows`), the batch from its apply through its move (`batch_held`).
+its run (`tier_rows`), the batch from its apply through its move (`batch_held`). A pass
+whose claim finds the watermark moved since it read it, by a batch that published while
+it built, applies nothing (`BuildSuperseded`).
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -54,12 +56,16 @@ import fcntl
 import os
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
 from server.code.store.index.base import write_fence
 from server.core import leases
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.code.store.index import CodeRepo
 
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
 _MIN_LEASE_TTL_S = 180.0  # not a setting: the lease takeover protocol between replicas
@@ -250,13 +256,21 @@ async def tier_lease(tier: str, org: str, namespace: str) -> AsyncIterator[None]
 _writing: set[tuple[str, str, str]] = set()
 
 
+class BuildSuperseded(Exception):
+    """A native pass's first apply found its tier's watermark moved past the row the pass
+    built from (`claim_tier_rows`): a batch published a later build while it built. The
+    pass applies nothing, and its next one builds from the batch's watermark."""
+
+
 class _RowsClaim:
     """A pass's claim on its tier's compiler rows of one entry, taken at its first apply
-    (`claim_tier_rows`)."""
+    (`claim_tier_rows`), and the version of the watermark's row the pass built from
+    (`built_from`), None until it read it."""
 
     def __init__(self, key: tuple[str, str, str]) -> None:
         self.key = key
         self.taken = False
+        self.version: int | None = None
 
 
 # The claim the native pass the current task runs takes at its first apply (`tier_rows`).
@@ -284,11 +298,25 @@ def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
             _writing.discard(claim.key)
 
 
-async def claim_tier_rows(org: str, namespace: str) -> None:
+def built_from(watermark: str, org: str, namespace: str, version: int) -> None:
+    """Record `version`, the version of the entry's `watermark` row that the native pass the
+    current task runs read before it built (`compiler_tier.read_watermark`), or wrote
+    since, as the row its first apply must find (`claim_tier_rows`). Nothing outside a
+    pass of that watermark on the entry (`tier_rows`)."""
+    claim = _claim.get()
+    if claim is not None and claim.key == (watermark, org, namespace):
+        claim.version = version
+
+
+async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     """Take the claim of the native pass the current task runs on the entry, at its
     apply: wait while a batch of the tier holds the entry's rows, the pass stopping at its
-    deadline (`pass_context.check_stop`). Nothing outside a pass (`tier_rows`), for
-    another entry, or once taken."""
+    deadline (`pass_context.check_stop`). Then read the watermark's row again: one past the
+    row the pass built from (`built_from`) was written by a batch that published while
+    the pass built, whose rows the pass's older ones would replace while the batch's
+    watermark stays, so the pass applies nothing (`BuildSuperseded`). Nothing outside a
+    pass (`tier_rows`), for another entry, or once taken."""
+    from server.core.ch import own_write_reads
     from server.workers import pass_context
 
     claim = _claim.get()
@@ -299,6 +327,15 @@ async def claim_tier_rows(org: str, namespace: str) -> None:
         await asyncio.sleep(_POLL_S)
     _writing.add(claim.key)
     claim.taken = True
+    if claim.version is None:
+        return
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, namespace, claim.key[0])
+    if (version := int((entry or {}).get("version") or 0)) > claim.version:
+        raise BuildSuperseded(
+            f"{claim.key[0]} moved while the pass built (row version {version}, built from"
+            f" {claim.version}); the next pass builds from it"
+        )
 
 
 @contextlib.contextmanager

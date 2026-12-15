@@ -26,8 +26,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import (
+    BuildSuperseded,
     EntryLockHeld,
     EntryLockLost,
+    built_from,
     check_held,
     entry_lock,
     tier_lease,
@@ -163,8 +165,10 @@ async def run_tier[R: TierResult](
             await restart_full(repo, cfg, watermark, e, result.errors)
         except TierDegraded as e:
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
-        except FileRowsHeld:  # held, not failed: the record stays, the next pass moves it
-            result.skipped.append(f"{cfg.namespace}: {FILE_ROWS_HELD}")
+        except (FileRowsHeld, BuildSuperseded) as e:
+            # Held, or a batch published a later build while the pass built: not failed,
+            # the record stays and the next pass moves the watermark.
+            result.skipped.append(f"{cfg.namespace}: {_held_text(e)}")
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
@@ -216,6 +220,12 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+def _held_text(e: FileRowsHeld | BuildSuperseded) -> str:
+    """What a pass notes for an entry it left to the next one: its file-rows fence held
+    (`settle_file_rows`), or a build a batch superseded (`claim_tier_rows`)."""
+    return FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else str(e)
 
 
 def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
@@ -750,15 +760,18 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    315)."""
+    315). The pass's first apply finds that batch's row and applies nothing
+    (`entry_lock.built_from`, `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():
         entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
-    if entry is None:
-        return Watermark("", 0)
-    value, detail = str(entry.get("value") or ""), str(entry.get("detail") or "")
-    return Watermark(value, int(entry.get("version") or 0), detail)
+    read = Watermark("", 0)
+    if entry is not None:
+        value, detail = str(entry.get("value") or ""), str(entry.get("detail") or "")
+        read = Watermark(value, int(entry.get("version") or 0), detail)
+    built_from(watermark, cfg.org, cfg.namespace, read.version)  # its first apply checks it
+    return read
 
 
 def target_stamp() -> datetime:

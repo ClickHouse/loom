@@ -82,6 +82,7 @@ from server.code.app.index.compiler_tier import (
     run_tier,
     target_stamp,
 )
+from server.code.app.index.entry_lock import built_from
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
     auth_env,
@@ -403,6 +404,7 @@ async def _clear_for_module_failure(
     kept = sorted({*kept, scip_commit})
     await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(kept))
     cleared = await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
+    built_from(WATERMARK, cfg.org, cfg.namespace, cleared)  # the row this pass builds from
     return kept, cleared
 
 
