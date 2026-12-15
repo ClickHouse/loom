@@ -1341,6 +1341,7 @@ type CodeBlameRangeOutput struct {
 	Symbol             *map[string]json.RawMessage   `json:"symbol,omitempty"`
 	LatestPr           *int64                        `json:"latest_pr,omitempty"`
 	Lines              *map[string]json.RawMessage   `json:"lines,omitempty"`
+	UnmappedCommits    *[]string                     `json:"unmapped_commits,omitempty"`
 	Legs               *map[string]json.RawMessage   `json:"legs,omitempty"`
 	FirstReleaseBasis  *string                       `json:"first_release_basis,omitempty"`
 	TrackerNamespace   *string                       `json:"tracker_namespace,omitempty"`
@@ -1763,6 +1764,16 @@ type CodeCoverageWatchOutput struct {
 	DeliveredAt    Optional[string]             `json:"delivered_at,omitempty"`
 	EventID        string                       `json:"event_id"`
 	CommitCoverage Optional[CodeCommitCoverage] `json:"commit_coverage,omitempty"`
+}
+
+// CodeDecisionRef is a model used by Loom operations.
+type CodeDecisionRef struct {
+	MemoryKey string  `json:"memory_key"`
+	Namespace string  `json:"namespace"`
+	Kind      *string `json:"kind,omitempty"`
+	Line      *string `json:"line,omitempty"`
+	Via       *string `json:"via,omitempty"`
+	RunID     *string `json:"run_id,omitempty"`
 }
 
 // CodeDiagramInput is the request to code.diagram.
@@ -3633,6 +3644,41 @@ type CodeVerifyOutput struct {
 	Floors       *map[string]json.RawMessage   `json:"floors,omitempty"`
 	IndexVerdict *string                       `json:"index_verdict,omitempty"`
 	TraceRunID   *string                       `json:"trace_run_id,omitempty"`
+}
+
+// CodeWhyInput is the request to code.why.
+type CodeWhyInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Agent     *string `json:"agent,omitempty"`
+	UserID    *string `json:"user_id,omitempty"`
+	Consumer  *string `json:"consumer,omitempty"`
+	Repo      *string `json:"repo,omitempty"`
+	Path      string  `json:"path"`
+	StartLine int64   `json:"start_line"`
+	EndLine   int64   `json:"end_line"`
+	AtCommit  *string `json:"at_commit,omitempty"`
+	LimitPrs  *int64  `json:"limit_prs,omitempty"`
+}
+
+// CodeWhyOutput is the response from code.why.
+type CodeWhyOutput struct {
+	IgnoredArgs      *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                       `json:"mirrored,omitempty"`
+	Degraded         *[]string                   `json:"degraded,omitempty"`
+	Verdict          *string                     `json:"verdict,omitempty"`
+	Causes           *[]string                   `json:"causes,omitempty"`
+	Repo             *string                     `json:"repo,omitempty"`
+	Namespace        *string                     `json:"namespace,omitempty"`
+	Path             *string                     `json:"path,omitempty"`
+	Range            *map[string]json.RawMessage `json:"range,omitempty"`
+	Mapped           *map[string]json.RawMessage `json:"mapped,omitempty"`
+	Prs              *[]WhyPr                    `json:"prs,omitempty"`
+	Runs             *[]LinkedRun                `json:"runs,omitempty"`
+	RelatedDecisions *[]CodeDecisionRef          `json:"related_decisions,omitempty"`
+	PrHistoryFrom    *string                     `json:"pr_history_from,omitempty"`
+	TraceRunID       *string                     `json:"trace_run_id,omitempty"`
 }
 
 // CodeWorkerStatus is a model used by Loom operations.
@@ -20995,6 +21041,17 @@ type WebhookRemoveOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Removed     bool               `json:"removed"`
+}
+
+// WhyPr is a model used by Loom operations.
+type WhyPr struct {
+	PrNumber    int64   `json:"pr_number"`
+	Title       *string `json:"title,omitempty"`
+	Author      *string `json:"author,omitempty"`
+	MergedAt    *string `json:"merged_at,omitempty"`
+	URL         *string `json:"url,omitempty"`
+	LinesBlamed *int64  `json:"lines_blamed,omitempty"`
+	MergeSHA    *string `json:"merge_sha,omitempty"`
 }
 
 // WorkerAccountChoice is a model used by Loom operations.

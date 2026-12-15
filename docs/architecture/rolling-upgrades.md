@@ -5845,7 +5845,14 @@ full stop covers it.
      same on both builds. Nothing is written, so a rollback leaves nothing behind and no
      erasure is affected. The mixed-version gate does not check this rule.
 
-303. **The compiler tiers a head's tree calls for** (`tree_producers` in
+303. **`code.why` is served by N only** (no migration): N-1 answers 404 to it, which a
+     client reads as a server that predates the op; `loom why` checks `ops.capabilities`
+     first and exits 2 naming the op. N's blame answer adds `unmapped_commits`, which an
+     N-1 replica leaves out. Nothing is written but the call's own code trace row (the
+     blame it runs in process writes none), so a rollback leaves nothing behind. The
+     mixed-version gate does not check this rule.
+
+304. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): N's ingest pass publishes the row right after
      `git_head` names a commit, from that commit's tree in the mirror, with a digest of
      the entry's prefixes and denylist settings. N's status, `commit_coverage`, coverage
