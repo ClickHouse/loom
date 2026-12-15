@@ -801,7 +801,8 @@ optional `why`), `recommended` (an option's id), `recommended_reason`, `links` (
   `open_questions` names the five; wait for an answer, or dismiss one with `task.cancel`.
 - **Precedents.** Unless `force`, the ask searches the decisions answered to earlier questions (category `question`) in
   the run's namespace, and in the inbox's namespace when the caller reads it. The answer lists the three most similar
-  in `precedents`.
+  in `precedents`. When the caller's grant on the inbox's namespace cannot be read, only the run's namespace is
+  searched and `degraded` names `identity: question_precedents_unverified`.
 
 The most similar decided precedent settles the question, without asking, when all of these hold:
 
@@ -835,7 +836,10 @@ another within about 2 s. The asking fields a poll does not use are named in `ig
 `label`, `text` (an `other` answer's own words), `note`, `answered_by`, `answered_via`, `answered_at`, `decision_key`,
 `decision_namespace` and `decision_record_id`. The label of an `other` answer, the text, the note and the answerer are
 read from the decision record version that answer wrote: a later answer to the same question text revises the
-decision, and each question still serves its own answer. Once that version is erased, they read empty.
+decision, and each question still serves its own answer. Once that version is erased, they read empty. A settled
+question's decision can be in another namespace; for a caller who cannot read it they read empty too, as does a
+settled answer's label, and when the caller's grant there cannot be read, `degraded` names
+`identity: question_reads_unverified`.
 
 The SDK's `Question.wait()` polls until the question closes; the blocking client waits with
 `questions.wait(question_id, inbox=...)`. `agent.questions.list(namespaces=[...])` lists the open questions for you in those namespaces.

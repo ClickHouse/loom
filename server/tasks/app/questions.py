@@ -57,6 +57,7 @@ from server.memory.domain.worklist import Caller, Entry
 from server.observability import degradations, invocation
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.observability.metrics import record_question_event
+from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_question import (
     QuestionAnswer,
@@ -475,7 +476,7 @@ async def _precedents(org: str, texts: _Texts, run_ns: str, owner: str) -> list[
     shape = current_budget_shape()
     try:
         named = []
-        if owner != run_ns and await _in_scope(org, owner, write=False, hides_answer=False):
+        if owner != run_ns and await _reads(org, owner, "question_precedents_unverified"):
             named = [owner]
         out = await handle_decision_precedents(
             DecisionPrecedentsInput(
@@ -811,7 +812,7 @@ async def _reads_decisions(task: TaskRow, ns: str) -> bool:
     another namespace only for a reader of it."""
     if ns == str(task["namespace"]):
         return True
-    return await _in_scope(str(task["org"]), ns, write=False, hides_answer=False)
+    return await _reads(str(task["org"]), ns, "question_reads_unverified")
 
 
 # ---------------------------------------------------------------- question.answer
@@ -1031,7 +1032,17 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
 async def _readable_of(org: str, namespaces: set[str]) -> set[str]:
     """Those of `namespaces` the caller reads, each checked once."""
     names = sorted(namespaces)
-    allowed = await asyncio.gather(
-        *(_in_scope(org, ns, write=False, hides_answer=False) for ns in names)
-    )
+    allowed = await asyncio.gather(*(_reads(org, ns, "question_reads_unverified") for ns in names))
     return {ns for ns, ok in zip(names, allowed, strict=True) if ok}
+
+
+async def _reads(org: str, ns: str, unverified: str) -> bool:
+    """Whether the caller reads `ns`, a namespace whose rows add to an answer the caller
+    gets either way. A grant that cannot be read answers no and is named in `degraded`
+    (`identity: <unverified>`), since the answer may then be short."""
+    from server.auth import authz
+
+    reach = await authz.row_reach(org, ns, Role.VIEWER)
+    if reach is None:
+        degradations.partial("identity", unverified)
+    return bool(reach)

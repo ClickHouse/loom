@@ -1266,9 +1266,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     assert unmarked == {
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
-        # (the inbox owner's settled questions an ask searches beside the run's: none, and
-        # the question is asked)
-        ("server/tasks/app/questions.py", "_precedents", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
@@ -1279,6 +1276,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (the trunk ledger a release-branch namespace's `code.why` horizon reads beside its
         # own: `identity: why_trunk_unverified`)
         ("server/code/app/why.py", "ledger_horizon", never),
+        # (an inbox owner's settled questions an ask searches, a run's questions in other
+        # namespaces and the decisions of their answers: `identity: question_precedents_unverified`
+        # and `identity: question_reads_unverified`)
+        ("server/tasks/app/questions.py", "_reads", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
@@ -1343,8 +1344,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
-        # (a run's questions in other namespaces, and the decisions of their answers)
-        ("server/tasks/app/questions.py", "_readable_of", never),
         # A copy rule run's audit row is served either way; this picks whether the
         # counts of its source namespace are shown.
         ("server/memory/app/copy_rule_audit.py", "readable_sources", never),
@@ -1368,9 +1367,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A session's turns are served either way; this picks whether its `deletable`
         # flag is set.
         ("server/knowledge/app/conversations.py", "deletable_sessions", never),
-        # A question's answer is served either way; this picks whether the decision a
-        # settled question's precedent wrote in another namespace fills its text and answerer.
-        ("server/tasks/app/questions.py", "_reads_decisions", never),
         # A document's anchors are stored and served either way; this picks whether a
         # repository's code is read for them (`knowledge: code_reader_unverified`).
         ("server/knowledge/app/code_readers.py", "reads", never),

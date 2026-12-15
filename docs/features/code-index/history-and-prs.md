@@ -1111,7 +1111,7 @@ file, as `memory.for_file` lists them.
 parent, so a line last changed before it names no pull request. On a release-branch
 namespace the history begins at the older of that branch's oldest backport and the trunk's
 oldest merge, the trunk's only when you can read the trunk. When your grant on the trunk
-cannot be read, the history begins at the branch's backports and `degraded` names
+cannot be read, the history begins at the branch's oldest backport and `degraded` names
 `identity: why_trunk_unverified`. Loom keeps the start for ten minutes.
 
 With `at_commit`, the lines are first placed at the indexed head, as `code.edit_context`

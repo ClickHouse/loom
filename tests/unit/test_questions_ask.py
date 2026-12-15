@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+import server.auth.authz as authz
 from server.core.errors import (
     LoomServerError,
     NotAQuestionInboxError,
@@ -382,14 +383,21 @@ async def test_a_settled_answer_from_a_namespace_the_reader_cannot_read_has_no_l
     settled = await ask()
     assert settled.status == "settled_by_precedent"
 
-    async def no_scope(org: str, ns: str, *, write: bool, hides_answer: bool = True) -> bool:
-        return ns != "elsewhere"
+    reach: dict[str, bool | None] = {"elsewhere": False}
 
-    monkeypatch.setattr(questions, "_in_scope", no_scope)
-    polled = await ask(question_id=settled.question_id, to=settled.inbox)
-    assert polled.answer is not None and polled.answer.decision_namespace == "elsewhere"
-    assert (polled.answer.label, polled.answer.answered_by) == ("", "")
-    assert world.version_reads == []
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return reach.get(ns, True)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    for verdict in (False, None):  # refused, then a grant that cannot be read
+        reach["elsewhere"] = verdict
+        degradations.begin()
+        polled = await ask(question_id=settled.question_id, to=settled.inbox)
+        assert polled.answer is not None and polled.answer.decision_namespace == "elsewhere"
+        assert (polled.answer.label, polled.answer.answered_by) == ("", "")
+        assert world.version_reads == []
+        unread = "identity: question_reads_unverified" in degradations.current()
+        assert unread is (verdict is None)
 
 
 async def test_force_skips_the_search_and_a_failed_search_asks(world: World) -> None:
@@ -517,6 +525,31 @@ async def test_a_to_question_is_checked_against_the_owners_blacklist_then_search
     (searched,) = world.searched
     assert (searched.namespace, searched.namespaces) == (NS, ["ops"])
     assert world.fake.tasks[asked.question_id]["namespace"] == "ops"
+
+
+async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.fake.inboxes[(ORG, "questions-ops")] = {
+        "org": ORG,
+        "inbox": "questions-ops",
+        "owner_namespace": "ops",
+        "owner_agent": "questions",
+        "posters": ["claude-code"],  # a listed poster asks without a grant read
+        "accept_disclosure": ["internal"],
+        "created_by": QUESTION_INBOX_CREATOR,
+        "is_deleted": 0,
+    }
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return None if ns == "ops" else True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    degradations.begin()
+    await ask(to="questions-ops")
+    (searched,) = world.searched
+    assert (searched.namespace, searched.namespaces) == (NS, [])
+    assert "identity: question_precedents_unverified" in degradations.current()
 
 
 async def test_a_default_inbox_question_is_charged_one_check_of_its_text(
