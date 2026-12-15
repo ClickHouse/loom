@@ -74,7 +74,7 @@ PENDING_BATCH = 500
 MARKERS_LIMIT = 5000
 # not a setting: a call's PR numbers, at most 50 a history page, have a handful of runs each
 PR_RUNS_LIMIT = 5000
-# `code.why` passes a blame's unmapped commits, a few runs each
+# `code.why` passes a blame's unmapped commits: 25 runs a commit is room over the few each has
 DIRECT_RUNS_LIMIT = 25 * MAX_UNMAPPED_COMMITS
 # The pending scan's FINAL: every version of a key keeps its first `recorded_at`, so no key
 # spans two partitions.
