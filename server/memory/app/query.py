@@ -104,10 +104,9 @@ def _truncate_value_for_list(raw: Any, max_bytes: int) -> Any:
     decoded = _decode_value(raw)
     if isinstance(decoded, str):
         return decoded[:max_bytes] + "…" if len(decoded) > max_bytes else decoded
-    if isinstance(decoded, (dict, list)):
-        text = raw if isinstance(raw, str) else json.dumps(decoded, default=str)
-        if len(text) > max_bytes:
-            return text[:max_bytes] + "…"
+    text = raw if isinstance(raw, str) else json.dumps(decoded, default=str)
+    if len(text) > max_bytes:
+        return text[:max_bytes] + "…"
     return decoded
 
 
@@ -498,7 +497,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                         ""
                         if r.sensitivity == "high"
                         else _trust.row_content_sha256(r)
-                        if r.value_truncated
+                        if pg.enabled() or r.value_truncated
                         else _trust.row_content_hash(r)
                     ),
                     char_limit=r.char_limit,

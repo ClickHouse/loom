@@ -209,6 +209,52 @@ async def test_list_long_value_token_uses_complete_revision(monkeypatch, served,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+async def test_postgres_list_preview_returns_full_approval_token(monkeypatch, served, mode):
+    import json
+
+    from server.core import pg
+    from server.core.hashing import sha256_value
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    value = {"body": "x" * 200, "note": None, "nested": {}}
+    row = _row("plain", value=json.dumps(value), content_sha256=sha256_value(value))
+
+    async def rows(*args, **kwargs):
+        assert kwargs["preview"]
+        return [row]
+
+    async def authority(input, rows, flags):
+        return rows
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", rows)
+    monkeypatch.setattr(query, "_served_by_authority", authority)
+    out = await query._handle_memory_list(
+        MemoryListInput(org="o", namespace="n", agent="a", preview_chars=40)
+    )
+    assert out.entries[0].value_truncated
+    assert out.entries[0].content_sha256 == sha256_value(value)
+
+
+@pytest.mark.asyncio
+async def test_list_caps_large_numeric_scalar(monkeypatch, served):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
+    row = _row("plain", value="9" * 3000)
+
+    async def rows(*args, **kwargs):
+        return [row]
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", rows)
+    out = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    assert out.entries[0].value_truncated
+    assert len(str(out.entries[0].value)) <= 2049
+
+
+@pytest.mark.asyncio
 async def test_emit_many_writes_rows_that_verify_like_emit_rows(monkeypatch) -> None:
     inserts: list[list[dict[str, Any]]] = []
     settings_seen: list[dict[str, Any]] = []
