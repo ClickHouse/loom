@@ -563,13 +563,20 @@ export async function deleteKnowledge(
   });
 }
 
-export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired";
+export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+
+/** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
+export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
   revision: number | null;
   chunks_restored: number;
   original: "kept" | "gone" | "none";
+  /** With reason `purged`: what removed it. */
+  purge_cause?: PurgeCause | "";
+  /** With reason `purged`: when it was removed (UTC). */
+  purged_at?: string | null;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an

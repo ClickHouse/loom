@@ -5981,6 +5981,31 @@ full stop covers it.
      reader's `actor` or the namespace. A rollback leaves the rows, which N-1 ignores and the
      table's TTL expires. The mixed-version gate does not check this rule.
 
+311. **Removal records and the document purge** (`loom.document_removals`, migration
+     `250_document_removals.sql`): nothing is gated. No op or worker of N removes a
+     document for privacy: `document_removals.privacy_remove` has no caller, and a
+     caller gates on every replica running this migration (`fleet_at`). N's
+     `knowledge.restore` answers `purged`, checked before its first read answers and
+     again under the source's claim; N-1 answers a purged document `not_found`, and an
+     unpurged one it may restore. A live head N-1 restored that still carries a removed
+     `doc_id` is never treated as written again: N's `knowledge_document_purge` worker
+     tombstones it again and purges it whole (`unremoved`), and marks a record `purged`
+     only once its residue reads clean, never while the document is served. N's worker
+     deletes `purged`, `cancelled` and restorable `removed` records 120 days after
+     `changed_at`, every version by key; other records stay until worked. N-1 reads a
+     purged revision's `loom.discussion_turns` and a whole-purged document's mark rows
+     as missing, as for any deleted document. The purge window: N's automatic purges
+     write a `purge_due` row, which the first audit after its `due_at` answers with a
+     rebuild; N-1 reads the state slots by name (`anyIf`) and ignores the new slot, so a
+     window that closes while an N-1 replica leads the build waits for an N leader (the
+     copies are never served: a search takes its rows from the source tables), and a
+     caller that asks for the copies to go now writes `purge`, which both builds answer.
+     The decision purge takes the rule-256 fence (the namespace's gate and every stripe),
+     which N-1's memory writes respect, and deletes the Postgres followers and content
+     keys with the same statements N-1's erasure runs. A rollback leaves the records,
+     which N-1 neither reads nor writes, stops the purge worker, and leaves `purge_due`
+     rows for the next N build; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -32,7 +32,8 @@ deployment's, so one read of it serves every org. Fail closed here too: a search
 cannot read them reads no index.
 
 `request_reset` and `request_reset_every_index` are the writers of the `reset` slot,
-`request_purge` of the `purge` slot and `write_size` of the `size` slot.
+`request_purge` of the `purge` slot, `request_purge_within` of the `purge_due` slot and
+`write_size` of the `size` slot.
 
 With the spec's cap setting at 0 the index is turned off for the deployment: every org
 reads as having no indexed namespace (`disabled`), and no state statement is sent for
@@ -48,10 +49,12 @@ import time
 from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import instances
 from server.core.ch import own_write_reads
+from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
@@ -65,6 +68,8 @@ from server.core.vectors.index.domain import (
     HNSW,
     METHOD,
     PURGE,
+    PURGE_DUE,
+    PURGE_WINDOW_SECONDS,
     READY,
     READY_AT,
     RESET,
@@ -191,6 +196,10 @@ class StateSql(NamedTuple):
     # has one row a namespace, so the request or the count is the newest one.
     write_purge: str
     write_size: str
+    # A `purge_due` row of the namespace, newer than the one it holds, whose `detail`
+    # holds `due_at`: the window's length from now, or `due_by` when that is sooner, on
+    # ClickHouse's clock.
+    write_purge_due: str
 
 
 @functools.cache
@@ -211,6 +220,9 @@ def sql(spec: IndexSpec) -> StateSql:
         f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}') AS reset_reason, "
         f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
         "AS purge_age_ms, "
+        f"if(countIf(slot = '{PURGE_DUE}') > 0, anyIf(age_ms, slot = '{PURGE_DUE}'), NULL) "
+        "AS purge_due_age_ms, "
+        f"anyIf({age_ms_sql('due_at')}, slot = '{PURGE_DUE}') AS purge_due_past_ms, "
         + ", ".join(
             f"anyIf({age_ms_sql(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
         )
@@ -292,6 +304,15 @@ def sql(spec: IndexSpec) -> StateSql:
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{SIZE}', '', {{detail:String}}, "
             f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", SIZE)
+        ),
+        write_purge_due=(
+            f"INSERT INTO {t} {_STATE_COLUMNS} "
+            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE_DUE}', '', "
+            "toJSONString(map('due_at', toString(least("
+            "now64(3, 'UTC') + toIntervalSecond({window:UInt32}), "
+            "ifNull({due_by:Nullable(DateTime64(3, 'UTC'))}, "
+            "now64(3, 'UTC') + toIntervalSecond({window:UInt32})))))), "
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE_DUE)
         ),
     )
 
@@ -721,6 +742,20 @@ async def request_reset_every_index(
     await write_reset_every_index(spec, detail=json.dumps({"reason": reason}), actor=actor, ch=ch)
 
 
+async def _has_method(spec: IndexSpec, org: str, namespace: str) -> bool:
+    """Whether a purge request of the namespace is written: the index is on for the
+    deployment and the org's state gives the namespace a `method` row, or cannot be
+    read. A namespace with no method row has no writer copying a row into an index, and
+    a method set later comes with a reset, whose build drops the partitions once every
+    writer reads that method."""
+    if disabled(spec):
+        return False
+    state = await _state(spec, org)
+    return state is None or any(
+        r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows
+    )
+
+
 async def request_purge(
     spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
 ) -> None:
@@ -731,15 +766,55 @@ async def request_purge(
     it, and a method set later comes with a reset, whose build drops the partitions
     once every writer reads that method. An unreadable state writes the request. A
     failed write raises, so the caller's delete is not answered as done."""
-    if disabled(spec):
-        return
-    state = await _state(spec, org)
-    if state is not None and not any(
-        r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows
-    ):
+    if not await _has_method(spec, org, namespace):
         return
     await (ch or _default_client()).execute(
         sql(spec).write_purge,
         params={"org": org, "ns": namespace, "detail": "{}", "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
+async def request_purge_within(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    *,
+    actor: str,
+    due_by: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """Join the namespace's purge window: the next audit after the window closes builds
+    the index again, once for every automatic purge of the window. Nothing where
+    `request_purge` writes nothing; nothing when a `purge` request newer than the build's
+    start is pending, or a `purge_due` one newer than it closes no later than `due_by` (any,
+    with None). Else one `purge_due` row whose window closes `PURGE_WINDOW_SECONDS` from
+    now, or at `due_by` when that is sooner: a window is only ever pulled in. A state that
+    cannot be read writes the row; a failed write raises."""
+    if not await _has_method(spec, org, namespace):
+        return
+    client = ch or _default_client()
+    try:
+        with own_write_reads():
+            held = await build_state(spec, org, namespace, ch=client)
+    except Exception as e:  # noqa: BLE001 — an unread state writes the request
+        log.warning("purge window of %s/%s not read: %s", log_value(org), log_value(namespace), e)
+    else:
+        if due_by is None:
+            if held.purge_pending():
+                return
+        elif held.purged_since_start() or held.purge_due_by(
+            int((due_by - utc_now()).total_seconds() * 1000)
+        ):
+            return
+    await client.execute(
+        sql(spec).write_purge_due,
+        params={
+            "org": org,
+            "ns": namespace,
+            "window": PURGE_WINDOW_SECONDS,
+            "due_by": due_by,
+            "actor": actor,
+        },
         settings=STATE_WRITE_SETTINGS,
     )

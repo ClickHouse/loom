@@ -18819,8 +18819,12 @@ class KnowledgeRestoreBody(TypedDict, total=False):
 class KnowledgeRestoreOutput(TypedDict, total=False):
     restored: Required[bool]
     reason: NotRequired[
-        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired"]
+        Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"]
     ]
+    purge_cause: NotRequired[
+        Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
+    ]
+    purged_at: NotRequired[Optional[str]]
     doc_id: NotRequired[str]
     revision: NotRequired[Optional[int]]
     chunks_restored: NotRequired[int]

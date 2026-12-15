@@ -481,7 +481,10 @@ claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
 memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
-the rows of a memory's other identities, and their key with them. The deleted key stays in
+the rows of a memory's other identities, and their key with them. The decision purge
+(`pg_memory.delete_pg_memory_keys`, [decision lineage](decision-lineage.md#purge)) does
+the same in the transaction that deletes its memories' rows, with the same statement
+(`pg_followers.DELETE_CONTENT_KEYS_SQL`). The deleted key stays in
 its partition's dead row until the partition is rewritten, and in the base backups and WAL
 archived before then: the ciphertext left in freed pages, the WAL and base backups is
 unreadable once that rewrite has run and those backups and WAL have expired. An org's
@@ -2318,6 +2321,16 @@ The ClickHouse steps then remove the documents and chunks. A source written befo
 namespace had heads has no head to lock: a write of it racing the erasure is the race it
 is under the ClickHouse authority. The knowledge retention worker sweeps expired
 evidence.
+
+A privacy removal's purge (`knowledge_document_purge`,
+[decision lineage](decision-lineage.md#purge)) runs the same statements for its
+addresses before any ClickHouse delete (`pg_documents.delete_pg_knowledge_by_uris`): in one
+transaction under the namespace's document lock, below each address's floor, it deletes
+the deleted heads (never a live one), their deliveries, the finished ingestion jobs (a
+whole purge only) and the dataset catalog rows, keeps every removed `doc_id` in
+`loom.erased_documents`, so no write built from a purged revision commits, then waits out
+the removed deliveries' leases. A deadlock with a concurrent erasure runs the transaction
+again, three times in all.
 
 ### Knowledge search
 

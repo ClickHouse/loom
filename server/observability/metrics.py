@@ -78,6 +78,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_document_purge: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
@@ -157,6 +158,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_document_purge_instruments(meter)
         _init_discussion_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -380,6 +382,18 @@ def _init_anchor_instruments(meter: Any) -> None:
     _anchor_marks_cleared = meter.create_counter(
         name="loom.knowledge.anchor_marks_cleared",
         description="Parts of document section marks closed, by how",
+        unit="1",
+    )
+
+
+def _init_document_purge_instruments(meter: Any) -> None:
+    """The instrument of the purge of documents removed for privacy."""
+    global _document_purge
+    _document_purge = meter.create_counter(
+        name="loom.knowledge.purge",
+        description="Documents removed for privacy that a knowledge_document_purge pass "
+        "handled, by outcome: purged (every version and copy gone), left (rows still "
+        "readable, purged again at a later pass)",
         unit="1",
     )
 
@@ -1254,6 +1268,18 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
         for (reason, excluded), n in reasons.items():
             attrs = {"reason": str(reason)[:32], "excluded": "true" if excluded else "false"}
             _hidden_marked.add(n, attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_document_purge(*, purged: int, left: int) -> None:
+    """Count one purge batch's documents by outcome."""
+    if _document_purge is None:
+        return
+    try:
+        for outcome, n in (("purged", purged), ("left", left)):
+            if n:
+                _document_purge.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -120,6 +120,14 @@ export function utcDay(day: string): string {
     : fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
 }
 
+/** A time's UTC calendar day with its year: "Dec 3, 2026"; "" for no time or one that
+ *  does not parse. */
+export function utcDate(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  return fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
+}
+
 /** The absolute time behind a `listTime`, in UTC: "Sep 20, 2026, 14:32 UTC". */
 export function listTimeTitle(time: string | null | undefined): string {
   const d = parseChTime(time);

@@ -4405,6 +4405,14 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 | `revision_mismatch` | The deleted document is not at `if_revision`.                                                                      |
 | `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.            |
 | `expired`           | The delete is more than 89 days old.                                                                               |
+| `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.         |
+
+With `purged`, `purge_cause` names what removed the document (`retention`,
+`store_deleted`, `rule`, `channel_change`, `optout` or `erasure`) and `purged_at` when, and
+`doc_id` the removed document. Restore answers it whether or not the purge has run yet,
+and before `not_found` when no row is left. A removal a legal hold deferred answers
+nothing: the document restores as any deleted one
+([decision lineage](../architecture/decision-lineage.md#purge)).
 
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger

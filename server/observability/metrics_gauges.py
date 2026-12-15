@@ -35,6 +35,13 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# The age of the oldest privacy removal not yet purged and when it was read (Unix
+# seconds), set at each pass of `knowledge_document_purge`
+# (`server/knowledge/workers/document_purge.py`).
+_purge_lag: list[tuple[float, float]] = []
+# A process reports the lag for this long after its pass read it: one whose worker moved
+# to another process stops reporting a stale age.
+_PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
@@ -909,6 +916,15 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.knowledge.purge.lag_s",
+        callbacks=[_purge_lag_age],
+        description="Seconds since the oldest document removed for privacy and not yet "
+        "purged left every read, as the knowledge_document_purge pass last read it, aged "
+        "since. 0 with none. Reported for an hour after that pass, by its process.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
         name="loom.repair.walk_age_seconds",
         callbacks=[_repair_walk_ages],
         description="Seconds since the current walk of a repair scan over loom.memory "
@@ -1391,6 +1407,28 @@ def set_repair_walk_started(worker: str, started: float) -> None:
             _repair_walk_started[_short_label(worker)] = float(started)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_purge_lag(lag_s: float) -> None:
+    """Publish the age of the oldest privacy removal still to purge. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _purge_lag[:] = [(float(lag_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _purge_lag_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_purge_lag)
+    now = time.time()
+    return [
+        Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
+        for lag, at in items
+        if now - at <= _PURGE_LAG_FRESH_S
+    ]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

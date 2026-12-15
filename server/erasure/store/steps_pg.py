@@ -52,6 +52,11 @@ from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
+from server.memory.domain.pg_followers import (
+    DELETE_CONTENT_KEYS_SQL,
+    delete_followers_sql,
+    evidence_cte,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -88,21 +93,6 @@ FROM hits h
 """
 
 
-def _evidence(quiet_at: str = "now()") -> str:
-    """The CTE keeping each id `gone` removed as deletion evidence, with `quiet_at`: when
-    no publisher of what it removed can still land a row. Each column keeps the later of
-    what is stored and what this statement stamps, so the heads' statement never moves
-    the revisions' back, and an id erased again later restarts its evidence."""
-    return (
-        "evidence AS (INSERT INTO loom.erased_memories AS e (org, namespace, memory_id, "
-        f"quiet_at) SELECT DISTINCT org, namespace, memory_id, {quiet_at} FROM gone "
-        "ON CONFLICT (org, namespace, memory_id) DO UPDATE SET "
-        "erased_at = GREATEST(e.erased_at, EXCLUDED.erased_at), "
-        "quiet_at = GREATEST(e.quiet_at, EXCLUDED.quiet_at) "
-        "WHERE e.erased_at < EXCLUDED.erased_at OR e.quiet_at < EXCLUDED.quiet_at)"
-    )
-
-
 # `memory_deliveries.targets`' audit-row bit: a copy of `pg_memory.AUDIT_ROW`, which this
 # layer cannot import (pinned equal in test_pg_authority).
 _AUDIT_ROW = 4
@@ -114,21 +104,6 @@ _KEY_ORDER = "ORDER BY org, namespace, agent, user_id, session_id, memory_key"
 # `pg_documents._KEY_ORDER`, which this layer cannot import (pinned equal in
 # test_pg_authority).
 _KNOWLEDGE_KEY_ORDER = "ORDER BY org, namespace, source_uri"
-
-# The tables whose rows leave a page with its memories' revisions: each has the columns a
-# page's predicate on the revisions reads.
-_FOLLOWERS = ("memory_journal", "memory_vector_stage", "memory_redactions")
-
-
-def _delete_followers(where_r: str) -> str:
-    """The statement deleting a page's rows of `_FOLLOWERS` (`where_r`, aliased `r.`): how
-    many it removed."""
-    deletes = ", ".join(
-        f"gone_{t} AS (DELETE FROM loom.{t} r WHERE {where_r} RETURNING 1)" for t in _FOLLOWERS
-    )
-    counts = " + ".join(f"(SELECT count(*) FROM gone_{t})" for t in _FOLLOWERS)
-    return f"WITH {deletes} SELECT {counts}"
-
 
 _BUMP_SCOPES = (
     "INSERT INTO loom.scope_generations AS g (org, scope, generation) "
@@ -288,7 +263,7 @@ async def _erase_page(
         )
         await _capture_history(conn, where_r, where_c, args, user_id)
         # The page's journal rows, staged vectors and redaction rows go with its memories.
-        follow = await conn.fetchval(_delete_followers(where_r), *args)
+        follow = await conn.fetchval(delete_followers_sql(where_r), *args)
         # The deliveries go with their revisions (ON DELETE CASCADE). This statement locks
         # them and reads their leases, any committed since the locks above included, and
         # moves the audit rows ClickHouse lacks to the outbox: the audit trail outlives the
@@ -315,7 +290,7 @@ async def _erase_page(
             "RETURNING org, namespace, seq, memory_id, audit), "
             f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
             "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
-            f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {_evidence(quiet_at)}, "
+            f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {evidence_cte(quiet_at)}, "
             "unmarked AS (DELETE FROM loom.memory_unconfirmed u USING gone "
             "  WHERE (u.org, u.namespace, u.seq) = (gone.org, gone.namespace, gone.seq)), "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
@@ -330,14 +305,14 @@ async def _erase_page(
         heads = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_current WHERE {where_c} "
             "RETURNING org, namespace, memory_id, row->>'tombstoned_at' AS tombstoned_at), "
-            f"{_evidence()} SELECT count(*) AS n, "
+            f"{evidence_cte()} SELECT count(*) AS n, "
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
-        await conn.execute(_DELETE_KEYS, *args[:3])
+        await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3])
         if last:
             if user_id is None:
                 # Every row of the namespaces goes, so every marker does: a direct write's
@@ -353,20 +328,6 @@ async def _erase_page(
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     leases = [float(x) for x in [*removed["left_s"], *earlier]]
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow), leases, last
-
-
-# The content keys of the page's memories ($2, $3) that no head or revision holds any more:
-# a pair's rows of another identity, which a user's page leaves, keep theirs. The page's
-# refusal locks keep every commit out of its namespaces, so none adds a row of a pair
-# meanwhile. A journal row goes with its revision.
-_DELETE_KEYS = (
-    "DELETE FROM loom.content_keys k USING unnest($2::text[], $3::uuid[]) AS p(namespace, id) "
-    "WHERE k.org = $1 AND k.namespace = p.namespace AND k.key_id = p.id "
-    "AND NOT EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
-    "AND c.memory_id = p.id AND c.namespace = p.namespace) "
-    "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
-    "AND r.memory_id = p.id AND r.namespace = p.namespace)"
-)
 
 
 def _page_where(alias: str) -> str:

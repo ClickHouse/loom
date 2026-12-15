@@ -39,9 +39,9 @@ serve "the decisions of a document" and "the edge of a row".
 | `deleted` | The row was purged. The edge holds no quote, flag, section, address or uploader: `source_uri` and `doc_user_id` are ''. |
 | `refused` | The decision's content was refused. No extractor write, drop or backfill touches it.                                    |
 
-The extractor and the lineage worker write `live` and `kept` edges. Nothing in this build
-writes the other three states; the store's `set_edge_state` writes them, and every reader
-above handles them.
+The extractor and the lineage worker write `live` and `kept` edges, and the decision
+purge (below) writes `deleted`. Nothing in this build writes `retired` or `refused`; the
+store's `set_edge_state` writes every state, and every reader above handles them.
 
 ## Writers and the version rule
 
@@ -204,9 +204,131 @@ counts as before and is stamped or deleted, as the saga's own step would have do
 edge whose head is numbered after the census, only the versions before the census are
 deleted.
 
+## Purge
+
+A document removed for privacy (its retention ran out, its store deleted it, a rule or
+a channel change excluded it, its author opted out, an erasure reached it) leaves every
+read at once and loses every version and copy within 24 hours, under both storage
+authorities. A document a legal hold covers is not removed: its record is `deferred` and
+the document stays, restorable, until the hold's release decides.
+
+### Removal records
+
+`loom.document_removals` holds one record per address and removal: the address and the
+sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
+the state, the source's name, the item's type and time, the numbers of the holds that
+deferred it, and the change, rule and pass that wrote it. No title and no text. A record
+moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
+state or `removed` to `deferred` while a hold covers its document; `set_state` refuses
+any other move before it writes. One open record (`candidate` or `deferred`) exists per
+address and cause, and a removal writes over it, or over its own `removed` record of the
+same document when it is retried. Only a privacy record in state `removed` or `purged`
+makes a privacy removal (`removals.privacy_removal`): a `deferred` one never does.
+
+`document_removals.privacy_remove` writes the records first, then a tombstone for each
+live document through the document funnel (`knowledge.bulk_delete`'s path, review route
+`internal:privacy-removal`, which no review policy refuses), so a removal that stops
+between the two leaves a record the purge finds. It writes one
+`knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
+naming it by `address_sha256`, never by title or upstream id.
+
+Finished records (`purged`, `cancelled`, and a `restorable` record in `removed`) are
+deleted by key, every version, 120 days after `changed_at`, past the 89-day restore
+window. The table has no TTL: a TTL merge could leave an older version of a key the
+`FINAL` winner, and a resurfaced privacy `removed` record would purge a document written
+again at the address.
+
+### The document purge
+
+The `knowledge_document_purge` worker walks the privacy records in state `removed` in key
+order and purges up to 16 batches a pass, each of at most 1,000 addresses of one
+namespace, then reads the residue and writes `purged` for each address that reads clean.
+It starts no batch past 80% of its 900-second deadline and stops while a mutation of a
+table it purges is unfinished; a pass cut by the batch bound, a full page or the
+deadline runs again after `knowledge_document_purge_behind_interval_seconds`. After its
+batches it deletes the finished records, selecting them at most every 6 hours.
+
+`document_purge.purge_documents` reads, before any delete, every version of each
+address: the revision of the live head when one is left, every `doc_id` the address
+held, and each table's floor. A whole purge (no live head) takes every version. A live
+head whose `doc_id` is one the record removed is never treated as written again: the
+address is answered in `unremoved`, the worker tombstones it again
+(`tombstone_again`) and purges it whole at the same pass. A live head of another
+`doc_id` is a document written again, and only the versions below its revision go. Then,
+per slice of addresses that fits one form field:
+
+1. Under the Postgres authority, the document's heads, deliveries, jobs and datasets, in
+   one transaction that keeps each `doc_id` as evidence (`loom.erased_documents`), so a
+   commit from a removed document answers `DocumentErased` and nothing republishes what
+   follows.
+2. The chunks, then their postings.
+3. The chunk supersessions: removed before the chunks, they would make those chunks live.
+4. A request that the document index drop its copies at its next rebuild (below).
+5. Parses (section paths hold transcript words), discussion turns, anchors, dataset rows
+   and datasets.
+6. On a whole purge only, the tables without a revision column: ingestions, marks, links
+   and drafts.
+7. The originals in the document bucket that no remaining version names.
+8. `loom.documents` last, so a retry before it still finds every key.
+
+Each delete names literal keys or a floor read before the first delete, so a repeat is a
+no-op. `document_purge.residue_by_uri` counts what is left by the same floors in
+ClickHouse and Postgres; a record stays `removed`, counted `left`, until its residue reads
+clean. `tests/unit/test_document_purge_coverage.py` fails when a table with a
+`source_uri` column is in neither `PURGED_TABLES` nor `NOT_DOCUMENT_CONTENT`.
+
+### Vector copies
+
+An HNSW index holds a copy of each vector until it is built again. An automatic purge
+joins the namespace's purge window (`index_state.request_purge_within`): the first
+request writes a `purge_due` row whose window closes 12 hours later, or at the caller's
+`due_by` when that is sooner, and later requests write nothing while that window closes
+in time. The first audit after the window closes rebuilds the index once for every purge
+of the window, and the rebuild drops the partition holding the copies. The worker passes
+`due_by` as its batch's oldest removal plus 22 hours, the 24 hours less an audit period
+and a rebuild. A caller that asks for its copies to go now writes a `purge` row, which the
+next audit answers.
+
+### The decision purge
+
+`decision_purge.purge_decisions` removes extractor decisions with every version, under
+every `memory_id` the key ever held, and every derived copy (`DECISION_PURGE_TABLES`). Per
+namespace, in groups of at most 500 keys:
+
+1. Every id the key ever held is read from its history and its head, before any delete
+   and on every call.
+2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
+   Postgres authority's heads, revisions, deliveries, followers, usage counters and
+   content keys of every id, in one transaction with the commit's lock order (heads,
+   generations, deliveries), each id kept as evidence; then the embeddings and the
+   memory index's purge request, records, conflicts, chunks, statistics, the entity rows,
+   the graph rows no other key links, the key links, entity vectors, by-id references,
+   cached answers and precedents, the history and the heads last.
+3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
+   `memory.tombstoned` webhook for each live head, then the residue check.
+
+`memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
+deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for. The history names
+every id until its mutation finishes, so it is sent only once no entity table holds a row
+of the ids, and never while one of its own runs. An edge is written `deleted` only for a
+key whose rows all read clean; a key with rows left is answered unconfirmed and its caller
+calls again. The purge records no content refusal: a purged decision is not refused.
+`decision_purge.mutations_behind` tells a caller to defer while a table holds two
+unfinished mutations.
+
+### Restore
+
+`knowledge.restore` of a document a privacy removal deleted answers `restored: false`,
+`reason: "purged"`, with `purge_cause` and `purged_at`, before `not_found` (a purged
+document has no row left) and again under the source's claim, so a removal recorded
+during the restore writes nothing back. A deferred removal answers nothing: its document
+restores as any deleted one.
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and
 reads, the worker and the erasure steps run on build N only; a build N-1 neither reads
 nor writes the table, and the worker backfills the rows N-1 mined
-([rolling upgrades](rolling-upgrades.md), rule 296).
+([rolling upgrades](rolling-upgrades.md), rule 296). `loom.document_removals` is in
+ClickHouse under both authorities; the removal records, the document purge and the purge
+window are N's (rule 311).

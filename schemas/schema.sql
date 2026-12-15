@@ -2415,6 +2415,40 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
+-- loom.document_removals
+CREATE TABLE IF NOT EXISTS loom.document_removals
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `address_sha256` FixedString(64),
+    `removal_id` String,
+    `source_uri` String,
+    `doc_id` UUID,
+    `kind` LowCardinality(String),
+    `cause` LowCardinality(String),
+    `state` LowCardinality(String),
+    `source_name` LowCardinality(String) DEFAULT '',
+    `item_type` LowCardinality(String),
+    `item_time` Nullable(DateTime64(3, 'UTC')),
+    `hold_ids` Array(UInt32) DEFAULT [],
+    `change_id` String DEFAULT '',
+    `rule_id` String DEFAULT '',
+    `pass_id` String DEFAULT '',
+    `deletes_at` Nullable(DateTime64(3, 'UTC')),
+    `actor` String DEFAULT '',
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64,
+    INDEX state_set state TYPE set(8) GRANULARITY 4,
+    INDEX changed_minmax changed_at TYPE minmax GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, address_sha256, removal_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.document_rules
 CREATE TABLE IF NOT EXISTS loom.document_rules
 (

@@ -4381,6 +4381,16 @@ fn knowledge_restore() {
         "knowledge.restore:reason"
     );
     assert_eq!(
+        encoded["purge_cause"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.restore:purge_cause"
+    );
+    assert_eq!(
+        encoded["purged_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.restore:purged_at"
+    );
+    assert_eq!(
         encoded["doc_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.restore:doc_id"

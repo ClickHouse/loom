@@ -1,0 +1,157 @@
+"""The purge window of the vector indexes: automatic purges of a namespace share one
+rebuild a window. The first windowed request after the last rebuild's start writes a
+`purge_due` row whose `due_at` closes the window, later ones write nothing unless they
+must close it sooner, and a pending `purge` request answers them all."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import utc_now
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import IndexState
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from tests.unit.ch_fake import RecordingCH
+
+ORG, NS = "acme", "team"
+HOUR_MS = 3_600_000
+
+
+def _state(
+    *,
+    started_ms: int | None = 7 * HOUR_MS,
+    purge_ms: int | None = None,
+    due_ms: int | None = None,
+    past_ms: int | None = None,
+) -> IndexState:
+    return vi.index_state({"org": ORG, "namespace": NS})._replace(
+        build=vi.READY,
+        ages_ms={vi.STARTED_AT: started_ms} if started_ms is not None else {},
+        purge_age_ms=purge_ms,
+        purge_due_age_ms=due_ms,
+        purge_due_past_ms=past_ms,
+    )
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> list[IndexState]:
+    states: list[IndexState] = [_state()]
+
+    async def has_method(spec: Any, org: str, ns: str) -> bool:
+        return True
+
+    async def build_state(spec: Any, org: str, ns: str, *, ch: Any = None) -> IndexState:
+        return states[-1]
+
+    monkeypatch.setattr(index_state, "_has_method", has_method)
+    monkeypatch.setattr(index_state, "build_state", build_state)
+    return states
+
+
+def _writes(ch: RecordingCH) -> list[Any]:
+    return [s for s in ch.statements(kind="execute") if "'purge_due'" in s.sql]
+
+
+async def test_the_first_request_after_the_rebuild_opens_a_window(held: list[IndexState]) -> None:
+    ch = RecordingCH()
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
+    (write,) = _writes(ch)
+    assert write.params["window"] == vi.PURGE_WINDOW_SECONDS == 43_200
+    assert write.params["due_by"] is None
+    assert "least(now64(3, 'UTC') + toIntervalSecond({window:UInt32})" in write.sql
+
+
+async def test_a_second_request_in_the_window_writes_nothing(held: list[IndexState]) -> None:
+    held.append(_state(due_ms=HOUR_MS, past_ms=-11 * HOUR_MS))
+    ch = RecordingCH()
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
+    assert _writes(ch) == []
+
+
+async def test_a_request_after_the_windows_rebuild_opens_a_new_one(held: list[IndexState]) -> None:
+    # the windowed request is older than the build's start: answered already
+    held.append(_state(started_ms=HOUR_MS, due_ms=13 * HOUR_MS, past_ms=HOUR_MS))
+    ch = RecordingCH()
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
+    assert len(_writes(ch)) == 1
+
+
+async def test_a_pending_purge_absorbs_a_windowed_request(held: list[IndexState]) -> None:
+    held.append(_state(purge_ms=HOUR_MS))
+    ch = RecordingCH()
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
+    await index_state.request_purge_within(
+        DOCUMENT_INDEX, ORG, NS, actor="w", due_by=utc_now() + timedelta(hours=1), ch=ch
+    )
+    assert _writes(ch) == []
+
+
+async def test_due_by_only_ever_pulls_a_window_in(held: list[IndexState]) -> None:
+    ch = RecordingCH()
+    soon = utc_now() + timedelta(hours=2)
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", due_by=soon, ch=ch)
+    assert _writes(ch)[0].params["due_by"] == soon
+    # a window pending for 11 more hours, and a removal that needs it closed in 3
+    held.append(_state(due_ms=HOUR_MS, past_ms=-11 * HOUR_MS))
+    await index_state.request_purge_within(
+        DOCUMENT_INDEX, ORG, NS, actor="w", due_by=utc_now() + timedelta(hours=3), ch=ch
+    )
+    assert len(_writes(ch)) == 2
+    # one that may wait 20 hours: the pending window closes sooner
+    await index_state.request_purge_within(
+        DOCUMENT_INDEX, ORG, NS, actor="w", due_by=utc_now() + timedelta(hours=20), ch=ch
+    )
+    assert len(_writes(ch)) == 2
+
+
+async def test_an_unreadable_state_writes_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def has_method(spec: Any, org: str, ns: str) -> bool:
+        return True
+
+    async def unreadable(*a: Any, **k: Any) -> IndexState:
+        raise RuntimeError("state unreadable")
+
+    monkeypatch.setattr(index_state, "_has_method", has_method)
+    monkeypatch.setattr(index_state, "build_state", unreadable)
+    ch = RecordingCH()
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
+    assert len(_writes(ch)) == 1
+
+
+async def test_an_index_turned_off_or_without_a_method_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_method(spec: Any, org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(index_state, "_has_method", no_method)
+    ch = RecordingCH()
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", ch=ch)
+    assert ch.calls == []
+
+
+def test_the_audit_waits_for_due_at() -> None:
+    assert not _state(due_ms=HOUR_MS, past_ms=-60_000).purge_due_since_start()
+    assert _state(due_ms=HOUR_MS, past_ms=1).purge_due_since_start()
+    # an unreadable due_at counts as passed
+    assert _state(due_ms=HOUR_MS, past_ms=None).purge_due_since_start()
+    # a request older than the build's start is answered
+    assert not _state(started_ms=HOUR_MS, due_ms=2 * HOUR_MS, past_ms=1).purge_due_since_start()
+
+
+def test_a_window_closing_within_a_minute_of_due_by_counts_as_no_later() -> None:
+    pending = _state(due_ms=HOUR_MS, past_ms=-3 * HOUR_MS)
+    assert pending.purge_due_by(3 * HOUR_MS - 30_000)
+    assert not pending.purge_due_by(2 * HOUR_MS)
+
+
+def test_the_state_read_fills_the_window_fields() -> None:
+    state = vi.index_state(
+        {"org": ORG, "namespace": NS, "purge_due_age_ms": 5, "purge_due_past_ms": -7}
+    )
+    assert (state.purge_due_age_ms, state.purge_due_past_ms) == (5, -7)
+    assert "purge_due_past_ms" in index_state.sql(DOCUMENT_INDEX).build_state

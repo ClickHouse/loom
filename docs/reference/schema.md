@@ -245,6 +245,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `document_marks` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, cause, mark_id)` |  |  |  |
 | `document_open_marks` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, section_key, cause)` |  |  |  |
 | `document_parses` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` |  |  |  |
+| `document_removals` | `ReplacingMergeTree(version)` | `(org, namespace, address_sha256, removal_id)` |  |  | 2 skip index (minmax, set) |
 | `document_rules` | `ReplacingMergeTree(version)` | `(org, namespace)` |  |  |  |
 | `documents` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` | `toYYYYMM(ingested_at)` |  | 2 skip index (bloom_filter) |
 | `embedder_calibration` | `ReplacingMergeTree(version)` | `embedder_model` |  |  |  |
