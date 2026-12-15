@@ -368,6 +368,7 @@ List namespaces the caller is a member of (own + granted).
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `subject` | `str \| None` | `None` | Whose memberships to list, used only when the request carries no authenticated caller (dev mode). |
+| `include_review_counts` | `bool` | `False` | Also count, on collections and other namespaces where you can publish, their open document drafts and open marks. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

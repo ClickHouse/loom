@@ -506,6 +506,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "collection.budget_set",
             "collection.create",
             "collection.delete",
+            "collection.document_rules_set",
             "collection.move",
             "conflicts.allowlist_remove",
             "connection.disconnect",

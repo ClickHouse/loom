@@ -134,7 +134,7 @@ async def wait_searchable(
         return await pg_memory.search_backlog(org, namespace, through, owed, seqs=seqs)
 
     while await behind():
-        await deliver_namespace(org, namespace, seqs)
+        await deliver_namespace(org, namespace, seqs, deadline=deadline)
         if not await behind():
             return
         if time.monotonic() >= deadline:

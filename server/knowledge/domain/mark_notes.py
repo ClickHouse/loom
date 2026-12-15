@@ -595,6 +595,8 @@ REFUSALS: dict[str, str] = {
     "protection_person_only": "Only a person can change protection. Tell the user.",
     # The same, turning Agent drafts on or off.
     "policy_person_only": "Only a person can change document review. Tell the user.",
+    # The same, changing a collection's document rules.
+    "rules_person_only": "Only a person can change a collection's document rules. Tell the user.",
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "

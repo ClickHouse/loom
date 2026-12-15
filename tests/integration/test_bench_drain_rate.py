@@ -1,6 +1,6 @@
-"""The drain-rate harness (`bench/scale_drain.py`) through the real delivery pass, on a
-Postgres database of the test's own (no server's worker claims from it) and this
-process's ClickHouse client."""
+"""The drain-rate harness (`bench/scale_drain.py`) through the real lane passes, on a
+Postgres database of the test's own (no server's lane claims from it) and this process's
+ClickHouse client."""
 
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ async def _drain(monkeypatch: pytest.MonkeyPatch, backlog: int, namespaces: int)
 
     from server.core import pg
     from server.core.ch import get_client
-    from server.memory.workers import pg_delivery
 
     os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     if not pg.enabled():
@@ -47,7 +46,7 @@ async def _drain(monkeypatch: pytest.MonkeyPatch, backlog: int, namespaces: int)
             t0 = time.time()
             with probes.installed():
                 passes, _, ended = await drain.drain_loop(
-                    pg_delivery.run_pass, drain.owed, probes, max_seconds=300
+                    drain.lane_round, drain.owed, probes, max_seconds=300
                 )
             t1 = time.time()
         finally:
@@ -62,7 +61,7 @@ async def _drain(monkeypatch: pytest.MonkeyPatch, backlog: int, namespaces: int)
     return {"passes": passes, "ended": ended, "left": left, "versions": versions, "t": (t0, t1)}
 
 
-async def test_a_drain_publishes_every_staged_revision_through_the_real_pass(
+async def test_a_drain_publishes_every_staged_revision_through_the_real_lanes(
     monkeypatch: pytest.MonkeyPatch, ch_client: Any
 ) -> None:
     run = await _drain(monkeypatch, 200, 4)
@@ -72,44 +71,44 @@ async def test_a_drain_publishes_every_staged_revision_through_the_real_pass(
     claimed = [p for p in passes if p["claimed"]]
     assert sum(p["published"] for p in claimed) == 200
     for p in claimed:
-        assert p["claimed"] == p["published"] and p["failed"] == 0, p
-        assert p["groups_started"] == p["groups_formed"] > 0, p
+        assert p["claimed"] == p["published"] and p["failed"] == p["unanswered"] == 0, p
+        assert p["sends"] > 0, p
     assert drain.verify(ch_client, PREFIX, run["versions"]) == {
         "missing": {"memory": 0, "memory_embeddings": 0}
     }
     tally, _, _ = drain.clickhouse_window(ch_client, *run["t"])
-    groups = sum(p["groups_started"] for p in passes)
-    assert tally["fence_statements"] / groups > 0
+    sends = sum(p["sends"] for p in passes)
+    assert tally["fence_statements"] / sends > 0
 
 
 async def test_a_cut_pass_drains_once_the_audit_rows_it_deferred_are_published(
     monkeypatch: pytest.MonkeyPatch, ch_client: Any
 ) -> None:
-    # The first pass is cut after its first namespace and releases the rest with their
+    # The first pass is cut before its first send and releases its claims with their
     # leases as they are; claimed again soon after those end, they defer their audit
     # rows to the outbox, and the drain waits for those too.
     from server.memory.app import pg_delivery as app
 
     monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 5)
-    monkeypatch.setattr(settings, "pg_delivery_idle_interval_seconds", 1)
-    publish_namespace = app._publish_namespace
+    monkeypatch.setattr(settings, "pg_publish_lanes", 1)
+    send = app._send
     cut = False
 
-    async def cut_after_the_first(group: list[Any], run: Any) -> None:
+    async def cut_the_first(group: list[Any], run: Any) -> None:
         nonlocal cut
-        await publish_namespace(group, run)
         if not cut:
-            run.stop_at = 0.0
             cut = True
+            run.stop_at = 0.0
+        await send(group, run)
 
-    monkeypatch.setattr(app, "_publish_namespace", cut_after_the_first)
+    monkeypatch.setattr(app, "_send", cut_the_first)
     run = await _drain(monkeypatch, 200, 4)
     passes = run["passes"]
     assert run["ended"] == "drained", passes
     assert run["left"] == {"owed": 0, "parked": 0, "outbox": 0}
-    assert passes[0]["cut"] and passes[0]["published"] == 50, passes
+    assert passes[0]["cut"] and passes[0]["published"] == 0, passes
     assert sum(p["published"] for p in passes) == 200
-    assert sum(p["published_audits"] for p in passes) == 150, passes
+    assert sum(p["published_audits"] for p in passes) == 200, passes
     assert drain.verify(ch_client, PREFIX, run["versions"]) == {
         "missing": {"memory": 0, "memory_embeddings": 0}
     }

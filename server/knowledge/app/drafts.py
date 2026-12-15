@@ -54,6 +54,7 @@ from server.knowledge.app import (
 from server.knowledge.domain import drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live
 from server.knowledge.store import document_drafts as store
+from server.knowledge.store import document_marks
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import provenance
@@ -800,6 +801,19 @@ async def list_selection(
         writer_namespaces=writers,
         mine=tuple(namespaces) if my_drafts else None,
     )
+
+
+async def review_counts(org: str, namespaces: Sequence[str]) -> dict[str, tuple[int, int]]:
+    """namespace -> (its effective-open drafts, its open marks), 0 for none, for each of
+    `namespaces`: what waits for a person who publishes there. One grouped read of each
+    table, side by side; the caller decided who may read the counts."""
+    if not namespaces:
+        return {}
+    drafts_by, marks_by = await asyncio.gather(
+        store.open_counts(org, namespaces, actor=""),
+        document_marks.namespace_open_counts(org, namespaces),
+    )
+    return {ns: (drafts_by.get(ns, (0, 0))[0], marks_by.get(ns, 0)) for ns in namespaces}
 
 
 # ---- Expiry ----

@@ -622,6 +622,9 @@ class NamespaceListMineInput(BaseModel):
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
     subject: str | None = None
+    # Also count, on collections and other namespaces where you can publish, their open
+    # document drafts and open marks.
+    include_review_counts: bool = False
 
 
 class _MineEntry(BaseModel):
@@ -656,6 +659,12 @@ class _MineEntry(BaseModel):
     # is judged: another kind, a collection or personal kind the knowledge fan-out does not
     # read, a status that is not `active`, or a take-up state that could not be read.
     in_sessions: bool | None = None
+    # With `include_review_counts`, on an active row where the caller can publish (writer
+    # through any grant, whatever role this row names): the open document drafts waiting
+    # for a person here, and the open marks on its documents. None when not asked, not a
+    # publisher, or not read.
+    open_document_drafts: int | None = None
+    open_marks: int | None = None
 
 
 class NamespaceListMineOutput(BaseModel):

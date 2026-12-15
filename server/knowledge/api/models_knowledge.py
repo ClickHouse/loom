@@ -1358,6 +1358,9 @@ class KnowledgeListInput(BaseModel):
     # Only documents you hold a draft of from the last 30 days; `drafts` then lists your
     # drafts (open, outdated, published or rejected) with their notes.
     my_drafts: bool = False
+    # Only protected documents: protected one by one, or under a protected prefix. Agents:
+    # these are the documents you must not write; tell the user what should change.
+    protected: bool = False
 
     # Living documents
 

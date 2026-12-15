@@ -5256,6 +5256,26 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CollectionCreateOutput>, crate::CallFailure> {
         self.call("collection.create", &request, options).await
     }
+    /// Call `collection.document_rules_set`.
+    pub async fn collection_document_rules_set(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+    ) -> Result<crate::CollectionDocumentRulesSetOutput, crate::Error> {
+        self.collection_document_rules_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.document_rules_set` with per-request options and metadata.
+    pub async fn collection_document_rules_set_with_options(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionDocumentRulesSetOutput>, crate::CallFailure>
+    {
+        self.call("collection.document_rules_set", &request, options)
+            .await
+    }
     /// Call `collection.move`.
     pub async fn collection_move(
         &self,

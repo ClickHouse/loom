@@ -122,6 +122,7 @@ OpName = Literal[
     "collection.budget_set",
     "collection.create",
     "collection.delete",
+    "collection.document_rules_set",
     "collection.list",
     "collection.move",
     "conflicts.allowlist_list",
@@ -633,6 +634,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.budget_set",
     "collection.create",
     "collection.delete",
+    "collection.document_rules_set",
     "collection.list",
     "collection.move",
     "conflicts.allowlist_list",
@@ -2003,6 +2005,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=300,
+    ),
+    "collection.document_rules_set": OpSpec(
+        "collection.document_rules_set",
+        "CollectionDocumentRulesSetInput",
+        "CollectionDocumentRulesSetBody",
+        "CollectionDocumentRulesSetOutput",
+        True,
+        "admin",
+        "experimental",
+        150,
+        True,
+        False,
     ),
     "collection.list": OpSpec(
         "collection.list",
@@ -7274,6 +7288,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "protected_prefixes": "document_rules",
     },
+    "namespace.list_mine": {"include_review_counts": ""},
     "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
     "knowledge.source.update": {"repo": "", "members_notified": ""},
     "knowledge.add": {
@@ -7307,6 +7322,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "mine": "",
         "my_drafts": "",
         "property_equals": "",
+        "protected": "",
         "repo": "",
         "stale": "",
     },
@@ -11378,6 +11394,62 @@ class CollectionDeleteOutput(TypedDict, total=False):
     erasure_status: NotRequired[str]
 
 
+class CollectionDocumentRulesSetInput(TypedDict, total=False):
+    "Set a collection's rules for its documents: Agent drafts, protected prefixes,"
+
+    org: Required[str]
+    namespace: Required[str]
+    document_review: NotRequired[Optional[Literal["off", "agent_drafts"]]]
+    protected_prefixes: NotRequired[Optional[list[str]]]
+    document_auto_anchors: NotRequired[Optional[bool]]
+    document_repo: NotRequired[Optional[str]]
+    client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+
+
+class CollectionDocumentRulesSetBody(TypedDict, total=False):
+    "Set a collection's rules for its documents: Agent drafts, protected prefixes,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    document_review: NotRequired[Optional[Literal["off", "agent_drafts"]]]
+    protected_prefixes: NotRequired[Optional[list[str]]]
+    document_auto_anchors: NotRequired[Optional[bool]]
+    document_repo: NotRequired[Optional[str]]
+    client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+
+
+class CollectionDocumentRulesSetOutput(TypedDict, total=False):
+    namespace: Required[str]
+    rules: Required["DocumentRulesOut"]
+    children_without: Required[list[str]]
+
+
+class DocumentRulesOut(TypedDict, total=False):
+    "A namespace's rules for its documents' anchors and review."
+
+    namespace: Required[str]
+    document_repo: NotRequired[str]
+    document_repo_name: NotRequired[str]
+    document_repo_ref: NotRequired[str]
+    document_auto_anchors: NotRequired[bool]
+    auto_anchors_set_by: NotRequired[str]
+    auto_anchors_set_at: NotRequired[Optional[str]]
+    protected_prefixes: NotRequired[list["ProtectedPrefixOut"]]
+    document_review: NotRequired[Literal["off", "agent_drafts"]]
+    review_set_by: NotRequired[str]
+    review_set_at: NotRequired[Optional[str]]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+
+
+class ProtectedPrefixOut(TypedDict, total=False):
+    "An address prefix under which only a person may change a document."
+
+    prefix: Required[str]
+    set_by: Required[str]
+    set_at: Required[str]  # date-time as ISO-8601 text
+
+
 class CollectionListInput(TypedDict, total=False):
     "List the collections the caller can read, by name."
 
@@ -11410,6 +11482,7 @@ class CollectionEntry(TypedDict, total=False):
     title: NotRequired[str]
     document_count: NotRequired[Optional[int]]
     in_sessions: NotRequired[Optional[bool]]
+    document_rules: NotRequired[Optional["DocumentRulesOut"]]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -16899,6 +16972,7 @@ class KnowledgeListInput(TypedDict, total=False):
     fields: NotRequired[Optional[list[str]]]
     has_open_draft: NotRequired[bool]
     my_drafts: NotRequired[bool]
+    protected: NotRequired[bool]
     stale: NotRequired[bool]
     repo: NotRequired[str]
     mine: NotRequired[bool]
@@ -16928,6 +17002,7 @@ class KnowledgeListBody(TypedDict, total=False):
     fields: NotRequired[Optional[list[str]]]
     has_open_draft: NotRequired[bool]
     my_drafts: NotRequired[bool]
+    protected: NotRequired[bool]
     stale: NotRequired[bool]
     repo: NotRequired[str]
     mine: NotRequired[bool]
@@ -26381,32 +26456,6 @@ class NamespaceGetOutput(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
 
 
-class DocumentRulesOut(TypedDict, total=False):
-    "A namespace's rules for its documents' anchors and review."
-
-    namespace: Required[str]
-    document_repo: NotRequired[str]
-    document_repo_name: NotRequired[str]
-    document_repo_ref: NotRequired[str]
-    document_auto_anchors: NotRequired[bool]
-    auto_anchors_set_by: NotRequired[str]
-    auto_anchors_set_at: NotRequired[Optional[str]]
-    protected_prefixes: NotRequired[list["ProtectedPrefixOut"]]
-    document_review: NotRequired[Literal["off", "agent_drafts"]]
-    review_set_by: NotRequired[str]
-    review_set_at: NotRequired[Optional[str]]
-    updated_by: NotRequired[str]
-    updated_at: NotRequired[Optional[str]]
-
-
-class ProtectedPrefixOut(TypedDict, total=False):
-    "An address prefix under which only a person may change a document."
-
-    prefix: Required[str]
-    set_by: Required[str]
-    set_at: Required[str]  # date-time as ISO-8601 text
-
-
 class NamespaceGuideGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -26691,11 +26740,13 @@ class CategoryEntry(TypedDict, total=False):
 class NamespaceListMineInput(TypedDict, total=False):
     org: Required[str]
     subject: NotRequired[Optional[str]]
+    include_review_counts: NotRequired[bool]
 
 
 class NamespaceListMineBody(TypedDict, total=False):
     org: NotRequired[str]
     subject: NotRequired[Optional[str]]
+    include_review_counts: NotRequired[bool]
 
 
 class NamespaceListMineOutput(TypedDict, total=False):
@@ -26717,6 +26768,8 @@ class MineEntry(TypedDict, total=False):
     is_new: NotRequired[bool]
     inherited: NotRequired[bool]
     in_sessions: NotRequired[Optional[bool]]
+    open_document_drafts: NotRequired[Optional[int]]
+    open_marks: NotRequired[Optional[int]]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):

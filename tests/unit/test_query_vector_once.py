@@ -16,8 +16,8 @@ from clickhouse_connect.driver.binding import bind_query, format_bind_value
 import server.core.ch as ch_mod
 from server.core.ch import QueryVector, driver_params
 from server.core.errors import ValidationError
+from server.embedding.bound import bounded_embed
 from server.memory.app.retrieval import vector_search
-from server.memory.app.search.embed import _bounded_embed
 from server.memory.domain.search_types import SearchQuery
 
 DIM = 64
@@ -166,7 +166,7 @@ async def test_one_search_pass_formats_its_vector_once(
 
     monkeypatch.setattr(binding, "format_bind_value", counted)
 
-    vector = await _bounded_embed(_Embedder(), "where does the user live")
+    vector = await bounded_embed(_Embedder(), "where does the user live")
     conn = _Connection()
     driver = make_driver(conn)
     client = ch_mod.CHClient()

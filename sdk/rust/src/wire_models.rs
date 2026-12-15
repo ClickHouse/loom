@@ -1528,6 +1528,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("collection.budget_set", true, false, &["org"], &[]),
     ("collection.create", true, false, &["org"], &[]),
+    (
+        "collection.document_rules_set",
+        true,
+        false,
+        &["org"],
+        &["namespace"],
+    ),
     ("collection.move", true, false, &["org"], &[]),
     ("collection.list", true, true, &["org"], &[]),
     ("collection.delete", true, false, &["org"], &[]),
@@ -22629,6 +22636,212 @@ impl CollectionDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ProtectedPrefixOut {
+    pub prefix: String,
+    pub set_by: String,
+    pub set_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocumentRulesOutDocumentReview {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "agent_drafts")]
+    AgentDrafts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocumentRulesOut {
+    pub namespace: String,
+    #[serde(default = "default_document_rules_out_document_repo")]
+    pub document_repo: String,
+    #[serde(default = "default_document_rules_out_document_repo_name")]
+    pub document_repo_name: String,
+    #[serde(default = "default_document_rules_out_document_repo_ref")]
+    pub document_repo_ref: String,
+    #[serde(default = "default_document_rules_out_document_auto_anchors")]
+    pub document_auto_anchors: bool,
+    #[serde(default = "default_document_rules_out_auto_anchors_set_by")]
+    pub auto_anchors_set_by: String,
+    #[serde(default = "default_document_rules_out_auto_anchors_set_at")]
+    pub auto_anchors_set_at: Option<String>,
+    #[serde(default = "default_document_rules_out_protected_prefixes")]
+    pub protected_prefixes: Vec<ProtectedPrefixOut>,
+    #[serde(default = "default_document_rules_out_document_review")]
+    pub document_review: DocumentRulesOutDocumentReview,
+    #[serde(default = "default_document_rules_out_review_set_by")]
+    pub review_set_by: String,
+    #[serde(default = "default_document_rules_out_review_set_at")]
+    pub review_set_at: Option<String>,
+    #[serde(default = "default_document_rules_out_updated_by")]
+    pub updated_by: String,
+    #[serde(default = "default_document_rules_out_updated_at")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CollectionDocumentRulesSetOutput {
+    pub namespace: String,
+    pub rules: DocumentRulesOut,
+    pub children_without: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionDocumentRulesSetInputDocumentReview {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "agent_drafts")]
+    AgentDrafts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CollectionDocumentRulesSetInputClientChannel {
+    #[serde(rename = "dashboard")]
+    Dashboard,
+    #[serde(rename = "cli")]
+    Cli,
+    #[serde(rename = "cli_unattended")]
+    CliUnattended,
+    #[serde(rename = "http")]
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CollectionDocumentRulesSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document_review: Option<Option<CollectionDocumentRulesSetInputDocumentReview>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub protected_prefixes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document_auto_anchors: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document_repo: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client_channel: Option<CollectionDocumentRulesSetInputClientChannel>,
+}
+impl Default for CollectionDocumentRulesSetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CollectionDocumentRulesSetInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            document_review: None,
+            protected_prefixes: None,
+            document_auto_anchors: None,
+            document_repo: None,
+            client_channel: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn document_review(
+        mut self,
+        document_review: CollectionDocumentRulesSetInputDocumentReview,
+    ) -> Self {
+        self.document_review = Some(Some(document_review));
+        self
+    }
+    pub fn document_review_null(mut self) -> Self {
+        self.document_review = Some(None);
+        self
+    }
+    pub fn protected_prefixes(
+        mut self,
+        protected_prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.protected_prefixes = Some(Some(
+            protected_prefixes.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn protected_prefixes_null(mut self) -> Self {
+        self.protected_prefixes = Some(None);
+        self
+    }
+    pub fn document_auto_anchors(mut self, document_auto_anchors: bool) -> Self {
+        self.document_auto_anchors = Some(Some(document_auto_anchors));
+        self
+    }
+    pub fn document_auto_anchors_null(mut self) -> Self {
+        self.document_auto_anchors = Some(None);
+        self
+    }
+    pub fn document_repo(mut self, document_repo: impl Into<String>) -> Self {
+        self.document_repo = Some(Some(document_repo.into()));
+        self
+    }
+    pub fn document_repo_null(mut self) -> Self {
+        self.document_repo = Some(None);
+        self
+    }
+    pub fn client_channel(
+        mut self,
+        client_channel: CollectionDocumentRulesSetInputClientChannel,
+    ) -> Self {
+        self.client_channel = Some(client_channel);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CollectionDocumentRulesSetOutput>, crate::CallFailure> {
+        client
+            .call("collection.document_rules_set", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CollectionEntry {
     pub namespace: String,
     pub parent: String,
@@ -22642,6 +22855,8 @@ pub struct CollectionEntry {
     pub document_count: Option<Integer>,
     #[serde(default = "default_collection_entry_in_sessions")]
     pub in_sessions: Option<bool>,
+    #[serde(default = "default_collection_entry_document_rules")]
+    pub document_rules: Option<DocumentRulesOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37126,6 +37341,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub protected: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub stale: Option<bool>,
     #[serde(
         default,
@@ -37179,6 +37400,7 @@ impl KnowledgeListInput {
             fields: None,
             has_open_draft: None,
             my_drafts: None,
+            protected: None,
             stale: None,
             repo: None,
             mine: None,
@@ -37283,6 +37505,10 @@ impl KnowledgeListInput {
     }
     pub fn my_drafts(mut self, my_drafts: bool) -> Self {
         self.my_drafts = Some(my_drafts);
+        self
+    }
+    pub fn protected(mut self, protected: bool) -> Self {
+        self.protected = Some(protected);
         self
     }
     pub fn stale(mut self, stale: bool) -> Self {
@@ -67948,53 +68174,6 @@ pub enum NamespaceGetOutputClassification {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct ProtectedPrefixOut {
-    pub prefix: String,
-    pub set_by: String,
-    pub set_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum DocumentRulesOutDocumentReview {
-    #[serde(rename = "off")]
-    Off,
-    #[serde(rename = "agent_drafts")]
-    AgentDrafts,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DocumentRulesOut {
-    pub namespace: String,
-    #[serde(default = "default_document_rules_out_document_repo")]
-    pub document_repo: String,
-    #[serde(default = "default_document_rules_out_document_repo_name")]
-    pub document_repo_name: String,
-    #[serde(default = "default_document_rules_out_document_repo_ref")]
-    pub document_repo_ref: String,
-    #[serde(default = "default_document_rules_out_document_auto_anchors")]
-    pub document_auto_anchors: bool,
-    #[serde(default = "default_document_rules_out_auto_anchors_set_by")]
-    pub auto_anchors_set_by: String,
-    #[serde(default = "default_document_rules_out_auto_anchors_set_at")]
-    pub auto_anchors_set_at: Option<String>,
-    #[serde(default = "default_document_rules_out_protected_prefixes")]
-    pub protected_prefixes: Vec<ProtectedPrefixOut>,
-    #[serde(default = "default_document_rules_out_document_review")]
-    pub document_review: DocumentRulesOutDocumentReview,
-    #[serde(default = "default_document_rules_out_review_set_by")]
-    pub review_set_by: String,
-    #[serde(default = "default_document_rules_out_review_set_at")]
-    pub review_set_at: Option<String>,
-    #[serde(default = "default_document_rules_out_updated_by")]
-    pub updated_by: String,
-    #[serde(default = "default_document_rules_out_updated_at")]
-    pub updated_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct NamespaceGetOutput {
     pub found: bool,
     pub namespace: String,
@@ -69192,6 +69371,10 @@ pub struct MineEntry {
     pub inherited: bool,
     #[serde(default = "default_mine_entry_in_sessions")]
     pub in_sessions: Option<bool>,
+    #[serde(default = "default_mine_entry_open_document_drafts")]
+    pub open_document_drafts: Option<Integer>,
+    #[serde(default = "default_mine_entry_open_marks")]
+    pub open_marks: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69215,6 +69398,12 @@ pub struct NamespaceListMineInput {
         deserialize_with = "present_nullable"
     )]
     pub subject: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_review_counts: Option<bool>,
 }
 impl Default for NamespaceListMineInput {
     fn default() -> Self {
@@ -69226,6 +69415,7 @@ impl NamespaceListMineInput {
         Self {
             org: None,
             subject: None,
+            include_review_counts: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -69238,6 +69428,10 @@ impl NamespaceListMineInput {
     }
     pub fn subject_null(mut self) -> Self {
         self.subject = Some(None);
+        self
+    }
+    pub fn include_review_counts(mut self, include_review_counts: bool) -> Self {
+        self.include_review_counts = Some(include_review_counts);
         self
     }
     pub async fn send(
@@ -93568,6 +93762,42 @@ fn default_collection_delete_output_erasure_id() -> String {
 fn default_collection_delete_output_erasure_status() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_document_rules_out_document_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_document_repo_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_document_repo_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_document_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_document_rules_out_auto_anchors_set_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_auto_anchors_set_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_rules_out_protected_prefixes() -> Vec<ProtectedPrefixOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_document_rules_out_document_review() -> DocumentRulesOutDocumentReview {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_document_rules_out_review_set_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_review_set_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_rules_out_updated_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_entry_description() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -93578,6 +93808,9 @@ fn default_collection_entry_document_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_collection_entry_in_sessions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_entry_document_rules() -> Option<DocumentRulesOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_collection_list_output_next_cursor() -> Option<String> {
@@ -100530,42 +100763,6 @@ fn default_namespace_get_output_guide_revision() -> Option<Integer> {
 fn default_namespace_get_output_guide_summary() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_document_rules_out_document_repo() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_document_rules_out_document_repo_name() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_document_rules_out_document_repo_ref() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_document_rules_out_document_auto_anchors() -> bool {
-    serde_json::from_str("true").expect("schema default")
-}
-fn default_document_rules_out_auto_anchors_set_by() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_document_rules_out_auto_anchors_set_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_document_rules_out_protected_prefixes() -> Vec<ProtectedPrefixOut> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_document_rules_out_document_review() -> DocumentRulesOutDocumentReview {
-    serde_json::from_str("\"off\"").expect("schema default")
-}
-fn default_document_rules_out_review_set_by() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_document_rules_out_review_set_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_document_rules_out_updated_by() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_document_rules_out_updated_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_namespace_get_output_document_rules() -> Option<DocumentRulesOut> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -100747,6 +100944,12 @@ fn default_mine_entry_inherited() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_mine_entry_in_sessions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mine_entry_open_document_drafts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mine_entry_open_marks() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_ontology_entry_cardinality() -> String {
