@@ -12,7 +12,12 @@ vi.mock("../api/entity", async (importOriginal) => ({
 }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("./Toast", () => ({ toast, toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("./entityDecisions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./entityDecisions")>()),
+  openDecision: vi.fn(),
+}));
 import { entityDecide } from "../api/entity";
+import { openDecision, type BatchDecision } from "./entityDecisions";
 
 const scope = { org: "acme", namespace: "team" };
 const AT = "2026-03-02 10:00:00";
@@ -221,5 +226,45 @@ describe("the entity decision dialog", () => {
       action: expect.objectContaining({ label: E.revokeAll(1) }),
     });
     expect(await within(d).findByText(E.refusedLine("tbd", E.alreadyInForce(inForce())))).toBeInTheDocument();
+  });
+
+  // Fails if the batch toast's Revoke all undoes the batch without telling the surface that made it.
+  it("tells the surface of a batch when its toast's Revoke all undoes it", async () => {
+    vi.mocked(entityDecide).mockImplementation(async (_s, input) => {
+      const decision = inForce({ decision_id: "d1" });
+      const commit = input.dry_run === false;
+      if (input.decision === "revoke") return { dry_run: !commit, applied: commit, decision };
+      return commit ? { dry_run: false, applied: true, decision_id: "d1", decision } : preview();
+    });
+    const onDone = vi.fn();
+    const confirm = async (title: string) => {
+      const d = await dialog(title);
+      await userEvent.type(within(d).getByRole("textbox", { name: E.REASON }), "noise");
+      await userEvent.click(within(d).getByRole("button", { name: E.CONFIRM }));
+    };
+    render(
+      <EntityDecisionModal
+        request={{
+          scope,
+          batch: "not_entity",
+          items: [{ label: "todo", input: { decision: "not_entity", entity: "todo" } }],
+          onDone,
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    await confirm(E.BATCH_TITLE.not_entity);
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    cleanup();
+
+    toast.mock.calls.at(-1)?.[2].action.run();
+    const revoke = vi.mocked(openDecision).mock.calls[0][0] as BatchDecision;
+    render(<EntityDecisionModal request={revoke} onClose={vi.fn()} />);
+    await confirm(E.BATCH_TITLE.revoke);
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(2));
+    expect(onDone).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ input: { decision: "revoke", decision_id: "d1" } })],
+      E.batchDone("revoke", 1, 1),
+    );
   });
 });

@@ -99,6 +99,9 @@ export function IdentitySection({
   const hideAll = () => {
     const shown = members.length ? members.filter((m) => !m.hidden) : [{ name: entity }];
     const notListed = Math.max(0, (view?.members_total ?? 0) - members.length);
+    // No listed name is left to hide: the node's own dialog, whose dry run says whether a
+    // decision already hides it.
+    if (shown.length === 0) return decide({ decision: "not_entity", entity });
     if (shown.length === 1 && !notListed) return decide({ decision: "not_entity", entity: shown[0].name });
     openDecision({
       scope,

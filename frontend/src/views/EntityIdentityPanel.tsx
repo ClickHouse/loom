@@ -83,6 +83,9 @@ function usePaged<T>(
   // Moves with each first-page read and on unmount: an answer read under another turn is dropped.
   const turn = useRef(0);
   useEffect(() => () => void turn.current++, []);
+  // A toast's Revoke… can call `reread` after the filters moved: it reads the list shown now.
+  const latestRead = useRef(read);
+  latestRead.current = read;
   useAbortableEffect(
     (signal) => {
       const t = ++turn.current;
@@ -114,7 +117,8 @@ function usePaged<T>(
   };
   const reread = () => {
     const t = turn.current;
-    read(undefined)
+    latestRead
+      .current(undefined)
       .then(
         (p) =>
           t === turn.current &&
@@ -352,15 +356,18 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
       batch: "not_entity",
       items: chosen.slice(0, E.BATCH_NAMES).map((n) => ({ label: n, input: { decision: "not_entity", entity: n } })),
       notListed: unlisted + Math.max(0, chosen.length - E.BATCH_NAMES),
+      // Also told when the toast's Revoke all undoes the batch: a revoke shows its name again.
       onDone: (done) => {
-        const hid = new Set(done.map((d) => d.input.entity ?? ""));
-        const hide = (m: Member) => (hid.has(m.name) ? { ...m, hidden: true } : m);
-        list.patch((rs) =>
-          rs.map((r) => ({ ...r, hidden: r.hidden || hid.has(r.name), members: r.members?.map(hide) ?? r.members })),
+        const hidden = new Map(
+          done.map((d) =>
+            d.input.decision === "revoke" ? [d.answer.decision?.names[0] ?? "", false] : [d.input.entity ?? "", true],
+          ),
         );
+        const mark = <M extends Member>(m: M): M => ({ ...m, hidden: hidden.get(m.name) ?? m.hidden });
+        list.patch((rs) => rs.map((r) => ({ ...mark(r), members: r.members?.map(mark) ?? r.members })));
         setClusters((c) =>
           Object.fromEntries(
-            Object.entries(c).map(([k, v]) => [k, v && v !== "loading" ? { ...v, members: v.members.map(hide) } : v]),
+            Object.entries(c).map(([k, v]) => [k, v && v !== "loading" ? { ...v, members: v.members.map(mark) } : v]),
           ),
         );
         setTicked(new Set());

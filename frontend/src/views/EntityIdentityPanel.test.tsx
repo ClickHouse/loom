@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionView, HistoryInput } from "../api/entity";
@@ -18,7 +18,8 @@ vi.mock("../api/entity", async (importOriginal) => ({
   entityDecide: vi.fn(),
   readIdentityPass: vi.fn(),
 }));
-vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("../components/Toast", () => ({ toast, toastError: vi.fn(), ToastViewport: () => null }));
 import { entityDecide, entityHistory, readIdentityPass } from "../api/entity";
 
 const scope = { org: "acme", namespace: "team" };
@@ -136,6 +137,35 @@ describe("Settings → Structure → Entity identity", () => {
     await waitFor(() =>
       expect(entityDecide).toHaveBeenCalledWith(scope, { decision: "not_entity", entity: "to-do", dry_run: true }),
     );
+  });
+
+  // Fails if the batch toast's Revoke all leaves the names it showed again marked hidden.
+  it("shows the names of a batch again when its toast's Revoke all undoes it", async () => {
+    // A not_entity on a name is decision `h:<name>`; its revoke names it back.
+    vi.mocked(entityDecide).mockImplementation(async (_s, input) => {
+      const name = input.entity ?? input.decision_id?.slice(2) ?? "";
+      const decision = { ...revoked, decision_id: `h:${name}`, names: [name], revoked_at: null };
+      return input.dry_run === false
+        ? { dry_run: false, applied: true, decision_id: decision.decision_id, decision }
+        : { dry_run: true, applied: false, decision: null };
+    });
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const names = await region(E.NAMES);
+    const confirm = async (title: string) => {
+      const dialog = await screen.findByRole("dialog", { name: title });
+      await userEvent.type(within(dialog).getByRole("textbox", { name: E.REASON }), "noise");
+      await userEvent.click(within(dialog).getByRole("button", { name: E.CONFIRM }));
+    };
+    await userEvent.click(await within(names).findByRole("checkbox", { name: "todo" }));
+    const member = await within(names).findByRole("checkbox", { name: "to-do" });
+    await waitFor(() => expect(member).toBeChecked());
+    await userEvent.click(within(names).getByRole("button", { name: E.NOT_AN_ENTITY }));
+    await confirm(E.BATCH_TITLE.not_entity);
+    await waitFor(() => expect(within(names).getByRole("checkbox", { name: "to-do" })).toBeDisabled());
+
+    act(() => toast.mock.calls.at(-1)?.[2].action.run());
+    await confirm(E.BATCH_TITLE.revoke);
+    await waitFor(() => expect(within(names).getByRole("checkbox", { name: "to-do" })).toBeEnabled());
   });
 
   it("counts a most-written name's members past the 50 read, and the batch says how many it leaves out", async () => {

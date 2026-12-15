@@ -170,6 +170,20 @@ describe("the Graph Inspector's Identity section", () => {
     expect(within(dialog).queryByText(/more members are not listed/)).toBeNull();
   });
 
+  // Fails if a node whose every name is hidden opens a batch that lists no name.
+  it("opens the node's own dialog when every listed name is hidden already", async () => {
+    const held = { decision_id: "h1", by: "ana@x", at: AT };
+    vi.mocked(entityHistory).mockResolvedValue({
+      ...read,
+      entity: { ...read.entity!, hidden: held, members: [{ name: "memorycard.tsx", hidden: held }], members_total: 1 },
+    });
+    vi.mocked(entityDecide).mockResolvedValue({ dry_run: true, applied: false });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: E.notAnEntityName("memorycard.tsx") }));
+    await screen.findByRole("dialog", { name: E.TITLE.not_entity });
+    expect(entityDecide).toHaveBeenCalledWith(scope, expect.objectContaining({ entity: "memorycard.tsx" }));
+  });
+
   it("focuses the row of the decision just made once, then leaves the focus to the reader", async () => {
     const onFocused = vi.fn();
     render(

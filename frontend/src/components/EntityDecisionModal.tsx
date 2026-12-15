@@ -17,9 +17,10 @@ import { Modal, ModalFooter } from "./ui/Modal";
  * The decision dialog: pick, preview, reason, Confirm. The dry run runs once the names are
  * known, with no reason; Confirm stays off until a reason is typed and every warning that asks
  * for it is acknowledged. A failed call shows its state and keeps the pick and the reason. A
- * commit closes the dialog, tells the surface (`onDone`) and raises a toast whose Revoke…
- * opens this dialog again for the decision just made. A commit that applied nothing (the
- * decision was already in force, or already revoked) says so in the toast and tells no one.
+ * commit closes the dialog, tells the surface (`onDone`) and raises a toast whose Revoke… (a
+ * batch's Revoke all) opens this dialog again for the decisions just made, telling the same
+ * surface. A commit that applied nothing (the decision was already in force, or already
+ * revoked) says so in the toast and tells no one.
  */
 export function EntityDecisionModal({ request, onClose }: { request: DecisionRequest; onClose: () => void }) {
   return isBatch(request) ? (
@@ -469,6 +470,7 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
                 label: d.input.entity ?? "",
                 input: { decision: "revoke", decision_id: d.answer.decision_id ?? "" },
               })),
+              onDone: request.onDone,
             }),
         },
       });

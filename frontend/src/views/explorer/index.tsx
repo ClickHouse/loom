@@ -87,10 +87,10 @@ import {
  *
  * Identity: the walk's `identity` block says when the seed matched through other names of
  * its cluster, or is marked not an entity (with Revoke…). A decision made from the
- * Inspector's Identity section walks again, from the seed, or from the cluster's display
- * name when the seed was one of its names or is now hidden, and selects that display name;
- * when a `not_entity` hid every name, focus moves to the Graph search. `?panel=identity`
- * (Open identity) selects the seed once walked and focuses its Identity section.
+ * Inspector's Identity section walks again, and the walk after it selects and focuses where
+ * `afterDecision` (`./notices`) lands; later walks keep the person's own selection.
+ * `?panel=identity` (Open identity) selects the seed once walked and focuses its Identity
+ * section.
  */
 
 /** An expand's toast stays 4 s. */
@@ -449,7 +449,9 @@ export function Explorer() {
         const m = fromTraverse(r);
         replaceModel(m);
         setWalkedAs(r.seed !== seed ? r.seed : null);
+        // A decision's selection and focus hold for the one walk after it.
         const want = afterWalk.current;
+        afterWalk.current = { select: null, focus: null };
         const select = want.focus === "identity" ? m.seed : want.select;
         const found = select !== null && (m.nodes.has(select) || select === m.seed);
         setSelection((prev) =>
@@ -463,7 +465,6 @@ export function Explorer() {
         );
         if (want.focus) {
           const focus = found ? want.focus : "search";
-          afterWalk.current = { select: null, focus: null };
           window.setTimeout(() => focusAfterWalk(focus, select, identityHeading.current), 0);
         }
         setTrail((t) => (t[t.length - 1] === r.seed ? t : [...t, r.seed].slice(-12)));
