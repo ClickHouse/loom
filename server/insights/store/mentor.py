@@ -16,7 +16,7 @@ from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL as _TRANSCRIPT_ROW
-from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.observability.consumer import INSPECTOR_CONSUMERS, STARTUP_RECALL_CONSUMER
 from server.observability.store.event_reads import MASKED_EVENTS
 
 _TRACKER_TAG_RE = "(^|[^a-z])(test|tests|flaky|ci|regression|crash|failure|failing)([^a-z]|$)"
@@ -31,7 +31,9 @@ _COORD_SEGMENTS = ("lease", "lock", "freeze", "claim")
 _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _WIN = "ts >= now() - INTERVAL {win:UInt32} SECOND"
 # The inspectors' calls (`INSPECTOR_CONSUMERS`) look at a namespace on a person's
-# behalf; they are not the agent's own use of Loom.
+# behalf; they are not the agent's own use of Loom. Nor is the
+# memories-only pack an MCP `initialize` runs for it (`STARTUP_RECALL_CONSUMER`).
+_NOT_AGENT_CONSUMERS = [*INSPECTOR_CONSUMERS, STARTUP_RECALL_CONSUMER]
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
 _LEDGER_AGENT = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN} "
@@ -98,7 +100,7 @@ class ProfileReads:
             "org": org,
             "ns": namespace,
             "agent": agent,
-            "inspectors": list(INSPECTOR_CONSUMERS),
+            "inspectors": _NOT_AGENT_CONSUMERS,
             "hook_keys": HOOK_READ_KEYS,
             "win": int(window_seconds),
             "ttl": int(limits["ttl"]),
@@ -419,7 +421,7 @@ async def top_writers(
             "win": int(window_seconds),
             "anon": sorted(anonymous),
             "lim": int(limit),
-            "inspectors": list(INSPECTOR_CONSUMERS),
+            "inspectors": _NOT_AGENT_CONSUMERS,
         },
     )
     return [str(r["agent"]) for r in rows]
@@ -456,7 +458,7 @@ async def hints_shown(
                 "agent": agent,
                 "win": int(window_seconds),
                 "cap": int(cap),
-                "inspectors": list(INSPECTOR_CONSUMERS),
+                "inspectors": _NOT_AGENT_CONSUMERS,
             },
         )
     )
@@ -490,7 +492,7 @@ async def last_calls(
                 "agent": agent,
                 "win": int(window_seconds),
                 "sessions": sessions,
-                "inspectors": list(INSPECTOR_CONSUMERS),
+                "inspectors": _NOT_AGENT_CONSUMERS,
             },
         )
     )
@@ -541,7 +543,7 @@ async def call_evidence(
             "ns": namespace,
             "agent": agent,
             "win": int(window_seconds),
-            "inspectors": list(INSPECTOR_CONSUMERS),
+            "inspectors": _NOT_AGENT_CONSUMERS,
         },
     )
     return row
@@ -622,7 +624,7 @@ async def reported_keys(
             "ns": namespace,
             "agent": agent,
             "win": int(window_seconds),
-            "inspectors": list(INSPECTOR_CONSUMERS),
+            "inspectors": _NOT_AGENT_CONSUMERS,
         },
     )
     return int(row["n"])

@@ -615,6 +615,11 @@ CALLER = AuthInfo(
 DEFAULTS = {"org": "acme", "namespace": "n", "agent": "bot"}
 
 
+@pytest.fixture(autouse=True)
+def _no_recent_recalls() -> None:
+    mcp._RECALLED.pop_where(lambda _k, _v: True)
+
+
 def _recall(
     toolset: str | None,
     *,
@@ -662,6 +667,7 @@ def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
     """The memories come from the caller's own `loom_context_pack` call: a query-free
     startup pack of the memories section, bounded and tagged as the recall's."""
     for toolset in ("core", "atomic", "readonly", "all", None):
+        mcp._RECALLED.pop_where(lambda _k, _v: True)
         answer, (call,) = _recall(toolset)
         text = answer["result"]["instructions"]
         assert text.startswith("RULES\n\n**Recalled at session start**")
@@ -753,7 +759,9 @@ def test_the_endpoint_hands_initialize_and_discover_to_the_recall(
 @pytest.fixture
 def _recall_world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
     """POST /mcp with a verified bearer, `loom_context_pack` answering RECALLED from a
-    stub handler; everything between the endpoint and the handler is the real path."""
+    stub handler. The charge, the slots, routing, validation and the read-scope and policy
+    gates are real; the screen, `authorize_op`, the caller defaults, the run register
+    (`mcp_runs.ensure`) and the ledger writer are stubs that record what reached them."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -837,6 +845,27 @@ def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, A
     ((name, args, error),) = seen["rows"]
     assert (name, args["consumer"], error) == ("context.pack", "loom-startup-recall", "")
     assert seen["runs"] == []
+    # The control: the same pack from the client opens the session's run.
+    _recall_world["client"].post(
+        "/mcp?toolset=core",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "loom_context_pack", "arguments": {"mode": "startup"}},
+        },
+        headers={"Authorization": "Bearer sa:bot", "Mcp-Session-Id": "s-1"},
+    )
+    assert len(seen["ran"]) == 2 and len(seen["runs"]) == 1
+
+
+def test_a_repeated_handshake_runs_one_recall(_recall_world: dict[str, Any]) -> None:
+    """A client that opens a session for every tool call pays one pack, not one per call."""
+    seen = _recall_world["seen"]
+    assert "Recalled" in _initialize(_recall_world, "sa:bot")
+    assert _initialize(_recall_world, "sa:bot") == "RULES"
+    assert len(seen["ran"]) == 1
+    assert "Recalled" in _initialize(_recall_world, "sa:other")
 
 
 def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
@@ -844,7 +873,7 @@ def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
 ) -> None:
     seen = _recall_world["seen"]
     assert _initialize(_recall_world, "intruder") == "RULES"
-    assert seen["ran"] == [] and [r[2] for r in seen["rows"]] != [""]
+    assert seen["ran"] == [] and [r[2] for r in seen["rows"]] == ["AUTH_INSUFFICIENT"]
     seen["rows"].clear()
     assert _initialize(_recall_world, "sa:bot", **{"X-Loom-Client": "claude-code"}) == "RULES"
     assert seen["ran"] == [] and seen["rows"] == []

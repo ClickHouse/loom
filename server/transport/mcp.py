@@ -47,6 +47,7 @@ from server.auth.context import caller_org
 from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER, STARTUP_RECALL_CONSUMER
 from server.observability.run_context import clean_run_id, set_claimed_run
@@ -633,7 +634,14 @@ _STARTUP_RECALL_CALL: dict[str, Any] = {
 # often registered beside a coding one, reads no memory.
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
-_RECALL_WAIT_S = 1.5
+_RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
+# (org, subject, token, default namespace) of the recalls this process ran lately: a
+# client that opens a session for every tool call pays one pack, not one per call, and a
+# token of another read scope is another key. It holds no memory content.
+# ponytail: per process, so each replica may run one; share it if that ever matters.
+_RECALLED: TtlCache[tuple[str, str, str, str], bool] = TtlCache(
+    300.0, name="mcp.startup_recalls", maxsize=4096
+)
 
 
 async def _with_startup_recall(
@@ -654,7 +662,8 @@ async def _with_startup_recall(
     from server.settings import settings
 
     result = (answer or {}).get("result")
-    # A plugin's connection names its client (`X-Loom-Client`), and its hook prints the recall.
+    # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
+    # `codex`), and the plugin's hook prints its own recall.
     if method != "initialize" or auth is None or current_request_client():
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
@@ -665,12 +674,15 @@ async def _with_startup_recall(
 
     async def recall() -> dict[str, Any] | None:
         request_work.restart_request_clock()  # its row times the recall, not the primer
+        namespace = str(((await _caller_defaults(auth)) or {}).get("namespace") or "")
+        key = (str(auth.org), str(auth.subject), str(auth.token_id or ""), namespace)
+        # With no default namespace the pack would be refused for naming none.
+        if not namespace or _RECALLED.get(key):
+            return None
+        _RECALLED.put(key, True)
         return await call(copy.deepcopy(_STARTUP_RECALL_CALL))
 
     try:
-        defaults = await _caller_defaults(auth)
-        if not (defaults or {}).get("namespace"):
-            return answer  # a pack would be refused for naming no namespace
         reply = await asyncio.wait_for(asyncio.create_task(recall()), _RECALL_WAIT_S)
     except Exception as e:  # noqa: BLE001 — the handshake never fails on its recall
         log.info("startup recall left out: %s", type(e).__name__)
@@ -785,8 +797,14 @@ def attach(app: FastAPI) -> None:
                     await _routed(req, client_name, listing),
                     auth,
                     listing["toolset"],
-                    lambda call: _charged_call(
-                        call, auth, partial(_routed, call, client_name, listing)
+                    # In a call span of its own, as a client's `tools/call` is.
+                    lambda call: _gate_and_observe(
+                        call,
+                        headers=request.headers,
+                        auth=auth,
+                        dispatch=lambda c: _charged_call(
+                            c, auth, partial(_routed, c, client_name, listing)
+                        ),
                     ),
                 )
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
