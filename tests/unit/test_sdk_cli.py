@@ -1250,17 +1250,31 @@ def test_the_words_after_the_options_stay_after_them() -> None:
     assert cli_output.shell_command(words, session, ["--", "-key"]) == line
 
 
-def test_no_sdk_command_shadows_a_server_command() -> None:
-    """The server's `loom` hands a command named in SDK_COMMANDS to the SDK before it
-    builds its own parser: a server command of the same name would never run."""
+def _server_commands() -> set[str]:
     from server.cli import app
-    from server.cli.login import SDK_COMMANDS, add_login_parsers
+    from server.cli.login import add_login_parsers
 
     parser = argparse.ArgumentParser(prog="loom")
     sub = parser.add_subparsers(dest="cmd")
     for add in app._SUBCOMMAND_BUILDERS:
         if add is not add_login_parsers:
             add(sub)
-    server_commands = set(sub.choices)
-    assert server_commands and not server_commands & set(SDK_COMMANDS)
+    return set(sub.choices)
+
+
+@pytest.mark.parametrize(
+    ("added", "shadowed"),
+    [((), set()), (("knowledge",), {"knowledge"})],
+    ids=["the installed table", "a server command's name added"],
+)
+def test_no_sdk_command_shadows_a_server_command(
+    added: tuple[str, ...], shadowed: set[str]
+) -> None:
+    """The server's `loom` hands a command named in SDK_COMMANDS to the SDK before it
+    builds its own parser: a server command of the same name would never run. The second
+    case adds a server command's name, which the check must find."""
+    from server.cli.login import SDK_COMMANDS
+
+    server_commands = _server_commands()
+    assert server_commands and server_commands & {*SDK_COMMANDS, *added} == shadowed
     assert {name for name, _ in cli.FAMILIES} <= set(SDK_COMMANDS)

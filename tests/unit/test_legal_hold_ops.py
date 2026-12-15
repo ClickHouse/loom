@@ -641,6 +641,24 @@ def test_get_pages_a_holds_documents_by_cursor(corpus: HoldsWorld) -> None:
         )
 
 
+def test_get_and_list_read_a_stored_holds_coverage_alike(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus.seed(7, ("source", "a"), ("source", "b"), ("document", "docs://contract.pdf"))
+
+    async def by_namespace(*_: Any) -> Any:
+        raise AssertionError("a stored hold's coverage reads its targets inside")
+
+    monkeypatch.setattr(legal_holds.store, "source_combos", by_namespace)
+    got = asyncio.run(
+        legal_holds.handle_knowledge_legal_hold_get(
+            KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id="H-7")
+        )
+    ).hold
+    (listed,) = _list().holds
+    assert got.coverage == listed.coverage and got.documents == listed.documents == 33
+
+
 def test_unreadable_holds_answer_503(corpus: HoldsWorld) -> None:
     corpus.seed(7, ("source", "a"))
     corpus.unreadable = True

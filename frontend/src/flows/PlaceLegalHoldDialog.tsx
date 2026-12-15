@@ -17,7 +17,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { errorLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import type { KnowledgeSource } from "../lib/knowledgeSources";
+import { isWorkerSource, type KnowledgeSource } from "../lib/knowledgeSources";
 
 const REASON_MAX = 500;
 
@@ -69,9 +69,10 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
   return { text: errorLine(err), blocks: false };
 }
 
-/** Whether a hold can name `s`: a source this build serves. Another's copies live elsewhere. */
+/** Whether a hold can name `s`: a source this build serves, as the server's `served` reads
+ *  it (it refuses any other with `source_not_held`). Another's copies live elsewhere. */
 function servable(s: KnowledgeSource): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace";
+  return s.credential_mode === "shared" && s.access === "namespace" && !isWorkerSource(s);
 }
 
 /** "Covers 38 documents: weekly-planning 31, 7 documents". */

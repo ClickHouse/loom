@@ -213,6 +213,7 @@ async def assert_not_held(
     verb: str,
     caller_is_admin: bool | None = None,
     named: int | None = None,
+    prior_names: Mapping[str, frozenset[str]] | None = None,
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
     source tags of (`retag`) a held document of `uris`, or move a document over a held
@@ -220,7 +221,10 @@ async def assert_not_held(
     LegalHoldError naming every held one, worded for a namespace admin (who reads the
     holds) or anyone else (who reads none) and for the `named` documents the call names
     (`uris` by default). HoldsUnreadableError, worded by `verb`, when the holds cannot be
-    read. None for `caller_is_admin` asks the caller's role only when something is held."""
+    read. None for `caller_is_admin` asks the caller's role only when something is held.
+    `prior_names` adds, per address, the source names of the row the caller read to its
+    ClickHouse head's: under the Postgres authority a committed row may not be published
+    there yet."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
@@ -230,7 +234,11 @@ async def assert_not_held(
         held = held_set_of(holds)
         if held.empty():
             return
-        presence = await _presence(org, namespace, uris) if held.has_sources() else {}
+        presence = (
+            _with_names(await _presence(org, namespace, uris), prior_names or {})
+            if held.has_sources()
+            else {}
+        )
     except HoldsUnreadable as e:
         raise HoldsUnreadableError(message) from e
     hits = _covered(held, uris, presence)
@@ -263,19 +271,29 @@ async def assert_tags_kept(
     deleted documents). Adding a tag is never refused, and a write that keeps every
     source tag of its prior row reads nothing. `named`, the documents the call names, is
     those of `writes` by default."""
-    dropping = [
-        uri
+    dropping = {
+        uri: source_names_of(prior.tags)
         for uri, (prior, tags) in writes.items()
         if prior is not None and source_tags(prior.tags) - source_tags(list(tags))
-    ]
+    }
     await assert_not_held(
         org,
         namespace,
-        dropping,
+        list(dropping),
         verb=verb,
         caller_is_admin=caller_is_admin,
         named=len(writes) if named is None else named,
+        prior_names=dropping,
     )
+
+
+def _with_names(presence: store.Presence, names: Mapping[str, frozenset[str]]) -> store.Presence:
+    """`presence` with each address's `names` added to its head's."""
+    out = dict(presence)
+    for uri, more in names.items():
+        head, title = out.get(uri, (frozenset(), ""))
+        out[uri] = (head | more, title)
+    return out
 
 
 async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
@@ -756,8 +774,17 @@ async def handle_knowledge_legal_hold_place(
 
 
 async def _answered(hold: Hold) -> HoldOut:
-    """`hold` on the wire with what it covers."""
+    """`hold` as this call built it (a draft, or the version it just wrote) on the wire
+    with what it covers: its targets are passed to the reads, since a replica may not
+    have the version yet."""
     cov = (await coverage(hold.org, hold.namespace, [hold]))[hold.hold_no]
+    return _hold_out(hold, cov)
+
+
+async def _answered_stored(hold: Hold) -> HoldOut:
+    """`hold` as read from the table on the wire with what it covers, read as a list
+    page reads it: its targets read inside the statements."""
+    cov = (await page_coverage(hold.org, [hold]))[(hold.namespace, hold.hold_no)]
     return _hold_out(hold, cov)
 
 
@@ -933,7 +960,7 @@ async def handle_knowledge_legal_hold_release(
         return KnowledgeLegalHoldReleaseOutput(
             released=False,
             would_run=wr.model_copy(update={"preview_sha256": digest}),
-            hold=await _answered(hold),
+            hold=await _answered_stored(hold),
         )
     confirm = {
         "confirm": input.confirm,
@@ -955,7 +982,7 @@ async def handle_knowledge_legal_hold_release(
 
 async def _not_released(hold: Hold) -> KnowledgeLegalHoldReleaseOutput:
     return KnowledgeLegalHoldReleaseOutput(
-        released=False, would_run=WouldRun(), hold=await _answered(hold)
+        released=False, would_run=WouldRun(), hold=await _answered_stored(hold)
     )
 
 
@@ -1117,7 +1144,7 @@ async def handle_knowledge_legal_hold_get(
     """One hold, any state, with what it covers; with `documents`, a page of them."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
-    out = KnowledgeLegalHoldGetOutput(hold=await _answered(hold))
+    out = KnowledgeLegalHoldGetOutput(hold=await _answered_stored(hold))
     if not input.documents:
         return out
     scope = ("knowledge.legal_hold.get", org, ns, str(no))

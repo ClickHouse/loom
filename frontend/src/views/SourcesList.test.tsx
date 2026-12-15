@@ -226,6 +226,23 @@ describe("SourcesList", () => {
     expect(within(menu).getByRole("menuitem", { name: "Push notifications" })).toBeInTheDocument();
   });
 
+  it("opens a held source's legal holds from its row menu, its badge taking no tab stop", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, on_hold: true, hold_ids: ["H-9", "H-7"] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const badge = await screen.findByRole("link", { name: "On legal holds H-7 and H-9, open H-7" });
+    expect(badge).toHaveAttribute("tabindex", "-1");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).getByRole("menuitem", { name: "Open legal hold H-7" })).toBeInTheDocument();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Open legal hold H-9" }));
+    const query = new URLSearchParams(window.location.search);
+    expect([query.get("hold"), query.get("hold_ns")]).toEqual(["H-9", "docs"]);
+  });
+
   it("lets a writer add a source through their own connected account", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });

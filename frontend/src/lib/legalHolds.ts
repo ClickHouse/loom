@@ -86,6 +86,19 @@ export function placeHoldItems(
   return admin && canPlace(placement) ? [{ label: "Place legal hold…", icon: "lock", onSelect }] : [];
 }
 
+/** A held row's **Open legal hold** items, one per hold of `ids` (in number order): a
+ *  badge in a row takes no tab stop, so a keyboard opens the holds from the menu. */
+export function openHoldItems(
+  ids: readonly string[],
+  open: (id: string) => void,
+): { label: string; icon: "lock"; onSelect: () => void }[] {
+  return ids.map((id) => ({
+    label: ids.length === 1 ? "Open legal hold" : `Open legal hold ${id}`,
+    icon: "lock",
+    onSelect: () => open(id),
+  }));
+}
+
 /** Each held row's holds, by `<namespace>/<hold id>`: one `listLegalHolds` over the
  *  distinct namespaces of the rows that are on hold (at most 50), read once per set. */
 export function useHoldFacts(org: string, namespaces: readonly string[]): ReadonlyMap<string, LegalHold> {

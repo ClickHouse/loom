@@ -12,6 +12,8 @@ erasures that waited start within 15 minutes, and they cannot be undone. When so
 waits, --dry-run prints what would run and the exact command that applies it, with the hold
 id and the preview's hash; at a terminal the command previews and asks for the hold id
 instead. When nothing waits, update and release apply at once.
+The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
+(`loom knowledge source list --namespace eng`).
 --json prints the operation's answer. Exit 0 on success, 1 when the server refuses or a
 change needs a confirmation, 2 on a usage error.
 """  # noqa: E501 — the usage lines are the commands as typed
@@ -521,6 +523,11 @@ def _paged(args: argparse.Namespace, body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _refused(e: LoomError) -> int:
+    """A refusal, exit 1: a stale preview prints the fresh counts and how to go on, any
+    other `loom holds: <code>: <message>`."""
+    if e.detail.get("reason") == "preview_stale":
+        _print([*run_lines(e.detail.get("would_run") or {}), _STALE])
+        return 1
     message = str(e.detail.get("message") or e)
     print(f"loom holds: {e.code}: {_line(message)}", file=sys.stderr)
     return 1
@@ -601,9 +608,7 @@ def _confirm_at_terminal(
         print("Nothing was changed.")
         return 1
     sent = {**body, "confirm": typed, "preview_sha256": would_run.get("preview_sha256") or ""}
-    answer = asyncio.run(_call(args, base_url, sent))
-    _print(applied_lines(args, answer.get("hold") or {}, answer.get("would_run") or {}))
-    return 0
+    return _answered(args, asyncio.run(_call(args, base_url, sent)))
 
 
 def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError) -> int:
@@ -629,11 +634,11 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
                 return _needs_confirm(args, base_url, e)
             except LoomError as again:
                 return _refused(again)
-        if e.detail.get("reason") == "preview_stale":
-            would_run = e.detail.get("would_run") or {}
-            _print([*run_lines(would_run), _STALE])
-            return 1
         return _refused(e)
+    return _answered(args, answer)
+
+
+def _answered(args: argparse.Namespace, answer: Any) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:

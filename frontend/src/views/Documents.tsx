@@ -137,7 +137,7 @@ import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
-import { canPlace, holdErrorCopy, holdLink, useHoldFacts, usePlacement } from "../lib/legalHolds";
+import { canPlace, holdErrorCopy, holdLink, openHoldItems, useHoldFacts, usePlacement } from "../lib/legalHolds";
 import type { LegalHold } from "../api/legalHolds";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
@@ -3351,15 +3351,7 @@ const DocRow = memo(function DocRow({
     },
     { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
     ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
-    // The badge takes no tab stop in a row: its holds open from here by keyboard.
-    ...holds.map(
-      (id) =>
-        ({
-          label: holds.length === 1 ? "Open legal hold" : `Open legal hold ${id}`,
-          icon: "lock",
-          onSelect: () => actions.openHold(r, id),
-        }) satisfies RowMenuItem,
-    ),
+    ...openHoldItems(holds, (id) => actions.openHold(r, id)),
     {
       label: "Copy URI",
       icon: "copy",

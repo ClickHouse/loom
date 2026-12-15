@@ -177,18 +177,58 @@ def test_at_a_terminal_the_person_types_the_hold_id(
     assert out.splitlines()[-1] == "Released H-7 in legal. The deletions start within 15 minutes."
 
 
+STALE = {
+    "detail": {
+        "code": "PRECONDITION_FAILED",
+        "reason": "preview_stale",
+        "message": "stale",
+        "would_run": WAITING,
+    }
+}
+
+
+def test_at_a_terminal_a_stale_confirm_prints_the_new_counts(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "H-7")
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    wired(
+        (422, refusal),
+        (200, {"released": False, "would_run": WAITING, "hold": HOLD}),
+        (409, STALE),
+    )
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal")
+    fresh = [*cli_holds.run_lines(WAITING), cli_holds._STALE]
+    assert (code, err) == (1, "") and out.splitlines()[-len(fresh) :] == fresh
+
+
+def test_at_a_terminal_json_prints_the_answer(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "H-7")
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    done = {"released": True, "would_run": WAITING, "hold": HOLD}
+    wired(
+        (422, refusal), (200, {"released": False, "would_run": WAITING, "hold": HOLD}), (200, done)
+    )
+    code, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
+    assert code == 0
+    assert json.loads(out[out.index("\n{") :]) == done
+
+
+def test_the_help_names_where_the_sources_are(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        cli.main(["holds", "--help"])
+    assert e.value.code == 0
+    assert "loom knowledge source list --namespace" in capsys.readouterr().out
+
+
 def test_a_stale_preview_prints_the_new_counts(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    stale = {
-        "detail": {
-            "code": "PRECONDITION_FAILED",
-            "reason": "preview_stale",
-            "message": "stale",
-            "would_run": WAITING,
-        }
-    }
-    wired((409, stale))
+    wired((409, STALE))
     code, out, _ = _run(
         capsys,
         "release",

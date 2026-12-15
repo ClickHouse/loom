@@ -41,7 +41,11 @@ const refusal = (status: number, code: string, detail: Record<string, unknown>, 
 
 beforeEach(() => {
   vi.mocked(listKnowledgeSources).mockResolvedValue({
-    sources: [source("weekly-planning"), source("mirror", { access: "mirrored" })],
+    sources: [
+      source("weekly-planning"),
+      source("mirror", { access: "mirrored" }),
+      source("worker-drive", { kind: "mcp" }),
+    ],
     enabled: true,
   });
 });
@@ -68,6 +72,8 @@ describe("PlaceLegalHoldDialog", () => {
       .mockResolvedValueOnce({ hold: { ...DRAFT, hold_id: "H-1" }, placed: true });
     const { user, dialog, onPlaced } = await fillIn();
     expect(within(dialog).getByLabelText("mirror (its copies live elsewhere)")).toBeDisabled();
+    // A worker's source, as the server's `served`: it refuses the target.
+    expect(within(dialog).getByLabelText("worker-drive (its copies live elsewhere)")).toBeDisabled();
     await user.click(within(dialog).getByRole("button", { name: "Check coverage" }));
     expect(await within(dialog).findByText("Covers 31 documents: weekly-planning 31")).toBeInTheDocument();
     expect(vi.mocked(placeLegalHold).mock.calls[0][1]).toEqual({

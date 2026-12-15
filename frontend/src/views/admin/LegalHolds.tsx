@@ -26,6 +26,7 @@ import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { PlaceLegalHoldDialog } from "../../flows/PlaceLegalHoldDialog";
 import { PageContainer } from "../../layout/PageContainer";
+import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
 import { errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -96,6 +97,7 @@ function HoldList({ all }: { all: boolean }) {
   const [page, setPage] = useState<LegalHoldList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [more, setMore] = useState(false);
   const [placing, setPlacing] = useState(false);
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -104,13 +106,15 @@ function HoldList({ all }: { all: boolean }) {
   useAbortableEffect(
     (signal, live) => {
       setError(null);
+      setLoading(true);
       listLegalHolds(scope, body, { signal })
         .then((r) => {
           // The menus' **Place legal hold…** reads this answer, not one of its own.
           rememberPlacement(identity.org, [identity.namespace], r.placement);
           if (live()) setPage(r);
         })
-        .catch((e) => live() && setError(e));
+        .catch((e) => live() && setError(e))
+        .finally(() => live() && setLoading(false));
     },
     [identity.org, identity.namespace, wide, released, reload],
   );
@@ -197,7 +201,8 @@ function HoldList({ all }: { all: boolean }) {
         <>
           <Table
             aria-label="Legal holds"
-            aria-busy={page === null || undefined}
+            // A reload keeps the rows it replaces on screen: busy until its answer.
+            aria-busy={loading || undefined}
             noDataMessage={page === null ? <TableSkeleton label="Loading legal holds" /> : undefined}
             size="sm"
             headers={[
@@ -277,6 +282,10 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const scope = { org: identity.org, namespace };
+  const collections = useSharedCollections(identity.org);
+  const mine = useStore((s) => s.myNamespaces);
+  // A collection by its title, as the other admin pages name it; any other namespace by name.
+  const place = collectionTitleOf(hold?.namespace ?? namespace, collections, mine);
   // **Add targets…** shows where a hold can be placed: never on a release that places none.
   const { placement, ask: askPlacement } = usePlacement(scope, true);
   useEffect(askPlacement, [askPlacement]);
@@ -311,7 +320,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
   const back = () => navigate("admin:legal_holds", { query: all ? { all: "1" } : {} });
   const header = (
     <PageHeader
-      title={hold ? `${hold.hold_id} · ${hold.namespace} · ${hold.reason || "—"}` : `${holdId} · ${namespace}`}
+      title={hold ? `${hold.hold_id} · ${place} · ${hold.reason || "—"}` : `${holdId} · ${place}`}
       actions={
         <Button type="secondary" htmlType="button" iconLeft="arrow-left" onClick={back}>
           All holds
@@ -451,6 +460,7 @@ function HoldPanel({ holdId, namespace, all }: { holdId: string; namespace: stri
         <ReleaseDialog
           org={identity.org}
           hold={hold}
+          place={place}
           change={releasing}
           onClose={() => setReleasing(null)}
           onDone={() => {
@@ -505,17 +515,19 @@ function send(
 /**
  * A release, or the removal of one target: a dry run first, then, when nothing would run,
  * the change sent as it is; when something would run, the hold id typed and the dry run's
- * hash sent with it.
+ * hash sent with it. `place` names the hold's namespace (a collection by its title).
  */
 export function ReleaseDialog({
   org,
   hold,
+  place,
   change,
   onClose,
   onDone,
 }: {
   org: string;
   hold: LegalHold;
+  place: string;
   change: Release;
   onClose: () => void;
   onDone: () => void;
@@ -541,9 +553,11 @@ export function ReleaseDialog({
   );
 
   const needsConfirm = preview !== null && !nothingRuns(preview);
+  // A refusal's counts carry no hash: confirming waits for the dry run that brings one.
+  const confirmable = preview !== null && (!needsConfirm || preview.preview_sha256 !== "");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (inFlight.current || preview === null) return;
+    if (inFlight.current || preview === null || !confirmable) return;
     if (needsConfirm && typed.trim().toUpperCase() !== hold.hold_id) return;
     inFlight.current = true;
     setBusy(true);
@@ -558,9 +572,10 @@ export function ReleaseDialog({
       const refusal = err instanceof ApiError ? err : null;
       if (refusal?.detail.reason === "preview_stale" || refusal?.code === "CONFIRM_REQUIRED") {
         // The refusal's fresh counts at once; a new dry run for the hash it does not carry.
+        const fresh = refusal.detail.would_run as WouldRun | undefined;
         setStale(refusal.detail.reason === "preview_stale");
         setTyped("");
-        setPreview(null);
+        setPreview(fresh ? { ...fresh, preview_sha256: "" } : null);
         setReload((n) => n + 1);
       } else setError(errorLine(err));
     } finally {
@@ -570,8 +585,8 @@ export function ReleaseDialog({
   };
 
   const title = removal
-    ? `Remove ${change.target.kind} ${change.target.value} from ${hold.hold_id} · ${hold.namespace}?`
-    : `Release legal hold ${hold.hold_id} · ${hold.namespace} · ${hold.reason}?`;
+    ? `Remove ${change.target.kind} ${change.target.value} from ${hold.hold_id} · ${place}?`
+    : `Release legal hold ${hold.hold_id} · ${place} · ${hold.reason}?`;
   return (
     <Modal open onOpenChange={(open) => !open && !busy && onClose()} title={title} className="w-full max-w-[560px]">
       <form noValidate className="space-y-4" onSubmit={(e) => void submit(e)}>
@@ -604,7 +619,7 @@ export function ReleaseDialog({
             type="danger"
             htmlType="submit"
             busy={busy}
-            disabled={preview === null || (needsConfirm && typed.trim().toUpperCase() !== hold.hold_id)}
+            disabled={!confirmable || (needsConfirm && typed.trim().toUpperCase() !== hold.hold_id)}
           >
             {needsConfirm
               ? removal

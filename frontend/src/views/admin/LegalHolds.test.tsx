@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type WhoAmI } from "../../api";
+import { ApiError, listCollections, type WhoAmI } from "../../api";
 import {
   getLegalHold,
   listLegalHolds,
@@ -12,6 +12,7 @@ import {
   type WouldRun,
 } from "../../api/legalHolds";
 import { ToastViewport } from "../../components/Toast";
+import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 import { forgetPlacements } from "../../lib/legalHolds";
 import { useStore } from "../../lib/state";
 import { LegalHolds } from "./LegalHolds";
@@ -19,6 +20,11 @@ import { LegalHolds } from "./LegalHolds";
 // The Legal holds page: the list of a namespace's holds (or, for an org admin, every
 // namespace's), a hold's panel addressed by its namespace and id, and its release after a
 // dry run of what the release lets run.
+
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listCollections: vi.fn(),
+}));
 
 vi.mock("../../api/legalHolds", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/legalHolds")>()),
@@ -111,12 +117,15 @@ const page = () =>
 beforeEach(() => {
   window.history.replaceState(null, "", "/admin/legal-holds");
   vi.mocked(getLegalHold).mockResolvedValue({ hold: HOLD, documents: [], next_cursor: null });
+  vi.mocked(listCollections).mockResolvedValue({ collections: [], next_cursor: null });
 });
 
 afterEach(() => {
   cleanup();
   forgetPlacements();
   vi.clearAllMocks();
+  // The next case reads the collections afresh.
+  invalidateSharedCollections();
 });
 
 describe("the list", () => {
@@ -168,6 +177,23 @@ describe("the list", () => {
     // One read per load: the answer with the documents carries the hold too.
     expect(vi.mocked(getLegalHold)).toHaveBeenCalledTimes(1);
   });
+
+  it("marks the kept rows busy while a reload reads", async () => {
+    seed();
+    let answer: (r: LegalHoldList) => void = () => {};
+    vi.mocked(listLegalHolds)
+      .mockResolvedValueOnce(list([HOLD]))
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const user = userEvent.setup();
+    page();
+    const table = (await screen.findByText("Covers 32 documents")).closest("[aria-label='Legal holds']");
+    await waitFor(() => expect(table).not.toHaveAttribute("aria-busy"));
+    await user.click(screen.getByRole("switch", { name: "Show released" }));
+    await waitFor(() => expect(table).toHaveAttribute("aria-busy", "true"));
+    expect(screen.getByText("Covers 32 documents")).toBeInTheDocument();
+    act(() => answer(list([HOLD])));
+    await waitFor(() => expect(table).not.toHaveAttribute("aria-busy"));
+  });
 });
 
 describe("a hold", () => {
@@ -194,6 +220,30 @@ describe("a hold", () => {
     await waitFor(() => expect(listLegalHolds).toHaveBeenCalled());
     if (shown) expect(await screen.findByRole("button", { name: "Add targets…" })).toBeInTheDocument();
     else expect(screen.queryByRole("button", { name: "Add targets…" })).toBeNull();
+  });
+
+  it("names a collection's hold by the collection's title", async () => {
+    seed();
+    window.history.replaceState(null, "", "/admin/legal-holds?hold=H-7&hold_ns=col-handbook");
+    vi.mocked(listCollections).mockResolvedValue({
+      collections: [{ namespace: "col-handbook", parent: "", personal: false, role: "admin", title: "Handbook" }],
+      next_cursor: null,
+    });
+    vi.mocked(getLegalHold).mockResolvedValue({
+      hold: { ...HOLD, namespace: "col-handbook" },
+      documents: [],
+      next_cursor: null,
+    });
+    const user = userEvent.setup();
+    page();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "H-7 · Handbook · Matter 2026-14" }),
+    ).toBeInTheDocument();
+    vi.mocked(releaseLegalHold).mockResolvedValue({ released: false, would_run: NOTHING, hold: HOLD });
+    await user.click(screen.getByRole("button", { name: "Release…" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Release legal hold H-7 · Handbook · Matter 2026-14?" }),
+    ).toBeInTheDocument();
   });
 
   it("says a hold that is not there", async () => {
@@ -278,5 +328,35 @@ describe("a hold", () => {
     await waitFor(() => expect(vi.mocked(releaseLegalHold)).toHaveBeenCalledTimes(3));
     expect(vi.mocked(releaseLegalHold).mock.calls[2][1]).toEqual({ hold_id: "H-7", dry_run: true });
     expect(await within(dialog).findByLabelText("Type H-7 to confirm")).toHaveValue("");
+  });
+
+  it("shows a stale refusal's counts at once and holds Release until the new dry run's hash", async () => {
+    seed();
+    const five = { ...WAITING, deferred_deletions: { retention: 5 } };
+    let answer: (r: Awaited<ReturnType<typeof releaseLegalHold>>) => void = () => {};
+    vi.mocked(releaseLegalHold)
+      .mockResolvedValueOnce({ released: false, would_run: WAITING, hold: HOLD })
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "stale",
+          detail: { reason: "preview_stale", would_run: five },
+        }),
+      )
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const user = userEvent.setup();
+    page();
+    await user.click(await screen.findByRole("button", { name: "Release…" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(await within(dialog).findByLabelText("Type H-7 to confirm"), "H-7");
+    await user.click(within(dialog).getByRole("button", { name: "Release and delete" }));
+    expect(await within(dialog).findByText(/^5 documents wait to be deleted/)).toBeInTheDocument();
+    await waitFor(() => expect(vi.mocked(releaseLegalHold)).toHaveBeenCalledTimes(3));
+    await user.type(within(dialog).getByLabelText("Type H-7 to confirm"), "H-7");
+    const go = within(dialog).getByRole("button", { name: "Release and delete" });
+    expect(go).toBeDisabled();
+    act(() => answer({ released: false, would_run: { ...five, preview_sha256: "d".repeat(64) }, hold: HOLD }));
+    await waitFor(() => expect(go).toBeEnabled());
   });
 });

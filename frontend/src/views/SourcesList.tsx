@@ -72,8 +72,8 @@ import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
-import { LegalHoldBadge } from "../components/LegalHoldBadge";
-import { holdLink, placeHoldItems, usePlacement } from "../lib/legalHolds";
+import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import { holdLink, openHoldItems, placeHoldItems, usePlacement } from "../lib/legalHolds";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -244,8 +244,11 @@ function SourceRow({
           {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
-          {/* Answered to a namespace admin alone: a link to the hold that names it. */}
-          {s.on_hold && s.hold_ids?.length ? <LegalHoldBadge holdIds={s.hold_ids} namespace={namespace} /> : null}
+          {/* Answered to a namespace admin alone: a link to the hold that names it, opened
+              by keyboard from the row menu. */}
+          {s.on_hold && s.hold_ids?.length ? (
+            <LegalHoldBadge holdIds={s.hold_ids} namespace={namespace} inRow />
+          ) : null}
           {assigned && (
             // Who syncs it, and the subject that assigned it, which alone edits, pauses and
             // retires it, here, from the API or from the CLI.
@@ -593,14 +596,19 @@ function ScopedSourcesList({
     // does not edit, and a mode or access a later build wrote is not served, so only Retire
     // remains.
     const served = s.credential_mode === "shared" && s.access === "namespace";
+    const opensHold = s.on_hold
+      ? openHoldItems(orderedHolds(s.hold_ids ?? []), (id) =>
+          navigate("admin:legal_holds", holdLink({ hold_id: id, namespace })),
+        )
+      : [];
     if (!connected) {
       if (!manageable) return [];
-      if (!served) return disable([retire]);
+      if (!served) return disable([...opensHold, retire]);
     }
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && served;
     // A hold names a source this build serves; its admin places it from here.
-    const hold = served ? placeHoldItems(manageable, placement, act("hold")) : [];
+    const hold = [...(served ? placeHoldItems(manageable, placement, act("hold")) : []), ...opensHold];
     const items = closed ? [check, ...hold, retire] : [check, sync, ...(rotates ? [rotate] : []), ...hold, retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.

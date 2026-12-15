@@ -239,6 +239,18 @@ def test_dropping_a_held_source_tag_is_refused(held: HoldsWorld) -> None:
     asyncio.run(legal_holds.assert_tags_kept(ORG, NS, fresh))
 
 
+def test_a_held_tag_of_the_live_row_counts_before_clickhouse_has_it(held: HoldsWorld) -> None:
+    # Under the Postgres authority the live row carries `source:a` while the ClickHouse
+    # head (here an older one without it) waits for publication.
+    held.doc("docs://unpublished", "b")
+    prior = _row("docs://unpublished", ["source:a", "source:b"])
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(
+            legal_holds.assert_tags_kept(ORG, NS, {"docs://unpublished": (prior, ["source:b"])})
+        )
+    assert e.value.extra["held"] == ["docs://unpublished"]
+
+
 # ---- the funnel's backstop ----
 
 
